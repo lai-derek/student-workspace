@@ -30,6 +30,7 @@ STATE_DIR = ".student-workspace"
 MANIFEST_NAME = "student-workspace-tool.json"
 USER_AGENT = "student-workspace-installer"
 KEEP_UPDATE_BACKUPS = 3
+_TOOL_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 Progress = Callable[[float, str], None]
 
 
@@ -48,6 +49,29 @@ def _read_bytes(source: str | Path) -> bytes:
         with urllib.request.urlopen(request, timeout=60) as response:
             return bytes(response.read())
     return Path(text).read_bytes()
+
+
+def _validate_setup_options(tool: str, options: object) -> None:
+    if not isinstance(options, list):
+        raise InstallError(f"{tool} setup_options must be an array")
+    names = set()
+    for option in options:
+        if not isinstance(option, dict):
+            raise InstallError(f"{tool} setup_options entries must be objects")
+        name, label, args = (option.get(key) for key in ("name", "label", "args"))
+        if (
+            not isinstance(name, str)
+            or not _TOOL_NAME.fullmatch(name)
+            or name in names
+            or not isinstance(label, str)
+            or not label.strip()
+            or not isinstance(args, list)
+            or not args
+            or not all(isinstance(arg, str) for arg in args)
+            or not isinstance(option.get("default"), bool)
+        ):
+            raise InstallError(f"{tool} has an invalid or duplicate setup option")
+        names.add(name)
 
 
 def load_release(source: str | Path) -> dict[str, Any]:
@@ -70,9 +94,14 @@ def load_release(source: str | Path) -> dict[str, Any]:
             raise InstallError("each release tool needs name, display_name, version, archive and sha256")
         if not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
             raise InstallError(f"{entry['name']} has an invalid sha256 in release.json")
+        if not _TOOL_NAME.fullmatch(entry["name"]):
+            raise InstallError("release tool names must be lowercase letters, digits and hyphens")
+        _validate_setup_options(entry["name"], entry.get("setup_options", []))
         names.append(entry["name"])
     if CORE not in names or len(set(names)) != len(names):
         raise InstallError("release.json must list student-workspace once and each tool once")
+    if not isinstance(release.get("release"), str) or not release["release"].strip():
+        raise InstallError("release.json needs a release name")
     return release
 
 
@@ -92,8 +121,20 @@ def installed_tools(workspace: Path) -> dict[str, dict[str, Any]]:
         metadata = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise InstallError(f"could not read {path}: {exc}") from exc
-    tools = metadata.get("tools", []) if isinstance(metadata, dict) else []
-    return {str(item["name"]): item for item in tools if isinstance(item, dict) and "name" in item}
+    if not isinstance(metadata, dict) or not isinstance(tools := metadata.get("tools", []), list):
+        raise InstallError(f"{path} must contain a tools array")
+    registered = {}
+    for item in tools:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name) or name in registered:
+            raise InstallError(f"{path} contains an invalid or duplicate registered tool name")
+        options = item.get("options", [])
+        if not isinstance(options, list) or not all(
+            isinstance(option, str) and _TOOL_NAME.fullmatch(option) for option in options
+        ):
+            raise InstallError(f"{path} has invalid registered options for {name}")
+        registered[name] = item
+    return registered
 
 
 def inside_git_checkout(path: Path) -> Path | None:
@@ -124,8 +165,12 @@ def plan(workspace: Path, release: dict[str, Any], chosen: set[str]) -> list[dic
 def already_current(workspace: Path, release: dict[str, Any], chosen: set[str]) -> bool:
     """True when every planned tool is installed at the release version and the environment exists."""
     rows = plan(workspace, release, chosen)
-    venv_cli = _venv_bin(Path(workspace) / "tools" / ".venv", CORE)
-    return venv_cli.is_file() and all(row["action"] == "keep" for row in rows)
+    venv = Path(workspace) / "tools" / ".venv"
+    return (
+        _venv_bin(venv, CORE).is_file()
+        and _venv_bin(venv, "python").is_file()
+        and all(row["action"] == "keep" for row in rows)
+    )
 
 
 def _prune_update_backups(backups: Path) -> None:
@@ -234,13 +279,6 @@ class _Log:
         return completed.returncode
 
 
-def _clean_leftovers(tools: Path) -> None:
-    # A process from a previous environment may still hold files; the next run retries.
-    for leftover in [*tools.glob(".previous-*"), *tools.glob(".staging-*")]:
-        with contextlib.suppress(OSError):
-            _remove_tree(leftover)
-
-
 def install(
     workspace: Path,
     release: dict[str, Any],
@@ -258,14 +296,13 @@ def install(
     current = installed_tools(workspace)
     tools = workspace / "tools"
     for row in rows:
-        if row["action"] != "keep" and (tools / row["name"] / ".git").exists():
+        if (tools / row["name"] / ".git").exists():
             raise InstallError(
                 f"tools/{row['name']} is a Git checkout; update it with Git and pip instead of the installer"
             )
     tools.mkdir(parents=True, exist_ok=True)
     (workspace / STATE_DIR).mkdir(parents=True, exist_ok=True)
     log = _Log(workspace / STATE_DIR / "install.log", progress)
-    _clean_leftovers(tools)
     venv = tools / ".venv"
     stamp = _now_stamp()
     staging = tools / f".staging-{stamp}"
@@ -273,29 +310,39 @@ def install(
     interpreter = python or str(getattr(sys, "_base_executable", sys.executable))
 
     backup: Path | None = None
-    if current:
-        log.step(0.05, "Backing up the workspace")
-        backup_cli = _venv_bin(venv, CORE)
-        if not backup_cli.is_file():
-            raise InstallError(
-                f"{backup_cli} is missing, so the workspace cannot be backed up; nothing was changed"
-            )
-        backup = workspace / STATE_DIR / "backups" / f"pre-update-{stamp}.zip"
-        log.run([str(backup_cli), "backup", str(workspace), str(backup), "--kind", "full"])
-
     staging.mkdir()
     fetched: dict[str, Path] = {}
     try:
         for index, row in enumerate(rows):
             log.step(0.1 + 0.3 * index / len(rows), f"Downloading {row['display_name']} {row['version']}")
             fetched[row["name"]] = _download(row, staging)
-    except Exception:
+        if current:
+            backup_cli = _venv_bin(venv, CORE)
+            if not backup_cli.is_file() or not _venv_bin(venv, "python").is_file():
+                log.step(0.4, "Preparing a temporary backup command to repair the tools environment")
+                backup_venv = staging / ".backup-venv"
+                log.run([interpreter, "-m", "venv", str(backup_venv)])
+                log.run(
+                    [
+                        str(_venv_bin(backup_venv, "python")),
+                        "-m",
+                        "pip",
+                        "install",
+                        "--disable-pip-version-check",
+                        str(fetched[CORE]),
+                    ]
+                )
+                backup_cli = _venv_bin(backup_venv, CORE)
+            log.step(0.41, "Backing up the workspace")
+            backup = workspace / STATE_DIR / "backups" / f"pre-update-{stamp}.zip"
+            log.run([str(backup_cli), "backup", str(workspace), str(backup), "--kind", "full"])
+        saved_files = _snapshot_generated(workspace)
+    except BaseException:
         _remove_tree(staging)
         raise
 
     moved: list[tuple[Path, Path]] = []
     placed: list[Path] = []
-    saved_files = _snapshot_generated(workspace)
     venv_replaced = False
     try:
         log.step(0.42, "Setting the previous tools aside")
@@ -329,6 +376,8 @@ def install(
             for option in chosen_options:
                 command += ["--option", option]
             log.run(command)
+        log.step(0.92, "Checking the workspace")
+        check_code = log.run([cli, "check", str(workspace)], allowed=(0, 2))
     except BaseException as exc:
         log.write(f"!! {exc}; restoring the previous tools")
         _rollback(workspace, venv if venv_replaced else None, placed, moved, saved_files)
@@ -337,13 +386,11 @@ def install(
             raise
         raise InstallError(f"installation failed and the previous tools were restored: {exc}") from exc
 
-    log.step(0.92, "Checking the workspace")
-    check_code = log.run([cli, "check", str(workspace)], allowed=(0, 1, 2))
     for leftover in (staging, previous):
         try:
             _remove_tree(leftover)
         except OSError:
-            log.write(f"left {leftover} for the next run to remove")
+            log.write(f"retained {leftover} because it could not be removed")
     if backup is not None:
         _prune_update_backups(backup.parent)
     log.step(1.0, "Done")

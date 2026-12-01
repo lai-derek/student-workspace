@@ -84,6 +84,7 @@ class Wizard(ttk.Frame):
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         master.title("Student Workspace Setup")
         master.minsize(560, 400)
+        master.protocol("WM_DELETE_WINDOW", self.close)
         self.grid(sticky="nsew")
         master.columnconfigure(0, weight=1)
         master.rowconfigure(0, weight=1)
@@ -130,6 +131,12 @@ class Wizard(ttk.Frame):
         if self.page > 0:
             self.page -= 1
             self.show()
+
+    def close(self) -> None:
+        if self.PAGES[self.page] == "install":
+            self.master.bell()
+            return
+        self.master.destroy()
 
     def next(self) -> None:
         name = self.PAGES[self.page]
@@ -301,7 +308,7 @@ class Wizard(ttk.Frame):
             except Exception as exc:  # Shown to the user on the finish page.
                 self.events.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work).start()
         self.after(100, self.poll)
 
     def poll(self) -> None:
@@ -329,9 +336,7 @@ class Wizard(ttk.Frame):
         if self.error:
             self.heading.configure(text="Setup stopped")
             self.text(self.error, 0)
-            self.text(
-                "Your previous tools were left in place. Nothing outside the tools folder was removed.", 1
-            )
+            self.text("For setup details, see .student-workspace/install.log in your workspace folder.", 1)
             return
         assert self.result is not None
         self.heading.configure(text="Finished")
@@ -341,7 +346,7 @@ class Wizard(ttk.Frame):
             if has_app_launcher
             else "Open the folder in your AI agent to get started."
         )
-        check = {0: "current", 2: "stale (see the log)", 1: "reported problems (see the log)"}
+        check = {0: "current", 2: "stale (see the log)"}
         self.text(
             f"Student Workspace is ready in {self.result['workspace']}.\n"
             f"Workspace check: {check.get(self.result['check_exit_code'], 'unknown')}.\n"

@@ -47,7 +47,8 @@ has its own `AGENTS.md` with rules for that tool.
 
 - `packages/student-workspace/` (the core):
   - `src/student_workspace/`: `state.py` (shared helpers), `workspace.py` (init),
-    `sources.py` (registry), `tools.py` (registration, WORKSPACE.md blocks,
+    `sources.py` (registry), `context.py` (overview, topics, what tools publish),
+    `changes.py` (propose/confirm/undo), `search.py` (local search index), `tools.py` (registration, WORKSPACE.md blocks,
     pointers), `recovery.py`, `check.py`, `applications.py`,
     `application_checks.py`, `installer.py` (install/update core), `cli.py`.
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`

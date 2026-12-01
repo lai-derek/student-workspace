@@ -15,6 +15,7 @@ from student_workspace.state import (
     secure_workspace_path,
 )
 
+from .availability import load_availability
 from .board import _item
 from .config import collector_dir
 from .review import (
@@ -74,7 +75,8 @@ def _next_action(item: dict[str, Any]) -> str:
 def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[str, Any]:
     """Show only imported review decisions that still call for user attention."""
     records = _board_records(root)
-    reviewed_count = 0
+    availability = load_availability(root)
+    reviewed_count = excluded = 0
     items: list[dict[str, Any]] = []
     for identifier, record in records.items():
         record_obj = require_object(record, f"board.{identifier}")
@@ -84,7 +86,12 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
         reviewed_count += 1
         if item["lane"] != "active" or item["board_state"] not in {"active", "research_needed"}:
             continue
-        items.append({**item, "next_action": _next_action(item)})
+        fit = availability.apply(record_obj.get("collector_snapshot") or {})
+        # An application the student already started is theirs to finish or drop.
+        if fit["excluded_by"] and item["pipeline_state"] in {"unknown", "not-started"}:
+            excluded += 1
+            continue
+        items.append({**item, "next_action": _next_action(item), **fit})
     # The imported disposition drives the order. A recorded exact deadline only
     # orders promoted items within that group; public generic scores do not.
     items.sort(
@@ -94,7 +101,12 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
             item["opportunity_id"],
         )
     )
-    return {**_page(items, offset, limit), "reviewed_count": reviewed_count}
+    return {
+        **_page(items, offset, limit),
+        "reviewed_count": reviewed_count,
+        "excluded_by_rules": excluded,
+        "availability_notes": availability.notes,
+    }
 
 
 NO_COLLECTION = (
@@ -203,6 +215,8 @@ def list_explore(
         raise WorkspaceStateError("Configure a screening profile before filtering personal screening.")
     manifest, queue = load_current_queue(manifest_path)
     records = _board_records(root)
+    availability = load_availability(root)
+    excluded = overlapping = 0
     reviewed_ids = {
         identifier
         for identifier, record in records.items()
@@ -215,6 +229,11 @@ def list_explore(
         identifier = candidate["opportunity_id"]
         status = "reviewed" if identifier in reviewed_ids else "unreviewed"
         reviewed_count += status == "reviewed"
+        fit = availability.apply(candidate)
+        overlapping += bool(fit["plan_overlaps"])
+        if fit["excluded_by"]:
+            excluded += 1
+            continue
         if route and candidate.get("routing_state") != route:
             continue
         if engagement_type and candidate.get("engagement_type") != engagement_type:
@@ -226,7 +245,7 @@ def list_explore(
             for field in ("opportunity_id", "title", "organization", "location_text", "description_excerpt")
         ):
             continue
-        items.append({**candidate, "review_status": status})
+        items.append({**candidate, "review_status": status, **fit})
     items.sort(key=lambda item: item["opportunity_id"])
     items.sort(key=lambda item: str(item.get("first_seen") or ""), reverse=True)
     return {
@@ -236,4 +255,7 @@ def list_explore(
         "unreviewed_count": len(queue) - reviewed_count,
         "generation_id": manifest["generation_id"],
         "generated_at": manifest.get("generated_at"),
+        "overlapping_plans": overlapping,
+        "excluded_by_rules": excluded,
+        "availability_notes": availability.notes,
     }

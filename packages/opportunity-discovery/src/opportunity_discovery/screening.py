@@ -27,6 +27,7 @@ from student_workspace.state import (
     secure_workspace_path,
 )
 
+from .availability import load_availability
 from .board import _lane as board_lane
 from .board import _pipeline_state
 from .constraints import candidate_constraints, compare_constraints, evidence_packet
@@ -60,6 +61,7 @@ REVIEW_ACTIONS = (
     "role-outside-focus",
     "recoverable-exclusion",
     "respect-user-decision",
+    "excluded-window",
 )
 LANES = (
     "research",
@@ -1600,6 +1602,7 @@ def list_personal_feed(
         raise WorkspaceStateError("invalid review action filter")
     profile = load_profile(root)
     manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+    availability = load_availability(root)
     cached = _state(root)["records"]
     board = _board_records(root)
     now = now or datetime.now(UTC)
@@ -1609,7 +1612,7 @@ def list_personal_feed(
     selection_counts: Counter[str] = Counter()
     profile_question_counts: Counter[str] = Counter()
     selected = selected_clarification = 0
-    screened = plausible = checked = awaiting = reviewed = 0
+    screened = plausible = checked = awaiting = reviewed = excluded = overlapping = 0
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         saved = cached.get(identifier, {})
@@ -1637,6 +1640,18 @@ def list_personal_feed(
         actionable = board_lane(record, user_state, _pipeline_state(user_state)) == "active"
         role_conflict = _review_role_conflict(candidate, profile)
         selection = _review_selection(finding, research, priorities, actionable, role_conflict)
+        fit = availability.apply(candidate)
+        overlapping += bool(fit["plan_overlaps"])
+        if fit["excluded_by"]:
+            excluded += 1
+            if actionable:
+                message = f'Left out by the confirmed rule "{fit["excluded_by"]["title"]}".'
+                selection = {
+                    **selection,
+                    "selected": False,
+                    "action": "excluded-window",
+                    "message": message,
+                }
         selection_counts[selection["action"]] += 1
         selected += selection["selected"]
         selected_clarification += selection["selected"] and finding["state"] == "needs-clarification"
@@ -1644,12 +1659,19 @@ def list_personal_feed(
             profile_question_counts.update(selection["profile_questions"])
         reviewed += imported
         checked += research != "not-checked"
-        awaiting += actionable and finding["state"] != "low-relevance" and research != "checked-current"
+        awaiting += (
+            actionable
+            and not fit["excluded_by"]
+            and finding["state"] != "low-relevance"
+            and research != "checked-current"
+        )
         counts[finding["state"]] += 1
         lanes[finding["lane"]] += 1
         if review_only and not selection["selected"]:
             continue
         if review_action and selection["action"] != review_action:
+            continue
+        if fit["excluded_by"] and state_filter != "all" and review_action != "excluded-window":
             continue
         if not state_filter and (finding["state"] == "low-relevance" or not actionable):
             continue
@@ -1691,6 +1713,7 @@ def list_personal_feed(
                 "review_selection": selection,
                 "ai_evidence_packet": evidence_packet(candidate, finding, profile),
                 "interest_rank": _interest_rank(candidate, profile),
+                **fit,
             }
         )
     items.sort(
@@ -1770,6 +1793,9 @@ def list_personal_feed(
         "cap_exempt_programs": cap_exempt,
         "profile_hash": _hash(profile),
         "personalized": True,
+        "overlapping_plans": overlapping,
+        "excluded_by_rules": excluded,
+        "availability_notes": availability.notes,
         "state_counts": dict(counts),
         "lane_counts": dict(lanes),
         "generation_id": manifest["generation_id"],

@@ -1,5 +1,34 @@
 # Validation
 
+## 0.2.0 in progress: context, changes and search (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
+
+Adds `context`, `find`, `change` and `autosave` ([docs/context.md](docs/context.md)).
+
+| Check | Result |
+| --- | --- |
+| Core `python -m pytest` (November 30) | 289 passed on both versions. Each run emitted a Starlette test-client deprecation warning. |
+| Opportunity Discovery, Academic Planning | 578 and 106 passed on both versions |
+| Static checks (November 30) | Core Ruff lint, format and mypy passed. Release scripts passed Ruff lint and format. |
+| Cross-tool flow (`test_workspace_flow.py`, real commands, one process per step) | passed on a fresh and an existing 0.1-style workspace: a tentative plan marks an overlapping role and keeps it; an exclusion applies only after confirmation and can be cancelled and undone; an outdated confirmation saves nothing |
+| Review regressions (November 30) | Search removes deleted text from current and upgraded cache files. Damaged change records produce a warning without hiding other changes. Confirming a damaged record fails. |
+| Reader walkthrough (November 30) | The documented PowerShell commands installed and registered all three source packages in a fresh demo and ran the documented lookups. Search shows skipped files with reasons, including textless PDFs, and refreshes older indexes. |
+| Installer repair and rollback (November 30) | Real installer tests covered a missing environment, rollback of tools and metadata on check exit 1, successful installation on stale exit 2, and protection of same-version Git checkouts. In a separate disposable 2026.11.1 install, the source installer repaired a missing launcher and preserved a synthetic note whose backup entry and checksum were verified. |
+| Contract audit (November 30) | Regression cases cover malformed tool records and release metadata, explicit approval, exact record IDs with competing aliases, same-size content edits with preserved timestamps, and retained installer recovery files. The native Tk test verified that normal window close leaves an active install running. A fresh CLI probe verified that a denial leaves a proposal pending and an explicit Yes applies it. |
+| Frontend checks (November 30) | Clean Node 24 install, TypeScript check, nine tests and production build passed. |
+| Prior concurrency check | The retained log shows a passing run of the 10-test subset for simultaneous searches and confirmations. Earlier repeats were recorded in the same overwritten log. |
+| Prior deliberate faults | The initial tests detected 47 of 51 single-rule mutations across the three packages. Tests added in response brought the rerun to 50 of 51. The remaining mutation removed one of two checks that a tool owns a path. |
+| Search benchmark ([docs/benchmarks.md](../../docs/benchmarks.md#search-benchmark)) | The public keyword baseline on Python 3.15.2 found 6 of 16 development paraphrases and 4 of 24 held-out paraphrases in the first five results. A rerun of the held-out test after the content-hash change again found 4 of 24. The historical private and embedding runs were not repeated. |
+| A real workspace, read-only | 697 searchable files: first index about 6 s, later searches about 0.27 s; every file size and timestamp unchanged |
+| Local test release (`--local-archives --no-frontend-build`) | fresh install, and an update of a published 2026.11.1 workspace with its own updater: `check` exit 0, the commands above worked, personal files and custom `WORKSPACE.md` text unchanged |
+
+A separate pre-PR smoke test packaged the fresh frontend build with the three
+tools. In a disposable Windows workspace, installation from the setup ZIP
+succeeded, `check` exited 0, and `context` and `find` ran from the installed CLI.
+
+Not verified: whether agents follow the new `WORKSPACE.md` instructions in real
+chats (what counts as a plan, waiting for a reply), and rewording by an agent that
+has not seen the notes. GitHub CI has not run. The app has no editor for plans or rules.
+
 ## 0.2.0 in progress: Phase 1 PR (checked 2026-11-25, native Windows 11, Python 3.15.2)
 
 The reader walkthrough covered the released setup, running Studio from source,

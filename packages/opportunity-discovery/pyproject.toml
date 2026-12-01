@@ -42,6 +42,9 @@ dev = [
 [project.scripts]
 opdisc = "opportunity_discovery.cli:main"
 
+[project.entry-points."student_workspace.context"]
+opportunity-discovery = "opportunity_discovery.availability"
+
 [project.urls]
 Homepage = "https://github.com/lai-derek/student-workspace/tree/main/packages/opportunity-discovery"
 

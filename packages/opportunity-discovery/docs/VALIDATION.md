@@ -1,5 +1,28 @@
 # Validation
 
+## 0.2.3 in progress: plans and exclusions (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
+
+Feeds mark opportunities that overlap saved plans; a confirmed rule leaves out
+roles dated entirely inside its window. Scoring, identity, screening results,
+profile hashes, collection and public exports are unchanged.
+
+- November 30: 578 tests passed with `-m "not live"` and 88% coverage on both
+  Python versions. Ruff, mypy and `opdisc audit .` passed on both versions.
+  `opdisc validate-config` passed with 274 sources.
+- Four regression cases cover roles that span an exclusion window, roles that
+  cross into its term, overlapping approximate terms, and a named term under
+  a one-day exclusion. They remain visible with an overlap warning.
+- The contract audit also tested a known start with an unknown end under a
+  one-day exclusion, rejection of a list as a recommendation term, and the
+  cross-tool approval flow. A start-only role remains visible.
+- A real collection of 34,257 candidates, read-only: 2,346 state usable dates; one
+  pass over all of them takes about 0.2 s. It showed that "Summer/Fall 2032" style
+  titles were read as fall only, and that a collected season can come from a
+  deadline or cohort. Both are fixed and tested: only a title or event date can
+  leave a role out.
+- Prior November 29 `opdisc validate-sources` (live): 237 validated, 5 empty,
+  25 quarantined, 7 failed. The exclusion fix changes only private feed display.
+
 Version 0.2.2, checked 2026-11-17 on native Windows 11 with Python 3.15.2.
 Earlier validation history is in the Git history of this file.
 

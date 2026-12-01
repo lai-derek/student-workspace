@@ -13,7 +13,9 @@ from typing import Any
 from . import __version__
 from .application_checks import check_application_request
 from .applications import ARTIFACT_TYPES, create_application_request, list_application_requests, url_target
+from .changes import cancel, confirm, list_changes, propose, set_autosave, undo
 from .check import check_workspace
+from .context import autosave_enabled, overview, topic
 from .recovery import (
     audit_workspace,
     backup_workspace,
@@ -22,8 +24,9 @@ from .recovery import (
     restore_knowledge_snapshot,
     restore_workspace_backup,
 )
+from .search import find
 from .sources import import_source, register_source
-from .state import WorkspaceStateError
+from .state import WorkspaceStateError, require_workspace
 from .tools import instruction_blocks, refresh_workspace, register_tool, unregister_tool
 from .workspace import WorkspaceInitError, initialize_workspace
 
@@ -172,6 +175,126 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
                 f"pre-restore snapshot: {result['pre_restore_snapshot_id']}",
             ],
         )
+    return 0
+
+
+def _unavailable(result: dict[str, Any]) -> None:
+    _warnings([f"could not read {item['tool']}: {item['error']}" for item in result["unavailable"]])
+
+
+def _topic_lines(result: dict[str, Any]) -> list[str]:
+    record = result["record"]
+    lines = [f"{record['title']} [{record['status'] or record['kind']}]  {record['id']}"]
+    if record["summary"]:
+        lines.append(f"  {record['summary']}")
+    lines.append(f"  record: {record['path']}")
+    lines += [f"  {key}: {value}" for key, value in record["details"].items() if value not in (None, "", [])]
+    for item in result["evidence"]:
+        notes = "".join(f" (superseded for: {scope})" for scope in item["superseded_for"])
+        lines.append(f"  evidence: {item['path']}{notes}" + ("" if item["exists"] else " (missing)"))
+    return lines + [f"  also matches: {row['title']}  {row['id']}" for row in result["other_matches"]]
+
+
+def _overview_lines(result: dict[str, Any]) -> list[str]:
+    lines = [f"Profile ({result['profile']['path']}):", result["profile"]["excerpt"], ""]
+    for title, key in (("Current plans", "plans"), ("Recommendation rules", "rules")):
+        lines.append(f"{title}:")
+        rows = [f"  [{row['status']}] {row['title']}: {row['summary']}  {row['id']}" for row in result[key]]
+        lines += rows or ["  none"]
+    lines.append("Topics:")
+    lines += [f"  {row['title']}  {row['id']}  ({row['path']})" for row in result["topics"]] or ["  none"]
+    if result["waiting_for_confirmation"]:
+        lines.append("Waiting for the student's confirmation:")
+    for row in result["waiting_for_confirmation"]:
+        lines.append(f"  {row['change_id']}: {row['summary']} {row['scope']}")
+    state = "on" if result["autosave_tentative_plans"] else "off"
+    return [*lines, f"Automatic saving of tentative plans: {state}"]
+
+
+def cmd_context(args: argparse.Namespace) -> int:
+    root = Path(args.workspace)
+    if args.topic:
+        result = topic(root, args.topic)
+        _emit(args, result, _topic_lines(result))
+    else:
+        result = overview(root)
+        _emit(args, result, _overview_lines(result))
+        _warnings(result["warnings"])
+    _unavailable(result)
+    return 0
+
+
+def cmd_find(args: argparse.Namespace) -> int:
+    result = find(Path(args.workspace), " ".join(args.query), limit=args.limit)
+    lines = ["Current records:"]
+    records = [
+        f"  [{row['status'] or row['kind']}] {row['title']}  {row['id']}  ({row['path']})"
+        for row in result["records"]
+    ]
+    lines += records or ["  none"]
+    lines.append("Evidence:")
+    for item in result["evidence"]:
+        notes = "".join(f"; {note}" for note in item["notes"])
+        lines += [f"  {item['path']}:{item['line']}  [{item['status']}{notes}]", f"      {item['excerpt']}"]
+    if not result["evidence"]:
+        lines.append("  nothing found")
+    if result["skipped_files"]:
+        lines.append(f"Skipped files ({result['index']['unreadable']} total):")
+        lines.extend(f"  {item['path']}: {item['reason']}" for item in result["skipped_files"])
+    _emit(args, result, lines)
+    _warnings(result["warnings"])
+    _unavailable(result)
+    return 0
+
+
+def _change_lines(change: dict[str, Any]) -> list[str]:
+    if change["status"] == "unchanged":
+        return [change["summary"]]
+    lines = [f"{change['change_id']} [{change['status']}] {change['summary']}", f"  Scope: {change['scope']}"]
+    if change["status"] == "proposed":
+        lines.append("  Not saved. Show the student this change and wait for an explicit reply.")
+    return lines
+
+
+def cmd_change(args: argparse.Namespace) -> int:
+    root = Path(args.workspace)
+    if args.change_command == "list":
+        warnings: list[str] = []
+        changes = list_changes(root, limit=args.limit, warnings=warnings)
+        _emit(
+            args,
+            {"schema_version": "1.0", "changes": changes, "warnings": warnings},
+            [line for change in changes for line in _change_lines(change)[:1]] or ["No changes yet."],
+        )
+        _warnings(warnings)
+        return 0
+    if args.change_command == "propose":
+        raw = sys.stdin.buffer.read() if args.payload == "-" else Path(args.payload).read_bytes()
+        try:
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except ValueError as exc:
+            raise WorkspaceStateError(f"the change payload is not valid UTF-8 JSON: {exc}") from exc
+        result = propose(root, args.tool, args.kind, payload)
+    elif args.change_command == "confirm":
+        result = confirm(root, args.change_id, reply=args.reply)
+    elif args.change_command == "cancel":
+        result = cancel(root, args.change_id)
+    else:
+        result = undo(root, args.change_id)
+    _emit(args, result, _change_lines(result))
+    return 0
+
+
+def cmd_autosave(args: argparse.Namespace) -> int:
+    root = Path(args.workspace)
+    if args.setting:
+        set_autosave(root, args.setting == "on")
+    enabled = autosave_enabled(require_workspace(root)[1])
+    _emit(
+        args,
+        {"schema_version": "1.0", "autosave_tentative_plans": enabled},
+        [f"automatic saving of tentative plans is {'on' if enabled else 'off'}"],
+    )
     return 0
 
 
@@ -412,6 +535,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("workspace")
     p.add_argument("stored_path", help="workspace-relative path below sources/")
     p.add_argument("--original-name")
+    p = add("context", cmd_context, "short overview of the workspace, or one topic by id, title or alias")
+    p.add_argument("topic", nargs="?", help="record id, title or alias")
+    p = add("find", cmd_find, "find current records and search every readable file in the workspace")
+    p.add_argument("query", nargs="+")
+    p.add_argument("--limit", type=int, default=10)
+    p = add("autosave", cmd_autosave, "show or set automatic saving of clearly stated tentative plans")
+    p.add_argument("setting", nargs="?", choices=("on", "off"))
+    change = sub.add_parser("change", help="propose, confirm, cancel or undo a change to a tool's records")
+    change_sub = change.add_subparsers(dest="change_command", required=True)
+
+    def change_cmd(name: str, help_text: str, *extra: str) -> argparse.ArgumentParser:
+        command = change_sub.add_parser(name, help=help_text)
+        command.set_defaults(func=cmd_change)
+        command.add_argument("workspace")
+        for argument in extra:
+            command.add_argument(argument)
+        return command
+
+    p = change_cmd("propose", "prepare a change and report whether it was saved or needs confirmation")
+    p.add_argument("tool", help="registered tool that owns the record, e.g. academic-planning")
+    p.add_argument("kind", help="change kind, e.g. save-plan")
+    p.add_argument("payload", help="JSON file describing the change, or - for standard input")
+    p = change_cmd("confirm", "apply a proposed change after the student's explicit reply", "change_id")
+    p.add_argument("--reply", required=True, help="the student's explicit Yes or Confirm reply")
+    change_cmd("cancel", "drop a proposed change", "change_id")
+    change_cmd("undo", "put back the record a saved change replaced", "change_id")
+    p = change_cmd("list", "list changes, newest first")
+    p.add_argument("--limit", type=int, default=20)
     p = add("backup", cmd_backup, "create an unencrypted workspace ZIP")
     p.add_argument("output", help="backup ZIP destination")
     p.add_argument("--kind", choices=("full", "state"), default="full")

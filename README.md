@@ -43,6 +43,10 @@ To check the setup from PowerShell in the workspace folder:
 It prints `workspace check: current` when all is well. Otherwise it names the
 tool that needs attention and what to do.
 
+Use the [source setup for context, plans and search](packages/student-workspace/docs/context.md#try-from-source)
+to try finding workspace notes and carrying plans between tools. The 2026.11.1
+installer does not yet include these commands.
+
 ## Try Application Studio from source
 
 The Studio is available from the source checkout. With Python 3.15 and Node.js
@@ -76,7 +80,10 @@ saved `HANDOFF.md`, then refresh the request list and import its variants.
 
 Download the latest `Student-Tools-Setup.zip` again and run `Install.cmd` on
 the same folder. Setup backs up the workspace before updating the installed
-tools and restores the previous tools if the update fails.
+tools. Run the workspace check above after an update. The installer in this
+checkout restores the previous tools if the final check reports an error.
+See [troubleshooting](packages/student-workspace/docs/troubleshooting.md) if
+the tools environment is missing or setup reports a problem.
 
 More: [backup and recovery](packages/student-workspace/docs/recovery.md),
 [application drafts](packages/student-workspace/docs/applications.md),

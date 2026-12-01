@@ -393,6 +393,9 @@ class Workspace:
         from .planning import validate_planning_records
 
         validate_planning_records(data, abroad)
+        from .plans import load_plans
+
+        self.plans = load_plans(self.root, self.term_key)
         self.goals_path = within(self.root, "knowledge/goals/academic-career.md")
         self.goals = self.goals_path.read_text(encoding="utf-8-sig")
         self.data, self.abroad = data, abroad
@@ -481,9 +484,23 @@ class Workspace:
         return {
             "valid": True,
             **self.summary,
+            "plan_notes": self.plan_notes(),
             "outputs_built": bool(state),
             "outputs_stale": stale,
         }
+
+    def plan_notes(self):
+        """Where a current plan and the abroad record name different terms."""
+        term = self.abroad.get("term")
+        return [
+            f'The plan "{plan["title"]}" is for {plan["term"]}, but abroad.yaml says {term}'
+            for plan in self.plans.values()
+            if plan["kind"] == "study-abroad"
+            and plan["status"] != "cancelled"
+            and plan["term"]
+            and term
+            and plan["term"] != term
+        ]
 
     def context(self, focus):
         self.load()
@@ -491,6 +508,8 @@ class Workspace:
             "saved_as_of": self.data.get("updated"),
             "fresh_research": False,
             **self.summary,
+            "plans": self.plans,
+            "plan_notes": self.plan_notes(),
         }
         if focus in {"record", "overview"}:
             result.update(

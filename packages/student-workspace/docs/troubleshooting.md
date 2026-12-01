@@ -15,14 +15,32 @@ internet show this once; choose Run if you downloaded the ZIP from the
 student-workspace Releases page.
 
 **Setup stopped.** Read the message on the last page and
-`.student-workspace/install.log`. The previous `tools/` folder is restored and
-personal files are untouched. Close an open dashboard or a running collection
-before updating, then run setup again.
+`.student-workspace/install.log`. The installer in this checkout rolls back
+the tools if the final workspace check reports an error. A stale check after a
+successful install means a tool needs a refresh. Close any open dashboard or
+running collection before retrying setup.
 
-**A tool's files are damaged or `tools\.venv` is missing.** Run `Install.cmd`
-again on the same folder; when everything is current it reinstalls the same
-versions. If `tools\.venv` still works, `.\tools\.venv\Scripts\student-workspace.exe update . --reinstall`
-does the same from PowerShell.
+If the process was interrupted, any `tools/.previous-*` folders contain files
+from the previous installation. Keep them while recovering the workspace.
+
+**A tool's files are damaged and `tools\.venv` still works.** Run `Install.cmd`
+again on the same folder, or run
+`.\tools\.venv\Scripts\student-workspace.exe update . --reinstall` in PowerShell
+from your workspace.
+
+**The tools environment or its launcher is missing.** The 2026.11.1 installer
+requires that launcher to make a backup before repair. Restore a saved backup
+into a fresh workspace using [backup and recovery](recovery.md#backup-and-restore),
+or use the repaired source installer with the current published packages.
+From PowerShell in this source checkout, run:
+
+```powershell
+$workspace = Read-Host "Full path to the workspace to repair"
+py -3.15 .\packages\student-workspace\src\student_workspace\installer.py $workspace
+```
+
+The source installer creates a temporary backup command, saves a full backup,
+then rebuilds the tools environment.
 
 **The app shows "This page needs that link to sign in".** The browser tab was
 opened without the launch link, for example from a bookmark or after the app
