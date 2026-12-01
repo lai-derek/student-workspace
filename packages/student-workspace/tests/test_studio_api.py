@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from student_workspace.studio.store import Studio
 from student_workspace.web.app import create_app
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH
 from student_workspace.workspace import initialize_workspace
@@ -124,11 +128,88 @@ def test_sections_entries_and_new_resume_from_a_version(api) -> None:
         {"kind": "experience", "title": "Research Assistant", "subtitle": "Example Lab", "dates": "2026"},
     )
     assert version["sections"][-1]["entries"][0]["title"] == "Research Assistant"
+    first, second = project_bullets(version)
+    client.post(f"/versions/{vid}/bullets/{first['id']}/edit", {"text": "Custom wording."})
+    client.post(f"/versions/{vid}/bullets/{first['id']}/raw", {"text": "#emph[Custom Typst]"})
+    client.post(f"/versions/{vid}/hide", {"kind": "bullet", "id": second["id"], "hidden": True})
+    version = client.post(f"/versions/{vid}/move", {"kind": "bullet", "id": second["id"], "position": 0})
     copy = client.post(
         "/resumes", {"application_folder": "applications/globex", "name": "x", "copy_from": vid}
     )
     assert [s["title"] for s in copy["sections"]] == [s["title"] for s in version["sections"]]  # type: ignore[index]
     assert copy["header"]["name"] == "Alex Rivera"  # type: ignore[index]
+    assert project_bullets(copy) == project_bullets(version)  # type: ignore[arg-type]
+
+
+def test_failed_copy_leaves_destination_available_for_retry(api) -> None:
+    client, root = api
+    source = imported(client)
+    destination = {"application_folder": "applications/globex", "name": "x"}
+    result = client.post("/resumes", {**destination, "copy_from": "missing"}, status=400)
+    assert result == {"detail": "version not found"}
+    assert [resume["id"] for resume in client.get("/resumes")] == [source["resume_id"]]  # type: ignore[attr-defined]
+
+    # Fail at the last insert, after the destination and its sections have been written.
+    with Studio(root) as studio:
+        studio.conn.executescript(
+            "CREATE TRIGGER fail_copy BEFORE INSERT ON version_bullets "
+            "BEGIN SELECT RAISE(ABORT, 'copy interrupted'); END;"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="copy interrupted"):
+        client.post("/resumes", {**destination, "copy_from": source["id"]})
+    assert [resume["id"] for resume in client.get("/resumes")] == [source["resume_id"]]  # type: ignore[attr-defined]
+
+    with Studio(root) as studio:
+        studio.conn.execute("DROP TRIGGER fail_copy")
+    copied = client.post("/resumes", {**destination, "copy_from": source["id"]})
+    assert project_bullets(copied) == project_bullets(source)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("https://github.com/example-alex/notes", "github.com/example-alex/notes", "url must start with"),
+        ("Raised ", "x" * 2100, "bullet is longer than 2000 characters"),
+    ],
+    ids=["link without https", "bullet too long"],
+)
+def test_failed_import_changes_nothing_and_can_be_retried(api, old: str, new: str, message: str) -> None:
+    client, _root = api
+    imported(client)
+    before = client.get("/resumes"), client.get("/library")
+    # The education entry comes before the bad item and would update the shared library entry.
+    tex = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8").replace("Los Angeles, CA", "Elsewhere")
+    request = {"application_folder": "applications/globex", "name": ""}
+
+    result = client.post("/resumes", {**request, "tex": tex.replace(old, new)}, status=400)
+    assert message in result["detail"]  # type: ignore[index]
+    assert (client.get("/resumes"), client.get("/library")) == before
+
+    retried = client.post("/resumes", {**request, "tex": tex})
+    assert retried["sections"][0]["entries"][0]["location"] == "Elsewhere"  # type: ignore[index]
+    assert len(client.get("/library")) == len(before[1])  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows junction test")
+@pytest.mark.parametrize("start", ["blank", "tex", "copy"])
+def test_new_resume_outside_the_workspace_is_refused_before_saving(api, tmp_path: Path, start: str) -> None:
+    client, root = api
+    source = imported(client)
+    before = client.get("/resumes"), client.get("/library")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = root / "applications" / "linked"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+    body = {"application_folder": "applications/linked", "name": "Alex"}
+    if start == "tex":
+        body["tex"] = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8")
+    elif start == "copy":
+        body["copy_from"] = source["id"]
+
+    result = client.post("/resumes", body, status=400)
+    assert "outside its allowed workspace directory" in result["detail"]  # type: ignore[index]
+    assert (client.get("/resumes"), client.get("/library")) == before
+    assert list(outside.iterdir()) == []
 
 
 def test_versions_export_and_checks(api) -> None:
@@ -150,6 +231,30 @@ def test_versions_export_and_checks(api) -> None:
     assert terms["Python"] and not terms["Rust"]
     remaining = client.post(f"/versions/{newer['id']}/delete")  # type: ignore[index]
     assert len(remaining["versions"]) == 1  # type: ignore[index]
+
+
+def test_pin_is_persisted_for_the_selected_version_and_not_copied(api) -> None:
+    client, root = api
+    original = imported(client)
+    vid = original["id"]
+    client.post(f"/versions/{vid}/export")
+    pinned = client.post(f"/versions/{vid}/pin", {"pinned": True})
+    assert pinned["pinned"] is True  # type: ignore[index]
+    assert pinned["updated_at"] == original["updated_at"]  # type: ignore[index]
+    assert pinned["export"]["state"] == "current"  # type: ignore[index]
+
+    reopened = Api(root)
+    newer = reopened.post(f"/versions/{vid}/new-version")
+    copy = reopened.post(
+        "/resumes", {"application_folder": "applications/globex", "name": "x", "copy_from": vid}
+    )
+    assert newer["pinned"] is False and copy["pinned"] is False  # type: ignore[index]
+    assert project_bullets(copy)[0]["text"] == project_bullets(original)[0]["text"]  # type: ignore[arg-type]
+    flags = {v["id"]: v["pinned"] for r in reopened.get("/resumes") for v in r["versions"]}  # type: ignore[attr-defined]
+    assert flags == {vid: True, newer["id"]: False, copy["id"]: False}  # type: ignore[index]
+
+    reopened.post(f"/versions/{vid}/pin", {"pinned": False})
+    assert client.get(f"/versions/{vid}")["pinned"] is False  # type: ignore[index]
 
 
 def test_ask_ai_and_import_variants(api) -> None:

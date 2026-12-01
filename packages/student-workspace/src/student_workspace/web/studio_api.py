@@ -33,6 +33,10 @@ class OptionalText(BaseModel):
     text: str | None = None
 
 
+class PinBody(BaseModel):
+    pinned: bool
+
+
 class VariantChoice(BaseModel):
     variant_id: str | None = None
 
@@ -214,9 +218,8 @@ def studio_router(root: Path) -> APIRouter:
                 body.application_folder,
                 header={"name": body.name, "contact": [c.model_dump() for c in body.contact]},
                 template=body.template,
+                copy_from=body.copy_from,
             )
-            if body.copy_from:
-                _copy_structure(s, body.copy_from, version_id)
             return full(s, version_id)
 
     @router.get("/library")
@@ -260,6 +263,10 @@ def studio_router(root: Path) -> APIRouter:
         with opened() as s:
             action(s)
             return full(s, version_id)
+
+    @router.post("/versions/{version_id}/pin")
+    def set_pinned(version_id: str, body: PinBody) -> dict[str, Any]:
+        return change(version_id, lambda s: s.set_pinned(version_id, body.pinned))
 
     @router.post("/versions/{version_id}/bullets/{bullet_id}/edit")
     def edit_bullet(version_id: str, bullet_id: str, body: TextBody) -> dict[str, Any]:
@@ -401,28 +408,3 @@ def studio_router(root: Path) -> APIRouter:
             return {"status": "ok"}
 
     return router
-
-
-def _copy_structure(studio: Studio, source_version: str, target_version: str) -> None:
-    """Start a new resume from another version: same sections, entries, visible bullets and wording."""
-    source = studio.version(source_version)
-    studio.set_header(target_version, source["header"])
-    studio.set_skills(target_version, source["skills"])
-    studio.set_settings(target_version, source["settings"])
-    studio.set_template(target_version, source["template"])
-    for section in source["sections"]:
-        section_id = studio.add_section(target_version, section["title"], section["kind"])
-        for entry in section["entries"]:
-            studio.add_entry_to_section(section_id, entry["id"], with_bullets=False)
-            if entry["hidden"]:
-                studio.set_hidden(target_version, "entry", entry["id"], True)
-            for bullet in entry["bullets"]:
-                studio.include_bullet(target_version, bullet["id"])
-                if bullet["override_text"]:
-                    studio.edit_bullet(target_version, bullet["id"], bullet["override_text"])
-                elif bullet["variant_id"]:
-                    studio.choose_variant(target_version, bullet["id"], bullet["variant_id"])
-                if bullet["hidden"]:
-                    studio.set_hidden(target_version, "bullet", bullet["id"], True)
-        if section["hidden"]:
-            studio.set_hidden(target_version, "section", section_id, True)
