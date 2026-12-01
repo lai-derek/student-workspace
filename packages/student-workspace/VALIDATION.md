@@ -29,6 +29,19 @@ Not verified: whether agents follow the new `WORKSPACE.md` instructions in real
 chats (what counts as a plan, waiting for a reply), and rewording by an agent that
 has not seen the notes. GitHub CI has not run. The app has no editor for plans or rules.
 
+## 0.2.0 in progress: pdf.js 6.2.108 (checked 2026-12-01, native Windows 11, Node 24, headless Chrome)
+
+- Clean `npm ci`, TypeScript, Vitest (9 passed) and the production build passed.
+  `npm audit` no longer lists pdf.js; the Vitest and tinypool advisories, which
+  affect development only, remain.
+- The preview was compared with 5.7.284 against the real server at 1536x864. The
+  three templates and a two-page resume were pixel-identical. Double-clicking a
+  bullet, editing it and pressing Enter redrew the page. Repeated setting and
+  window changes left no PDF workers running, and the console showed no errors.
+- Reserving scrollbar space fixed the width oscillation seen at 1400x913.
+  At 1400x913, 1440x900 and 900x900, the preview drew one page, held a stable
+  width and had no horizontal overflow. The browser checks used Chrome.
+
 ## 0.2.0 in progress: Phase 1 PR (checked 2026-11-25, native Windows 11, Python 3.15.2)
 
 The reader walkthrough covered the released setup, running Studio from source,
