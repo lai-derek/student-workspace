@@ -30,6 +30,18 @@ inventory is null, not an empty list. Ask about school-term placement
 availability only when relevant. Do not equate citizenship with
 security-clearance eligibility.
 
+### Plans and exclusions
+
+Feeds mark opportunities that overlap the student's saved plans (`plan_overlaps`)
+and still recommend them. When presenting one, say which plan it overlaps and
+whether that plan is tentative. If `availability_notes` is not empty, say that
+overlaps may be missing. When the student explicitly asks to stop seeing
+opportunities in a period, propose `exclude-window` with `student-workspace change
+propose WORKSPACE opportunity-discovery exclude-window FILE.json`, show the summary
+and scope, and wait for a **Yes** or **Confirm** reply. `excluded_by_rules` counts what rules
+leave out; `--state all` shows it. `remove-exclusion` ends a rule, also after a
+confirmation.
+
 ### Opportunity review
 
 When asked, follow `tools/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md`

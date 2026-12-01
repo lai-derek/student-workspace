@@ -112,6 +112,20 @@ def state_path(root: Path, *parts: str) -> Path:
     return secure_workspace_path(root, base, base.joinpath(*parts), "workspace state")
 
 
+def state_file(root: Path, folder: str, name: str, *, create: bool = False) -> Path:
+    """A file that other processes may create, replace or delete at any moment.
+
+    Windows can resolve such a file to a `\\\\?\\` or deleted-file path, which looks like an
+    escape, so the folder is checked and the file itself is only checked for being a link.
+    """
+    if create:
+        (root / STATE_DIR / folder).mkdir(parents=True, exist_ok=True)
+    path = state_path(root, *folder.split("/")) / name
+    if path.name != name or path.is_symlink():
+        raise WorkspaceStateError(f"workspace state contains an unsafe file: {folder}/{name}")
+    return path
+
+
 def atomic_json(path: Path, document: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")

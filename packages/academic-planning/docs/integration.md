@@ -20,6 +20,11 @@ alternatives and planner receipts; JSON is interchange data. No component infers
 enrollment from a draft or saved plan. A receipt compares agent-reported
 independent observations; it does not authenticate the browser.
 
+`academic_planning.interface` publishes plans, the abroad record, its
+destinations, the academic record and goals to the rest of the workspace
+(context interface 1), and prepares `save-plan` changes. Other tools read them
+only through Student Workspace.
+
 Builds validate sources and records, stage outputs, recheck input and output
 hashes and keep previous versions in `artifacts/academic-planning/history/`.
 An edited or unowned output is never silently replaced. Locks coordinate this

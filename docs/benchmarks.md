@@ -60,3 +60,83 @@ PDF is 45 KB.
 
 Results come from one computer. Typst against LaTeX is in
 [decisions.md](decisions.md#2026-11-20-the-resume-studio-typesets-with-typst-not-latex).
+
+# Search benchmark
+
+Measured 2026-11-29 on Windows 11. The implementation uses keyword search. The
+synthetic test met the original threshold for adding semantic results. A later
+pilot on private notes led to deferring that choice until a blind workspace test
+can confirm the gain.
+
+## Private workspace pilot
+
+The index covered 697 files and 8,721 passages. Target notes came from a narrower
+pool of 98 Markdown notes in five folders. A seeded draw selected 24 notes and
+22 were used. Three questions accepted either of two files. For each question,
+the author wrote an everyday version and a wording closer to the notes before
+running the rankings. Each cell shows the number of questions with an accepted
+file in the first five and first ten results.
+
+| Search | Everyday question | Reworded |
+| --- | --- | --- |
+| Keyword | 3 / 6 | 19 / 22 |
+| Keyword blended with potion-base-8M | 4 / 6 | 20 / 21 |
+| Keyword blended with potion-base-32M | 4 / 7 | 18 / 21 |
+| Keyword blended with bge-small-en-v1.5 | 8 / 9 | 22 / 22 |
+| Semantic only: 8M, 32M, bge-small | 3 / 5, 5 / 6, 6 / 9 | not recorded |
+
+The author had seen excerpts before writing both versions. This can affect the
+relative ranking of the methods as well as the rewording result. Treat 19 of 22
+as a best case for wording informed by the answer notes. The test does not
+estimate how often an agent will find the right note without seeing it first.
+The notes and questions are private.
+
+## Synthetic held-out test
+
+The [development set](../scripts/search_benchmark.json) was used to choose
+settings. The [held-out set](../scripts/search_benchmark_heldout.json) was
+locked before scoring, with SHA-256
+`d7110b99aac38a7cf11c9d6e5f0fca9fdcb435c9b9ab70dac4c45fad73eaa9a9`.
+The original rule picked potion-base-8M. It would qualify by finding at least
+four more paraphrase answers within the same ten-file budget and keeping every
+exact or supersession answer found in the first five keyword results. The
+tested design kept up to five keyword results first and appended up to five
+distinct semantic matches.
+
+| Search within a ten-file budget | Paraphrases, out of 24 |
+| --- | --- |
+| Up to ten keyword results | 4 |
+| Up to five keyword results plus potion-base-8M | 17 |
+| Up to five keyword results plus potion-base-32M | 20 |
+| Up to five keyword results plus potion-retrieval-32M | 18 |
+| Up to five keyword results plus bge-small-en-v1.5 | 23 |
+
+potion-base-8M passed the rule, retaining all eight exact answers and all three
+supersession answers present in the first five keyword results. The other
+models were comparison runs. With the same held-out data, keyword search
+returned evidence for three of eight questions with no answer. The semantic
+results returned something for all eight, and the observed similarity scores
+did not give a threshold that separated correct matches from these queries.
+
+The private-note pilot tested blended rankings and had a different answer
+pool and result budget. Its results motivated keeping keyword search for
+this release. They do not invalidate the synthetic threshold or measure the
+same five-plus-five design.
+
+## Reproducing the public comparison
+
+These commands run the public synthetic keyword tests and the optional
+FastEmbed blend. The embedding interpreter needs FastEmbed and access to
+download or load the model. The locked five-plus-five run used a separate
+experimental harness with Model2Vec for the potion models. The commands below
+do not reproduce that harness or the private workspace pilot.
+
+```powershell
+python scripts/benchmark_search.py
+python scripts/benchmark_search.py --data scripts/search_benchmark_heldout.json
+python scripts/benchmark_search.py --data scripts/search_benchmark_heldout.json --embed-python path\to\python.exe
+```
+
+In the private pilot, one keyword index build took about six seconds. The
+FastEmbed transformer run used a separate interpreter and took about 11
+minutes to embed the corpus. The static-model indexing timing was not verified.

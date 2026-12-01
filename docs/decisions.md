@@ -24,6 +24,44 @@ target student (a UCLA undergraduate) would use both tools.
 
 ---
 
+## 2026-11-29: One context interface, confirmed changes, and keyword search
+
+**Problem.** A plan made in one chat or tool did not reach the others, old
+decisions stayed next to new ones, and unregistered notes were hard to find.
+
+**Options.** Instructions only; a topic index file that repeats each decision;
+tools that publish their records through one interface. For search: keyword
+(SQLite FTS5), or keyword plus embeddings.
+
+**Choice.** Tools publish records through a Python entry point, and the core asks
+only registered tools. Plans and rules change through one propose, confirm and
+undo path, per record. Automatic saving is off until the student opts in, and then
+covers only tentative plans. Plans mark overlapping opportunities; only a confirmed
+rule leaves them out. Overlaps and rules apply when a feed is read, outside the
+screening profile, so a changed plan never discards saved screening. Search uses
+FTS5 with no new dependency.
+
+**Reason.** Entry points need no manifest change and no tool importing another.
+Per-record changes let undo leave unrelated records alone. A locked synthetic
+test met the threshold for adding related semantic results, with 17 of 24
+paraphrases found within ten results against 4 for keyword search. A later
+private-note pilot used different rankings and found 3 of 22 in the first five
+for keyword search, 4 for the small-model blends, and 8 for the transformer
+blend. The 19 found with reworded keyword queries is a best case because the
+query author had seen note excerpts before writing both versions. Keep keyword
+search while awaiting a blind comparison of the same designs and result budget.
+See [benchmark methods and results](benchmarks.md#search-benchmark).
+
+**Costs.** Search misses notes that use different words, so agents are told to search
+with the words a note would use. How well an agent that has never seen the notes does
+that is not measured. The code cannot verify that a student, not an agent, gave a
+confirmation.
+
+**How we'll know.** Collect questions before seeing the target notes and compare
+keyword and semantic methods within the same result budget.
+
+---
+
 ## 2026-11-22: Front-end packages pinned to established versions
 
 **Problem.** The interface needs React, a router, a bundler, TypeScript and

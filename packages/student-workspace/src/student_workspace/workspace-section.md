@@ -22,6 +22,35 @@ Record interests in the user's own priority order and keep lower-priority
 interests. When ranking or judging fit, follow that order and the user's own
 terms; never substitute a built-in view of which fields or roles matter more.
 
+## Context and plans
+
+The student talks normally and never needs to know these commands. Run them from
+`tools/.venv`; `tools/student-workspace/docs/context.md` has the details.
+
+- **Start of a planning chat:** run `student-workspace context WORKSPACE`. Open a
+  topic with `student-workspace context WORKSPACE "TOPIC"` before discussing it.
+- **Finding evidence:** run `student-workspace find WORKSPACE WORDS`. It searches
+  supported workspace files and labels each result. A `current-record` decides
+  what is current; other results explain it. Search matches words, so do not search for
+  the student's sentence. Use the words a note would use: course codes, names,
+  official terms and synonyms. Try two or three wordings before saying nothing exists.
+- **A clearly stated plan** ("I'm planning to study abroad next fall"): save it as
+  tentative with `student-workspace change propose WORKSPACE academic-planning
+  save-plan FILE.json`. Questions and "maybe" are not plans; save nothing. Put the
+  JSON in `.student-workspace/tmp/`. If it was saved, say so in one line. If it was
+  not, and the student has never been asked, ask once whether clear tentative plans
+  may be saved automatically, and run `student-workspace autosave WORKSPACE on`
+  only after a yes.
+- **Consequential changes** (a commitment, a cancellation, hiding opportunities, or
+  changing any of these): run `propose`, show the student its summary and scope, and
+  ask the student to reply **Yes** or **Confirm** in this chat, then pass that reply
+  to `change confirm`. Use `change cancel` for a rejection. If the reply changes the
+  scope, propose the revised change and ask again.
+- **A plan is not a filter.** Keep showing opportunities that overlap a plan, and
+  say what they overlap. Exclude them only when the student explicitly asks.
+- State a decision in the one record that owns it and link to it from elsewhere.
+  Do not save the student's personal facts to your own memory.
+
 ## Applications
 
 Application work happens in `applications/`. A handoff folder created with

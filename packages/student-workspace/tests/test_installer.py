@@ -40,6 +40,9 @@ def main():
         marker.parent.mkdir(exist_ok=True)
         marker.write_text(VERSION + " " + " ".join(sys.argv[3:]), encoding="utf-8")
         return 0
+    if command == "check" and {check_exit}:
+        print("synthetic final check result", file=sys.stderr)
+        return {check_exit}
     return 0
 
 
@@ -48,7 +51,9 @@ if __name__ == "__main__":
 """
 
 
-def fake_tool_archive(directory: Path, version: str, *, fail_setup: bool = False) -> Path:
+def fake_tool_archive(
+    directory: Path, version: str, *, fail_setup: bool = False, check_exit: int = 0
+) -> Path:
     top = f"fake-tool-{version}"
     archive = directory / f"{top}.zip"
     manifest = {
@@ -78,7 +83,10 @@ fake-tool = "fake_tool:main"
 """
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr(f"{top}/pyproject.toml", pyproject)
-        bundle.writestr(f"{top}/fake_tool.py", FAKE_CLI.format(version=version, fail_setup=fail_setup))
+        bundle.writestr(
+            f"{top}/fake_tool.py",
+            FAKE_CLI.format(version=version, fail_setup=fail_setup, check_exit=check_exit),
+        )
         bundle.writestr(f"{top}/student-workspace-tool.json", json.dumps(manifest))
         bundle.writestr(f"{top}/section.md", f"## Fake tool {version}\n")
     return archive
@@ -102,7 +110,9 @@ def core_archive(directory: Path, version: str) -> Path:
     return archive
 
 
-def release(directory: Path, name: str, core: str, fake: str | None, *, fail_setup=False) -> dict:
+def release(
+    directory: Path, name: str, core: str, fake: str | None, *, fail_setup=False, check_exit=0
+) -> dict:
     # Each release gets its own folder: two releases with the same core version must not
     # overwrite each other's archive (zip entry timestamps would change its checksum).
     own = directory / name
@@ -118,7 +128,7 @@ def release(directory: Path, name: str, core: str, fake: str | None, *, fail_set
         }
     ]
     if fake:
-        archive = fake_tool_archive(own, fake, fail_setup=fail_setup)
+        archive = fake_tool_archive(own, fake, fail_setup=fail_setup, check_exit=check_exit)
         tools.append(
             {
                 "name": "fake-tool",
@@ -169,6 +179,8 @@ def releases(tmp_path_factory):
         "r1": release(directory, "r1", "0.1.0", "0.1.0"),
         "r2": release(directory, "r2", "0.1.1", "0.2.0"),
         "broken": release(directory, "r3", "0.1.1", "0.3.0", fail_setup=True),
+        "check-error": release(directory, "r4", "0.1.1", "0.4.0", check_exit=1),
+        "check-stale": release(directory, "r5", "0.1.1", "0.5.0", check_exit=2),
     }
 
 
@@ -274,6 +286,59 @@ def test_git_checkout_tools_are_never_replaced(tmp_path, releases):
     assert sorted(path.name for path in (root / "tools").iterdir()) == ["student-workspace"]
 
 
+def test_same_version_git_checkout_is_protected_during_reinstall(tmp_path, releases):
+    root = tmp_path / "workspace"
+    (root / "tools/student-workspace/.git").mkdir(parents=True)
+    metadata = root / ".student-workspace/workspace.json"
+    metadata.parent.mkdir()
+    _write(metadata, {"tools": [{"name": "student-workspace", "version": "0.1.0"}]})
+    assert installer.plan(root, releases["core-only"], set())[0]["action"] == "keep"
+
+    with pytest.raises(installer.InstallError, match="Git checkout"):
+        installer.install(root, releases["core-only"], set())
+
+    assert (root / "tools/student-workspace/.git").is_dir()
+
+
+def test_repair_with_a_missing_environment_backs_up_before_replacing_tools(tmp_path, releases):
+    root = tmp_path / "workspace"
+    installer.install(root, releases["core-only"], set())
+    note = root / "inbox/note.txt"
+    note.write_bytes(b"Keep this synthetic student note.\r\n")
+    (root / "tools/.venv").rename(tmp_path / "old-env")
+
+    result = installer.install(root, releases["core-only"], set())
+
+    assert result["check_exit_code"] == 0
+    assert cli(root, "check", str(root)).returncode == 0
+    with zipfile.ZipFile(result["backup"]) as backup:
+        assert backup.read("inbox/note.txt") == note.read_bytes()
+    assert note.read_bytes() == b"Keep this synthetic student note.\r\n"
+    assert not list((root / "tools").glob(".staging-*"))
+
+
+def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, releases):
+    root = tmp_path / "workspace"
+    installer.install(root, releases["r1"], {"fake-tool"})
+    old_workspace = (root / "WORKSPACE.md").read_bytes()
+    old_metadata = (root / ".student-workspace/workspace.json").read_bytes()
+
+    release_path = _write(tmp_path / "check-error.json", releases["check-error"])
+    failed = cli(root, "update", str(root), "--release", str(release_path))
+
+    assert failed.returncode == 1 and "synthetic final check result" in failed.stderr
+    assert (root / "WORKSPACE.md").read_bytes() == old_workspace
+    assert (root / ".student-workspace/workspace.json").read_bytes() == old_metadata
+    assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.0"
+    assert cli(root, "check", str(root)).returncode == 0
+    assert list((root / ".student-workspace/backups").glob("pre-update-*.zip"))
+
+    result = installer.install(root, releases["check-stale"], set())
+
+    assert result["check_exit_code"] == 2
+    assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
+
+
 def test_plan_and_release_validation(tmp_path, releases):
     assert [row["action"] for row in installer.plan(tmp_path, releases["r1"], set())] == ["install"]
     with pytest.raises(installer.InstallError, match="lists no tools"):
@@ -308,6 +373,54 @@ def test_download_rejects_checksum_mismatch_and_unsafe_archives(tmp_path):
     with pytest.raises(installer.InstallError, match="unsafe path"):
         installer._extract(unsafe, tmp_path / "out")
     assert not (tmp_path / "escape.txt").exists()
+
+
+@pytest.mark.parametrize("options", [None, {}, [None], [{"name": "run", "default": "false"}]])
+def test_release_rejects_invalid_setup_options_before_the_wizard_reads_them(tmp_path, releases, options):
+    release = releases["core-only"]
+    entry = {**release["tools"][0], "setup_options": options}
+    with pytest.raises(installer.InstallError, match="setup_option|setup option"):
+        installer.load_release(_write(tmp_path / "bad.json", {**release, "tools": [entry]}))
+
+
+def test_corrupt_installed_registry_is_reported_without_installing(tmp_path):
+    root = tmp_path / "workspace"
+    metadata = root / ".student-workspace/workspace.json"
+    metadata.parent.mkdir(parents=True)
+    old = _write(metadata, {"tools": None}).read_bytes()
+    with pytest.raises(installer.InstallError, match="must contain a tools array"):
+        installer.installed_tools(root)
+    assert metadata.read_bytes() == old
+    assert not (root / "tools").exists()
+
+
+def test_a_retry_preserves_recovery_files_from_an_interrupted_install(tmp_path, releases, monkeypatch):
+    tools = tmp_path / "tools"
+    recovery = tools / ".previous-interrupted" / "student-workspace"
+    recovery.mkdir(parents=True)
+    marker = recovery / "previous-tool.txt"
+    marker.write_bytes(b"previous tools")
+
+    def fail_download(*_args):
+        raise installer.InstallError("synthetic download failure")
+
+    monkeypatch.setattr(installer, "_download", fail_download)
+    with pytest.raises(installer.InstallError, match="synthetic download failure"):
+        installer.install(tmp_path, releases["core-only"], set())
+    assert marker.read_bytes() == b"previous tools"
+
+
+def test_current_versions_with_a_missing_python_still_need_repair(tmp_path, releases):
+    metadata = tmp_path / ".student-workspace/workspace.json"
+    metadata.parent.mkdir()
+    _write(metadata, {"tools": [{"name": "student-workspace", "version": "0.1.0"}]})
+    venv = tmp_path / "tools/.venv"
+    launcher = installer._venv_bin(venv, "student-workspace")
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    assert not installer.already_current(tmp_path, releases["core-only"], set())
+    installer._venv_bin(venv, "python").touch()
+    assert installer.already_current(tmp_path, releases["core-only"], set())
 
 
 def _write(path: Path, value: dict) -> Path:

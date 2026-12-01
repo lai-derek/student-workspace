@@ -214,6 +214,9 @@ def compact_review_batch(page: dict[str, Any]) -> dict[str, Any]:
                         "application_state",
                         "event_start_date",
                         "event_end_date",
+                        "season",
+                        "plan_overlaps",
+                        "excluded_by",
                     )
                 },
                 "screening": {

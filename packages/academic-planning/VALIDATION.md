@@ -1,5 +1,14 @@
 # Validation
 
+## 0.3.2 in progress: plans (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
+
+Adds `knowledge/academics/plans.json`, the `save-plan` change and the context
+interface. `python -m unittest discover -s tests`: 106 tests passed on both
+versions on November 30 after the shared approval and context validation changes
+(17 new since 0.3.1). Saving a plan changes no other record and does not make
+built outputs stale. Cross-tool results are in Opportunity Discovery's
+`tests/test_workspace_flow.py` and the core's VALIDATION.md.
+
 Version 0.3.1, checked 2026-11-17 on native Windows 11 with Python 3.15.2.
 0.3.1 adds `check --summary`, a one-line result that `student-workspace check`
 shows instead of the JSON that agents read.

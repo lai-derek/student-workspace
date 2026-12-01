@@ -27,6 +27,12 @@ sections before relying on them. Proposals, selected plans, enrollment,
 completion and approved credit stay distinct. Academic updates do not change
 opportunity filters, board decisions or application claims.
 
+`plans.json` holds plans that affect when the student is available, such as a
+semester abroad: status, term or dates, and the student's own words. Use
+`student-workspace change propose WORKSPACE academic-planning save-plan FILE.json`.
+Destinations, courses and approvals stay in `abroad.yaml`. `check` lists a plan and
+abroad record that name different terms under `plan_notes`; ask which is right.
+
 `check` exits 0 for current or never-built outputs, 2 for stale outputs and 1
 for errors. Rebuild stale outputs after reconciling records. Independently
 edited outputs stop replacement; reconcile those edits into the records first.

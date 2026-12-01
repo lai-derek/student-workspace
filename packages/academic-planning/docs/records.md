@@ -6,6 +6,7 @@ The tool reads these files relative to the private workspace:
 | --- | --- |
 | `knowledge/academics/academic.yaml` | Requirements, awarded credit, selected assignments and next-term proposals |
 | `knowledge/academics/abroad.yaml` (optional) | Destination preferences, access research, candidates and approvals |
+| `knowledge/academics/plans.json` (optional) | Status and dates of plans such as a semester abroad; changed with `student-workspace change` |
 | `knowledge/goals/academic-career.md` | Shared preferences and explanations |
 | `knowledge/academics/planning-config.json` | Unit label and chronological period ordering |
 | `.student-workspace/source-manifest.json` | Shared Student Workspace source registry |

@@ -97,6 +97,9 @@ reviewable diffs. They do not silently self-modify production behavior.
 
 - `src/opportunity_discovery/` — engine (adapters, pipeline, scoring, export,
   CLI). Start with `pipeline.py` and `scoring.py`.
+- `src/opportunity_discovery/availability.py` — marks overlaps with the student's
+  plans and applies confirmed exclusions when a feed is read. It never affects
+  screening, collection, public exports or saved board decisions.
 - `config/default.toml` — engine configuration (season, fetch politeness,
   scoring bonuses, export limits).
 - `config/sources.toml` — the public source registry (human-editable).

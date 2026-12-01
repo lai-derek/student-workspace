@@ -78,6 +78,18 @@ def checkbuttons(widget):
     return found
 
 
+def test_window_close_does_not_interrupt_installation(tmp_path, wizard_module, root, monkeypatch):
+    app = wizard_module.Wizard(root, RELEASE, tmp_path / "Student Workspace")
+    destroyed = []
+    monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+    app.page = app.PAGES.index("install")
+    app.close()
+    assert destroyed == []
+    app.page = app.PAGES.index("finish")
+    app.close()
+    assert destroyed == [True]
+
+
 def test_pages_for_a_new_workspace(tmp_path, wizard_module, root):
     (tmp_path / ".git").mkdir()
     app = wizard_module.Wizard(root, RELEASE, tmp_path / "Student Workspace")

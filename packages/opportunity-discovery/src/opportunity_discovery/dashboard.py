@@ -92,6 +92,17 @@ def _filter_options(name: str, current: str, options: tuple[str, ...], label: st
     return f'<label class="filter">{_e(label)}<select name="{_e(name)}">{"".join(choices)}</select></label>'
 
 
+def _fit_note(item: dict[str, Any]) -> str:
+    notes = [
+        f"Overlaps your {overlap['status']} plan: {overlap['title']} ({overlap['plan_dates']})"
+        + ("" if overlap["certain"] else "; dates are approximate or incomplete")
+        for overlap in item.get("plan_overlaps") or []
+    ]
+    if item.get("excluded_by"):
+        notes.append(f"Not recommended under your rule: {item['excluded_by']['title']}")
+    return "".join(f'<span class="card-meta">{_e(note)}</span>' for note in notes)
+
+
 def _card(item: dict[str, Any], *, view: str, selected: str | None, filters: dict[str, str]) -> str:
     identifier = item["opportunity_id"]
     href = _query(view=view, item=identifier, **filters)
@@ -129,7 +140,7 @@ def _card(item: dict[str, Any], *, view: str, selected: str | None, filters: dic
         f'<span class="card-arrow" aria-hidden="true">↗</span></span>'
         f'<strong>{_e(title)}</strong><span class="card-meta">{_e(meta or "Organization unknown")}</span>'
         f'<span class="card-badges">{_badge(item.get("availability"), "availability")}'
-        f"{_badge(item.get('pipeline_state'), 'pipeline')}</span>{review_note}</a>"
+        f"{_badge(item.get('pipeline_state'), 'pipeline')}</span>{_fit_note(item)}{review_note}</a>"
     )
 
 
@@ -157,7 +168,7 @@ def _explore_card(item: dict[str, Any], *, selected: str | None, filters: dict[s
         f'<strong>{_e(title)}</strong><span class="card-meta">{_display(item.get("organization"))}</span>'
         f'<span class="card-meta">First found: {_display(str(item.get("first_seen") or "")[:10])}</span>'
         f'<span class="card-badges">{_badge(item.get("routing_state"))}'
-        f"{_badge(item.get('engagement_type'))}</span>{screening}</a>"
+        f"{_badge(item.get('engagement_type'))}</span>{_fit_note(item)}{screening}</a>"
     )
 
 
@@ -644,6 +655,11 @@ def render_dashboard(
         coverage = f'<p class="evidence-note" role="status">{_e(NO_COLLECTION)}</p>'
     elif explore_error and view in {"home", "explore"}:
         coverage = f'<p class="evidence-note" role="status">Explore unavailable: {_e(explore_error)}</p>'
+    notes = list(page.get("availability_notes") or [])
+    if page.get("excluded_by_rules"):
+        hint = "; choose All under Personal screening to see them." if page.get("personalized") else "."
+        notes.insert(0, f"{page['excluded_by_rules']} left out by rules you confirmed{hint}")
+    coverage += "".join(f'<p class="view-note" role="status">{_e(note)}</p>' for note in notes)
     css = files("opportunity_discovery").joinpath("dashboard.css").read_text(encoding="utf-8")
     # Before the first collection Explore is empty, not broken.
     not_collected = explore_error == NO_COLLECTION
