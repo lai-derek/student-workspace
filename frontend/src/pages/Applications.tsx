@@ -24,6 +24,11 @@ export default function Applications() {
   }, []);
 
   const slug = folder.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  const copySources = resumes?.flatMap((resume) => resume.versions.map((version) => ({
+    id: version.id,
+    label: `${resume.application_folder.replace("applications/", "")} · ${version.name}`,
+    pinned: version.pinned,
+  }))) ?? [];
 
   async function readFile(input: HTMLInputElement) {
     const file = input.files?.[0];
@@ -113,16 +118,17 @@ export default function Applications() {
               </Field>
             )}
             {start === "copy" && (
-              <Field label="Resume to copy" hint="The new resume starts with the same template and layout.">
+              <Field label="Resume to copy" hint="Copy the selected version’s content, template, and layout, then edit it for the new application.">
                 <select value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} required>
                   <option value="">Choose…</option>
-                  {resumes?.flatMap((r) =>
-                    r.versions.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {r.application_folder.replace("applications/", "")} · {v.name}
-                      </option>
-                    )),
-                  )}
+                  {[
+                    { label: "Pinned starting points", sources: copySources.filter((source) => source.pinned) },
+                    { label: "Other resumes", sources: copySources.filter((source) => !source.pinned) },
+                  ].filter(({ sources }) => sources.length > 0).map(({ label, sources }) => (
+                    <optgroup key={label} label={label}>
+                      {sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
+                    </optgroup>
+                  ))}
                 </select>
               </Field>
             )}

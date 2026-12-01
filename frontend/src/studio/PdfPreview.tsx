@@ -64,7 +64,7 @@ export default function PdfPreview({
         // Swap only when drawn, so the page never flashes blank between edits.
         if (!cancelled) holders.current[n - 1]?.replaceChildren(canvas);
       }
-      await doc.destroy();
+      await task.destroy();
     })().catch((error: Error) => {
       if (!cancelled) console.error("preview failed", error);
     });

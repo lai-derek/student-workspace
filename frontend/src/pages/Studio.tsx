@@ -172,6 +172,9 @@ export default function Studio() {
           })}>
             New version
           </Button>
+          <Button size="small" disabled={busy} onClick={() => run(() => api.setPinned(version.id, !version.pinned))}>
+            {version.pinned ? "Unpin starting point" : "Pin as a starting point"}
+          </Button>
           {version.versions.length > 1 && (
             <Button
               size="small"

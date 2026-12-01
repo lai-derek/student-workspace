@@ -102,6 +102,7 @@ export interface Version {
   application_folder: string;
   posting_text: string;
   name: string;
+  pinned: boolean;
   template: string;
   settings: Settings;
   header: { name: string; contact: Contact[] };
@@ -148,7 +149,14 @@ export interface ResumeSummary {
   id: string;
   application_folder: string;
   updated_at: string;
-  versions: { id: string; name: string; template: string; updated_at: string; exported_at: string | null }[];
+  versions: {
+    id: string;
+    name: string;
+    template: string;
+    updated_at: string;
+    exported_at: string | null;
+    pinned: boolean;
+  }[];
 }
 
 export interface HandoffRequest {
@@ -236,6 +244,7 @@ export const api = {
   setHeader: (id: string, header: { name: string; contact: Contact[] }) => request<Version>("POST", v(id, "/header"), header),
   setSkills: (id: string, skills: SkillLine[]) => request<Version>("POST", v(id, "/skills"), skills),
   setPosting: (id: string, text: string) => request<Version>("POST", v(id, "/posting"), { text }),
+  setPinned: (id: string, pinned: boolean) => request<Version>("POST", v(id, "/pin"), { pinned }),
   newVersion: (id: string) => request<Version>("POST", v(id, "/new-version")),
   deleteVersion: (id: string) => request<Version>("POST", v(id, "/delete")),
   exportFiles: (id: string, replace = false) =>

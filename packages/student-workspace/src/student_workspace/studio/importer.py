@@ -321,50 +321,51 @@ def import_resume(
     template: str = "jake",
     day: date | None = None,
 ) -> dict[str, Any]:
-    """Create a resume (and library entries and bullets) from a LaTeX resume."""
+    """Create a resume (and library entries and bullets) from a LaTeX resume, or change nothing."""
     parsed = parse_resume(tex)
-    resume_id, version_id = studio.create_resume(
-        application_folder,
-        header={"name": parsed["name"], "contact": parsed["contact"]},
-        skills=parsed["skills"],
-        template=template,
-        day=day,
-    )
-    library = studio.library()
-    reused = created = bullets = 0
-    for section in parsed["sections"]:
-        if not section["entries"]:
-            continue
-        section_id = studio.add_section(version_id, section["title"], section["kind"])
-        for item in section["entries"]:
-            kind = item.pop("kind", section["kind"])
-            texts = item.pop("bullets")
-            fields = {k: v for k, v in item.items() if v not in (None, "")}
-            match = next(
-                (
-                    e
-                    for e in library
-                    if e["kind"] == kind
-                    and e["title"] == fields["title"]
-                    and e["subtitle"] == fields.get("subtitle", "")
-                ),
-                None,
-            )
-            if match:
-                entry_id = match["id"]
-                studio.update_entry(entry_id, **{k: v for k, v in fields.items() if k != "title"})
-                reused += 1
-            else:
-                entry_id = studio.create_entry(kind, **fields)
-                created += 1
-            studio.add_entry_to_section(section_id, entry_id, with_bullets=False)
-            existing = {b["text"]: b["id"] for b in match["bullets"]} if match else {}
-            for text in texts:
-                if text in existing:
-                    studio.include_bullet(version_id, existing[text])
+    with studio.transaction():
+        resume_id, version_id = studio.create_resume(
+            application_folder,
+            header={"name": parsed["name"], "contact": parsed["contact"]},
+            skills=parsed["skills"],
+            template=template,
+            day=day,
+        )
+        library = studio.library()
+        reused = created = bullets = 0
+        for section in parsed["sections"]:
+            if not section["entries"]:
+                continue
+            section_id = studio.add_section(version_id, section["title"], section["kind"])
+            for item in section["entries"]:
+                kind = item.pop("kind", section["kind"])
+                texts = item.pop("bullets")
+                fields = {k: v for k, v in item.items() if v not in (None, "")}
+                match = next(
+                    (
+                        e
+                        for e in library
+                        if e["kind"] == kind
+                        and e["title"] == fields["title"]
+                        and e["subtitle"] == fields.get("subtitle", "")
+                    ),
+                    None,
+                )
+                if match:
+                    entry_id = match["id"]
+                    studio.update_entry(entry_id, **{k: v for k, v in fields.items() if k != "title"})
+                    reused += 1
                 else:
-                    studio.add_bullet(version_id, entry_id, text)
-                bullets += 1
+                    entry_id = studio.create_entry(kind, **fields)
+                    created += 1
+                studio.add_entry_to_section(section_id, entry_id, with_bullets=False)
+                existing = {b["text"]: b["id"] for b in match["bullets"]} if match else {}
+                for text in texts:
+                    if text in existing:
+                        studio.include_bullet(version_id, existing[text])
+                    else:
+                        studio.add_bullet(version_id, entry_id, text)
+                    bullets += 1
     return {
         "resume_id": resume_id,
         "version_id": version_id,

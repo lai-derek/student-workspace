@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..applications import APPLICATION_FOLDER
-from ..state import WorkspaceStateError, require_workspace, utc_now
+from ..state import WorkspaceStateError, require_workspace, secure_workspace_path, utc_now
 from .db import connect
 
 TEMPLATES = ("jake", "classic", "modern")
@@ -150,9 +150,14 @@ class Studio:
         self.conn.close()
 
     @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
-        """One transaction: everything inside commits together or not at all."""
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Everything inside commits together or not at all; a nested use joins the outer transaction."""
+        if self.conn.in_transaction:
+            yield self.conn
+            return
         with self.conn:
+            # Take the write lock first, so nothing read inside can change before it is used.
+            self.conn.execute("BEGIN IMMEDIATE")
             yield self.conn
 
     def _one(self, sql: str, params: Iterable[Any], what: str) -> sqlite3.Row:
@@ -172,7 +177,7 @@ class Studio:
         values = self._entry_values({"title": title, **fields})
         entry_id = _id("ent")
         now = utc_now()
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "INSERT INTO entries (id, kind, title, url, tech, details, subtitle, location, dates, note,"
                 " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -205,7 +210,7 @@ class Studio:
             return
         # Column names come from ENTRY_FIELDS (checked above), never from the caller.
         assignments = ", ".join(f"{name} = ?" for name in values)
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 f"UPDATE entries SET {assignments}, updated_at = ? WHERE id = ?",
                 (*values.values(), utc_now(), entry_id),
@@ -216,7 +221,7 @@ class Studio:
         self._one("SELECT id FROM entries WHERE id = ?", [entry_id], "entry")
         bullet_id = _id("bul")
         now = utc_now()
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute("INSERT INTO bullets VALUES (?,?,?,?,?)", (bullet_id, entry_id, text, now, now))
         return bullet_id
 
@@ -233,7 +238,7 @@ class Studio:
         if existing:
             return str(existing["id"])
         variant_id = _id("var")
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "INSERT INTO bullet_variants VALUES (?,?,?,?,?,?)",
                 (variant_id, bullet_id, text, source, request_id, utc_now()),
@@ -241,7 +246,7 @@ class Studio:
         return variant_id
 
     def delete_variant(self, variant_id: str) -> None:
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute("DELETE FROM bullet_variants WHERE id = ?", (variant_id,))
 
     def library(self) -> list[dict[str, Any]]:
@@ -264,7 +269,7 @@ class Studio:
         existing = self.conn.execute(
             "SELECT id FROM evidence_notes WHERE source_path IS ? AND title = ?", (source_path, title)
         ).fetchone()
-        with self._write() as c:
+        with self.transaction() as c:
             if existing:
                 c.execute("UPDATE evidence_notes SET body = ? WHERE id = ?", (body, existing["id"]))
                 return str(existing["id"])
@@ -281,7 +286,7 @@ class Studio:
         self._one("SELECT id FROM evidence_notes WHERE id = ?", [note_id], "evidence note")
         table = "entries" if target_kind == "entry" else "bullets"
         self._one(f"SELECT id FROM {table} WHERE id = ?", [target_id], target_kind)
-        with self._write() as c:
+        with self.transaction() as c:
             if linked:
                 c.execute(
                     "INSERT OR IGNORE INTO evidence_links VALUES (?,?,?)", (note_id, target_kind, target_id)
@@ -318,36 +323,46 @@ class Studio:
         skills: list[dict[str, str]] | None = None,
         template: str = "jake",
         day: date | None = None,
+        copy_from: str | None = None,
     ) -> tuple[str, str]:
+        """Create an application resume with a blank or copied first version."""
         if not APPLICATION_FOLDER.fullmatch(application_folder):
             raise StudioError("application folder must be a path below applications/, like applications/acme")
         if template not in TEMPLATES:
             raise StudioError(f"template must be one of {', '.join(TEMPLATES)}")
         header = _header(header)
         skill_rows = _skills(skills or [])
-        if self.conn.execute(
-            "SELECT 1 FROM resumes WHERE application_folder = ?", (application_folder,)
-        ).fetchone():
-            raise StudioError(f"{application_folder} already has a resume")
+        secure_workspace_path(
+            self.root, self.root / "applications", self.root / application_folder, "application folder"
+        )
         resume_id, version_id = _id("res"), _id("ver")
         now = utc_now()
-        with self._write() as c:
-            c.execute("INSERT INTO resumes VALUES (?,?,?,?,?)", (resume_id, application_folder, "", now, now))
-            c.execute(
-                "INSERT INTO versions (id, resume_id, name, template, settings, header, skills, created_at,"
-                " updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (
-                    version_id,
-                    resume_id,
-                    version_name(day),
-                    template,
-                    json.dumps(settings_with_defaults()),
-                    json.dumps(header),
-                    json.dumps(skill_rows),
-                    now,
-                    now,
-                ),
+        name = version_name(day)
+        with self.transaction() as c:
+            created = c.execute(
+                "INSERT INTO resumes VALUES (?,?,?,?,?) ON CONFLICT(application_folder) DO NOTHING",
+                (resume_id, application_folder, "", now, now),
             )
+            if created.rowcount == 0:
+                raise StudioError(f"{application_folder} already has a resume")
+            if copy_from:
+                self._copy_version(copy_from, version_id, resume_id, name, now)
+            else:
+                c.execute(
+                    "INSERT INTO versions (id, resume_id, name, template, settings, header, skills,"
+                    " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        version_id,
+                        resume_id,
+                        name,
+                        template,
+                        json.dumps(settings_with_defaults()),
+                        json.dumps(header),
+                        json.dumps(skill_rows),
+                        now,
+                        now,
+                    ),
+                )
         return resume_id, version_id
 
     def resumes(self) -> list[dict[str, Any]]:
@@ -355,69 +370,69 @@ class Studio:
         for row in self.conn.execute("SELECT * FROM resumes ORDER BY updated_at DESC"):
             resume = dict(row)
             resume["versions"] = [
-                dict(v)
+                {**dict(v), "pinned": bool(v["pinned"])}
                 for v in self.conn.execute(
-                    "SELECT id, name, template, updated_at, exported_at FROM versions WHERE resume_id = ?"
-                    " ORDER BY created_at DESC, name DESC",
+                    "SELECT id, name, template, updated_at, exported_at, pinned FROM versions"
+                    " WHERE resume_id = ? ORDER BY created_at DESC, name DESC",
                     (resume["id"],),
                 )
             ]
             result.append(resume)
         return result
 
+    def set_pinned(self, version_id: str, pinned: bool) -> None:
+        """Mark this version as a starting point without changing its content timestamp."""
+        with self.transaction() as c:
+            if c.execute("UPDATE versions SET pinned = ? WHERE id = ?", (pinned, version_id)).rowcount == 0:
+                raise StudioError("version not found")
+
     def new_version(self, version_id: str, *, day: date | None = None) -> str:
         """Copy a version (order, visibility, overrides, settings) under today's name."""
-        source = self._one("SELECT * FROM versions WHERE id = ?", [version_id], "version")
-        taken = [
-            r[0]
-            for r in self.conn.execute(
-                "SELECT name FROM versions WHERE resume_id = ?", (source["resume_id"],)
-            )
-        ]
         new_id = _id("ver")
-        now = utc_now()
-        with self._write() as c:
-            c.execute(
-                "INSERT INTO versions (id, resume_id, name, template, settings, header, skills, created_at,"
-                " updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        with self.transaction() as c:
+            resume_id = self._one("SELECT resume_id FROM versions WHERE id = ?", [version_id], "version")[0]
+            taken = [
+                row[0] for row in c.execute("SELECT name FROM versions WHERE resume_id = ?", (resume_id,))
+            ]
+            self._copy_version(version_id, new_id, resume_id, version_name(day, taken), utc_now())
+        return new_id
+
+    def _copy_version(self, source_id: str, target_id: str, resume_id: str, name: str, now: str) -> None:
+        """Copy version content inside the caller's write transaction."""
+        copied = self.conn.execute(
+            "INSERT INTO versions (id, resume_id, name, template, settings, header, skills, created_at,"
+            " updated_at) SELECT ?, ?, ?, template, settings, header, skills, ?, ? FROM versions"
+            " WHERE id = ?",
+            (target_id, resume_id, name, now, now, source_id),
+        )
+        if copied.rowcount == 0:
+            raise StudioError("version not found")
+        sections = self.conn.execute(
+            "SELECT * FROM version_sections WHERE version_id = ? ORDER BY position", (source_id,)
+        ).fetchall()
+        for section in sections:
+            section_id = _id("sec")
+            self.conn.execute(
+                "INSERT INTO version_sections VALUES (?,?,?,?,?,?)",
                 (
-                    new_id,
-                    source["resume_id"],
-                    version_name(day, taken),
-                    source["template"],
-                    source["settings"],
-                    source["header"],
-                    source["skills"],
-                    now,
-                    now,
+                    section_id,
+                    target_id,
+                    section["title"],
+                    section["kind"],
+                    section["position"],
+                    section["hidden"],
                 ),
             )
-            for section in c.execute(
-                "SELECT * FROM version_sections WHERE version_id = ? ORDER BY position", (version_id,)
-            ).fetchall():
-                section_id = _id("sec")
-                c.execute(
-                    "INSERT INTO version_sections VALUES (?,?,?,?,?,?)",
-                    (
-                        section_id,
-                        new_id,
-                        section["title"],
-                        section["kind"],
-                        section["position"],
-                        section["hidden"],
-                    ),
-                )
-                c.execute(
-                    "INSERT INTO version_entries SELECT ?, entry_id, position, hidden FROM version_entries"
-                    " WHERE section_id = ?",
-                    (section_id, section["id"]),
-                )
-            c.execute(
-                "INSERT INTO version_bullets SELECT ?, bullet_id, position, hidden, variant_id,"
-                " override_text, raw_typst FROM version_bullets WHERE version_id = ?",
-                (new_id, version_id),
+            self.conn.execute(
+                "INSERT INTO version_entries SELECT ?, entry_id, position, hidden FROM version_entries"
+                " WHERE section_id = ?",
+                (section_id, section["id"]),
             )
-        return new_id
+        self.conn.execute(
+            "INSERT INTO version_bullets SELECT ?, bullet_id, position, hidden, variant_id,"
+            " override_text, raw_typst FROM version_bullets WHERE version_id = ?",
+            (target_id, source_id),
+        )
 
     def delete_version(self, version_id: str) -> None:
         row = self._one("SELECT resume_id FROM versions WHERE id = ?", [version_id], "version")
@@ -426,7 +441,7 @@ class Studio:
         ]
         if count <= 1:
             raise StudioError("a resume keeps at least one version")
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute("DELETE FROM versions WHERE id = ?", (version_id,))
 
     def add_section(self, version_id: str, title: str, kind: str) -> str:
@@ -438,7 +453,7 @@ class Studio:
             "SELECT COUNT(*) FROM version_sections WHERE version_id = ?", (version_id,)
         ).fetchone()[0]
         section_id = _id("sec")
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "INSERT INTO version_sections VALUES (?,?,?,?,?,?)",
                 (section_id, version_id, title, kind, position, 0),
@@ -459,7 +474,7 @@ class Studio:
         position = self.conn.execute(
             "SELECT COUNT(*) FROM version_entries WHERE section_id = ?", (section_id,)
         ).fetchone()[0]
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute("INSERT INTO version_entries VALUES (?,?,?,0)", (section_id, entry_id, position))
             if with_bullets:
                 for i, bullet in enumerate(
@@ -479,7 +494,7 @@ class Studio:
         self._require_entry_in_version(version_id, entry_id)
         bullet_id = self.create_bullet(entry_id, text)
         position = len(self._bullet_ids(version_id, entry_id))
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "INSERT INTO version_bullets (version_id, bullet_id, position) VALUES (?,?,?)",
                 (version_id, bullet_id, position),
@@ -492,7 +507,7 @@ class Studio:
         bullet = self._one("SELECT entry_id FROM bullets WHERE id = ?", [bullet_id], "bullet")
         self._require_entry_in_version(version_id, bullet["entry_id"])
         position = len(self._bullet_ids(version_id, bullet["entry_id"]))
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "INSERT OR IGNORE INTO version_bullets (version_id, bullet_id, position) VALUES (?,?,?)",
                 (version_id, bullet_id, position),
@@ -502,7 +517,7 @@ class Studio:
     def remove_bullet(self, version_id: str, bullet_id: str) -> None:
         """Take a bullet out of this version; it stays in the library."""
         entry_id = self._version_bullet(version_id, bullet_id)["entry_id"]
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "DELETE FROM version_bullets WHERE version_id = ? AND bullet_id = ?", (version_id, bullet_id)
             )
@@ -514,7 +529,7 @@ class Studio:
         text = _text(text, "bullet")
         row = self._version_bullet(version_id, bullet_id)
         override = None if text == row["library_text"] else text
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE version_bullets SET override_text = ?, variant_id = NULL, raw_typst = NULL"
                 " WHERE version_id = ? AND bullet_id = ?",
@@ -526,7 +541,7 @@ class Studio:
         """Make this version's wording the library wording, for every resume that uses it."""
         row = self._version_bullet(version_id, bullet_id)
         text = self._effective_text(row)
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE bullets SET text = ?, updated_at = ? WHERE id = ?", (text, utc_now(), bullet_id)
             )
@@ -545,7 +560,7 @@ class Studio:
                 [variant_id, bullet_id],
                 "variant",
             )
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE version_bullets SET variant_id = ?, override_text = NULL, raw_typst = NULL"
                 " WHERE version_id = ? AND bullet_id = ?",
@@ -557,7 +572,7 @@ class Studio:
         """Advanced: replace this bullet with Typst markup, inserted as written."""
         self._version_bullet(version_id, bullet_id)
         value = None if raw in (None, "") else _text(raw, "raw Typst")
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE version_bullets SET raw_typst = ? WHERE version_id = ? AND bullet_id = ?",
                 (value, version_id, bullet_id),
@@ -566,7 +581,7 @@ class Studio:
 
     def set_hidden(self, version_id: str, kind: Kind, target_id: str, hidden: bool) -> None:
         flag = 1 if hidden else 0
-        with self._write() as c:
+        with self.transaction() as c:
             if kind == "section":
                 cur = c.execute(
                     "UPDATE version_sections SET hidden = ? WHERE id = ? AND version_id = ?",
@@ -622,7 +637,7 @@ class Studio:
             raise StudioError(f"{kind} not found in this version")
         siblings.remove(target_id)
         siblings.insert(max(0, min(position, len(siblings))), target_id)
-        with self._write() as c:
+        with self.transaction() as c:
             for i, item in enumerate(siblings):
                 if kind == "section":
                     c.execute("UPDATE version_sections SET position = ? WHERE id = ?", (i, item))
@@ -658,14 +673,14 @@ class Studio:
     def set_posting(self, resume_id: str, text: str) -> None:
         text = _text(text, "posting", allow_empty=True, limit=50_000, multiline=True)
         self._one("SELECT id FROM resumes WHERE id = ?", [resume_id], "resume")
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE resumes SET posting_text = ?, updated_at = ? WHERE id = ?",
                 (text, utc_now(), resume_id),
             )
 
     def record_export(self, version_id: str, source_sha256: str, pdf_sha256: str) -> None:
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 "UPDATE versions SET exported_source_sha256 = ?, exported_pdf_sha256 = ?, exported_at = ?"
                 " WHERE id = ?",
@@ -675,7 +690,7 @@ class Studio:
     def _update_version(self, version_id: str, **columns: str) -> None:
         self._one("SELECT id FROM versions WHERE id = ?", [version_id], "version")
         assignments = ", ".join(f"{name} = ?" for name in columns)  # names are fixed by the callers above
-        with self._write() as c:
+        with self.transaction() as c:
             c.execute(
                 f"UPDATE versions SET {assignments}, updated_at = ? WHERE id = ?",
                 (*columns.values(), utc_now(), version_id),
@@ -736,6 +751,7 @@ class Studio:
             "application_folder": row["application_folder"],
             "posting_text": row["posting_text"],
             "name": row["name"],
+            "pinned": bool(row["pinned"]),
             "template": row["template"],
             "settings": json.loads(row["settings"]),
             "header": json.loads(row["header"]),

@@ -24,6 +24,26 @@ target student (a UCLA undergraduate) would use both tools.
 
 ---
 
+## 2026-12-01: pdf.js moves to 6.2.108
+
+**Problem.** pdf.js 5.7.284 has a high-severity advisory,
+[GHSA-hq66-cqwq-w95j](https://github.com/advisories/GHSA-hq66-cqwq-w95j): a
+malicious PDF can run JavaScript in the page that displays it.
+
+**Choice.** 6.2.108, the first fixed version. This replaces the pdf.js pin in
+[Front-end packages pinned to established versions](#2026-11-22-front-end-packages-pinned-to-established-versions);
+the other pins stay.
+
+**Reason.** Studio previews PDFs it compiles locally and uses the PDF.js worker
+to draw them. The upgrade removes the affected dependency from the production
+build and uses the loading task to release the worker. The preview also
+reserves scrollbar space so the width stays stable as the page size changes.
+
+**How we'll know.** `npm audit` doesn't list pdf.js, and the preview draws the
+same pages as before.
+
+---
+
 ## 2026-11-29: One context interface, confirmed changes, and keyword search
 
 **Problem.** A plan made in one chat or tool did not reach the others, old

@@ -97,7 +97,7 @@ textarea { resize: vertical; min-height: 60px; }
 .variant { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; }
 .edited-mark { font-size: 11px; color: var(--warn); }
 
-.preview { background: #8a929c; border-radius: var(--radius); padding: 12px; max-height: calc(100vh - 140px); overflow: auto; }
+.preview { background: #8a929c; border-radius: var(--radius); padding: 12px; max-height: calc(100vh - 140px); overflow: auto; scrollbar-gutter: stable; }
 .preview-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.25); }
 .preview-page canvas { display: block; }
 .hit { position: absolute; border-radius: 3px; cursor: pointer; }
@@ -116,7 +116,7 @@ table.terms td, table.terms th { text-align: left; padding: 4px 6px; border-bott
 @media (max-width: 1100px) {
   .studio { grid-template-columns: minmax(0, 1fr); }
   .studio-right { position: static; }
-  .preview { max-height: none; }
+  .preview { max-height: none; scrollbar-gutter: auto; }
 }
 @media (max-width: 720px) {
   .layout { grid-template-columns: 1fr; }

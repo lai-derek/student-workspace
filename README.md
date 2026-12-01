@@ -68,8 +68,11 @@ $demo = Join-Path $env:TEMP ("student-workspace-demo-" + [guid]::NewGuid())
 ```
 
 Keep the PowerShell window open while using the app. In **Applications**,
-select **New resume**. Start with a blank resume or import a Jake-style LaTeX
-file. Double-click bullets in the preview to edit them. **Export .typ + .pdf**
+select **New resume**. Start with a blank resume, import a Jake-style LaTeX
+file, or choose **Copy an existing resume** under **Start from** to reuse a
+previous version's content and layout. In the editor, select **Pin as a
+starting point** to put that version at the top of the copy picker.
+Double-click bullets in the preview to edit them. **Export .typ + .pdf**
 writes Typst source and a PDF to the application folder. **Screening checks**
 checks PDF readability and highlights the job posting terms your resume covers.
 

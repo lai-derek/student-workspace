@@ -1,5 +1,31 @@
 # Validation
 
+## 0.2.0 in progress: résumé starting points (native Windows)
+
+- The full core pytest suite passed on Python 3.14.10 and 3.15.2 (297 tests
+  each, with a Starlette test-client deprecation warning on each run). Ruff
+  lint and format, mypy on both versions, and the release-script checks passed.
+- Studio regression tests exercise concurrent opens of a workspace with the
+  previous database schema, pin persistence and removal, export status after
+  pinning, and new versions and application copies starting unpinned.
+- Copying a résumé and importing one from LaTeX are each one transaction.
+  Regression tests cover a copy from a missing source, a copy that fails on its
+  last insert, and imports with a link missing `https://` or an overlong bullet.
+  Each leaves the résumés and shared library as they were and can be retried.
+  A copy keeps bullet order, visibility, custom wording and raw Typst. Blank,
+  imported and copied résumés are refused before saving when the application
+  folder is a junction pointing outside the workspace.
+- Checked by hand in temporary workspaces on Python 3.14: concurrent copies or
+  imports to one folder give one complete résumé and duplicate-folder errors,
+  concurrent imports to different folders share one set of library entries, and
+  killing the process during an import saves nothing.
+- Twelve simultaneous first opens of a fresh Studio database succeeded in a
+  Windows regression test. Each connection saw WAL mode and both migrations.
+  An additional Python 3.14 run passed 240 opens across 20 fresh databases.
+- Frontend TypeScript, Vitest (10 passed), and the production build passed on
+  Node 24. The picker test checks that pinned versions appear first while the
+  application list still opens the latest version.
+
 ## 0.2.0 in progress: context, changes and search (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
 
 Adds `context`, `find`, `change` and `autosave` ([docs/context.md](docs/context.md)).
@@ -28,6 +54,19 @@ succeeded, `check` exited 0, and `context` and `find` ran from the installed CLI
 Not verified: whether agents follow the new `WORKSPACE.md` instructions in real
 chats (what counts as a plan, waiting for a reply), and rewording by an agent that
 has not seen the notes. GitHub CI has not run. The app has no editor for plans or rules.
+
+## 0.2.0 in progress: pdf.js 6.2.108 (checked 2026-12-01, native Windows 11, Node 24, headless Chrome)
+
+- Clean `npm ci`, TypeScript, Vitest (9 passed) and the production build passed.
+  `npm audit` no longer lists pdf.js; the Vitest and tinypool advisories, which
+  affect development only, remain.
+- The preview was compared with 5.7.284 against the real server at 1536x864. The
+  three templates and a two-page resume were pixel-identical. Double-clicking a
+  bullet, editing it and pressing Enter redrew the page. Repeated setting and
+  window changes left no PDF workers running, and the console showed no errors.
+- Reserving scrollbar space fixed the width oscillation seen at 1400x913.
+  At 1400x913, 1440x900 and 900x900, the preview drew one page, held a stable
+  width and had no horizontal overflow. The browser checks used Chrome.
 
 ## 0.2.0 in progress: Phase 1 PR (checked 2026-11-25, native Windows 11, Python 3.15.2)
 

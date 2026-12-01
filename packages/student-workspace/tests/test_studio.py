@@ -5,15 +5,16 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from pypdf import PdfReader
 
 from student_workspace.cli import main as cli_main
-from student_workspace.studio import ats, export, handoff, importer
-from student_workspace.studio.db import DB_RELATIVE, connect
+from student_workspace.studio import ats, db, export, handoff, importer
 from student_workspace.studio.markup import plain, segments, smarten
 from student_workspace.studio.render import Renderer, compile_source, export_source
 from student_workspace.studio.store import TEMPLATES, Studio, StudioError
@@ -79,12 +80,49 @@ def bullet_texts(studio: Studio, version_id: str) -> list[str]:
 # ---------- database ----------
 
 
-def test_database_lives_in_the_workspace_and_migrates_once(studio: Studio) -> None:
-    assert (studio.root / DB_RELATIVE).is_file()
-    again = connect(studio.root)
-    versions = [row[0] for row in again.execute("SELECT version FROM schema_migrations")]
-    again.close()
-    assert versions == [1]
+def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    workers = 12
+    start = Barrier(workers, timeout=10)
+
+    def open_studio() -> None:
+        start.wait()
+        with Studio(root) as studio:
+            assert studio.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert [row[0] for row in studio.conn.execute("SELECT version FROM schema_migrations")] == [1, 2]
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        opens = [pool.submit(open_studio) for _ in range(workers)]
+        for opened in opens:
+            opened.result()
+
+
+def test_database_lives_in_the_workspace_and_migrates_once(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    original_migrations = tmp_path / "original-migrations"
+    original_migrations.mkdir()
+    first = db.MIGRATIONS / "0001_studio.sql"
+    (original_migrations / first.name).write_bytes(first.read_bytes())
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", original_migrations)
+        with Studio(root) as studio:
+            original = build(studio)["version"]
+
+    assert (root / db.DB_RELATIVE).is_file()
+
+    def read_upgraded() -> None:
+        with Studio(root) as studio:
+            versions = [row[0] for row in studio.conn.execute("SELECT version FROM schema_migrations")]
+            assert versions == [1, 2]
+            assert studio.version(original)["pinned"] is False
+            assert bullet_texts(studio, original)[0].startswith("Built an **offline**")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reads = [pool.submit(read_upgraded) for _ in range(4)]
+        for read in reads:
+            read.result()
 
 
 def test_foreign_keys_are_enforced(studio: Studio) -> None:
