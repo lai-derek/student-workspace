@@ -1,43 +1,55 @@
 # Review and manage your workspace
 
 Start with [profile and board setup](AI_SETUP.md) for the two AI prompts.
-Use the dashboard for everyday actions. The commands below cover manual imports.
+Use **Opportunities** in the app for everyday actions. The commands below cover
+manual imports and what an agent does.
 
 Commands below run from PowerShell in your workspace folder:
 
 ```powershell
 $workspace = (Get-Location).Path
 $opdisc = ".\tools\.venv\Scripts\opdisc.exe"
+$sw = ".\tools\.venv\Scripts\student-workspace.exe"
 ```
 
-On Linux use `tools/.venv/bin/opdisc`. Backups, restore, knowledge snapshots and
-application checks belong to Student Workspace; see its `docs/recovery.md` and
-`docs/applications.md` in `tools/student-workspace/`.
+On Linux use `tools/.venv/bin/opdisc`. Backups, restore, knowledge snapshots,
+applications and agent requests belong to Student Workspace; see its
+`docs/recovery.md` and `docs/applications.md` in `tools/student-workspace/`.
 
-## Open the dashboard
+## Opportunities in the app
 
-On Windows, double-click **Open Dashboard.cmd** in your workspace. Keep its
-window open while using the dashboard; close it or press Ctrl+C to stop.
+Double-click **Open Student Workspace.cmd** in your workspace (or run
+`& $sw serve $workspace`) and choose **Opportunities**.
 
-For a manual launch:
+- **Consider first** shows imported review decisions that still need attention, with reasons and a next action.
+- **Saved** is your active list: promoted items first, then those that still need research.
+- **Waiting**, **Dismissed**, and **History** show your other board items. An item whose application is submitted or at interview is under Waiting; one whose application was rejected, withdrawn or archived is in History. An offer stays in view until you decide.
+- **Explore** uses personal screening across the full collection when configured, with separate research labels. It otherwise searches the public review queue. **Add to your board** keeps a lead.
+
+Consider first can be empty before your first review. If Explore says its export is unavailable, run the collector and check `output/source_health.json`.
+
+Select an item to use **Done**, **Delete**, or **Restore**. Done means no further action is needed; Delete hides an unwanted item. You can add a reason to help your agent understand your preferences. Neither action removes the public lead from the collector, and neither changes an application: the application only shows a note.
+
+**Forget Completely** first names everything it will remove: the board record and its history, the `opportunities/` folder, every application for the opportunity (found through its `application.json`, including submissions), the requests that belong only to them, and an older application folder named by the opportunity ID. It never removes a resume. Type `FORGET` to confirm. The lead can appear again. Earlier reports, knowledge, source files, and backups remain; this is not complete erasure of every copy.
+
+## Add a posting
+
+**Add a posting** takes a link, pasted text or an image. Everything added is marked
+added by you, is saved only to your private board, and is screened like a
+collected lead. A link to a supported job site (Greenhouse, Lever, Ashby,
+SmartRecruiters, Workday) is read through that site's public API, the same way
+collection reads it, so a later collection of the same posting is the same item.
+Other public pages are read for what they state, under the same robots.txt and
+rate-limit rules. Sites that need a sign-in (LinkedIn, Handshake, Glassdoor) are
+never contacted; the app asks for the text or an image instead. Text and images
+are saved first, in `opportunities/drafts/`, and then you fill in the name and
+whatever else you know. Anything not filled in stays unknown. Adding never changes
+the public sources, the collection or the shared source registry.
 
 ```powershell
-& $opdisc dashboard $workspace
+& $opdisc add $workspace --link https://example.org/careers/job
+& $opdisc add $workspace --text posting.txt --name "Research assistant" --organization "Example Lab"
 ```
-
-Open `http://127.0.0.1:8765/` if the browser does not open automatically. Stop the server with Ctrl+C.
-
-- **Home** shows imported review decisions that still need attention, with reasons and a next action.
-- **Explore** uses personal screening across the full collection when configured, with separate research labels. It otherwise searches the public review queue.
-- **Waiting**, **Dismissed**, and **History** show your other board items.
-
-Home can be empty before your first review. If Explore says its export is unavailable, run the collector and check `output/source_health.json`. To use a different export folder, pass `--manifest PATH/TO/export_manifest.json`.
-
-Select a reviewed item to use **Done**, **Delete**, or **Restore**. Done means no further action is needed; Delete hides an unwanted item. You can add a reason to help your agent understand your preferences. Neither action removes the public lead from the collector.
-
-**Forget Completely** requires typing `FORGET`. It deletes the current board record and its ID-named opportunity and application folders. The lead can appear again. Earlier reports, knowledge, source files, and backups remain; this is not complete erasure of every copy.
-
-Run one dashboard per workspace and stop it before changing that workspace through CLI commands.
 
 ## Screening before research
 
@@ -273,13 +285,12 @@ run:
 & $opdisc apply-review $workspace (Join-Path $workspace "review.json")
 ```
 
-A successful import makes the decisions available in the dashboard. If the command rejects a response, correct the reported problem before retrying. If collection has generated new exports, ask the agent to refresh its response against them.
+A successful import makes the decisions available in the app. If the command rejects a response, correct the reported problem before retrying. If collection has generated new exports, ask the agent to refresh its response against them.
 
 On Linux:
 
 ```bash
 tools/.venv/bin/opdisc apply-review . review.json
-tools/.venv/bin/opdisc dashboard .
 ```
 
 The 40-lead packet is a starting sample, not a complete review. Prefer a bounded
@@ -289,11 +300,21 @@ everything an agent has read; unsaved reading does not count as checked coverage
 
 ## Prepare an application
 
-Select a reviewed opportunity and use **Application preparation**. Choose the kind of work and describe what you want your agent to do. The dashboard shows the new request folder under `applications/OPPORTUNITY_ID/requests/`.
+Select an opportunity and choose **Start application**. It creates a readable
+folder such as `applications/example-hardware-intern-2027/` with its
+`application.json`, copies the posting, sets the status to In progress, and opens
+the application. **I already applied** records it as submitted on the date you
+give. Each opportunity has at most one open application.
 
-Open that folder's `HANDOFF.md` with your agent. It contains the request and references; the agent can save drafts in `drafts/` and later versions in `revisions/`. Review the result yourself before applying. Creating a request does not invoke an agent or submit an application.
+**Application preparation** on the board, or the application page, creates an
+agent request in `requests/` for your agent. Open its `HANDOFF.md` with your
+agent. The agent saves drafts in its `drafts/` and later versions in
+`revisions/`. Review the result yourself before applying. Creating a request does
+not invoke an agent or submit anything.
 
-For CLI requests, use `opdisc request --help`; to check a finished handoff, run `student-workspace apply check`. Reference files must exist under the workspace's `sources/` or `knowledge/` folders.
+For CLI requests, use `opdisc request --help`; to check a finished request, run
+`student-workspace apply check`. Reference files must exist under the workspace's
+`sources/` or `knowledge/` folders.
 
 ## Try the fictional demo
 
@@ -302,16 +323,11 @@ Create a new temporary workspace:
 ```powershell
 $demo = Join-Path $env:TEMP ("Opportunity-Demo-" + [guid]::NewGuid().ToString("N"))
 .\tools\.venv\Scripts\python.exe tools\opportunity-discovery\scripts\demo_workspace.py $demo
+& $sw serve $demo
 ```
 
-After creation succeeds, open it using its synthetic exports:
-
-```powershell
-$demoManifest = Join-Path $demo ".student-workspace\demo-generation\export_manifest.json"
-& $opdisc dashboard $demo --manifest $demoManifest
-```
-
-The demo contains fictional leads, a profile, and an application request with a fake draft. It refuses an existing destination.
+The demo contains fictional leads, a profile, and an agent request with a fake
+draft. It refuses an existing destination.
 
 ## CLI and file-format reference
 
@@ -320,6 +336,7 @@ Use `& $opdisc COMMAND --help` for arguments to a specific command. The [integra
 - [Review responses](../schemas/opportunity-review.schema.json) must match the selected export generation. Older reviews cannot replace newer ones. Repeating the same accepted response is safe. Promotion requires the official evidence and eligibility checks described in the contract.
 - [Feedback responses](../schemas/opportunity-feedback.schema.json) require a reason for Done/Delete and a `preference_signals` list, which can be empty. Older feedback cannot replace a later Done/Delete/restore action. Feedback learns named soft preferences, not collector configuration or hard filters.
 - `board` and `history` provide filtered, paginated JSON for integrations. Per-opportunity history is incomplete for records created before board-action logging was added.
-- `pipeline`, `wait`, and `resume` update application progress and waiting state. Done moves an item to History without changing its factual pipeline state.
+- `wait` and `resume` change waiting. Application status lives in the application's own `application.json`; `pipeline` sets it for the opportunity's application through the same functions as the app, and only with `--student-said`, the student's words that it happened. Pipeline values that older versions saved on the board are ignored.
+- `purge` names everything Forget Completely would remove and removes it only with `--confirm FORGET`.
 - Application results can use the [application response schema](https://github.com/lai-derek/student-workspace/blob/main/packages/student-workspace/schemas/application-response.schema.json). The profile and catalog are included as request references when present.
 - `.student-workspace/checkpoint.json` records operation progress and recovery instructions. Files are replaced individually, not as one transaction; do not run concurrent workspace mutations.

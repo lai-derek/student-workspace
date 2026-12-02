@@ -16,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from student_workspace.applications import for_opportunity
 from student_workspace.state import (
     STATE_DIR,
     WorkspaceStateError,
@@ -29,7 +30,7 @@ from student_workspace.state import (
 
 from .availability import load_availability
 from .board import _lane as board_lane
-from .board import _pipeline_state
+from .board import applications_of
 from .constraints import candidate_constraints, compare_constraints, evidence_packet
 from .discovery import _board_records, _has_imported_decision, _page, load_current_queue
 from .extraction import academic_major_language, required_statements
@@ -1219,10 +1220,18 @@ def _current(record: dict[str, Any], candidate: dict[str, Any], profile: dict[st
     )
 
 
+def _candidates(root: Path, manifest_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The collection and the postings the student added, which are screened the same way."""
+    from .adding import with_added
+
+    manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+    return manifest, with_added(root, candidates)
+
+
 def screen_collection(root: Path, manifest_path: Path) -> dict[str, Any]:
     """Explicitly screen every candidate; persist unchanged findings without churn."""
     profile = load_profile(root)
-    manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+    manifest, candidates = _candidates(root, manifest_path)
     state = _state(root)
     records = dict(state["records"])
     now = datetime.now(UTC).isoformat()
@@ -1261,7 +1270,7 @@ def apply_screening_response(root: Path, document: Any, manifest_path: Path) -> 
     ):
         raise WorkspaceStateError("invalid screening response fields")
     profile = load_profile(root)
-    manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+    manifest, candidates = _candidates(root, manifest_path)
     if response["generation_id"] != manifest["generation_id"] or response["profile_hash"] != _hash(profile):
         raise WorkspaceStateError("screening response does not match current generation and profile")
     decisions = response["decisions"]
@@ -1601,8 +1610,9 @@ def list_personal_feed(
     if review_action not in (None, *REVIEW_ACTIONS):
         raise WorkspaceStateError("invalid review action filter")
     profile = load_profile(root)
-    manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+    manifest, candidates = _candidates(root, manifest_path)
     availability = load_availability(root)
+    applications = applications_of(root)
     cached = _state(root)["records"]
     board = _board_records(root)
     now = now or datetime.now(UTC)
@@ -1637,7 +1647,8 @@ def list_personal_feed(
             if saved and saved.get("candidate_hash") != candidate_fingerprint(candidate):
                 priorities.append("source-facts-changed")
         user_state = record.get("user_state") or {}
-        actionable = board_lane(record, user_state, _pipeline_state(user_state)) == "active"
+        application = for_opportunity(applications, identifier)["application"]
+        actionable = board_lane(record, user_state, application) == "active"
         role_conflict = _review_role_conflict(candidate, profile)
         selection = _review_selection(finding, research, priorities, actionable, role_conflict)
         fit = availability.apply(candidate)
@@ -1711,6 +1722,7 @@ def list_personal_feed(
                 "review_status": "reviewed" if imported else "unreviewed",
                 "investigation_reasons": priorities,
                 "review_selection": selection,
+                "on_board": identifier in board,
                 "ai_evidence_packet": evidence_packet(candidate, finding, profile),
                 "interest_rank": _interest_rank(candidate, profile),
                 **fit,

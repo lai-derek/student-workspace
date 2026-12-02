@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opportunity-discovery"
-version = "0.2.3"
+version = "0.3.1"
 description = "Deterministic public opportunity-discovery engine producing versioned lead packets for downstream private review."
 readme = "README.md"
 requires-python = ">=3.14"
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Other/Nonlisted Topic",
 ]
 dependencies = [
-    "student-workspace>=0.2,<0.3",
+    "student-workspace>=0.4,<0.5",
     "httpx>=0.27,<1.0",
     "feedparser>=6.0,<7.0",
     "beautifulsoup4>=4.12,<5.0",
@@ -45,6 +45,9 @@ opdisc = "opportunity_discovery.cli:main"
 [project.entry-points."student_workspace.context"]
 opportunity-discovery = "opportunity_discovery.availability"
 
+[project.entry-points."student_workspace.web"]
+opportunity-discovery = "opportunity_discovery.web"
+
 [project.urls]
 Homepage = "https://github.com/lai-derek/student-workspace/tree/main/packages/opportunity-discovery"
 
@@ -52,7 +55,7 @@ Homepage = "https://github.com/lai-derek/student-workspace/tree/main/packages/op
 where = ["src"]
 
 [tool.setuptools.package-data]
-opportunity_discovery = ["migrations/*.sql", "dashboard.css"]
+opportunity_discovery = ["migrations/*.sql"]
 
 [tool.ruff]
 line-length = 110

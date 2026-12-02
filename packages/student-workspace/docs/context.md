@@ -2,38 +2,19 @@
 
 Students can ask their agent what they planned, find notes, or discuss a
 change in ordinary chat. The commands below are for the agent and for testing.
-They are available from this source checkout.
+Run them from PowerShell in your workspace folder.
 
-## Try from source
-
-Open PowerShell in the repository root. Use Python 3.15 and a fresh demo
-workspace. The environment for all three packages lives next to the demo
-workspace.
+## Set up
 
 ```powershell
-$demo = Join-Path $env:TEMP ("student-context-demo-" + [guid]::NewGuid())
-$environment = Join-Path $demo "env"
-$workspace = Join-Path $demo "workspace"
-New-Item -ItemType Directory -Path $demo | Out-Null
-py -3.15 -m venv $environment
-if ($LASTEXITCODE -ne 0) { throw "Could not create the demo environment." }
-& (Join-Path $environment "Scripts\python.exe") -m pip install -e packages/student-workspace -e packages/academic-planning -e packages/opportunity-discovery
-if ($LASTEXITCODE -ne 0) { throw "Could not install the source packages." }
-$sw = Join-Path $environment "Scripts\student-workspace.exe"
-& $sw init $workspace
-if ($LASTEXITCODE -ne 0) { throw "Could not initialize the demo workspace." }
-foreach ($tool in "academic-planning", "opportunity-discovery") {
-    & $sw register $workspace (Resolve-Path "packages/$tool").Path
-    if ($LASTEXITCODE -ne 0) { throw "Could not register $tool." }
-}
-& $sw check $workspace
+$workspace = (Get-Location).Path
+$sw = ".\tools\.venv\Scripts\student-workspace.exe"
 ```
 
-A fresh demo reports `workspace check: current` with no collection or saved
-plans. The collection hint in the check output assumes a workspace installed
-with the wizard. For this demo, use the executables in `$environment`. Keep the
-same PowerShell window for the commands below. Open the demo workspace folder
-in your agent if you want to try the chat workflow.
+To try them without your own workspace, follow
+[run from source](https://github.com/lai-derek/student-workspace#run-from-source), then set `$workspace` to
+the demo folder and `$sw` to `.\.venv\Scripts\student-workspace.exe`. Use Python
+3.15 and open the demo folder in your agent to try the chat workflow.
 
 ## Look things up
 
@@ -122,6 +103,21 @@ like the tool, that loads a module with:
 - optionally `CHANGE_KINDS` and `prepare_change(root, kind, payload)`, returning a
   `student_workspace.changes.PreparedChange` for one record in a JSON record file
   inside the tool's `owned_paths`.
+
+Optionally, the module also has `opportunity_facts(root, ids)`, returning what the
+tool knows now about the opportunities applications link to:
+`{id: {"title", "organization", "link", "deadline", "posting_text", "posting_kind", "notes"}}`.
+Applications read it to show a deadline, notes such as "marked Done on the board"
+and a changed posting; it never changes an application.
+
+A tool adds its own section to the app with an entry point in the
+`student_workspace.web` group, named like the tool, that loads a module with
+`INTERFACE_VERSION = 1` and `router(root)` returning a FastAPI `APIRouter`. Its
+routes are served below `/api/tools/<tool>/`, behind the app's request checks. A
+tool that fails to load shows the error in its own section.
+
+The core adds its own records: each application is a record of kind `application`
+whose path is its `application.json`. The overview lists the open ones.
 
 Only tools registered in the workspace are asked. Tools read each other's records
 through `student_workspace.context.tool_records`. Its `unavailable` list must be

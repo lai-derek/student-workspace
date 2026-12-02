@@ -2,17 +2,18 @@
 
 import json
 from pathlib import Path
-from urllib.request import urlopen
 
 import jsonschema
 import pytest
+from student_workspace.agent_requests import requests_linked_to
+from student_workspace.applications import start_application
 from student_workspace.state import WorkspaceStateError
 
 from opportunity_discovery.board import list_workspace_board
 from opportunity_discovery.cli import main
 from opportunity_discovery.handoff import request_for_opportunity, requests_for_opportunity
 from opportunity_discovery.review import apply_workspace_review
-from tests.test_dashboard import dashboard, post
+from tests.section import register, section
 from tests.test_review import make_generation, make_workspace, materialize_review
 
 ROOT = Path(__file__).parent.parent
@@ -30,7 +31,7 @@ def seeded_workspace(tmp_path):
     return root
 
 
-def test_request_snapshots_the_board_record_in_the_opportunity_folder(tmp_path, capsys):
+def test_request_snapshots_the_board_record_and_links_the_opportunity(tmp_path, capsys):
     root = seeded_workspace(tmp_path)
     request = SCENARIO["request"]
     result = request_for_opportunity(
@@ -40,7 +41,8 @@ def test_request_snapshots_the_board_record_in_the_opportunity_folder(tmp_path, 
         request["request_text"],
         references=tuple(request["references"]),
     )
-    assert result["request_path"].startswith(f"applications/{PROMOTED_ID}/requests/req_")
+    assert result["request_path"].startswith("requests/req_")
+    assert result["links"] == [{"kind": "opportunity", "id": PROMOTED_ID}]
     assert result["target"] == {"kind": "opportunity", "id": PROMOTED_ID, "url": None}
     folder = root / result["request_path"]
     target = json.loads((folder / "target.json").read_text(encoding="utf-8"))
@@ -63,39 +65,41 @@ def test_request_requires_a_board_record(tmp_path):
         request_for_opportunity(root, "opp_" + "0" * 32, "resume", "Synthetic request")
     with pytest.raises(WorkspaceStateError, match="stable opportunity ID"):
         request_for_opportunity(root, "../escape", "resume", "Synthetic request")
-    assert not (root / "applications" / ("opp_" + "0" * 32)).exists()
+    assert list((root / "requests").iterdir()) == []
 
 
-def test_dashboard_creates_manual_request_and_shows_response_states(tmp_path):
+def test_a_request_made_from_the_board_appears_on_the_open_application(tmp_path):
     root = seeded_workspace(tmp_path)
-    with dashboard(root) as (server, url):
-        form = {
-            "token": server.form_token,
-            "item": PROMOTED_ID,
-            "view": "active",
-            "action": "application-request",
-            "artifact_type": "short-answer",
-            "request_text": "Write a synthetic short answer using cited private facts.",
-            "references": "sources/synthetic-project.md",
-        }
-        response = post(url, form)
-        assert response.status == 303
-        assert "request=" in response.headers["Location"]
-        requests = requests_for_opportunity(root, PROMOTED_ID)
-        assert len(requests) == 1
-        page = urlopen(url + response.headers["Location"]).read().decode()
-        assert "Manual request created at" in page
-        assert requests[0]["path"] in page
-        assert "Awaiting agent response" in page
+    register(root)
+    application = start_application(root, opportunity_id=PROMOTED_ID)
+    result = request_for_opportunity(root, PROMOTED_ID, "essay", "Synthetic request")
+    [row] = requests_linked_to(root, "application", application["application_id"])
+    assert row["path"] == result["request_path"]
+    assert requests_for_opportunity(root, PROMOTED_ID)[0]["path"] == result["request_path"]
 
-        folder = root / requests[0]["path"]
+
+def test_the_app_creates_a_request_and_shows_response_states(tmp_path):
+    root = seeded_workspace(tmp_path)
+    with section(root) as app:
+        made = app.post(
+            f"/items/{PROMOTED_ID}/requests",
+            {
+                "artifact_type": "short-answer",
+                "request_text": "Write a synthetic short answer using cited private facts.",
+                "references": ["sources/synthetic-project.md"],
+            },
+        )
+        [row] = made["item"]["requests"]
+        assert row["path"] == made["request_path"] and row["response_status"] == "awaiting-response"
+
+        folder = root / row["path"]
         (folder / "response.json").write_text("{invalid", encoding="utf-8")
-        page = urlopen(url + f"/?view=active&item={PROMOTED_ID}").read().decode()
-        assert "Response needs correction" in page
+        [row] = app.get(f"/items/{PROMOTED_ID}")["requests"]
+        assert row["response_status"] == "invalid-response" and row["response_errors"]
         (folder / "drafts" / "answer.txt").write_text("A simple prototype.\n", encoding="utf-8")
         draft = {
             "schema_version": "1.0",
-            "request_id": requests[0]["request_id"],
+            "request_id": row["request_id"],
             "status": "drafted",
             "artifacts": [{"path": "drafts/answer.txt", "kind": "draft"}],
             "source_refs": ["sources/synthetic-project.md"],
@@ -103,5 +107,4 @@ def test_dashboard_creates_manual_request_and_shows_response_states(tmp_path):
             "custom": {},
         }
         (folder / "response.json").write_text(json.dumps(draft), encoding="utf-8")
-        page = urlopen(url + f"/?view=active&item={PROMOTED_ID}").read().decode()
-        assert "Draft available" in page
+        assert app.get(f"/items/{PROMOTED_ID}")["requests"][0]["response_status"] == "drafted"

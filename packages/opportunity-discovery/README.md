@@ -3,7 +3,7 @@
 Internship, research, program and event listings are spread across hundreds of
 company job boards and community lists. Opportunity Discovery collects them in
 one place, tracks what changed, ranks them against your interests, and lets you
-review leads and track applications in a local dashboard. It's meant for
+review leads in the Student Workspace app. It's meant for
 undergraduate students. Your own AI agent (Claude Code or Codex) builds your
 profile, looks into promising leads and helps with drafts; the app runs locally
 and never submits anything for you.
@@ -15,8 +15,7 @@ You need Windows, Python 3.14 or newer (setup can install it), and an AI agent
 that can read files, run commands and browse the web.
 
 1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip), extract it and run `Install.cmd`.
-2. Choose Opportunity Discovery in the wizard. You can also turn on daily
-   collection at 7:30 a.m.; it's off unless you check it.
+2. Choose a folder. Daily collection at 7:30 a.m. is off unless you check it.
 3. Follow [set up your profile and first recommendations](docs/AI_SETUP.md).
    The first collection takes about 10 minutes.
 
@@ -24,14 +23,15 @@ To update, download the latest setup ZIP and run it on the same workspace.
 
 ## Use
 
-Double-click **Open Dashboard.cmd** in your workspace. **Home** shows the
-opportunities your AI has reviewed and recommends; **Explore** lets you search
-every collected lead. Mark items done or hide them as you go.
+Double-click **Open Student Workspace.cmd** in your workspace and choose
+**Opportunities**. **Consider first** shows the opportunities your AI has
+reviewed and recommends; **Explore** lets you search every collected lead. Mark
+items done or hide them as you go, and use **Add a posting** for one you found
+yourself.
 
-To refresh recommendations, close the dashboard and send the step 2 prompt from
-the [setup guide](docs/AI_SETUP.md) again. For help with an application, open
-the opportunity's **Application preparation** section and give the resulting
-request to your AI.
+To refresh recommendations, send the step 2 prompt from the
+[setup guide](docs/AI_SETUP.md) again. To apply, choose **Start application** on
+an opportunity; the application opens in **Applications**.
 
 ## More
 

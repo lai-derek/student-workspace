@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "application-request.schema.json",
-  "title": "Private manual application request",
+  "title": "Private agent request, in requests/<request_id>/",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "request_id", "target", "artifact_type", "request_text", "created_at", "status", "custom"],
@@ -17,6 +17,20 @@
         "kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
         "id": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
         "url": {"type": ["string", "null"], "format": "uri", "pattern": "^https?://\\S+$"}
+      }
+    },
+    "links": {
+      "description": "What the request is for; it appears wherever one of these is shown. Requests made by 2026.11.1 and earlier have none.",
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "id"],
+        "properties": {
+          "kind": {"enum": ["application", "resume", "opportunity"]},
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"}
+        }
       }
     },
     "artifact_type": {"enum": ["resume", "cover-letter", "essay", "short-answer", "application-notes", "interview-prep", "other"]},

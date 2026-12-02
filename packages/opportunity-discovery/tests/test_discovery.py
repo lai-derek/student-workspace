@@ -7,9 +7,9 @@ import pytest
 from student_workspace.state import WorkspaceStateError
 
 from opportunity_discovery.actions import mark_workspace_opportunity
-from opportunity_discovery.dashboard import render_dashboard
 from opportunity_discovery.discovery import list_curated_home, list_explore
 from opportunity_discovery.review import apply_workspace_review
+from tests.section import section
 from tests.test_review import make_generation, make_workspace, materialize_review
 
 PROMOTED = "opp_239f53013db5046110ffb26dfb5c5188"
@@ -50,12 +50,12 @@ def test_imported_decisions_drive_home_order_and_user_state(tmp_path):
     apply_workspace_review(root, materialize_review(tmp_path, reverse_priority), manifest_path=manifest)
     home = list_curated_home(root)
     assert [item["opportunity_id"] for item in home["items"]] == [RESEARCH, PROMOTED]
-    page = render_dashboard(root, "token", {}, manifest_path=manifest)
-    assert page.index(RESEARCH) < page.index(PROMOTED)
-    assert "Why selected: profile relevant, official page current" in page
-    assert "Next: Recheck the official page" in page
-    assert "availability or eligibility facts" in page
-    assert "Source-stated deadline" not in page  # Home uses the private review detail.
+    with section(root, manifest) as app:
+        assert app.ids(view="home") == [RESEARCH, PROMOTED]
+        first, second = app.get("/items", view="home")["items"]
+    assert first["review"]["reason_codes"] == ["profile-relevant", "official-page-current"]
+    assert first["next_action"].startswith("Recheck the official page")
+    assert "availability or eligibility facts" in second["next_action"]
 
     mark_workspace_opportunity(root, RESEARCH, "done")
     assert [item["opportunity_id"] for item in list_curated_home(root)["items"]] == [PROMOTED]
@@ -74,55 +74,50 @@ def test_unreviewed_outside_imported_batch_remains_searchable_in_explore(tmp_pat
     assert page["reviewed_count"] == 4
     assert page["unreviewed_count"] == 1
     assert [item["opportunity_id"] for item in page["items"]] == [UNREVIEWED]
-    html = render_dashboard(
-        root, "token", {"view": "explore", "search": "Embedded Firmware Internship"}, manifest_path=manifest
-    )
-    assert UNREVIEWED in html
-    assert "Current queue: 5; reviews imported: 4; no review imported: 1" in html
-    assert "Collector text and links are unverified" in html
-    assert 'name="review_status"' in html
+    with section(root, manifest) as app:
+        found = app.get(
+            "/items", view="explore", search="Embedded Firmware Internship", review_status="unreviewed"
+        )
+        assert [item["opportunity_id"] for item in found["items"]] == [UNREVIEWED]
+        summary = found["summary"]
+        assert (summary["queue_count"], summary["reviewed_count"], summary["unreviewed_count"]) == (5, 4, 1)
 
 
 def test_absent_or_failed_review_is_not_an_empty_opportunity_judgment(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)
     add_review_queue(manifest)
-    home = render_dashboard(root, "token", {}, manifest_path=manifest)
-    assert "No AI review has been imported yet" in home
-    assert "If review import failed, correct it and retry" in home
-    assert "A failed or absent review never means the queue has nothing worth doing" in home
-    assert "Current queue: 5; reviews imported: 0; no review imported: 5" in home
-    assert UNREVIEWED not in home
-    assert UNREVIEWED in render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
+    with section(root, manifest) as app:
+        home = app.get("/items", view="home")
+        assert home["items"] == [] and home["reviewed_count"] == 0
+        assert app.get("/summary")["unreviewed_count"] == 5
+        assert UNREVIEWED in app.ids(view="explore")
 
     def bad_generation(document):
         document["packet_generation_id"] = "b" * 64
 
     with pytest.raises(WorkspaceStateError, match="generation_id does not match"):
         apply_workspace_review(root, materialize_review(tmp_path, bad_generation), manifest_path=manifest)
-    assert "No AI review has been imported yet" in render_dashboard(root, "token", {}, manifest_path=manifest)
+    with section(root, manifest) as app:
+        assert app.get("/items", view="home")["reviewed_count"] == 0
 
     queue_path = manifest.parent / "review_queue.jsonl"
     queue_path.write_text(queue_path.read_text(encoding="utf-8") + "{}\n", encoding="utf-8")
-    unavailable = render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
-    assert "Explore unavailable" in unavailable
-    assert "hash does not match" in unavailable
-    assert "Current queue unavailable" in unavailable
-    assert "current queue leads</span>" in unavailable
-    assert "No leads match" not in unavailable
+    with section(root, manifest) as app:
+        unavailable = app.get("/items", view="explore")
+        assert unavailable["items"] == [] and "hash does not match" in unavailable["summary"]["error"]
+        assert unavailable["summary"]["queue_count"] is None
+        assert unavailable["summary"]["not_collected"] is False
+        assert app.get("/items", view="home")["items"] == []  # the rest still works
 
 
-def test_dashboard_before_first_collection_explains_instead_of_erroring(tmp_path):
+def test_before_the_first_collection_explore_is_empty_not_broken(tmp_path):
     root = make_workspace(tmp_path)
     missing = tmp_path / "never-collected" / "export_manifest.json"
-    for view in ({}, {"view": "explore"}):
-        page = render_dashboard(root, "token", view, manifest_path=missing)
-        assert "No leads collected yet" in page
-        assert "Errno" not in page
-        assert "Explore unavailable" not in page
-    explore = render_dashboard(root, "token", {"view": "explore"}, manifest_path=missing)
-    assert "Explore fills in after the first collection" in explore
-    assert "Current queue unavailable" not in explore
+    with section(root, missing) as app:
+        for summary in (app.get("/summary"), app.get("/items", view="explore")["summary"]):
+            assert summary["not_collected"] is True
+            assert "No leads collected yet" in summary["error"] and "Errno" not in summary["error"]
 
 
 def test_explore_filters_type_and_shows_newly_discovered_first(tmp_path):
@@ -148,14 +143,12 @@ def test_explore_filters_type_and_shows_newly_discovered_first(tmp_path):
     assert [
         item["opportunity_id"] for item in list_explore(root, manifest_path, search="Boston")["items"]
     ] == [PROMOTED]
-    html = render_dashboard(
-        root, "token", {"view": "explore", "engagement_type": "program"}, manifest_path=manifest_path
-    )
-    assert 'name="engagement_type"' in html
-    assert "First found: 2026-09-29" in html
+    with section(root, manifest_path) as app:
+        [program] = app.get("/items", view="explore", engagement_type="program")["items"]
+    assert program["first_seen"].startswith("2026-09-29")
 
 
-def test_explore_escapes_source_text_from_a_valid_manifest(tmp_path):
+def test_explore_returns_source_text_as_data(tmp_path):
     root = make_workspace(tmp_path)
     manifest_path = make_generation(tmp_path)
     add_review_queue(manifest_path)
@@ -170,11 +163,14 @@ def test_explore_escapes_source_text_from_a_valid_manifest(tmp_path):
     )
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    page = render_dashboard(
-        root, "token", {"view": "explore", "search": "script"}, manifest_path=manifest_path
-    )
-    assert "&lt;script&gt;" in page
-    assert '<script>alert("lead")</script>' not in page
+    with section(root, manifest_path) as app:
+        response = app.client.get(
+            "/api/tools/opportunity-discovery/items", params={"view": "explore", "search": "script"}
+        )
+    # JSON, which the interface shows as text; the app's policy also blocks inline scripts.
+    assert response.headers["content-type"] == "application/json"
+    assert "script-src 'self'" in response.headers["content-security-policy"]
+    assert response.json()["items"][0]["title"] == '<script>alert("lead")</script>'
 
 
 def test_review_timestamp_without_imported_disposition_does_not_count_as_review(tmp_path):

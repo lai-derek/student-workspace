@@ -9,11 +9,11 @@ tools for an explicitly selected private workspace. The collector collects,
 normalizes, deduplicates, and exports broad public opportunity leads. A separate
 private review workflow consumes selected leads and owns all applicant-specific
 work: verification on official pages, eligibility analysis, ranking, the "Do now" /
-"Prepare next" action view, application management, and drafting.
+"Prepare next" action view, and drafting.
 
 It is a Student Workspace tool: the separate `student-workspace` package owns
 workspace setup, shared state helpers, the source registry, backup/restore/audit,
-application handoffs and installation. This repository declares how it joins a
+the shared application record, agent requests and installation. This repository declares how it joins a
 workspace in `student-workspace-tool.json` and implements its `setup` and `check`
 hooks in `tool_setup.py`. In an installed workspace the collector's database,
 exports and logs live in `.student-workspace/opportunity-discovery/`. Runtime
@@ -97,6 +97,12 @@ reviewable diffs. They do not silently self-modify production behavior.
 
 - `src/opportunity_discovery/` — engine (adapters, pipeline, scoring, export,
   CLI). Start with `pipeline.py` and `scoring.py`.
+- `src/opportunity_discovery/web.py` — Opportunities in the app, mounted by
+  student-workspace behind its request checks. `adding.py` and `single.py` add
+  a posting the student found; they never change public sources or the
+  collection, and never fetch sites that need a sign-in.
+- Application status lives in student-workspace's shared application record.
+  The board reads it and never stores it.
 - `src/opportunity_discovery/availability.py` — marks overlaps with the student's
   plans and applies confirmed exclusions when a feed is read. It never affects
   screening, collection, public exports or saved board decisions.

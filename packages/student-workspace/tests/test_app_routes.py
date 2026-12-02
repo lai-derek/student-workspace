@@ -1,0 +1,260 @@
+"""The app's application routes, and the routes tools add: same checks, isolated failures."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+from student_workspace import applications as records
+from student_workspace.studio.store import Studio
+from student_workspace.web import app as app_module
+from student_workspace.web import tool_routes
+from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH
+from student_workspace.workspace import initialize_workspace
+
+PORT = 8767
+TOKEN = "test-token-not-secret"
+BASE = f"http://127.0.0.1:{PORT}"
+WRITE = {"origin": BASE, CSRF_HEADER: "1"}
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    path = tmp_path / "Student Workspace"
+    initialize_workspace(path)
+    return path
+
+
+def client(root: Path, *, signed_in: bool = True) -> TestClient:
+    session = TestClient(
+        app_module.create_app(root, TOKEN, port=PORT), base_url=BASE, raise_server_exceptions=False
+    )
+    if signed_in:
+        session.get(f"{SESSION_START_PATH}?token={TOKEN}", follow_redirects=False)
+    return session
+
+
+def post(session: TestClient, path: str, body: object = None, status: int = 200) -> dict:
+    response = session.post(path, json=body or {}, headers=WRITE)
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+# ---------- applications ----------
+
+
+def test_an_application_through_the_app(root: Path) -> None:
+    session = client(root)
+    made = post(session, "/api/applications", {"title": "Example Lab"})
+    identifier = made["application_id"]
+    assert made["status"] == "in-progress" and made["requests"] == []
+    changed = post(
+        session,
+        f"/api/applications/{identifier}/status",
+        {"status": "interview", "interview_on": "2027-02-03"},
+    )
+    assert changed["interview_on"] == "2027-02-03"
+    changed = post(
+        session,
+        f"/api/applications/{identifier}/details",
+        {"deadline": {"date": "2027-01-15"}, "next_action": {"text": "Practice"}},
+    )
+    assert changed["effective_deadline"]["source"] == "student"
+    # Only what was sent changes; null clears.
+    changed = post(session, f"/api/applications/{identifier}/details", {"next_action": None})
+    assert changed["next_action"] is None and changed["deadline"]["date"] == "2027-01-15"
+    changed = post(
+        session,
+        f"/api/applications/{identifier}/requests",
+        {"artifact_type": "essay", "request_text": "Draft the essay"},
+    )
+    assert changed["requests"][0]["links"] == [{"kind": "application", "id": identifier}]
+    listing = session.get("/api/applications").json()
+    assert [item["title"] for item in listing["applications"]] == ["Example Lab"]
+    assert post(session, f"/api/applications/{identifier}/archive", {"archived": True})["archived"] is True
+    assert post(session, "/api/applications/app_0000000000000000/status", {"status": "offered"}, 400)
+
+
+def test_i_already_applied_sets_the_status_and_its_date(root: Path) -> None:
+    session = client(root)
+    made = post(session, "/api/applications", {"title": "Example", "applied_on": "2026-11-30"})
+    assert made["status"] == "submitted" and made["history"][0]["on"] == "2026-11-30"
+
+
+def test_a_taken_folder_is_a_choice_not_an_error_message(root: Path) -> None:
+    (root / "applications/example-lab").mkdir()
+    session = client(root)
+    refused = post(session, "/api/applications", {"title": "Example Lab"}, 409)
+    assert refused["folder_taken"] == {
+        "folder": "applications/example-lab",
+        "usable": True,
+        "alternative": "applications/example-lab-2",
+    }
+    post(session, "/api/applications", {"title": "Example Lab", "folder": "applications/example-lab"})
+
+
+def test_resume_link_and_posting_based_checks(root: Path) -> None:
+    session = client(root)
+    identifier = post(session, "/api/applications", {"title": "Example"})["application_id"]
+    made = post(
+        session, "/api/studio/resumes", {"resume_name": "Hardware", "name": "Alex Rivera", "contact": []}
+    )
+    linked = post(session, f"/api/applications/{identifier}/resume", {"version_id": made["id"]})
+    assert linked["resume"]["label"] == f"Hardware · {made['name']}" and not linked["resume"]["deleted"]
+    version = session.get(f"/api/studio/versions/{made['id']}").json()
+    assert version["used_by"][0]["title"] == "Example"
+    assert session.get("/api/studio/resumes").json()[0]["versions"][0]["used_by"][0]["title"] == "Example"
+    post(session, f"/api/applications/{identifier}/posting", {"text": "Use Verilog. Verilog daily."})
+    checks = f"/api/studio/versions/{made['id']}/checks"
+    assert session.get(checks).json()["keywords"]["terms"] == []
+    terms = session.get(f"{checks}?application={identifier}").json()["keywords"]["terms"]
+    assert "Verilog" in {row["term"] for row in terms}
+    post(session, f"/api/studio/versions/{made['id']}/new-version")
+    post(session, f"/api/studio/versions/{made['id']}/delete", {}, 400)
+    post(session, f"/api/studio/versions/{made['id']}/delete", {"confirmed": True})
+    assert session.get(f"/api/applications/{identifier}").json()["resume"]["deleted"] is True
+
+
+def test_forget_needs_the_typed_word_and_keeps_the_resume(root: Path) -> None:
+    session = client(root)
+    identifier = post(session, "/api/applications", {"title": "Example"})["application_id"]
+    with Studio(root) as studio:
+        version = studio.create_resume("Hardware", header={"name": "Alex", "contact": []})[1]
+    post(session, f"/api/applications/{identifier}/resume", {"version_id": version})
+    plan = session.get(f"/api/applications/{identifier}/forget").json()
+    assert plan["folder"] == "applications/example" and plan["resume_kept"].startswith("Hardware")
+    post(session, f"/api/applications/{identifier}/forget", {"confirm": "forget"}, 400)
+    post(session, f"/api/applications/{identifier}/forget", {"confirm": "FORGET"})
+    assert session.get("/api/applications").json()["applications"] == []
+    with Studio(root) as studio:
+        assert studio.version(version)["resume_name"] == "Hardware"
+
+
+def test_damaged_and_duplicate_records_are_listed(root: Path) -> None:
+    made = records.start_application(root, title="Lab")
+    for name, content in (
+        ("copy", (root / made["path"] / "application.json").read_bytes()),
+        ("bad", b"{"),
+    ):
+        folder = root / "applications" / name
+        folder.mkdir()
+        (folder / "application.json").write_bytes(content)
+    session = client(root)
+    listing = session.get("/api/applications").json()
+    assert [row["path"] for row in listing["problems"]] == ["applications/bad"]
+    assert sorted(listing["duplicates"][0]["paths"]) == ["applications/copy", "applications/lab"]
+    post(session, "/api/applications/keep-duplicate", {"path": "applications/lab"})
+    assert session.get("/api/applications").json()["duplicates"] == []
+
+
+# ---------- tool routes ----------
+
+
+def register(root: Path, *names: str) -> None:
+    path = root / ".student-workspace/workspace.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata["tools"] = [
+        {"name": name, "version": "0", "path": f"tools/{name}", "options": []} for name in names
+    ]
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+
+
+def tool(**changes: object) -> SimpleNamespace:
+    def router(_root: Path) -> APIRouter:
+        api = APIRouter()
+
+        @api.get("/ping")
+        def ping() -> dict[str, str]:
+            return {"answer": "pong"}
+
+        @api.post("/write")
+        def write() -> dict[str, str]:
+            return {"answer": "written"}
+
+        @api.get("/crash")
+        def crash() -> None:
+            raise RuntimeError("synthetic crash")
+
+        return api
+
+    return SimpleNamespace(**{"INTERFACE_VERSION": 1, "router": router, **changes})
+
+
+def install(monkeypatch: pytest.MonkeyPatch, **modules: object) -> None:
+    def load(module: object) -> object:
+        if isinstance(module, Exception):
+            raise module
+        return module
+
+    points = [
+        SimpleNamespace(name=name.replace("_", "-"), load=lambda module=module: load(module))
+        for name, module in modules.items()
+    ]
+    monkeypatch.setattr(tool_routes, "_entry_points", lambda: points)
+
+
+def test_tool_routes_pass_the_same_request_checks(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    register(root, "opportunity-discovery")
+    install(monkeypatch, opportunity_discovery=tool())
+    base = "/api/tools/opportunity-discovery"
+    assert client(root, signed_in=False).get(f"{base}/ping").status_code == 401
+    session = client(root)
+    assert session.get(f"{base}/ping").json() == {"answer": "pong"}
+    assert session.get(f"{base}/ping", headers={"host": "evil.example"}).status_code == 400
+    assert session.post(f"{base}/write").status_code == 403
+    assert session.post(f"{base}/write", headers={"origin": BASE}).status_code == 403
+    assert (
+        session.post(f"{base}/write", headers={**WRITE, "origin": "http://evil.example"}).status_code == 403
+    )
+    assert session.post(f"{base}/write", headers=WRITE).json() == {"answer": "written"}
+    assert session.get(f"{base}/missing").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        ImportError("no module named synthetic"),
+        tool(INTERFACE_VERSION=2),
+        tool(router=lambda _root: {"not": "a router"}),
+        tool(router=lambda _root: 1 / 0),
+        SimpleNamespace(INTERFACE_VERSION=1),
+    ],
+)
+def test_a_broken_tool_shows_its_error_in_its_own_section(
+    root: Path, monkeypatch: pytest.MonkeyPatch, broken: object
+) -> None:
+    register(root, "opportunity-discovery", "academic-planning")
+    install(monkeypatch, opportunity_discovery=broken, academic_planning=tool())
+    session = client(root)
+    sections = {row["id"]: row["error"] for row in session.get("/api/sections").json()}
+    assert sections["opportunities"] and sections["courses"] is None and sections["applications"] is None
+    assert session.get("/api/tools/opportunity-discovery/ping").status_code == 404
+    assert session.get("/api/tools/academic-planning/ping").json() == {"answer": "pong"}
+    assert post(session, "/api/applications", {"title": "Still works"})["status"] == "in-progress"
+
+
+def test_a_tool_route_that_crashes_stops_nothing_else(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    register(root, "opportunity-discovery")
+    install(monkeypatch, opportunity_discovery=tool())
+    session = client(root)
+    assert session.get("/api/tools/opportunity-discovery/crash").status_code == 500
+    assert session.get("/api/applications").status_code == 200
+
+
+def test_only_registered_tools_are_asked(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, opportunity_discovery=RuntimeError("must not load"))
+    session = client(root)
+    assert "opportunities" not in {row["id"] for row in session.get("/api/sections").json()}
+    assert session.get("/api/tools/opportunity-discovery/ping").status_code == 404
+
+
+def test_an_older_tool_without_routes_says_so(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    register(root, "opportunity-discovery", "academic-planning")
+    install(monkeypatch)
+    sections = {row["id"]: row["error"] for row in client(root).get("/api/sections").json()}
+    assert "run setup again" in sections["opportunities"] and sections["courses"] is None

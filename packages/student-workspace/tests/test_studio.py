@@ -14,7 +14,7 @@ import pytest
 from pypdf import PdfReader
 
 from student_workspace.cli import main as cli_main
-from student_workspace.studio import ats, db, export, handoff, importer
+from student_workspace.studio import ats, db, export, handoff, importer, review
 from student_workspace.studio.markup import plain, segments, smarten
 from student_workspace.studio.render import Renderer, compile_source, export_source
 from student_workspace.studio.store import TEMPLATES, Studio, StudioError
@@ -44,10 +44,10 @@ def studio(tmp_path: Path):
         yield opened
 
 
-def build(studio: Studio, folder: str = "applications/acme") -> dict[str, str]:
+def build(studio: Studio, name: str = "Acme") -> dict[str, str]:
     """A small resume: one education entry, one project with three bullets."""
     resume_id, version_id = studio.create_resume(
-        folder, header=HEADER, skills=[{"label": "Languages", "value": "Python, C++"}], day=DAY
+        name, header=HEADER, skills=[{"label": "Languages", "value": "Python, C++"}], day=DAY
     )
     edu = studio.add_section(version_id, "Education", "education")
     school = studio.create_entry(
@@ -79,6 +79,8 @@ def bullet_texts(studio: Studio, version_id: str) -> list[str]:
 
 # ---------- database ----------
 
+VERSIONS = [1, 2, 3]
+
 
 def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> None:
     root = tmp_path / "Student Workspace"
@@ -90,7 +92,9 @@ def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> No
         start.wait()
         with Studio(root) as studio:
             assert studio.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-            assert [row[0] for row in studio.conn.execute("SELECT version FROM schema_migrations")] == [1, 2]
+            assert [
+                row[0] for row in studio.conn.execute("SELECT version FROM schema_migrations")
+            ] == VERSIONS
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         opens = [pool.submit(open_studio) for _ in range(workers)]
@@ -108,21 +112,95 @@ def test_database_lives_in_the_workspace_and_migrates_once(tmp_path: Path, monke
     with monkeypatch.context() as patch:
         patch.setattr(db, "MIGRATIONS", original_migrations)
         with Studio(root) as studio:
-            original = build(studio)["version"]
+            original = old_resume(studio, "applications/acme")
 
     assert (root / db.DB_RELATIVE).is_file()
 
     def read_upgraded() -> None:
         with Studio(root) as studio:
             versions = [row[0] for row in studio.conn.execute("SELECT version FROM schema_migrations")]
-            assert versions == [1, 2]
+            assert versions == VERSIONS
             assert studio.version(original)["pinned"] is False
             assert bullet_texts(studio, original)[0].startswith("Built an **offline**")
+            assert studio.version(original)["resume_name"] == "acme"
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         reads = [pool.submit(read_upgraded) for _ in range(4)]
         for read in reads:
             read.result()
+
+
+def old_resume(studio: Studio, folder: str) -> str:
+    """A resume as 0.2.0 saved it: named by its application folder, with an export on record."""
+    c = studio.conn
+    suffix = folder.replace("/", "_")
+    version = f"ver_{suffix}"
+    with c:
+        c.execute("INSERT INTO resumes VALUES (?,?,'Own posting text','t','t')", (f"res_{suffix}", folder))
+        c.execute(
+            "INSERT INTO versions (id, resume_id, name, header, exported_source_sha256,"
+            " exported_pdf_sha256, exported_at, created_at, updated_at)"
+            " VALUES (?,?,'resume-2026-11-22','{\"name\": \"Alex\"}','a','b','t','t','t')",
+            (version, f"res_{suffix}"),
+        )
+        section = studio.add_section(version, "Projects", "project")
+        entry = studio.create_entry("project", "Offline Note Taker")
+        studio.add_entry_to_section(section, entry)
+        studio.add_bullet(version, entry, "Built an **offline** app that writes structured notes.")
+    return version
+
+
+def test_a_0_2_0_database_becomes_a_resume_drive_and_loses_nothing(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    old = tmp_path / "migrations-0.2.0"
+    old.mkdir()
+    for number in ("0001_studio", "0002_pinned_versions"):
+        (old / f"{number}.sql").write_bytes((db.MIGRATIONS / f"{number}.sql").read_bytes())
+    exported = root / "applications/acme/resume-2026-11-22.pdf"
+    exported.parent.mkdir(parents=True)
+    exported.write_bytes(b"%PDF exported by 0.2.0")
+    folders = ["applications/acme", "applications/labs/acme", "applications/opp_" + "0" * 32]
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", old)
+        with Studio(root) as studio:
+            versions = {folder: old_resume(studio, folder) for folder in folders}
+            studio.set_pinned(versions[folders[0]], True)
+
+    with Studio(root) as studio:
+        names = {r["versions"][0]["id"]: r["name"] for r in studio.resumes()}
+        assert names == {versions[folder]: folder.removeprefix("applications/") for folder in folders}
+        first = studio.version(versions[folders[0]])
+        assert first["pinned"] is True and first["archived"] is False
+        assert first["posting_text"] == "Own posting text"
+        assert bullet_texts(studio, first["id"]) == ["Built an **offline** app that writes structured notes."]
+        assert len(studio.conn.execute("PRAGMA foreign_key_check").fetchall()) == 0
+    assert exported.read_bytes() == b"%PDF exported by 0.2.0"  # no files move
+
+
+def test_an_interrupted_migration_leaves_the_0_2_0_database_as_it_was(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    old, broken = tmp_path / "old", tmp_path / "broken"
+    for folder in (old, broken):
+        folder.mkdir()
+        for number in ("0001_studio", "0002_pinned_versions"):
+            (folder / f"{number}.sql").write_bytes((db.MIGRATIONS / f"{number}.sql").read_bytes())
+    script = (db.MIGRATIONS / "0003_resume_drive.sql").read_text(encoding="utf-8")
+    (broken / "0003_resume_drive.sql").write_text(script + "\nSELECT * FROM missing;\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", old)
+        with Studio(root) as studio:
+            version = old_resume(studio, "applications/acme")
+        patch.setattr(db, "MIGRATIONS", broken)
+        with pytest.raises(sqlite3.OperationalError, match="missing"):
+            Studio(root)
+        patch.setattr(db, "MIGRATIONS", old)
+        with Studio(root) as studio:
+            row = studio.conn.execute("SELECT application_folder FROM resumes").fetchone()
+            assert row[0] == "applications/acme"
+    with Studio(root) as studio:
+        assert studio.version(version)["resume_name"] == "acme"
 
 
 def test_foreign_keys_are_enforced(studio: Studio) -> None:
@@ -214,8 +292,10 @@ def test_new_version_copies_everything_under_a_new_name(studio: Studio) -> None:
         (lambda s, ids: s.set_settings(ids["version"], {"font_size": 40}), "font_size"),
         (lambda s, ids: s.set_settings(ids["version"], {"colour": 1}), "unknown settings"),
         (lambda s, ids: s.set_template(ids["version"], "fancy"), "template must be"),
-        (lambda s, ids: s.create_resume("../outside", header=HEADER), "below applications/"),
-        (lambda s, ids: s.create_resume("applications/acme", header=HEADER), "already has a resume"),
+        (lambda s, ids: s.create_resume("  ", header=HEADER), "can't be empty"),
+        (lambda s, ids: s.create_resume("Acme", header=HEADER), "already a resume named Acme"),
+        (lambda s, ids: s.rename(ids["resume"], "x" * 121), "longer than"),
+        (lambda s, ids: s.set_archived("res_missing", True), "not found"),
         (lambda s, ids: s.edit_bullet(ids["version"], "bul_missing", "x"), "not found"),
     ],
 )
@@ -293,52 +373,52 @@ def test_settings_change_the_layout(studio: Studio, renderer: Renderer) -> None:
 # ---------- export ----------
 
 
-def test_export_writes_matching_source_and_pdf(studio: Studio) -> None:
+def test_a_download_is_its_source_compiled_and_is_not_tracked(studio: Studio, tmp_path: Path) -> None:
     ids = build(studio)
     v = ids["version"]
-    result = export.export_version(studio, v)
-    source = studio.root / result["source_path"]
-    pdf = studio.root / result["pdf_path"]
-    assert source.name == "resume-2026-11-22.typ" and pdf.name == "resume-2026-11-22.pdf"
-    assert source.parent == studio.root / "applications" / "acme"
-    assert export.export_state(studio, v)["state"] == "current"
-    assert export.verify_export(studio, v)
+    source = export.build(studio, v, "typ").decode("utf-8")
+    assert compile_source(source) == export.build(studio, v, "pdf")
+    assert export.file_name(studio, v, "pdf") == "Acme resume-2026-11-22.pdf"
+    before = studio.version(v)
+    path = export.write_file(studio, v, tmp_path / "out.typ")
+    path.write_text("edited by hand", encoding="utf-8")
+    assert studio.version(v) == before
 
 
-def test_editing_after_export_marks_the_export_outdated(studio: Studio) -> None:
+def test_export_refuses_to_overwrite_and_odd_paths(studio: Studio, tmp_path: Path) -> None:
+    v = build(studio)["version"]
+    target = tmp_path / "resume.pdf"
+    target.write_bytes(b"%PDF handmade")
+    with pytest.raises(StudioError, match="already exists"):
+        export.write_file(studio, v, target)
+    assert target.read_bytes() == b"%PDF handmade"
+    with pytest.raises(StudioError, match=".pdf or .typ"):
+        export.write_file(studio, v, tmp_path / "resume.docx")
+    with pytest.raises(StudioError, match="doesn't exist"):
+        export.write_file(studio, v, tmp_path / "missing" / "resume.pdf")
+    assert list(tmp_path.glob(".resume*")) == []
+
+
+def test_a_failed_compile_leaves_no_file(studio: Studio, tmp_path: Path) -> None:
     ids = build(studio)
-    v = ids["version"]
-    export.export_version(studio, v)
-    studio.edit_bullet(v, ids["b1"], "A later wording.")
-    assert export.export_state(studio, v)["state"] == "outdated"
-    assert export.verify_export(studio, v)  # the files on disk still match each other
-    export.export_version(studio, v)
-    assert export.export_state(studio, v)["state"] == "current"
+    studio.set_raw(ids["version"], ids["b1"], "#nonexistent-function()")
+    with pytest.raises(StudioError, match="typesetting failed"):
+        export.write_file(studio, ids["version"], tmp_path / "resume.pdf")
+    assert not (tmp_path / "resume.pdf").exists()
 
 
-def test_outside_edits_are_detected_and_not_overwritten(studio: Studio) -> None:
+def test_resumes_are_renamed_and_archived_without_touching_their_versions(studio: Studio) -> None:
     ids = build(studio)
-    v = ids["version"]
-    result = export.export_version(studio, v)
-    source = studio.root / result["source_path"]
-    source.write_text(
-        source.read_text(encoding="utf-8").replace("Example University", "Edited By Hand"), encoding="utf-8"
-    )
-    assert export.export_state(studio, v)["state"] == "changed-outside"
-    assert not export.verify_export(studio, v)
-    with pytest.raises(StudioError, match="changed outside"):
-        export.export_version(studio, v)
-    export.export_version(studio, v, replace_outside_edits=True)
-    assert export.verify_export(studio, v)
-
-
-def test_export_refuses_to_overwrite_a_file_it_did_not_write(studio: Studio) -> None:
-    ids = build(studio)
-    folder = studio.root / "applications" / "acme"
-    folder.mkdir(parents=True)
-    (folder / "resume-2026-11-22.pdf").write_bytes(b"%PDF handmade")
-    with pytest.raises(StudioError, match="wasn't written by the studio"):
-        export.export_version(studio, ids["version"])
+    before = studio.version(ids["version"])
+    other, _version = studio.create_resume("Globex", header=HEADER)
+    with pytest.raises(StudioError, match="already a resume named Globex"):
+        studio.rename(ids["resume"], "Globex")
+    studio.rename(ids["resume"], "Hardware")
+    studio.set_archived(ids["resume"], True)
+    after = studio.version(ids["version"])
+    assert (after["resume_name"], after["archived"]) == ("Hardware", True)
+    assert after["sections"] == before["sections"] and after["updated_at"] == before["updated_at"]
+    assert [r["archived"] for r in studio.resumes() if r["id"] == other] == [False]
 
 
 # ---------- import ----------
@@ -394,8 +474,8 @@ def test_import_original_jake_layout(studio: Studio) -> None:
 
 def test_imported_resume_renders_and_reuses_the_library(studio: Studio, renderer: Renderer) -> None:
     tex = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8")
-    first = importer.import_resume(studio, "applications/acme", tex, day=DAY)
-    second = importer.import_resume(studio, "applications/globex", tex, day=DAY)
+    first = importer.import_resume(studio, "Acme", tex, day=DAY)
+    second = importer.import_resume(studio, "Globex", tex, day=DAY)
     assert first["entries_created"] == 4 and second["entries_created"] == 0 and second["entries_reused"] == 4
     assert len([b for e in studio.library() for b in e["bullets"]]) == 4  # bullets shared, not duplicated
     data = studio.render_data(first["version_id"])
@@ -461,7 +541,7 @@ def test_keyword_coverage_marks_missing_terms_and_evidence(studio: Studio) -> No
 # ---------- AI handoff ----------
 
 
-def answer(studio: Studio, request_path: str, variants: list[dict[str, str]]) -> None:
+def answer(studio: Studio, request_path: str, variants: list[dict[str, object]]) -> None:
     folder = studio.root / request_path
     (folder / "drafts" / "variants.json").write_text(
         json.dumps({"schema_version": "1.0", "variants": variants}), encoding="utf-8"
@@ -485,44 +565,126 @@ def answer(studio: Studio, request_path: str, variants: list[dict[str, str]]) ->
 def test_ask_ai_round_trip(studio: Studio) -> None:
     ids = build(studio)
     v = ids["version"]
+    note = studio.add_evidence("Benchmark notes", "Nine models, one talk, WER 3.1% vs 5.6%")
+    studio.link_evidence(note, "bullet", ids["b2"])
     request = handoff.ask_ai(studio, v, ids["proj"], "Make the benchmark bullet more specific")
     target = json.loads((studio.root / request["request_path"] / "target.json").read_text(encoding="utf-8"))
     assert target["kind"] == "studio-section"
-    assert [b["bullet_id"] for b in target["entries"][0]["bullets"]] == [ids["b1"], ids["b2"], ids["b3"]]
+    bullets = target["entries"][0]["bullets"]
+    assert [b["bullet_id"] for b in bullets] == [ids["b1"], ids["b2"], ids["b3"]]
+    assert bullets[1]["evidence"] == [
+        {"id": note, "title": "Benchmark notes", "body": "Nine models, one talk, WER 3.1% vs 5.6%"}
+    ]
     with pytest.raises(StudioError, match="isn't answered yet"):
-        handoff.import_variants(studio, request["request_path"])
+        review.wording_review(studio, request["request_path"])
     assert handoff.requests_for(studio, v)[0]["status"] == "awaiting-response"
 
     answer(
         studio,
         request["request_path"],
         [
-            {"bullet_id": ids["b2"], "text": "Benchmarked nine models on one talk: 3.1% vs 5.6% word error."},
+            {
+                "bullet_id": ids["b2"],
+                "text": "Benchmarked nine models on one talk: 3.1% vs 5.6% word error.",
+                "evidence": [note],
+            },
+            {
+                "bullet_id": ids["b1"],
+                "text": "Built an offline app for structured notes.",
+                "evidence": ["ev_made_up"],
+            },
+            {"bullet_id": ids["b3"], "text": "Labeled 40 photos."},
             {"bullet_id": "bul_not_in_this_section", "text": "ignored"},
         ],
     )
-    result = handoff.import_variants(studio, request["request_path"])
-    assert result["added"] == 1 and len(result["skipped"]) == 1
-    bullet = studio.version(v)["sections"][1]["entries"][0]["bullets"][1]
+    shown = review.wording_review(studio, request["request_path"])
+    rows = shown["rows"]
+    assert shown["pages_now"] == 1 and "problem" in rows[3]
+    first, second, third = rows[:3]
+    # Nothing is saved before review.
+    assert all(not b["variants"] for b in studio.version(v)["sections"][1]["entries"][0]["bullets"])
+    assert first["evidence"][0]["id"] == note and not first["unknown_evidence"] and not first["no_evidence"]
+    assert second["unknown_evidence"] == ["ev_made_up"] and third["no_evidence"]
+    assert first["pages_if_used"] == 1 and not first["conflict"]
+    assert {"change": "added", "text": "Benchmarked"} in first["diff"]
+    assert any(part["change"] == "removed" for part in first["diff"])
+
+    # Use saves and selects it; Keep saves it for later; Reject adds nothing.
+    review.choose(studio, request["request_path"], first["key"], "use")
+    review.choose(studio, request["request_path"], second["key"], "keep")
+    review.choose(studio, request["request_path"], third["key"], "reject")
+    bullets = studio.version(v)["sections"][1]["entries"][0]["bullets"]
     assert (
-        bullet["variants"][0]["source"] == "ai"
-        and bullet["variants"][0]["request_id"] == request["request_id"]
+        bullets[1]["text"] == first["proposed"]
+        and bullets[1]["variants"][0]["request_id"] == request["request_id"]
     )
-    assert handoff.requests_for(studio, v)[0]["imported_variants"] == 1
+    assert bullets[0]["text"].startswith("Built an **offline**") and [
+        x["text"] for x in bullets[0]["variants"]
+    ] == [second["proposed"]]
+    assert bullets[2]["variants"] == []
+    decisions = json.loads(
+        (studio.root / request["request_path"] / "review.json").read_text(encoding="utf-8")
+    )
+    assert {row["choice"] for row in decisions["decisions"].values()} == {"use", "keep", "reject"}
+    assert (studio.root / request["request_path"] / "response.json").is_file()
+    assert handoff.requests_for(studio, v)[0]["imported_variants"] == 2
+
+    # Choices are remembered and can be changed: Reject after Use puts the old wording back.
+    again = review.wording_review(studio, request["request_path"])
+    assert again["rows"][0]["decision"]["choice"] == "use"
+    review.choose(studio, request["request_path"], first["key"], "reject")
+    bullets = studio.version(v)["sections"][1]["entries"][0]["bullets"]
+    assert bullets[1]["text"].startswith("Compared nine models") and bullets[1]["variants"] == []
+
+    # A bullet edited after the request shows both wordings and is flagged.
+    studio.edit_bullet(v, ids["b3"], "Collected and labeled 40 photos.")
+    row = review.wording_review(studio, request["request_path"])["rows"][2]
+    assert (
+        row["conflict"]
+        and row["based_on"].startswith("Collected 40")
+        and row["current"].startswith("Collected and")
+    )
+    with pytest.raises(StudioError, match="choose one of"):
+        review.choose(studio, request["request_path"], first["key"], "maybe")
+
+
+def test_wording_review_flags_a_suggestion_that_adds_a_page(studio: Studio) -> None:
+    ids = build(studio)
+    v = ids["version"]
+    request = handoff.ask_ai(studio, v, ids["proj"], "Longer")
+    answer(studio, request["request_path"], [{"bullet_id": ids["b1"], "text": "Long wording. " * 900}])
+    row = review.wording_review(studio, request["request_path"])["rows"][0]
+    assert row["pages_if_used"] > 1
+
+
+def test_cli_wording_review(studio: Studio, capsys: pytest.CaptureFixture[str]) -> None:
+    ids = build(studio)
+    request = handoff.ask_ai(studio, ids["version"], ids["proj"], "Tighten")
+    answer(studio, request["request_path"], [{"bullet_id": ids["b1"], "text": "Built an offline notes app."}])
+    root, path = str(studio.root), request["request_path"]
+    assert cli_main(["--json", "resume", "review", root, path]) == 0
+    key = json.loads(capsys.readouterr().out)["rows"][0]["key"]
+    assert "no evidence cited" in (
+        cli_main(["resume", "review", root, path]) == 0 and capsys.readouterr().out
+    )
+    assert cli_main(["resume", "choose", root, path, key, "use"]) == 0
+    assert bullet_texts(studio, ids["version"])[0] == "Built an offline notes app."
 
 
 # ---------- command line ----------
 
 
-def test_cli_import_show_export_verify_check(studio: Studio, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_import_show_export_check(studio: Studio, capsys: pytest.CaptureFixture[str]) -> None:
     root = str(studio.root)
     tex = str(FIXTURES / "jake-resume.tex")
-    assert cli_main(["--json", "resume", "import-tex", root, "applications/acme", tex]) == 0
+    assert cli_main(["--json", "resume", "import-tex", root, "Acme", tex]) == 0
     version_id = json.loads(capsys.readouterr().out)["version_id"]
     assert cli_main(["resume", "show", root, version_id]) == 0
     assert "Offline Note Taker" in capsys.readouterr().out
-    assert cli_main(["resume", "export", root, version_id]) == 0
-    assert cli_main(["resume", "verify", root, version_id]) == 0
-    assert "matches its source" in capsys.readouterr().out
+    target = studio.root.parent / "sent.pdf"
+    assert cli_main(["resume", "export", root, version_id, str(target)]) == 0
+    assert target.read_bytes().startswith(b"%PDF")
+    assert cli_main(["resume", "export", root, version_id, str(target)]) == 1
+    assert cli_main(["resume", "export", root, version_id, str(target), "--replace"]) == 0
     assert cli_main(["resume", "check", root, version_id]) == 0
     assert cli_main(["resume", "show", root, "ver_missing"]) == 1

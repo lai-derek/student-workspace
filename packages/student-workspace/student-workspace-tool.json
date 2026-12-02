@@ -3,7 +3,7 @@
   "name": "student-workspace",
   "display_name": "Student Workspace",
   "package": "student-workspace",
-  "owned_paths": [".student-workspace/", "applications/"],
+  "owned_paths": [".student-workspace/", "applications/", "requests/"],
   "protected_paths": ["src/", "schemas/", "skills/"],
   "sqlite_files": [".student-workspace/student-workspace/studio.sqlite3"],
   "check_command": null,

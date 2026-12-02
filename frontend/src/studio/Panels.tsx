@@ -1,12 +1,37 @@
 // Studio side panels for screening checks, agent handoffs, and the header and skills.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
+import { Link } from "react-router";
+import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import type { Run } from "./Outline";
+
+/** The application whose posting to use, or none for the resume's own text. */
+function ApplicationChoice({ version, value, onChange }: { version: Version; value: string; onChange: (id: string) => void }) {
+  const [applications, setApplications] = useState<Application[]>([]);
+  useEffect(() => {
+    api.applications().then((list) => setApplications(list.applications), () => setApplications([]));
+  }, []);
+  const used = new Set(version.used_by.map((use) => use.application_id));
+  const shown = applications.filter((a) => a.open || used.has(a.application_id));
+  return (
+    <Field label="Posting from">
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">This resume's own pasted text</option>
+        {shown.map((a) => (
+          <option key={a.path} value={a.application_id}>
+            {a.title}
+            {a.posting ? "" : " (no posting yet)"}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
 
 export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
   const [checks, setChecks] = useState<Checks | null>(null);
   const [posting, setPosting] = useState(version.posting_text);
+  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -14,10 +39,10 @@ export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
     setLoading(true);
     setError(null);
     api
-      .checks(version.id)
+      .checks(version.id, application || undefined)
       .then(setChecks, (e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [version.id]);
+  }, [version.id, application]);
 
   useEffect(load, [load, version.updated_at]);
 
@@ -40,12 +65,17 @@ export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
         ))}
       </ul>
       <h3 style={{ marginTop: 16 }}>Posting keywords</h3>
-      <Field label="Job posting text" hint="Paste the posting to see which of its terms your resume covers.">
-        <textarea value={posting} onChange={(e) => setPosting(e.target.value)} style={{ minHeight: 100 }} />
-      </Field>
-      <Button size="small" onClick={() => run(() => api.setPosting(version.id, posting))}>
-        Save posting
-      </Button>
+      <ApplicationChoice version={version} value={application} onChange={setApplication} />
+      {application === "" && (
+        <>
+          <Field label="Job posting text" hint="Paste the posting to see which of its terms your resume covers.">
+            <textarea value={posting} onChange={(e) => setPosting(e.target.value)} style={{ minHeight: 100 }} />
+          </Field>
+          <Button size="small" onClick={() => run(() => api.setPosting(version.id, posting)).then(load)}>
+            Save posting
+          </Button>
+        </>
+      )}
       {checks && checks.keywords.terms.length > 0 && (
         <>
           <p className="small">
@@ -85,9 +115,10 @@ const requestStatus: Record<string, string> = {
   drafted: "Ready to import",
 };
 
-export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
+export function AskAiPanel({ version }: { version: Version; run?: Run }) {
   const [section, setSection] = useState(version.sections[0]?.id ?? "");
   const [text, setText] = useState("");
+  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [requests, setRequests] = useState<HandoffRequest[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +135,7 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
     setError(null);
     setMessage(null);
     try {
-      const result = await api.askAi(version.id, section, text);
+      const result = await api.askAi(version.id, section, text, application || undefined);
       setMessage(`Request saved. Give your agent ${result.request_path}/HANDOFF.md.`);
       setText("");
       await load();
@@ -115,21 +146,11 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
     }
   }
 
-  async function importFrom(path: string) {
-    await run(async () => {
-      const result = await api.importVariants(version.id, path);
-      const count = result.result.added;
-      setMessage(`Imported ${count} ${count === 1 ? "variant" : "variants"}. Open a bullet in Edit to choose one.`);
-      return result.version;
-    });
-    load();
-  }
-
   return (
     <div>
       <p className="small muted">
         Save a request for one section, then give its <code>HANDOFF.md</code> to your agent. When it finishes, select
-        Refresh requests and import the suggested wordings.
+        Refresh requests and review the suggested wordings. Nothing is saved until you choose.
       </p>
       <ErrorNote error={error} />
       <Field label="Section">
@@ -141,6 +162,7 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
           ))}
         </select>
       </Field>
+      <ApplicationChoice version={version} value={application} onChange={setApplication} />
       <Field label="What should change?">
         <textarea
           value={text}
@@ -162,12 +184,15 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
               {r.section} <span className="muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
             </span>
             <Badge tone={r.status === "drafted" ? "ok" : r.status.startsWith("invalid") ? "error" : "neutral"}>
-              {r.status === "drafted" && r.imported_variants ? "Imported" : requestStatus[r.status] ?? r.status}
+              {requestStatus[r.status] ?? r.status}
             </Badge>
             {r.status === "drafted" && (
-              <Button size="small" onClick={() => importFrom(r.request_path)}>
-                {r.imported_variants ? "Import again" : "Import variants"}
-              </Button>
+              <Link
+                className="btn btn-secondary btn-small"
+                to={`/review/wording?request=${encodeURIComponent(r.request_path)}&version=${encodeURIComponent(version.id)}`}
+              >
+                Review wording
+              </Link>
             )}
           </div>
           <code className="muted" style={{ overflowWrap: "anywhere" }}>{r.request_path}/HANDOFF.md</code>

@@ -124,3 +124,31 @@ table.terms td, table.terms th { text-align: left; padding: 4px 6px; border-bott
   .nav-title { width: 100%; padding-bottom: 6px; }
   .main { padding: 12px; }
 }
+
+/* Opportunities */
+.opportunity { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+.opportunity:hover { background: #f1f4f8; }
+.opportunity.selected { background: var(--accent-soft); }
+.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 8px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 12px; margin: 6px 0 12px; }
+.facts dt { font-weight: 600; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.prewrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.warning-text { color: var(--warn); }
+input[type="search"], input[type="date"], input[type="time"] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
+a.btn { text-decoration: none; color: inherit; }
+a.btn-primary { color: #fff; }
+
+/* Reviews and submissions */
+.diff ins, .changes ins { background: #dff3e4; text-decoration: none; }
+.diff del, .changes del { background: #fbe3e1; color: #7a2a24; }
+.changes { font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.comment { border-top: 1px solid var(--line); padding: 10px 0; }
+.comment blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); white-space: pre-wrap; }
+.file-list li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.file-text { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; }
+.pdf-view { max-height: 640px; overflow: auto; }
+.pdf-page { display: block; margin: 0 auto 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); }
+.submissions { padding-left: 0; }
+.submission { list-style: none; padding: 8px 0; border-top: 1px solid var(--line); }
+.submission-form { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 12px; }

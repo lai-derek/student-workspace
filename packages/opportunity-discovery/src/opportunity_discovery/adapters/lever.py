@@ -113,50 +113,7 @@ class LeverAdapter:
                 pages_fetched=pages_fetched,
                 truncated=True,
             )
-        records = []
-        for posting in postings:
-            sections = posting.get("lists") or []
-            section_text = "\n".join(
-                str(section.get("text") or "") + "\n" + str(section.get("content") or "")
-                for section in sections
-                if isinstance(section, dict)
-            )
-            content = "\n".join(
-                str(posting.get(key) or "")
-                for key in ("description", "descriptionPlain", "additional", "additionalPlain")
-            )
-            facts = extract_description(content, qualification_sections=section_text)
-            categories = posting.get("categories") or {}
-            loc = categories.get("location") or description_location(content) or None
-            created = posting.get("createdAt")
-            posted = None
-            if isinstance(created, (int, float)):
-                posted = datetime.fromtimestamp(created / 1000, tz=UTC).date().isoformat()
-            workplace = (posting.get("workplaceType") or "").lower() or None
-            records.append(
-                RawOpportunity(
-                    title=(posting.get("text") or "").strip(),
-                    canonical_url=str(posting["hostedUrl"]),
-                    organization=org.replace("-", " ").title(),
-                    provider="lever",
-                    provider_req_id=posting.get("id"),
-                    location_text=loc,
-                    remote_signal=(
-                        "remote" if workplace == "remote" else "hybrid" if workplace == "hybrid" else None
-                    ),
-                    posted_date=posted,
-                    employment_type=(
-                        "internship"
-                        if re.search(r"\bintern(?:ship)?\b", posting.get("text") or "", re.I)
-                        else (categories.get("commitment") or "").lower() or None
-                    ),
-                    description_excerpt=bounded_excerpt(
-                        facts["requirements_text"] or content, ctx.excerpt_chars
-                    ),
-                    **facts,
-                    extra={"requirements_extracted": True, "workplaceType": workplace},
-                )
-            )
+        records = [self._record(posting, org, ctx.excerpt_chars) for posting in postings]
         return AdapterResult(
             ok=True,
             records=records,
@@ -164,4 +121,44 @@ class LeverAdapter:
             http_status=status,
             pages_fetched=pages_fetched,
             truncated=False,
+        )
+
+    def _record(self, posting: dict, org: str, excerpt_chars: int) -> RawOpportunity:
+        sections = posting.get("lists") or []
+        section_text = "\n".join(
+            str(section.get("text") or "") + "\n" + str(section.get("content") or "")
+            for section in sections
+            if isinstance(section, dict)
+        )
+        content = "\n".join(
+            str(posting.get(key) or "")
+            for key in ("description", "descriptionPlain", "additional", "additionalPlain")
+        )
+        facts = extract_description(content, qualification_sections=section_text)
+        categories = posting.get("categories") or {}
+        loc = categories.get("location") or description_location(content) or None
+        created = posting.get("createdAt")
+        posted = None
+        if isinstance(created, (int, float)):
+            posted = datetime.fromtimestamp(created / 1000, tz=UTC).date().isoformat()
+        workplace = (posting.get("workplaceType") or "").lower() or None
+        return RawOpportunity(
+            title=(posting.get("text") or "").strip(),
+            canonical_url=str(posting["hostedUrl"]),
+            organization=org.replace("-", " ").title(),
+            provider="lever",
+            provider_req_id=posting.get("id"),
+            location_text=loc,
+            remote_signal=(
+                "remote" if workplace == "remote" else "hybrid" if workplace == "hybrid" else None
+            ),
+            posted_date=posted,
+            employment_type=(
+                "internship"
+                if re.search(r"\bintern(?:ship)?\b", posting.get("text") or "", re.I)
+                else (categories.get("commitment") or "").lower() or None
+            ),
+            description_excerpt=bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
+            **facts,
+            extra={"requirements_extracted": True, "workplaceType": workplace},
         )

@@ -14,7 +14,7 @@ You need Windows, Python 3.14 or newer (setup can install it), and an AI agent
 that can read files, run commands and browse the web.
 
 1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip), extract it and run `Install.cmd`.
-2. Choose Academic Planning in the wizard.
+2. Choose a folder. Academic Planning creates no records until you first use it.
 
 To update, download the latest setup ZIP and run it on the same workspace.
 

@@ -13,12 +13,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
 from ..state import secure_workspace_path
-from ..studio import ats, export, handoff, importer
+from ..studio import ats, export, handoff, importer, review, usage
 from ..studio.render import Rendered, Renderer
 from ..studio.store import ENTRY_KINDS, Studio, StudioError
 
@@ -108,7 +109,7 @@ class SkillLine(BaseModel):
 
 
 class NewResumeBody(BaseModel):
-    application_folder: str
+    resume_name: str
     name: str
     contact: list[ContactItem] = []
     template: str = "jake"
@@ -116,17 +117,25 @@ class NewResumeBody(BaseModel):
     copy_from: str | None = None  # or start from an existing version (its sections and bullets)
 
 
-class ExportBody(BaseModel):
-    replace: bool = False
+class ArchivedBody(BaseModel):
+    archived: bool
+
+
+class DeleteBody(BaseModel):
+    confirmed: bool = False
 
 
 class AskBody(BaseModel):
     section_id: str
     request: str
+    application_id: str | None = None
 
 
-class RequestPathBody(BaseModel):
+class ChoiceBody(BaseModel):
     request_path: str
+    key: str
+    choice: str
+    version_id: str | None = None
 
 
 class EvidenceBody(BaseModel):
@@ -182,9 +191,10 @@ def studio_router(root: Path) -> APIRouter:
 
     def full(studio: Studio, version_id: str) -> dict[str, Any]:
         version = studio.version(version_id)
-        version["export"] = export.export_state(studio, version_id)
+        users = usage.used_by(root)
+        version["used_by"] = users.get(version_id, [])
         version["versions"] = [
-            {"id": v["id"], "name": v["name"]}
+            {"id": v["id"], "name": v["name"], "used_by": len(users.get(v["id"], []))}
             for r in studio.resumes()
             if r["id"] == version["resume_id"]
             for v in r["versions"]
@@ -205,17 +215,34 @@ def studio_router(root: Path) -> APIRouter:
 
     @router.get("/resumes")
     def list_resumes() -> list[dict[str, Any]]:
+        users = usage.used_by(root)
         with opened() as s:
-            return s.resumes()
+            resumes = s.resumes()
+        for resume in resumes:
+            for version in resume["versions"]:
+                version["used_by"] = users.get(version["id"], [])
+        return resumes
+
+    @router.post("/resumes/{resume_id}/rename")
+    def rename(resume_id: str, body: TextBody) -> dict[str, str]:
+        with opened() as s:
+            s.rename(resume_id, body.text)
+        return {"status": "ok"}
+
+    @router.post("/resumes/{resume_id}/archive")
+    def archive(resume_id: str, body: ArchivedBody) -> dict[str, str]:
+        with opened() as s:
+            s.set_archived(resume_id, body.archived)
+        return {"status": "ok"}
 
     @router.post("/resumes")
     def create_resume(body: NewResumeBody) -> dict[str, Any]:
         with opened() as s:
             if body.tex is not None:
-                result = importer.import_resume(s, body.application_folder, body.tex, template=body.template)
+                result = importer.import_resume(s, body.resume_name, body.tex, template=body.template)
                 return full(s, result["version_id"])
             _resume_id, version_id = s.create_resume(
-                body.application_folder,
+                body.resume_name,
                 header={"name": body.name, "contact": [c.model_dump() for c in body.contact]},
                 template=body.template,
                 copy_from=body.copy_from,
@@ -249,14 +276,13 @@ def studio_router(root: Path) -> APIRouter:
         }
 
     @router.get("/versions/{version_id}/checks")
-    def checks(version_id: str) -> dict[str, Any]:
+    def checks(version_id: str, application: str | None = None) -> dict[str, Any]:
         with opened() as s:
             data, rendered = render(s, version_id)
             report = ats.parse_check(rendered.pdf, data, margin_in=data["settings"]["margin"])
             version = s.version(version_id)
-            coverage = ats.keyword_coverage(
-                version["posting_text"], report.pop("extracted_text"), s.evidence()
-            )
+            posting = usage.posting_text(s, version, application)
+            coverage = ats.keyword_coverage(posting, report.pop("extracted_text"), s.evidence())
         return {"parse": report, "keywords": coverage}
 
     def change(version_id: str, action: Any) -> dict[str, Any]:
@@ -352,18 +378,23 @@ def studio_router(root: Path) -> APIRouter:
             return full(s, s.new_version(version_id))
 
     @router.post("/versions/{version_id}/delete")
-    def delete_version(version_id: str) -> dict[str, Any]:
+    def delete_version(version_id: str, body: DeleteBody) -> dict[str, Any]:
         with opened() as s:
             resume_id = s.version(version_id)["resume_id"]
-            s.delete_version(version_id)
+            usage.delete_version(s, version_id, confirmed=body.confirmed)
             remaining = next(r for r in s.resumes() if r["id"] == resume_id)["versions"]
             return full(s, remaining[0]["id"])
 
-    @router.post("/versions/{version_id}/export")
-    def export_files(version_id: str, body: ExportBody) -> dict[str, Any]:
+    @router.get("/versions/{version_id}/download/{kind}")
+    def download(version_id: str, kind: export.Format) -> Response:
         with opened() as s:
-            result = export.export_version(s, version_id, replace_outside_edits=body.replace)
-            return {"result": result, "version": full(s, version_id)}
+            data = export.build(s, version_id, kind)
+            name = export.file_name(s, version_id, kind)
+        return Response(
+            data,
+            media_type="application/pdf" if kind == "pdf" else "text/plain; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+        )
 
     @router.get("/versions/{version_id}/requests")
     def requests(version_id: str) -> list[dict[str, Any]]:
@@ -373,13 +404,19 @@ def studio_router(root: Path) -> APIRouter:
     @router.post("/versions/{version_id}/ask-ai")
     def ask_ai(version_id: str, body: AskBody) -> dict[str, Any]:
         with opened() as s:
-            return handoff.ask_ai(s, version_id, body.section_id, body.request)
+            return handoff.ask_ai(
+                s, version_id, body.section_id, body.request, application_id=body.application_id
+            )
 
-    @router.post("/versions/{version_id}/import-variants")
-    def import_variants(version_id: str, body: RequestPathBody) -> dict[str, Any]:
+    @router.get("/review")
+    def wording(request_path: str, version_id: str | None = None) -> dict[str, Any]:
         with opened() as s:
-            result = handoff.import_variants(s, body.request_path)
-            return {"result": result, "version": full(s, version_id)}
+            return review.wording_review(s, request_path, version_id)
+
+    @router.post("/review")
+    def choose(body: ChoiceBody) -> dict[str, Any]:
+        with opened() as s:
+            return review.choose(s, body.request_path, body.key, body.choice, body.version_id)
 
     # ---------- evidence ----------
 

@@ -18,11 +18,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
 from ..state import WorkspaceStateError
 from ..tools import registered_tools
+from .applications_api import applications_router
 from .security import LocalGuard
 from .studio_api import studio_router
+from .tool_routes import mount_tools
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -44,27 +47,31 @@ _STATUS: dict[int, Status] = {0: "ok", STALE: "stale", ERROR: "error"}
 _SECTIONS: tuple[tuple[str, str, str | None], ...] = (
     ("home", "Home", None),
     ("applications", "Applications", None),
+    ("resumes", "Resumes", None),
     ("opportunities", "Opportunities", "opportunity-discovery"),
     ("courses", "Courses", "academic-planning"),
     ("workspace", "Workspace", None),
 )
+# Sections made of their tool's own routes, so they can't work without them.
+_ROUTED_TOOLS = frozenset({"opportunity-discovery"})
 
 
 class Section(BaseModel):
     id: str
     label: str
     path: str
+    error: str | None = None
 
 
 class ToolStatus(BaseModel):
     name: str
-    version: str | None
     status: Status
     detail: list[str]
 
 
 class WorkspaceStatus(BaseModel):
     root: str
+    version: str
     status: Literal["current", "stale", "error"]
     findings: list[str]
     tools: list[ToolStatus]
@@ -82,13 +89,25 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
         # The store's messages are written for the student; show them as they are.
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(FolderTaken)
+    async def folder_taken(_request: Request, exc: FolderTaken) -> JSONResponse:
+        taken = {"folder": exc.folder, "usable": exc.usable, "alternative": exc.alternative}
+        return JSONResponse({"detail": str(exc), "folder_taken": taken}, status_code=409)
+
+    app.include_router(applications_router(root))
     app.include_router(studio_router(root))
+    tools = mount_tools(app, root)
+
+    def section_error(tool: str | None) -> str | None:
+        if tool not in _ROUTED_TOOLS:
+            return tools.get(tool) if tool else None
+        return tools.get(tool, "this version of the tool has no section in the app; run setup again")
 
     @app.get("/api/sections")
     def sections() -> list[Section]:
         installed = {str(record.get("name")) for record, *_rest in registered_tools(root)}
         return [
-            Section(id=key, label=label, path=f"/{key}")
+            Section(id=key, label=label, path=f"/{key}", error=section_error(tool))
             for key, label, tool in _SECTIONS
             if tool is None or tool in installed
         ]
@@ -100,12 +119,12 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
         audit, *tools = result["results"]
         return WorkspaceStatus(
             root=result["workspace"],
+            version=result["version"],
             status=result["status"],
             findings=audit["detail"],
             tools=[
                 ToolStatus(
                     name=item["name"],
-                    version=item.get("version"),
                     status=_STATUS[item["status"]],
                     detail=item["detail"],
                 )

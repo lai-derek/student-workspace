@@ -9,10 +9,14 @@ from __future__ import annotations
 import json
 import os
 import re
-from contextlib import suppress
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 STATE_DIR = ".student-workspace"
 WORKSPACE_SCHEMA_VERSION = "1.0"
@@ -79,7 +83,7 @@ def merge_custom(existing: Any, incoming: Any, path: str) -> dict[str, Any]:
 
 
 def secure_workspace_path(root: Path, allowed_root: Path, path: Path, label: str) -> Path:
-    """Reject lexical escapes, resolved escapes, and every symlink component."""
+    """Reject lexical escapes, resolved escapes, and every symlink or junction component."""
     root = root.absolute()
     allowed_root = allowed_root.absolute()
     candidate = path.absolute()
@@ -93,7 +97,7 @@ def secure_workspace_path(root: Path, allowed_root: Path, path: Path, label: str
     current = root
     for part in workspace_relative.parts:
         current = current / part
-        if current.is_symlink():
+        if current.is_symlink() or current.is_junction():
             raise WorkspaceStateError(f"{label} contains a symlink component: {current}")
 
     resolved_allowed = allowed_root.resolve(strict=False)
@@ -126,6 +130,61 @@ def state_file(root: Path, folder: str, name: str, *, create: bool = False) -> P
     return path
 
 
+def valid_url(value: str) -> bool:
+    """An absolute HTTP(S) URL with a host and no spaces."""
+    try:
+        parsed = urlsplit(value)
+        _port = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and not re.search(r"\s", value)
+
+
+LOCK_WAIT_SECONDS = 10.0
+
+
+@contextmanager
+def workspace_lock(root: Path, name: str, *, wait: float = LOCK_WAIT_SECONDS) -> Iterator[None]:
+    """One writer at a time across threads and processes.
+
+    The system drops the lock if the process dies, so an interrupted write never blocks the next.
+    """
+    path = state_file(root, "cache", f"{name}.lock", create=True)
+    handle = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise WorkspaceStateError("another change is being saved; try again in a moment") from exc
+                time.sleep(0.02)
+        yield  # closing the handle releases the lock
+    finally:
+        os.close(handle)
+
+
+def _replace_file(temporary: Path, path: Path) -> None:
+    # Windows refuses to replace a file while another program is reading it, so wait for it briefly.
+    for attempt in range(20):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
 def atomic_json(path: Path, document: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -135,7 +194,7 @@ def atomic_json(path: Path, document: dict[str, Any]) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _replace_file(temporary, path)
     finally:
         with suppress(FileNotFoundError):
             temporary.unlink()
@@ -149,7 +208,7 @@ def atomic_text(path: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _replace_file(temporary, path)
     finally:
         with suppress(FileNotFoundError):
             temporary.unlink()

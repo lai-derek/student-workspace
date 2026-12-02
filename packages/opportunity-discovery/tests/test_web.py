@@ -1,0 +1,216 @@
+"""Opportunity Discovery's section of the app: every view and action the old dashboard had."""
+
+import json
+from pathlib import Path
+
+import pytest
+from student_workspace.applications import find_application, list_applications, set_archived, set_status
+
+from opportunity_discovery.board import list_workspace_board
+from opportunity_discovery.review import apply_workspace_review
+from tests.section import section
+from tests.test_discovery import add_review_queue
+from tests.test_review import make_generation, make_workspace, materialize_review
+
+SCENARIO = json.loads(
+    (Path(__file__).parent / "fixtures" / "demo" / "phase6-board-scenario.json").read_text(encoding="utf-8")
+)
+PROMOTED = SCENARIO["opportunity_ids"]["promoted"]
+RESEARCH = SCENARIO["opportunity_ids"]["research"]
+UNREVIEWED = "opp_3cf744c778c9ceccceb50d064383d337"
+
+
+@pytest.fixture
+def board(tmp_path):
+    root = make_workspace(tmp_path)
+    manifest = make_generation(tmp_path)
+    add_review_queue(manifest)
+    apply_workspace_review(root, materialize_review(tmp_path), manifest_path=manifest)
+    with section(root, manifest) as app:
+        yield root, app
+
+
+def test_every_view_has_its_list_counts_and_notes(board):
+    root, app = board
+    counts = app.get("/counts")
+    assert counts["explore"] == 5
+    assert {key: counts[key] for key in ("active", "waiting", "dismissed", "history")} == {
+        view: list_workspace_board(root, view=view)["total"]
+        for view in ("active", "waiting", "dismissed", "history")
+    }
+    home = app.get("/items", view="home")
+    assert home["total"] == counts["home"] and home["reviewed_count"] == 4
+    assert all(item["next_action"] for item in home["items"])
+    saved = app.get("/items", view="active")
+    # Saved lists what a review promoted before what still needs research.
+    states = [item["board_state"] for item in saved["items"]]
+    assert states == sorted(states, key=lambda state: state != "active")
+    explore = app.get("/items", view="explore")
+    assert UNREVIEWED in {item["opportunity_id"] for item in explore["items"]}
+    assert explore["summary"]["queue_count"] == 5
+    assert app.get("/summary")["reviewed_count"] == 4
+    assert app.get("/history") and app.get("/items", view="bogus", status=400)
+    options = app.get("/options")
+    assert "in-progress" in options["statuses"] and "essay" in options["artifact_types"]
+
+
+def test_board_filters_search_and_paging(board):
+    root, app = board
+    assert app.ids(view="all", search="Firmware") == [
+        item["opportunity_id"] for item in list_workspace_board(root, view="all", search="Firmware")["items"]
+    ]
+    assert app.get("/items", view="all", availability="open")["total"] >= 1
+    assert app.get("/items", view="all", board_state="dismissed")["total"] >= 1
+    assert app.get("/items", view="all", application_status="interview")["total"] == 0
+    page = app.get("/items", view="all", offset=3)
+    assert page["offset"] == 3 and page["next_offset"] is None
+    assert app.get("/items", view="explore", engagement_type="not-a-type")["total"] == 5  # ignored
+
+
+def test_detail_shows_the_review_facts_and_provenance(board):
+    _root, app = board
+    item = app.get(f"/items/{PROMOTED}")
+    assert item["official_url"] == "https://synthetic.example/official/intern-open"
+    assert item["verified_facts"]["checked_at"] and item["review"]["disposition"] == "promote"
+    assert item["provenance"][0]["source_id"] == "synthetic-demo"
+    assert item["application"] is None and item["application_status"] == "not-started"
+    assert item["requests"] == [] and item["added"] is None
+    app.get("/items/opp_" + "0" * 32, status=400)
+    app.get("/items/../board", status=404)
+
+
+def test_done_delete_restore_wait_and_resume(board):
+    root, app = board
+    item = app.post(f"/items/{PROMOTED}/actions/done", {"reason_code": "timing"})
+    assert item["lane"] == "history" and item["user_status"] == "done"
+    assert app.post(f"/items/{PROMOTED}/actions/restore")["lane"] == "active"
+    item = app.post(f"/items/{RESEARCH}/actions/delete", {"reason_text": "Synthetic location mismatch"})
+    assert item["lane"] == "dismissed"
+    app.post(f"/items/{RESEARCH}/actions/restore")
+    app.post(f"/items/{PROMOTED}/actions/wait", {"wait_reason": "", "wait_until": ""}, status=400)
+    item = app.post(
+        f"/items/{PROMOTED}/actions/wait", {"wait_reason": "Next cycle", "wait_until": "2027-01-10"}
+    )
+    assert item["lane"] == "waiting" and item["waiting"]["until"] == "2027-01-10"
+    assert app.post(f"/items/{PROMOTED}/actions/resume")["lane"] == "active"
+    app.post(f"/items/{PROMOTED}/actions/done", {"reason_code": "not-a-code"}, status=400)
+    app.post(f"/items/{PROMOTED}/actions/pipeline", status=400)  # status is the application's now
+    assert (
+        list_workspace_board(root, view="history")["total"]
+        == SCENARIO["after_phase4_feedback"]["history"] - 1
+    )
+
+
+def test_writes_need_the_apps_request_checks(board):
+    _root, app = board
+    url = f"/api/tools/opportunity-discovery/items/{PROMOTED}/actions/done"
+    assert app.client.post(url, json={}).status_code == 403
+    assert (
+        app.client.post(
+            url, json={}, headers={"origin": "http://evil.example", "X-Student-Workspace": "1"}
+        ).status_code
+        == 403
+    )
+
+
+def test_the_application_and_the_board_show_one_status(board):
+    root, app = board
+    started = app.post("", {"opportunity_id": PROMOTED}, prefix="/api/applications")
+    assert started["path"] == "applications/embedded-firmware-intern"
+    item = app.get(f"/items/{PROMOTED}")
+    assert item["application"]["application_id"] == started["application_id"]
+    # A change in the application section shows on the board ...
+    app.post(f"/{started['application_id']}/status", {"status": "submitted"}, prefix="/api/applications")
+    assert app.get(f"/items/{PROMOTED}")["lane"] == "waiting"
+    assert PROMOTED in app.ids(view="waiting")
+    # ... and the board's status control writes the same record.
+    set_status(root, started["application_id"], "offered")
+    item = app.get(f"/items/{PROMOTED}")
+    assert (item["lane"], item["application_status"]) == ("active", "offered")
+    # Done on the board never changes the application; the application shows a note.
+    app.post(f"/items/{PROMOTED}/actions/done")
+    application = app.get(f"/{started['application_id']}", prefix="/api/applications")
+    assert application["status"] == "offered"
+    assert "This opportunity is marked Done on the board." in application["notes"]
+    # Rejected or withdrawn moves to history, and another application can be started.
+    app.post(f"/items/{PROMOTED}/actions/restore")
+    set_status(root, started["application_id"], "rejected")
+    assert app.get(f"/items/{PROMOTED}")["lane"] == "history"
+    again = app.post("", {"opportunity_id": PROMOTED}, status=409, prefix="/api/applications")
+    folder = again["folder_taken"]["alternative"]
+    second = app.post("", {"opportunity_id": PROMOTED, "folder": folder}, prefix="/api/applications")
+    item = app.get(f"/items/{PROMOTED}")
+    assert item["application"]["application_id"] == second["application_id"]
+    assert [row["application_id"] for row in item["earlier_applications"]] == [started["application_id"]]
+    set_archived(root, second["application_id"], True)
+    assert app.get(f"/items/{PROMOTED}")["lane"] == "history"
+
+
+def test_i_already_applied_puts_the_item_under_waiting(board):
+    _root, app = board
+    made = app.post("", {"opportunity_id": RESEARCH, "applied_on": "2026-11-20"}, prefix="/api/applications")
+    assert made["status"] == "submitted" and made["history"][0]["on"] == "2026-11-20"
+    assert RESEARCH in app.ids(view="waiting")
+
+
+def test_a_damaged_application_is_shown_on_its_board_item(board):
+    root, app = board
+    started = app.post("", {"opportunity_id": PROMOTED}, prefix="/api/applications")
+    path = root / started["path"] / "application.json"
+    path.write_text(path.read_text(encoding="utf-8").replace('"status"', '"stat'), encoding="utf-8")
+    item = app.get(f"/items/{PROMOTED}")
+    assert item["application"] is None and "can't be read" in item["application_error"]
+    app.post(
+        "", {"opportunity_id": PROMOTED, "folder": "applications/x"}, status=400, prefix="/api/applications"
+    )
+    app.get(f"/items/{PROMOTED}/forget", status=400)  # forget can't find what to remove
+
+
+def test_requests_and_forget_completely(board):
+    root, app = board
+    started = app.post("", {"opportunity_id": RESEARCH}, prefix="/api/applications")
+    made = app.post(
+        f"/items/{RESEARCH}/requests",
+        {"artifact_type": "essay", "request_text": "Draft it", "references": []},
+    )
+    early = app.post(
+        f"/items/{PROMOTED}/requests", {"artifact_type": "essay", "request_text": "Before applying"}
+    )
+    later = app.post("", {"opportunity_id": PROMOTED}, prefix="/api/applications")
+    assert [row["path"] for row in later["requests"]] == [early["request_path"]]
+    links = made["item"]["requests"][0]["links"]
+    assert {"kind": "application", "id": started["application_id"]} in links
+    old = root / "applications" / RESEARCH
+    old.mkdir()
+    (old / "notes.md").write_text("an older folder named by the opportunity", encoding="utf-8")
+    (root / "opportunities" / RESEARCH).mkdir()
+    plan = app.get(f"/items/{RESEARCH}/forget")
+    assert [row["folder"] for row in plan["applications"]] == [started["path"]]
+    assert plan["applications"][0]["requests"] == [made["request_path"]]
+    assert set(plan["folders"]) == {f"opportunities/{RESEARCH}", f"applications/{RESEARCH}"}
+    app.post(f"/items/{RESEARCH}/forget", {"confirm": "forget"}, status=400)
+    assert (root / started["path"]).exists()
+    app.post(f"/items/{RESEARCH}/forget", {"confirm": "FORGET"})
+    assert not (root / started["path"]).exists() and not old.exists()
+    assert not (root / made["request_path"]).exists()
+    assert [a["opportunity_id"] for a in list_applications(root)["applications"]] == [PROMOTED]
+    app.get(f"/items/{RESEARCH}", status=400)
+    with pytest.raises(Exception, match="not found"):
+        find_application(root, started["application_id"])
+
+
+def test_adding_through_the_app(board):
+    root, app = board
+    draft = app.post("/add/drafts", {"text": "A posting pasted by the student."})
+    assert app.get("/add/drafts")[0]["draft_id"] == draft["draft_id"]
+    original = app.client.get(f"/api/tools/opportunity-discovery/add/drafts/{draft['draft_id']}/original")
+    assert original.text == "A posting pasted by the student."
+    result = app.post(f"/add/drafts/{draft['draft_id']}/finish", {"name": "Pasted posting"})
+    item = app.get(f"/items/{result['opportunity_id']}")
+    assert item["added"]["method"] == "text" and item["added_text"].startswith("A posting")
+    assert result["opportunity_id"] in app.ids(view="active")
+    image = app.post("/add/drafts", {"image_base64": "not base64!"}, status=400)
+    assert "could not be read" in image["detail"]
+    on_board = app.post("/add/collected", {"opportunity_id": UNREVIEWED})
+    assert on_board["status"] == "added" and UNREVIEWED in app.ids(view="all")
+    assert app.post("/add/link", {"link": "ftp://synthetic.example"}, status=400)

@@ -7,6 +7,173 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-01: What was sent is kept, and reviews never change originals
+
+**Problem.** A student couldn't see later exactly which resume and answers went
+to an application: exports were overwritten and resumes kept changing. Agent
+wording was imported straight into the resume library, and nothing showed how a
+suggestion compared with the original or what supported it.
+
+**Options.** Record only the date; keep a reference to the resume version; copy
+the files.
+
+**Choice.** **Record submission** copies the files into the application's
+`submissions/<date>-<id>/` with their SHA-256, freezes the resume PDF from the
+linked version, and saves the resume's structure (sections, entries, bullets and
+evidence IDs) next to it. A record is never edited; a correction is a new one.
+Agent wording and document comments are reviewed one by one before anything is
+saved: Studio bullets through Use, Keep or Reject, Markdown and text as a new
+revision beside the request, Word and PDF as text to copy.
+
+**Reason.** A version reference changes meaning when the version is edited, and
+interview practice needs what was actually sent. Reviewing before saving keeps
+the library and the student's files free of wording they didn't choose.
+
+**Costs.** Copies use disk space. Backups copy submission files byte for byte,
+including SQLite files, so their hashes stay valid. Link checks don't visit web
+pages, so a dead web link isn't caught.
+
+**How we'll know.** Editing a resume after recording a submission leaves the
+submitted PDF, its structure and their hashes unchanged.
+
+---
+
+## 2026-12-01: One shared application record
+
+**Problem.** The Applications page listed only resumes, so an application
+without one couldn't appear and a test resume looked like an application.
+Application status was stored on the opportunity board, so applications that
+didn't come from the board had no status. This replaces
+[Opportunities owns application status; Applications owns documents](#2026-11-20-earlier-decisions-from-the-roadmap):
+both parts read and change the same record instead of one owning it.
+
+**Options.** Keep status on the board; a table in the Studio database; one file
+per application folder.
+
+**Choice.** One folder below `applications/` is one application, marked by its
+`application.json`: title, an optional link to an opportunity, the posting copy,
+status with every change, deadline, next action, a link to one resume version,
+and whether it is archived. Its functions are in the core
+(`applications.py`), and the app, the command line and Opportunity Discovery all
+use them. The board keeps only facts about the opportunity, plus Done, Waiting
+and Delete, and reads application status from the record. Nothing is migrated:
+pipeline values on the board are ignored.
+
+**Reason.** Agents work in folders, and some applications have no resume or no
+board item. A file in the application's own folder survives a renamed folder
+(the ID is inside it) and is backed up with it.
+
+**Costs.** The record is a file anyone can edit, so a damaged one is shown as an
+error and never overwritten, and two folders with one ID are shown until the
+student chooses. Reading the board now reads every `application.json`.
+
+**How we'll know.** A status changed on the board shows on the application page,
+and the reverse, with one record behind both.
+
+---
+
+## 2026-12-01: Resumes are independent of applications
+
+**Problem.** Each resume belonged to one application folder: its name, where it
+was exported, and where its agent requests went. One resume couldn't serve two
+applications, and removing an application could take its resume with it.
+
+**Choice.** Application Studio works like a drive. A resume has its own name and
+versions and exists whether or not anything uses it. An application links to one
+exact version, which later versions don't change; one version can serve several
+applications, and editing it warns which ones use it. Download saves a PDF or
+`.typ` wherever the student chooses, and the studio stops tracking the file.
+The database change keeps existing resumes, named after their folders; no files move.
+
+**Costs.** The studio no longer notices hand edits to a downloaded `.typ`, and
+resume names must be unique.
+
+**How we'll know.** Forgetting one of two applications that use a resume leaves
+the resume and the other application intact.
+
+---
+
+## 2026-12-01: One requests folder
+
+**Problem.** Agent requests lived inside an application folder, so a request
+about a resume or an opportunity had to pretend to belong to an application.
+
+**Choice.** `requests/` serves the whole workspace. Each request records what
+it is for (an application, a resume version, an opportunity, or several) and
+appears wherever one of them is shown. The safety checks stay: inside the
+workspace, never through a symlink or junction, a valid request ID. Older request
+folders stay where they are; they can still be checked, but the app doesn't list
+them. Forgetting an application removes the requests only it uses and keeps
+wording already saved.
+
+**How we'll know.** A request made on the board appears on the application page,
+and Interview Prep and Courses can use the same folder without new rules.
+
+---
+
+## 2026-12-01: One app, always installed whole
+
+**Problem.** Students chose which tools to install, so every tool needed a
+version, a compatibility range and a test for each combination, and the app had
+to work around tools that might be missing. Every target student would use both.
+
+**Choice.** Setup always installs the core, Opportunity Discovery and Academic
+Planning. The tool picker is gone. The packages stay separate in the code. A part
+the student didn't choose before gets its code and instructions but creates no
+personal records until first use, and daily collection stays off unless the
+student turns it on. This settles and replaces
+[Open: one app, or separately installed tools?](#open-one-app-or-separately-installed-tools)
+
+**Reason.** One install to test, and the parts can share records without checking
+whether the other is there.
+
+**Costs.** The 2026.11.1 updater still adds only the tools a workspace already
+had, so updating that way takes two runs. `Install.cmd` does it in one.
+
+**How we'll know.** A fresh install and an update both end with every part
+registered, and an unused part has no records.
+
+---
+
+## 2026-12-01: Version numbers instead of dates
+
+**Problem.** Releases were numbered by date (2026.11.1), and each package also
+showed its own version.
+
+**Options.** Keep dates; number every package the same; one app version with
+internal package versions.
+
+**Choice.** Students see one version, which is the core package's. Releases are
+tagged with it. The other packages keep internal versions, so Academic Planning
+doesn't go backward from 0.3.2. The release script refuses any other number.
+
+**Costs.** 0.4.0, the first release numbered this way, sorts below 2026.11.1.
+Updates compare package versions, not
+release names, so nothing breaks, but a release must be marked latest by hand.
+The release notes explain the change.
+
+**How we'll know.** No student-facing page shows a package version.
+
+---
+
+## 2026-12-01: The order of the next updates
+
+**Problem.** Finding an opportunity, applying, and preparing for the interview
+each depend on the same records, which don't exist yet.
+
+**Choice.** 0.2.0, 0.3.0 and 0.4.0 were built in that order as separate
+commits and released together as 0.4.0, the first release numbered by the app
+version. 0.2.0 makes what is built one app. 0.3.0 adds the shared application
+record and moves Opportunities into the app. 0.4.0 adds the application page,
+submissions and review. Interview Prep (0.5.0) follows because
+it needs a stable application, a dated posting and the résumé that was sent. AI
+inside the app (0.6.0) and a desktop app (0.7.0) come after and need their own
+planning. See the [updates plan](app-updates-plan.md).
+
+**How we'll know.** Each update works without the next one.
+
+---
+
 ## Open: one app, or separately installed tools?
 
 **Problem.** Students choose which tools to install. That made sense when the

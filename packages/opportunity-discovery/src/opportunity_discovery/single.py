@@ -1,0 +1,272 @@
+"""Fetch one posting from its link, for a posting the student adds.
+
+Supported job sites answer through the same public endpoints and the same record
+builders the collector uses, so the posting gets the ID it would have if it were
+collected. Other public pages are read as they are. Every request goes through
+`Fetcher`, so robots.txt, rate limits and the public-address checks apply.
+Nothing here signs in, and sites known to need a login are not contacted.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from bs4 import BeautifulSoup
+
+from .adapters.ashby import AshbyAdapter
+from .adapters.base import DEFAULT_EXCERPT_CHARS, bounded_excerpt
+from .adapters.greenhouse import GreenhouseAdapter
+from .adapters.lever import LeverAdapter
+from .adapters.programpage import _select_jsonld
+from .adapters.smartrecruiters import SmartRecruitersAdapter
+from .extraction import description_location, extract_description
+from .http_client import Fetcher, FetchOutcome
+from .identity import identity_key
+from .models import RawOpportunity
+
+# These show a posting only to people who are signed in, so they are not fetched.
+LOGIN_ONLY = ("linkedin.com", "joinhandshake.com", "glassdoor.com")
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+@dataclass(frozen=True)
+class PostingLink:
+    """What a link says about the posting before anything is fetched."""
+
+    provider: str | None = None
+    org: str | None = None
+    req_id: str | None = None
+    site: str | None = None  # Workday's site and path, or Lever's region
+
+
+@dataclass(frozen=True)
+class FetchedPosting:
+    raw: RawOpportunity | None
+    reason: str  # why there is no posting, for the student; empty when there is one
+    login: bool = False
+
+
+def parse_link(url: str) -> PostingLink:
+    """The job site and requisition a link names, matching what the collector records."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return PostingLink()
+    host = (parts.hostname or "").lower()
+    path = parts.path
+    query = {key.lower(): values[-1] for key, values in parse_qs(parts.query).items()}
+    if host.endswith("greenhouse.io"):
+        match = re.match(r"/(?P<org>[^/]+)/jobs/(?P<id>\d+)", path)
+        if match:
+            return PostingLink("greenhouse", match["org"], match["id"])
+        if query.get("for") and (query.get("token") or "").isdigit():
+            return PostingLink("greenhouse", query["for"], query["token"])
+    if host in {"jobs.lever.co", "jobs.eu.lever.co"}:
+        match = re.match(rf"/(?P<org>[\w-]+)/(?P<id>{_UUID})", path, re.I)
+        if match:
+            region = "eu" if host == "jobs.eu.lever.co" else None
+            return PostingLink("lever", match["org"], match["id"].lower(), region)
+    if host == "jobs.ashbyhq.com":
+        match = re.match(rf"/(?P<org>[^/]+)/(?P<id>{_UUID})", path, re.I)
+        if match:
+            return PostingLink("ashby", match["org"], match["id"].lower())
+    if host in {"careers.smartrecruiters.com", "jobs.smartrecruiters.com"}:
+        match = re.match(r"/(?P<org>[\w-]+)/(?P<id>\d+)", path)
+        if match:
+            return PostingLink("smartrecruiters", match["org"], match["id"])
+    match = re.fullmatch(r"(?:www\.)?(?P<tenant>[^.]+)\.wd\d+\.myworkday(?:jobs|sites)\.com", host)
+    if match:
+        place = re.match(
+            r"(?:/[a-z]{2}-[A-Z]{2})?/(?P<site>[^/]+)/(?:job/)?job/(?P<rest>.+)", path
+        ) or re.match(r"(?:/[a-z]{2}-[A-Z]{2})?/(?P<site>[^/]+)/job/(?P<rest>.+)", path)
+        if place:
+            rest = place["rest"].rstrip("/").removesuffix("/apply")
+            return PostingLink(
+                "workday", match["tenant"], rest.rsplit("_", 1)[-1], f"{place['site']}/job/{rest}"
+            )
+    # A company's own careers page that embeds a job site names the requisition in the link.
+    if (query.get("gh_jid") or "").isdigit():
+        return PostingLink("greenhouse", None, query["gh_jid"])
+    if re.fullmatch(_UUID, query.get("ashby_jid", ""), re.I):
+        return PostingLink("ashby", None, query["ashby_jid"].lower())
+    return PostingLink()
+
+
+def link_identity(url: str) -> str:
+    """The ID the collector would give this posting, from the link alone."""
+    link = parse_link(url)
+    return identity_key(provider=link.provider, provider_req_id=link.req_id, canonical_url=url)[0]
+
+
+def login_only(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == name or host.endswith("." + name) for name in LOGIN_ONLY)
+
+
+def _fetched_json(fetcher: Fetcher, url: str) -> tuple[Any, str]:
+    out = fetcher.fetch(url, use_cache_fallback=False)
+    if not out.ok or not out.text:
+        return None, _failure(out)
+    try:
+        return json.loads(out.text), ""
+    except ValueError:
+        return None, "the job site's answer could not be read"
+
+
+def _failure(out: FetchOutcome) -> str:
+    if out.state == "robots-blocked":
+        return "the site asks not to be read by programs (robots.txt)"
+    if out.status in (401, 403):
+        return "the site did not show the page without signing in"
+    if out.status in (404, 410):
+        return "the page doesn't exist any more"
+    return f"the page could not be read ({out.error or out.status})"
+
+
+def _supported(fetcher: Fetcher, link: PostingLink) -> tuple[RawOpportunity | None, str]:
+    limit = DEFAULT_EXCERPT_CHARS
+    org, req = link.org or "", link.req_id or ""
+    if link.provider == "greenhouse":
+        job, error = _fetched_json(fetcher, f"https://boards-api.greenhouse.io/v1/boards/{org}/jobs/{req}")
+        if isinstance(job, dict) and str(job.get("id")) == req:
+            return GreenhouseAdapter()._record(job, org, limit), ""
+    elif link.provider == "lever":
+        host = "api.eu.lever.co" if link.site == "eu" else "api.lever.co"
+        job, error = _fetched_json(fetcher, f"https://{host}/v0/postings/{org}/{req}?mode=json")
+        if isinstance(job, dict) and job.get("id") == req and isinstance(job.get("hostedUrl"), str):
+            return LeverAdapter()._record(job, org, limit), ""
+    elif link.provider == "ashby":
+        # Ashby has no public endpoint for one posting; this is the board the collector reads.
+        board, error = _fetched_json(fetcher, f"https://api.ashbyhq.com/posting-api/job-board/{org}")
+        jobs = board.get("jobs") if isinstance(board, dict) else None
+        for job in jobs if isinstance(jobs, list) else []:
+            if isinstance(job, dict) and str(job.get("id")).lower() == req:
+                return AshbyAdapter()._record(job, org, limit), ""
+        if isinstance(jobs, list):
+            error = "the job board doesn't list this posting any more"
+    elif link.provider == "smartrecruiters":
+        job, error = _fetched_json(
+            fetcher, f"https://api.smartrecruiters.com/v1/companies/{org}/postings/{req}"
+        )
+        if isinstance(job, dict) and str(job.get("id")) == req:
+            return SmartRecruitersAdapter()._record(job, org, limit), ""
+    else:
+        error = "the job site is not supported"
+    return None, error or "the job site's answer did not contain this posting"
+
+
+def _workday(fetcher: Fetcher, url: str, link: PostingLink) -> tuple[RawOpportunity | None, str]:
+    host = urlsplit(url).hostname or ""
+    site, _, rest = (link.site or "").partition("/job/")
+    page, error = _fetched_json(fetcher, f"https://{host}/wday/cxs/{link.org}/{site}/job/{rest}")
+    job = page.get("jobPostingInfo") if isinstance(page, dict) else None
+    if not isinstance(job, dict) or not job.get("title"):
+        return None, error or "the job site's answer did not contain this posting"
+    content = str(job.get("jobDescription") or "")
+    facts = extract_description(content)
+    title, location = str(job["title"]), str(job.get("location") or "") or description_location(content)
+    return (
+        RawOpportunity(
+            title=title.strip(),
+            canonical_url=url,
+            organization=(link.org or "").replace("-", " ").title(),
+            provider="workday",
+            provider_req_id=str(job.get("jobReqId") or link.req_id),
+            location_text=location or None,
+            remote_signal="remote" if "remote" in str(location or "").lower() else None,
+            posted_date=str(job.get("startDate") or "")[:10] or None,
+            employment_type="internship" if re.search(r"\bintern(?:ship)?\b", title, re.I) else None,
+            description_excerpt=bounded_excerpt(facts["requirements_text"] or content),
+            **facts,
+        ),
+        "",
+    )
+
+
+def _text(value: Any) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("name")
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _address(value: Any) -> str | None:
+    place = value[0] if isinstance(value, list) and value else value
+    address = place.get("address") if isinstance(place, dict) else None
+    if isinstance(address, str):
+        return address.strip() or None
+    if not isinstance(address, dict):
+        return None
+    parts = (
+        address.get("addressLocality"),
+        address.get("addressRegion"),
+        _text(address.get("addressCountry")),
+    )
+    return ", ".join(str(part) for part in parts if isinstance(part, str) and part) or None
+
+
+def read_page(html: str, url: str, link: PostingLink) -> RawOpportunity | None:
+    """What a public page says about itself. Fields it doesn't state stay unknown."""
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.select_one('input[type="password"]') is not None:
+        return None
+    data = _select_jsonld(soup, "JobPosting") or {}
+    heading = soup.select_one("h1")
+    meta = soup.select_one('meta[property="og:title"]')
+    title = (
+        _text(data.get("title"))
+        or (heading.get_text(" ", strip=True) if heading else None)
+        or _text(meta.get("content") if meta else None)
+        or (soup.title.get_text(" ", strip=True) if soup.title else None)
+    )
+    if not title:
+        return None
+    for tag in soup(["script", "style", "nav", "header", "footer", "noscript"]):
+        tag.decompose()
+    main = soup.select_one("main, article") or soup.body or soup
+    content = _text(data.get("description")) or main.get_text("\n", strip=True)
+    facts = extract_description(content)
+    deadline = re.match(r"\d{4}-\d{2}-\d{2}", str(data.get("validThrough") or ""))
+    raw = RawOpportunity(
+        title=title[:300],
+        canonical_url=url,
+        organization=_text(data.get("hiringOrganization")),
+        provider=link.provider,
+        provider_req_id=link.req_id,
+        location_text=_address(data.get("jobLocation")) or description_location(content),
+        posted_date=str(data.get("datePosted") or "")[:10] or None,
+        employment_type="internship" if re.search(r"\bintern(?:ship)?\b", title, re.I) else None,
+        description_excerpt=bounded_excerpt(content),
+        **facts,
+    )
+    if deadline:
+        raw.deadline = deadline[0]
+    return raw
+
+
+def fetch_posting(fetcher: Fetcher, url: str) -> FetchedPosting:
+    """One posting from its link, or the reason there isn't one."""
+    if login_only(url):
+        return FetchedPosting(None, "this site needs a sign-in, so its postings are not read", login=True)
+    link = parse_link(url)
+    reason = ""
+    if link.provider == "workday":
+        raw, reason = _workday(fetcher, url, link)
+        if raw is not None:
+            return FetchedPosting(raw, "")
+    elif link.provider and link.org:
+        raw, reason = _supported(fetcher, link)
+        if raw is not None:
+            return FetchedPosting(raw, "")
+    out = fetcher.fetch(url, use_cache_fallback=False)
+    if not out.ok or not out.text:
+        return FetchedPosting(None, reason or _failure(out), login=out.status in (401, 403))
+    if "html" not in (out.content_type or "html"):
+        return FetchedPosting(None, "the link is a file, not a page")
+    raw = read_page(out.text, url, link)
+    if raw is None:
+        return FetchedPosting(None, "the page asks for a sign-in or has no posting to read", login=True)
+    return FetchedPosting(raw, "")

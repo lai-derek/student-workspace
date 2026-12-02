@@ -2,10 +2,15 @@ import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router";
 import { api, type Section } from "./api";
 import { ErrorNote } from "./kit";
+import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
+import DocumentReview from "./pages/DocumentReview";
 import Home from "./pages/Home";
 import InfoPage from "./pages/InfoPage";
+import Opportunities from "./pages/Opportunities";
+import Resumes from "./pages/Resumes";
 import Studio from "./pages/Studio";
+import WordingReview from "./pages/WordingReview";
 import WorkspaceView from "./pages/WorkspaceView";
 
 export default function App() {
@@ -17,6 +22,7 @@ export default function App() {
   }, []);
 
   const has = (id: string) => sections.some((s) => s.id === id);
+  const errorOf = (id: string) => sections.find((s) => s.id === id)?.error;
 
   return (
     <div className="layout">
@@ -34,16 +40,25 @@ export default function App() {
           <Route path="/" element={<Navigate to="/home" replace />} />
           <Route path="/home" element={<Home />} />
           <Route path="/applications" element={<Applications />} />
-          <Route path="/applications/:versionId" element={<Studio />} />
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          <Route path="/applications/:applicationId/review" element={<DocumentReview />} />
+          <Route path="/review/wording" element={<WordingReview />} />
+          <Route path="/resumes" element={<Resumes />} />
+          <Route path="/resumes/:versionId" element={<Studio />} />
           <Route path="/workspace" element={<WorkspaceView />} />
           {has("opportunities") && (
             <Route
               path="/opportunities"
               element={
-                <InfoPage title="Opportunities">
-                  On Windows, double-click <b>Open Dashboard.cmd</b> in your workspace folder to review leads and
-                  track applications.
-                </InfoPage>
+                errorOf("opportunities") ? (
+                  <InfoPage title="Opportunities">
+                    <span role="alert">
+                      Opportunities could not be loaded: {errorOf("opportunities")}. The rest of the app still works.
+                    </span>
+                  </InfoPage>
+                ) : (
+                  <Opportunities />
+                )
               }
             />
           )}

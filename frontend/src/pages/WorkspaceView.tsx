@@ -38,7 +38,9 @@ export default function WorkspaceView() {
       >
         {status ? (
           <>
-            <p className="muted small">{status.root}</p>
+            <p className="muted small">
+              Student Workspace {status.version} · {status.root}
+            </p>
             {status.findings.length > 0 && (
               <ul className="small">
                 {status.findings.map((f) => (
@@ -56,7 +58,7 @@ export default function WorkspaceView() {
           key={tool.name}
           title={
             <>
-              {tool.name} <span className="muted">{tool.version}</span> <Badge tone={tone[tool.status]}>{tool.status}</Badge>
+              {tool.name} <Badge tone={tone[tool.status]}>{tool.status}</Badge>
             </>
           }
         >

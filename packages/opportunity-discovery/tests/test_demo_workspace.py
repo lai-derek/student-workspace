@@ -1,12 +1,11 @@
-"""End-to-end synthetic walkthrough from fresh workspace to browser request files."""
+"""End-to-end synthetic walkthrough from fresh workspace to the app and its request files."""
 
 import json
 import runpy
 from pathlib import Path
-from urllib.request import urlopen
 
 from opportunity_discovery.board import list_workspace_board
-from tests.test_dashboard import dashboard, post
+from tests.section import section
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "demo_workspace.py"
 SCENARIO = json.loads(
@@ -14,7 +13,7 @@ SCENARIO = json.loads(
 )
 
 
-def test_synthetic_demo_browser_and_manual_request(tmp_path):
+def test_synthetic_demo_app_and_request(tmp_path):
     create_demo = runpy.run_path(str(SCRIPT))["create_demo"]
     root = tmp_path / "Opportunity-Demo"
     result = create_demo(root)
@@ -22,55 +21,30 @@ def test_synthetic_demo_browser_and_manual_request(tmp_path):
     original_request = root / result["request_path"]
     assert (original_request / "response.json").is_file()
     assert (original_request / "drafts" / "synthetic-resume.md").is_file()
-    assert (root / ".student-workspace" / "demo-generation" / "workspace-review.json").is_file()
 
     promoted = SCENARIO["opportunity_id"]
-    with dashboard(root, Path(result["manifest_path"])) as (server, url):
-        home = urlopen(url).read().decode()
-        assert "Consider first" in home
-        assert "Why selected" in home
-        explore = urlopen(url + "/?view=explore&review_status=unreviewed").read().decode()
-        assert "Unreviewed Materials Internship" in explore
-        assert "no review imported: 1" in explore
-        for view in ("active", "waiting", "dismissed", "history"):
-            page = urlopen(url + "/?view=" + view).read().decode()
-            assert view.title() + " board" in page
-            assert "Opportunities" in page
-        token = server.form_token
-        assert (
-            post(
-                url,
-                {
-                    "token": token,
-                    "item": promoted,
-                    "view": "active",
-                    "action": "pipeline",
-                    "pipeline_state": "preparing",
-                },
-            ).status
-            == 303
-        )
-        assert list_workspace_board(root, view="active", pipeline_state="preparing")["total"] == 1
-        response = post(
-            url,
+    with section(root) as app:  # the demo's own collection, where the app looks for it
+        assert app.ids(view="home") == [promoted]
+        explore = app.get("/items", view="explore", review_status="unreviewed")
+        assert [item["title"] for item in explore["items"]] == ["Unreviewed Materials Internship"]
+        assert explore["summary"]["unreviewed_count"] == 1
+        counts = app.get("/counts")
+        assert {view: counts[view] for view in result["counts"]} == result["counts"]
+        started = app.post("", {"opportunity_id": promoted}, prefix="/api/applications")
+        assert list_workspace_board(root, view="active", application_status="in-progress")["total"] == 1
+        made = app.post(
+            f"/items/{promoted}/requests",
             {
-                "token": token,
-                "item": promoted,
-                "view": "active",
-                "action": "application-request",
                 "artifact_type": "essay",
                 "request_text": "Prepare a fictional essay using the synthetic source.",
-                "references": "sources/synthetic-project.md",
+                "references": ["sources/synthetic-project.md"],
             },
         )
-        assert response.status == 303
-        updated = urlopen(url + response.headers["Location"]).read().decode()
-        assert "Manual request created at" in updated
-    requests = sorted((root / "applications" / promoted / "requests").iterdir())
-    assert len(requests) == 2
-    latest = next(path for path in requests if path != original_request)
+        application = app.get(f"/{started['application_id']}", prefix="/api/applications")
+    paths = [row["path"] for row in application["requests"]]
+    assert made["request_path"] in paths and result["request_path"] in paths  # also the one made before it
+    latest = root / made["request_path"]
     request = json.loads((latest / "request.json").read_text(encoding="utf-8"))
     assert request["artifact_type"] == "essay"
-    assert "synthetic source" in request["request_text"]
     assert not (latest / "response.json").exists()
     assert list((latest / "drafts").iterdir()) == []

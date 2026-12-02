@@ -34,6 +34,6 @@ Register originals and saved transcriptions or source notes. Reuse an existing m
 
 ## Drafts and evidence notes
 
-Save generated work under `applications/`. For a handoff request (created by a tool or `student-workspace apply request-url`), use its `drafts/` and `revisions/` folders and retain the request files. Otherwise use a descriptive application folder; date it by creation unless a different date is established.
+Save generated work under `applications/`. For an agent request in `requests/` (created by a tool or `student-workspace apply request`), use its `drafts/` and `revisions/` folders and retain the request files. Otherwise use the application's folder (`student-workspace application list` shows them); never edit its `application.json`.
 
 Keep a neighboring `<name>.sources.md` using the [evidence-note template](../../synthesize-application-content/assets/provenance-sidecar.md). Record the request, consulted sources, factual claim mapping, unresolved claims, and meaningful creative choices. Fill only relevant entries. Drafts and evidence matrices are outputs, not new factual evidence.

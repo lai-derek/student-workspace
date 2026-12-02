@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "document-comments.schema.json",
+  "title": "drafts/comments.json: an agent's comments for a document review request",
+  "description": "Each comment quotes a passage exactly as it appears in target.json's text. The student reviews each one in the app; accepting a suggestion never changes the original.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "comments"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "comments": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": [
+          "quote",
+          "kind",
+          "comment"
+        ],
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "kind": {
+            "enum": [
+              "unclear-claim",
+              "weak-evidence",
+              "generic",
+              "not-answering-prompt",
+              "other"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "suggestion": {
+            "description": "Replacement for the quoted passage, or null.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 8000
+          }
+        }
+      }
+    }
+  }
+}

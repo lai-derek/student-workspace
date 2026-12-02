@@ -7,17 +7,18 @@ export interface Section {
   id: string;
   label: string;
   path: string;
+  error: string | null;
 }
 
 export interface ToolStatus {
   name: string;
-  version: string | null;
   status: "ok" | "stale" | "error";
   detail: string[];
 }
 
 export interface WorkspaceStatus {
   root: string;
+  version: string;
   status: "current" | "stale" | "error";
   findings: string[];
   tools: ToolStatus[];
@@ -89,17 +90,20 @@ export interface Settings {
   margin: number;
 }
 
-export interface ExportState {
-  state: "not-exported" | "current" | "outdated" | "changed-outside" | "missing";
-  exported_at: string | null;
-  source_path: string;
-  pdf_path: string;
+/** An application that links to a resume version. */
+export interface ResumeUse {
+  application_id: string;
+  title: string;
+  status: Status;
+  path: string;
+  open: boolean;
 }
 
 export interface Version {
   id: string;
   resume_id: string;
-  application_folder: string;
+  resume_name: string;
+  archived: boolean;
   posting_text: string;
   name: string;
   pinned: boolean;
@@ -109,8 +113,8 @@ export interface Version {
   skills: SkillLine[];
   updated_at: string;
   sections: ResumeSection[];
-  export: ExportState;
-  versions: { id: string; name: string }[];
+  used_by: ResumeUse[];
+  versions: { id: string; name: string; used_by: number }[];
 }
 
 export interface Box {
@@ -147,15 +151,17 @@ export interface Checks {
 
 export interface ResumeSummary {
   id: string;
-  application_folder: string;
+  name: string;
+  archived: boolean;
+  created_at: string;
   updated_at: string;
   versions: {
     id: string;
     name: string;
     template: string;
     updated_at: string;
-    exported_at: string | null;
     pinned: boolean;
+    used_by: ResumeUse[];
   }[];
 }
 
@@ -168,16 +174,208 @@ export interface HandoffRequest {
   imported_variants: number;
 }
 
+export type Status =
+  | "not-started"
+  | "in-progress"
+  | "submitted"
+  | "interview"
+  | "offered"
+  | "rejected"
+  | "withdrawn";
+
+export interface Deadline {
+  date: string;
+  time: string | null;
+  time_zone: string | null;
+  source: "student" | "verified" | "stated";
+}
+
+export interface AgentRequest {
+  request_id: string;
+  path: string;
+  artifact_type: string;
+  request_text: string;
+  target: { kind: string; section?: string; version?: string; [key: string]: unknown };
+  links: { kind: string; id: string }[];
+  created_at: string | null;
+  response_status: string;
+  response_errors: string[];
+  artifacts: string[];
+}
+
+export interface Application {
+  application_id: string;
+  title: string;
+  path: string;
+  opportunity_id: string | null;
+  opportunity: { id: string; title: string; organization: string | null; link: string | null } | null;
+  link: string | null;
+  posting: { text: string; kind: "excerpt" | "full"; copied_at: string } | null;
+  status: Status;
+  history: { status: Status; on: string; interview_on: string | null; note: string | null }[];
+  interview_on: string | null;
+  deadline: Deadline | null;
+  effective_deadline: Deadline | null;
+  next_action: { text: string; date: string | null } | null;
+  resume: { version_id: string; label: string; deleted: boolean } | null;
+  archived: boolean;
+  open: boolean;
+  notes: string[];
+  updated_at: string;
+}
+
+export interface AppFile {
+  path: string;
+  source: "folder" | "drafts" | "revisions";
+  request: string | null;
+  kind: "pdf" | "markdown" | "text" | "word" | "other";
+  bytes: number;
+}
+
+export interface Submission {
+  folder: string;
+  path: string;
+  submission_id?: string;
+  submitted_on?: string;
+  recorded_at?: string;
+  note?: string | null;
+  corrects?: string | null;
+  resume?: { kind: "studio" | "file"; label?: string; version_id?: string; file: string; structure: string } | null;
+  files?: { name: string; sha256: string; bytes: number; from: string }[];
+  problems: string[];
+}
+
+export interface FullApplication extends Application {
+  requests: AgentRequest[];
+  request_problems: { path: string; error: string }[];
+  files: AppFile[];
+  submissions: Submission[];
+  suggested_action: string;
+}
+
+export interface SubmissionBody {
+  on?: string;
+  note?: string;
+  files: string[];
+  answers: { prompt: string; text: string }[];
+  version_id?: string;
+  resume_file?: string;
+  resume_lines?: string[];
+  corrects?: string;
+}
+
+export interface WordDiff {
+  change: "same" | "added" | "removed";
+  text: string;
+}
+
+export interface WordingRow {
+  index: number;
+  problem?: string;
+  key: string;
+  bullet_id: string;
+  entry: string | null;
+  based_on: string;
+  current: string | null;
+  in_version: boolean;
+  conflict: boolean;
+  proposed: string;
+  diff: WordDiff[];
+  evidence: { id: string; title: string; body: string }[];
+  unknown_evidence: string[];
+  no_evidence: boolean;
+  pages_if_used: number | null;
+  decision: { choice: "use" | "keep" | "reject" } | null;
+}
+
+export interface WordingReview {
+  request_path: string;
+  version_id: string;
+  version: string;
+  resume_name: string;
+  section: string | null;
+  pages_now: number;
+  rows: WordingRow[];
+}
+
+export interface DocumentRef {
+  ref: string;
+  kind: "studio" | "pdf" | "markdown" | "text" | "word";
+  name: string;
+  source?: string;
+}
+
+export type ChangeRow =
+  | { change: "same"; lines: number; text: string[] }
+  | { change: "changed"; old: string; new: string; words: WordDiff[] }
+  | { change: "removed"; old: string }
+  | { change: "added"; new: string };
+
+export interface ReviewComment {
+  index: number;
+  key: string;
+  quote: string;
+  kind: string;
+  comment: string;
+  suggestion: string | null;
+  state: "current" | "outdated" | "not-found";
+  decision: { choice: string; revision?: string } | null;
+  accept: "revision" | "copy" | "choose" | null;
+  bullet_id?: string;
+  proposed?: string;
+}
+
+export interface DocumentReview {
+  document: DocumentRef & { readable: boolean };
+  text: string | null;
+  unreadable?: string;
+  compare_options: DocumentRef[];
+  changes: { with: string; rows: ChangeRow[] } | null;
+  checks: Finding[];
+  requests: { path: string; created_at: string | null; response_status: string; request_text: string }[];
+  request_path?: string;
+  revision?: string;
+  comments: ReviewComment[];
+  comment_problems: string[];
+}
+
+export interface ApplicationList {
+  applications: Application[];
+  problems: { path: string; error: string }[];
+  duplicates: { application_id: string; paths: string[] }[];
+  folders: string[];
+  statuses: Status[];
+}
+
+export interface ForgetPlan {
+  title: string;
+  folder: string;
+  files: string[];
+  submissions: string[];
+  requests: string[];
+  kept_requests: string[];
+  resume_kept: string | null;
+}
+
+/** The suggested application folder exists; the student uses it or takes the other name. */
+export interface FolderTaken {
+  folder: string;
+  usable: boolean;
+  alternative: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
+  readonly data: { folder_taken?: FolderTaken };
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data: { folder_taken?: FolderTaken } = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function request<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};
   if (method !== "GET") {
     headers["Content-Type"] = "application/json";
@@ -192,17 +390,19 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown, 
   });
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
+    let data = {} as { detail?: unknown; folder_taken?: FolderTaken };
     try {
-      const data = await response.json();
+      data = await response.json();
       if (typeof data.detail === "string") message = data.detail;
     } catch {
       // not JSON: keep the status line
     }
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, data.folder_taken ? { folder_taken: data.folder_taken } : {});
   }
   return (await response.json()) as T;
 }
 
+const app = (id: string, rest = "") => `/api/applications/${encodeURIComponent(id)}${rest}`;
 const studio = (path: string) => `/api/studio${path}`;
 const v = (id: string, rest = "") => studio(`/versions/${encodeURIComponent(id)}${rest}`);
 
@@ -210,9 +410,68 @@ export const api = {
   sections: () => request<Section[]>("GET", "/api/sections"),
   workspace: () => request<WorkspaceStatus>("GET", "/api/workspace"),
 
+  applications: () => request<ApplicationList>("GET", "/api/applications"),
+  application: (id: string) => request<FullApplication>("GET", app(id)),
+  startApplication: (body: {
+    title?: string;
+    link?: string;
+    opportunity_id?: string;
+    folder?: string;
+    applied_on?: string;
+  }) => request<FullApplication>("POST", "/api/applications", body),
+  addFolder: (body: { folder: string; title?: string; link?: string; opportunity_id?: string }) =>
+    request<FullApplication>("POST", "/api/applications/add-folder", body),
+  keepDuplicate: (path: string) => request<FullApplication>("POST", "/api/applications/keep-duplicate", { path }),
+  setStatus: (id: string, body: { status: string; on?: string; interview_on?: string; note?: string }) =>
+    request<FullApplication>("POST", app(id, "/status"), body),
+  setDetails: (
+    id: string,
+    body: {
+      title?: string;
+      link?: string | null;
+      deadline?: { date: string; time: string | null; time_zone: string | null } | null;
+      next_action?: { text: string; date: string | null } | null;
+    },
+  ) => request<FullApplication>("POST", app(id, "/details"), body),
+  setApplicationPosting: (id: string, text: string) => request<FullApplication>("POST", app(id, "/posting"), { text }),
+  linkOpportunity: (id: string, opportunity_id: string | null) =>
+    request<FullApplication>("POST", app(id, "/opportunity"), { opportunity_id }),
+  linkResume: (id: string, version_id: string | null) => request<FullApplication>("POST", app(id, "/resume"), { version_id }),
+  archiveApplication: (id: string, archived: boolean) =>
+    request<FullApplication>("POST", app(id, "/archive"), { archived }),
+  requestForApplication: (id: string, body: { artifact_type: string; request_text: string; references: string[] }) =>
+    request<FullApplication>("POST", app(id, "/requests"), body),
+  previewText: (id: string, path: string) =>
+    request<{ kind: string; path: string; text: string }>("GET", app(id, `/preview?path=${encodeURIComponent(path)}`)),
+  previewUrl: (id: string, path: string) => app(id, `/preview?path=${encodeURIComponent(path)}`),
+  openFolder: (id: string) => request<{ opened: string }>("POST", app(id, "/open-folder")),
+  recordSubmission: (id: string, body: SubmissionBody) => request<FullApplication>("POST", app(id, "/submissions"), body),
+  submissionFileUrl: (id: string, folder: string, name: string) =>
+    app(id, `/submissions/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`),
+  extractedLines: (id: string, path: string) =>
+    request<{ lines: string[] }>("GET", app(id, `/extracted-lines?path=${encodeURIComponent(path)}`)),
+  documents: (id: string) => request<DocumentRef[]>("GET", app(id, "/documents")),
+  documentReview: (
+    id: string,
+    params: { document: string; compare_with?: string; request_path?: string; words?: number; characters?: number },
+  ) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") query.set(key, String(value));
+    return request<DocumentReview>("GET", app(id, `/review?${query}`));
+  },
+  requestReview: (id: string, document: string, request_text: string) =>
+    request<{ request_path: string }>("POST", app(id, "/review/request"), { document, request_text }),
+  chooseComment: (id: string, body: { document: string; request_path: string; key: string; choice: string }) =>
+    request<DocumentReview>("POST", app(id, "/review/choose"), body),
+  forgetPreview: (id: string) => request<ForgetPlan>("GET", app(id, "/forget")),
+  forgetApplication: (id: string, confirm: string) => request<ForgetPlan>("POST", app(id, "/forget"), { confirm }),
+
   resumes: () => request<ResumeSummary[]>("GET", studio("/resumes")),
+  renameResume: (id: string, text: string) => request<{ status: string }>("POST", studio(`/resumes/${id}/rename`), { text }),
+  archiveResume: (id: string, archived: boolean) =>
+    request<{ status: string }>("POST", studio(`/resumes/${id}/archive`), { archived }),
   createResume: (body: {
-    application_folder: string;
+    resume_name: string;
     name: string;
     template: string;
     contact?: Contact[];
@@ -222,7 +481,9 @@ export const api = {
 
   version: (id: string) => request<Version>("GET", v(id)),
   preview: (id: string, signal?: AbortSignal) => request<Preview>("GET", v(id, "/preview"), undefined, signal),
-  checks: (id: string) => request<Checks>("GET", v(id, "/checks")),
+  checks: (id: string, application?: string) =>
+    request<Checks>("GET", v(id, `/checks${application ? `?application=${encodeURIComponent(application)}` : ""}`)),
+  downloadUrl: (id: string, kind: "pdf" | "typ") => v(id, `/download/${kind}`),
 
   editBullet: (id: string, bullet: string, text: string) => request<Version>("POST", v(id, `/bullets/${bullet}/edit`), { text }),
   saveToLibrary: (id: string, bullet: string) => request<Version>("POST", v(id, `/bullets/${bullet}/save-to-library`)),
@@ -246,14 +507,21 @@ export const api = {
   setPosting: (id: string, text: string) => request<Version>("POST", v(id, "/posting"), { text }),
   setPinned: (id: string, pinned: boolean) => request<Version>("POST", v(id, "/pin"), { pinned }),
   newVersion: (id: string) => request<Version>("POST", v(id, "/new-version")),
-  deleteVersion: (id: string) => request<Version>("POST", v(id, "/delete")),
-  exportFiles: (id: string, replace = false) =>
-    request<{ result: { source_path: string; pdf_path: string }; version: Version }>("POST", v(id, "/export"), { replace }),
+  deleteVersion: (id: string, confirmed: boolean) => request<Version>("POST", v(id, "/delete"), { confirmed }),
   requests: (id: string) => request<HandoffRequest[]>("GET", v(id, "/requests")),
-  askAi: (id: string, section_id: string, text: string) =>
-    request<{ request_path: string; request_id: string }>("POST", v(id, "/ask-ai"), { section_id, request: text }),
-  importVariants: (id: string, request_path: string) =>
-    request<{ result: { added: number; skipped: string[] }; version: Version }>("POST", v(id, "/import-variants"), { request_path }),
+  askAi: (id: string, section_id: string, text: string, application_id?: string) =>
+    request<{ request_path: string; request_id: string }>("POST", v(id, "/ask-ai"), {
+      section_id,
+      request: text,
+      application_id: application_id || null,
+    }),
+  wordingReview: (request_path: string, version_id?: string) =>
+    request<WordingReview>(
+      "GET",
+      studio(`/review?request_path=${encodeURIComponent(request_path)}${version_id ? `&version_id=${encodeURIComponent(version_id)}` : ""}`),
+    ),
+  chooseWording: (body: { request_path: string; key: string; choice: string; version_id?: string }) =>
+    request<WordingReview>("POST", studio("/review"), body),
 
   evidence: () => request<Evidence[]>("GET", studio("/evidence")),
   importEvidence: (path: string) => request<{ ids: string[] }>("POST", studio("/evidence/import"), { path }),

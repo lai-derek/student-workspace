@@ -1,7 +1,7 @@
 # Application Studio benchmarks
 
 `scripts/benchmark_studio.py` measures how long structural edits take without
-AI and whether the exported Typst source reproduces the PDF. Run it from the
+AI and whether the downloaded Typst source reproduces the downloaded PDF. Run it from the
 repository with the core package installed:
 
 ```powershell
@@ -13,7 +13,32 @@ It starts the real server on 127.0.0.1 in a throwaway workspace, imports a
 resume, and sends requests over HTTP the way the browser does. Each "edit" below
 is the change request plus the preview the interface loads afterwards.
 
+## Results, 2026-12-01 (downloads)
+
+Windows 11, Intel Core Ultra 5 335, Typst 0.15.2, the synthetic test resume
+(4 entries, 4 bullets), with the download path that replaced export. Memory was
+not measured (psutil wasn't installed).
+
+| | Python 3.14.10 | Python 3.15.2 |
+| --- | --- | --- |
+| 15 structural edits | 0 AI turns, 303 ms in total | 0 AI turns, 304 ms in total |
+| One edit, median (change + new preview) | 20.6 ms | 21.4 ms |
+| Downloaded .typ compiles to the downloaded PDF | yes, byte for byte | yes, byte for byte |
+| Parse check | ok | ok |
+| 300 edits in a row: median / p95 / max | 20.6 / 22.7 / 118.5 ms | 20.3 / 21.8 / 86.4 ms |
+| Download (.pdf + .typ) | 70 ms | 64 ms |
+| Verify (compile the downloaded .typ and compare) | 51 ms | 49 ms |
+| Import the LaTeX resume | 63 ms | 53 ms |
+| First preview (includes loading fonts) | 1,460 ms | 107 ms |
+
+The downloaded PDF is 32.5 KB and the .typ 9.0 KB. A changed .typ fails the
+comparison, so the check isn't vacuous.
+
 ## Results, 2026-11-22
+
+These came from the export path that downloads later replaced: the export and
+verify rows below wrote files and recompiled them from disk. The other timings
+are unaffected by that change but weren't measured again, except as above.
 
 Windows 11, Intel Core Ultra 5 335, Python 3.15.2, Typst 0.15.2.
 
@@ -41,12 +66,12 @@ picking a variant, and tightening spacing to fit the page.
 | Change request (save to SQLite, return the updated resume) | 10–14 ms |
 | Preview request (compile, find bullet positions, send the PDF) | 14–16 ms |
 | Import the LaTeX resume | 89 ms |
-| Export (.typ + .pdf) | 114 ms |
-| Verify an export (recompile from disk and compare) | 61 ms |
+| Export (.typ + .pdf), the old export path | 114 ms |
+| Verify an export (recompile from disk and compare), the old export path | 61 ms |
 | Screening checks (parse check + keyword coverage) | 56 ms |
 
 A preview response is about 61 KB (the PDF plus bullet positions); the exported
-PDF is 45 KB.
+PDF was 45 KB.
 
 ### Measured separately
 

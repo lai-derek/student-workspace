@@ -4,8 +4,8 @@ Vocabulary:
 - The **library** holds entries (a job, project, school...) and their bullets,
   shared by every resume. Bullets can have **variants** (alternative wordings)
   and **evidence** notes.
-- A **resume** belongs to one application folder and has **versions**
-  (`resume-YYYY-MM-DD`). A version has sections; each section lists library
+- A **resume** is an item with its own name, whether or not anything uses it, and
+  has **versions** (`resume-YYYY-MM-DD`). A version has sections; each section lists library
   entries; each entry shows some of its bullets. The version decides order and
   visibility, and per bullet can override the text, pick a variant, or use raw
   Typst. Editing a bullet in a version doesn't change other resumes until it is
@@ -24,8 +24,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from ..applications import APPLICATION_FOLDER
-from ..state import WorkspaceStateError, require_workspace, secure_workspace_path, utc_now
+from ..state import WorkspaceStateError, require_workspace, utc_now
 from .db import connect
 
 TEMPLATES = ("jake", "classic", "modern")
@@ -317,7 +316,7 @@ class Studio:
 
     def create_resume(
         self,
-        application_folder: str,
+        name: str,
         *,
         header: dict[str, Any],
         skills: list[dict[str, str]] | None = None,
@@ -325,28 +324,25 @@ class Studio:
         day: date | None = None,
         copy_from: str | None = None,
     ) -> tuple[str, str]:
-        """Create an application resume with a blank or copied first version."""
-        if not APPLICATION_FOLDER.fullmatch(application_folder):
-            raise StudioError("application folder must be a path below applications/, like applications/acme")
+        """Create a resume with a blank or copied first version."""
+        resume_name = _text(name, "resume name", limit=120)
         if template not in TEMPLATES:
             raise StudioError(f"template must be one of {', '.join(TEMPLATES)}")
         header = _header(header)
         skill_rows = _skills(skills or [])
-        secure_workspace_path(
-            self.root, self.root / "applications", self.root / application_folder, "application folder"
-        )
         resume_id, version_id = _id("res"), _id("ver")
         now = utc_now()
-        name = version_name(day)
+        first = version_name(day)
         with self.transaction() as c:
             created = c.execute(
-                "INSERT INTO resumes VALUES (?,?,?,?,?) ON CONFLICT(application_folder) DO NOTHING",
-                (resume_id, application_folder, "", now, now),
+                "INSERT INTO resumes (id, name, posting_text, created_at, updated_at) VALUES (?,?,'',?,?)"
+                " ON CONFLICT(name) DO NOTHING",
+                (resume_id, resume_name, now, now),
             )
             if created.rowcount == 0:
-                raise StudioError(f"{application_folder} already has a resume")
+                raise StudioError(f"there is already a resume named {resume_name}")
             if copy_from:
-                self._copy_version(copy_from, version_id, resume_id, name, now)
+                self._copy_version(copy_from, version_id, resume_id, first, now)
             else:
                 c.execute(
                     "INSERT INTO versions (id, resume_id, name, template, settings, header, skills,"
@@ -354,7 +350,7 @@ class Studio:
                     (
                         version_id,
                         resume_id,
-                        name,
+                        first,
                         template,
                         json.dumps(settings_with_defaults()),
                         json.dumps(header),
@@ -368,17 +364,36 @@ class Studio:
     def resumes(self) -> list[dict[str, Any]]:
         result = []
         for row in self.conn.execute("SELECT * FROM resumes ORDER BY updated_at DESC"):
-            resume = dict(row)
+            resume = {**dict(row), "archived": bool(row["archived"])}
             resume["versions"] = [
                 {**dict(v), "pinned": bool(v["pinned"])}
                 for v in self.conn.execute(
-                    "SELECT id, name, template, updated_at, exported_at, pinned FROM versions"
+                    "SELECT id, name, template, created_at, updated_at, pinned FROM versions"
                     " WHERE resume_id = ? ORDER BY created_at DESC, name DESC",
                     (resume["id"],),
                 )
             ]
             result.append(resume)
         return result
+
+    def rename(self, resume_id: str, name: str) -> None:
+        name = _text(name, "resume name", limit=120)
+        self._one("SELECT id FROM resumes WHERE id = ?", [resume_id], "resume")
+        with self.transaction() as c:
+            taken = c.execute(
+                "SELECT 1 FROM resumes WHERE name = ? AND id <> ?", (name, resume_id)
+            ).fetchone()
+            if taken:
+                raise StudioError(f"there is already a resume named {name}")
+            c.execute(
+                "UPDATE resumes SET name = ?, updated_at = ? WHERE id = ?", (name, utc_now(), resume_id)
+            )
+
+    def set_archived(self, resume_id: str, archived: bool) -> None:
+        """Hide a resume from the list, or show it again. Applications that use it are unaffected."""
+        with self.transaction() as c:
+            if c.execute("UPDATE resumes SET archived = ? WHERE id = ?", (archived, resume_id)).rowcount == 0:
+                raise StudioError("resume not found")
 
     def set_pinned(self, version_id: str, pinned: bool) -> None:
         """Mark this version as a starting point without changing its content timestamp."""
@@ -679,14 +694,6 @@ class Studio:
                 (text, utc_now(), resume_id),
             )
 
-    def record_export(self, version_id: str, source_sha256: str, pdf_sha256: str) -> None:
-        with self.transaction() as c:
-            c.execute(
-                "UPDATE versions SET exported_source_sha256 = ?, exported_pdf_sha256 = ?, exported_at = ?"
-                " WHERE id = ?",
-                (source_sha256, pdf_sha256, utc_now(), version_id),
-            )
-
     def _update_version(self, version_id: str, **columns: str) -> None:
         self._one("SELECT id FROM versions WHERE id = ?", [version_id], "version")
         assignments = ", ".join(f"{name} = ?" for name in columns)  # names are fixed by the callers above
@@ -740,7 +747,7 @@ class Studio:
     def version(self, version_id: str) -> dict[str, Any]:
         """Everything the editor shows for one version, including hidden items."""
         row = self._one(
-            "SELECT v.*, r.application_folder, r.posting_text FROM versions v"
+            "SELECT v.*, r.name AS resume_name, r.archived, r.posting_text FROM versions v"
             " JOIN resumes r ON r.id = v.resume_id WHERE v.id = ?",
             [version_id],
             "version",
@@ -748,7 +755,8 @@ class Studio:
         result: dict[str, Any] = {
             "id": row["id"],
             "resume_id": row["resume_id"],
-            "application_folder": row["application_folder"],
+            "resume_name": row["resume_name"],
+            "archived": bool(row["archived"]),
             "posting_text": row["posting_text"],
             "name": row["name"],
             "pinned": bool(row["pinned"]),
@@ -756,9 +764,6 @@ class Studio:
             "settings": json.loads(row["settings"]),
             "header": json.loads(row["header"]),
             "skills": json.loads(row["skills"]),
-            "exported_at": row["exported_at"],
-            "exported_source_sha256": row["exported_source_sha256"],
-            "exported_pdf_sha256": row["exported_pdf_sha256"],
             "updated_at": row["updated_at"],
             "sections": [],
         }

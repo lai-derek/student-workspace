@@ -16,7 +16,7 @@ from student_workspace.state import (
 )
 
 from .availability import load_availability
-from .board import _item
+from .board import _item, applications_of
 from .config import collector_dir
 from .review import (
     OPPORTUNITY_ID,
@@ -76,11 +76,12 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
     """Show only imported review decisions that still call for user attention."""
     records = _board_records(root)
     availability = load_availability(root)
+    applications = applications_of(root)
     reviewed_count = excluded = 0
     items: list[dict[str, Any]] = []
     for identifier, record in records.items():
         record_obj = require_object(record, f"board.{identifier}")
-        item = _item(identifier, record_obj)
+        item = _item(identifier, record_obj, applications)
         if not _has_imported_decision(record_obj):
             continue
         reviewed_count += 1
@@ -88,7 +89,7 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
             continue
         fit = availability.apply(record_obj.get("collector_snapshot") or {})
         # An application the student already started is theirs to finish or drop.
-        if fit["excluded_by"] and item["pipeline_state"] in {"unknown", "not-started"}:
+        if fit["excluded_by"] and item["application"] is None:
             excluded += 1
             continue
         items.append({**item, "next_action": _next_action(item), **fit})
@@ -214,6 +215,9 @@ def list_explore(
     if screening_state or lane:
         raise WorkspaceStateError("Configure a screening profile before filtering personal screening.")
     manifest, queue = load_current_queue(manifest_path)
+    from .adding import with_added
+
+    queue = with_added(root, queue)
     records = _board_records(root)
     availability = load_availability(root)
     excluded = overlapping = 0
@@ -245,7 +249,7 @@ def list_explore(
             for field in ("opportunity_id", "title", "organization", "location_text", "description_excerpt")
         ):
             continue
-        items.append({**candidate, "review_status": status, **fit})
+        items.append({**candidate, "review_status": status, "on_board": identifier in records, **fit})
     items.sort(key=lambda item: item["opportunity_id"])
     items.sort(key=lambda item: str(item.get("first_seen") or ""), reverse=True)
     return {

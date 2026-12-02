@@ -1,5 +1,34 @@
 # Validation
 
+## 0.3.1 in Student Workspace 0.4.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Only the dependency on student-workspace 0.4 changed. `pytest -m "not live"`
+passed on both versions with 88% coverage; Ruff, mypy and `opdisc audit .` passed.
+
+## 0.3.0 in Student Workspace 0.3.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Opportunities moves into the app (`web.py`, served by student-workspace behind
+its request checks) and the old dashboard is removed after a parity check (see the
+core's VALIDATION.md). Application status is read from the shared application
+record; pipeline values on the board are ignored. Students can add postings
+(`adding.py`, `single.py`).
+
+- `pytest -m "not live"` passed on both versions with 88% coverage; Ruff, mypy and
+  `opdisc audit .` passed. New: `test_web.py` (every dashboard view and action
+  through the app), `test_adding.py` (links to the five supported job sites from
+  synthetic fixtures, public pages, sign-in and error pages, login-only sites never
+  contacted, private addresses refused, text and image originals saved first,
+  matching the collection by ID and by link, screening and review of added
+  postings, the collection never changed).
+- The Greenhouse, Lever, Ashby and SmartRecruiters single-posting reads reuse the
+  adapters' own record builders; the Lever and Ashby builders moved into methods
+  without changing their output (the adapter tests are unchanged and pass).
+- An added link gets the ID the collector gives the same posting
+  (`test_a_link_gets_the_id_the_collector_gives_the_same_posting`). A posting the
+  collector later finds under another ID with the same link keeps the added ID.
+- Scoring, identity, routing and collection are unchanged; `opdisc validate-sources`
+  was not rerun because no adapter's collection behavior changed.
+
 ## 0.2.3 in progress: plans and exclusions (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
 
 Feeds mark opportunities that overlap saved plans; a confirmed rule leaves out

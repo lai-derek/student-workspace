@@ -5,18 +5,18 @@ from types import SimpleNamespace
 
 import pytest
 from student_workspace import context
+from student_workspace.applications import start_application
 from student_workspace.changes import confirm, propose, undo
 from student_workspace.state import WorkspaceStateError
 from student_workspace.tools import register_tool
 
 from opportunity_discovery import availability
-from opportunity_discovery.actions import change_workspace_opportunity
 from opportunity_discovery.availability import load_availability, opportunity_windows, term_windows
 from opportunity_discovery.constraints import compact_review_batch
-from opportunity_discovery.dashboard import render_dashboard
 from opportunity_discovery.discovery import list_curated_home, list_explore
 from opportunity_discovery.review import apply_workspace_review
 from opportunity_discovery.screening import list_personal_feed, screen_collection, set_screening_profile
+from tests.section import section
 from tests.test_discovery import PROMOTED, RESEARCH, UNREVIEWED, add_review_queue
 from tests.test_review import make_generation, make_workspace, materialize_review
 from tests.test_screening import PROFILE, lead, setup
@@ -305,27 +305,36 @@ def test_home_leaves_out_excluded_roles_but_not_applications_in_progress(tmp_pat
     assert {item["opportunity_id"] for item in home["items"]} == {PROMOTED, RESEARCH}
     assert all(item["plan_overlaps"] for item in home["items"])
 
-    change_workspace_opportunity(root, PROMOTED, "pipeline", pipeline_state="preparing")
+    start_application(root, opportunity_id=PROMOTED)
     confirm(root, exclude(root)["change_id"], reply="yes")
     home = list_curated_home(root)
     assert [item["opportunity_id"] for item in home["items"]] == [PROMOTED]
     assert home["excluded_by_rules"] == 1
-    assert "1 left out by rules you confirmed" in render_dashboard(root, "token", {}, manifest_path=manifest)
     assert board_path.read_text(encoding="utf-8").count("Fall 2032") >= 2
 
 
-def test_dashboard_shows_the_overlap_and_the_rule(tmp_path, monkeypatch):
+def test_the_app_shows_the_overlap_and_the_rule(tmp_path, monkeypatch):
     root, manifest = setup(tmp_path, [FALL, SUMMER])
     connect(root, tmp_path, monkeypatch, plan())
-    page = render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
-    assert "Overlaps your tentative plan: Semester abroad (Fall 2032); dates are approximate" in page
-    confirm(root, exclude(root, title="No <fall> roles")["change_id"], reply="yes")
-    page = render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
-    assert FALL["title"] not in page and "1 left out by rules you confirmed" in page
-    page = render_dashboard(
-        root, "token", {"view": "explore", "screening_state": "all"}, manifest_path=manifest
-    )
-    assert FALL["title"] in page and "under your rule: No &lt;fall&gt; roles" in page
+    with section(root, manifest) as app:
+        items = {item["title"]: item for item in app.get("/items", view="explore")["items"]}
+        [overlap] = items[FALL["title"]]["plan_overlaps"]
+        assert (overlap["status"], overlap["title"]) == ("tentative", "Semester abroad")
+        assert overlap["plan_dates"] == "Fall 2032" and overlap["certain"] is False
+        # Overlaps stay visible after the posting moves to the board, in every view and its detail.
+        app.post("/add/collected", {"opportunity_id": items[FALL["title"]]["opportunity_id"]})
+        [saved] = app.get("/items", view="active")["items"]
+        assert saved["plan_overlaps"] == [overlap]
+        assert app.get(f"/items/{saved['opportunity_id']}")["plan_overlaps"] == [overlap]
+        confirm(root, exclude(root, title="No fall roles")["change_id"], reply="yes")
+        page = app.get("/items", view="explore")
+        assert FALL["title"] not in {item["title"] for item in page["items"]}
+        assert page["excluded_by_rules"] == 1
+        page = app.get("/items", view="explore", screening_state="all")
+        rule = next(item["excluded_by"] for item in page["items"] if item["title"] == FALL["title"])
+        assert rule["title"] == "No fall roles"
+        # A saved item is only marked: a rule never hides what the student put on the board.
+        assert app.get("/items", view="active")["items"][0]["excluded_by"]["title"] == "No fall roles"
 
 
 def test_unreadable_plans_are_reported_rather_than_read_as_none(tmp_path, monkeypatch):
@@ -337,8 +346,9 @@ def test_unreadable_plans_are_reported_rather_than_read_as_none(tmp_path, monkey
     page = feed(root, manifest)
     assert titles(page) == {FALL["title"]}
     assert "overlaps may be missing: plans.json is damaged" in page["availability_notes"][0]
-    html = render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
-    assert "plans.json is damaged" in html
+    with section(root, manifest) as app:
+        notes = app.get("/items", view="explore")["availability_notes"]
+    assert "plans.json is damaged" in notes[0]
 
 
 def test_a_plan_with_dates_that_cannot_be_compared_is_reported(tmp_path, monkeypatch):

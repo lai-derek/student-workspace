@@ -35,6 +35,17 @@ Reuse prior review findings on follow-up edits. Check the changed passage and af
 
 Return the requested writing, briefly explaining consequential changes when useful; paste-ready requests need no routine recap. Critique-only requests receive prioritized findings. No submissions, outreach, or external-profile edits.
 
+## Comments for the app
+
+When a request's target is a `document-review`, critique only: the student
+decides in the app. Read the document from `target.json` (`text`), write
+`drafts/comments.json` following `schemas/document-comments.schema.json` in
+`tools/student-workspace/`, and never edit the document. Quote each passage
+exactly and long enough to be unique. Give a `kind` (unclear-claim,
+weak-evidence, generic, not-answering-prompt, other), a short reason, and, where
+it helps, a `suggestion` that replaces the quoted passage without inventing
+facts. Prioritize consequential findings, as above.
+
 ## Source ideas
 
 Original instructions adapted from [beta-reader-panel](https://github.com/Calliope-Editor/writing-skills/blob/main/skills/critique/beta-reader-panel/SKILL.md) (independent reader reactions), [Review Council](https://pnp.github.io/sharepoint-skills/skills/review-council/) (audience-grounded criticism), and [SOP Consultant's voice guidance](https://github.com/Haadhi76/SOP_Consultant/blob/main/skills/statement-of-purpose/references/style-and-voice.md) (confident ownership and distinctive voice). Their genre-specific rules and full council formats are not requirements here.

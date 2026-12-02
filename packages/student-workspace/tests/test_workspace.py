@@ -72,7 +72,7 @@ def fake_tool(tmp_path: Path, *, name="fake-tool", check=None, skills=(), instru
 def test_initializer_builds_layout_and_generated_instructions(tmp_path):
     root = tmp_path / "Student Workspace"
     result = initialize_workspace(root)
-    for folder in ("inbox", "sources", "knowledge", "applications", "tools", STATE_DIR):
+    for folder in ("inbox", "sources", "knowledge", "applications", "requests", "tools", STATE_DIR):
         assert (root / folder).is_dir()
     launcher = {"Open Student Workspace.cmd"} if os.name == "nt" else set()
     assert set(result.created_files) == STARTERS | launcher

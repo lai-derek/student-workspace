@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -54,7 +52,7 @@ def api(tmp_path: Path) -> tuple[Api, Path]:
 
 def imported(api: Api) -> dict:
     tex = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8")
-    return api.post("/resumes", {"application_folder": "applications/acme", "name": "", "tex": tex})  # type: ignore[return-value]
+    return api.post("/resumes", {"resume_name": "Acme", "name": "", "tex": tex})  # type: ignore[return-value]
 
 
 def project_bullets(version: dict) -> list[dict]:
@@ -64,10 +62,9 @@ def project_bullets(version: dict) -> list[dict]:
 def test_create_from_tex_then_list(api) -> None:
     client, _root = api
     version = imported(client)
-    assert version["application_folder"] == "applications/acme"
-    assert version["export"]["state"] == "not-exported"
+    assert version["resume_name"] == "Acme" and version["used_by"] == []
     assert [v["name"] for v in version["versions"]] == [version["name"]]
-    assert client.get("/resumes")[0]["application_folder"] == "applications/acme"  # type: ignore[index]
+    assert client.get("/resumes")[0]["name"] == "Acme"  # type: ignore[index]
 
 
 def test_preview_returns_pdf_and_bullet_boxes(api) -> None:
@@ -133,9 +130,7 @@ def test_sections_entries_and_new_resume_from_a_version(api) -> None:
     client.post(f"/versions/{vid}/bullets/{first['id']}/raw", {"text": "#emph[Custom Typst]"})
     client.post(f"/versions/{vid}/hide", {"kind": "bullet", "id": second["id"], "hidden": True})
     version = client.post(f"/versions/{vid}/move", {"kind": "bullet", "id": second["id"], "position": 0})
-    copy = client.post(
-        "/resumes", {"application_folder": "applications/globex", "name": "x", "copy_from": vid}
-    )
+    copy = client.post("/resumes", {"resume_name": "Globex", "name": "x", "copy_from": vid})
     assert [s["title"] for s in copy["sections"]] == [s["title"] for s in version["sections"]]  # type: ignore[index]
     assert copy["header"]["name"] == "Alex Rivera"  # type: ignore[index]
     assert project_bullets(copy) == project_bullets(version)  # type: ignore[arg-type]
@@ -144,7 +139,7 @@ def test_sections_entries_and_new_resume_from_a_version(api) -> None:
 def test_failed_copy_leaves_destination_available_for_retry(api) -> None:
     client, root = api
     source = imported(client)
-    destination = {"application_folder": "applications/globex", "name": "x"}
+    destination = {"resume_name": "Globex", "name": "x"}
     result = client.post("/resumes", {**destination, "copy_from": "missing"}, status=400)
     assert result == {"detail": "version not found"}
     assert [resume["id"] for resume in client.get("/resumes")] == [source["resume_id"]]  # type: ignore[attr-defined]
@@ -179,7 +174,7 @@ def test_failed_import_changes_nothing_and_can_be_retried(api, old: str, new: st
     before = client.get("/resumes"), client.get("/library")
     # The education entry comes before the bad item and would update the shared library entry.
     tex = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8").replace("Los Angeles, CA", "Elsewhere")
-    request = {"application_folder": "applications/globex", "name": ""}
+    request = {"resume_name": "Globex", "name": ""}
 
     result = client.post("/resumes", {**request, "tex": tex.replace(old, new)}, status=400)
     assert message in result["detail"]  # type: ignore[index]
@@ -190,37 +185,22 @@ def test_failed_import_changes_nothing_and_can_be_retried(api, old: str, new: st
     assert len(client.get("/library")) == len(before[1])  # type: ignore[arg-type]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows junction test")
-@pytest.mark.parametrize("start", ["blank", "tex", "copy"])
-def test_new_resume_outside_the_workspace_is_refused_before_saving(api, tmp_path: Path, start: str) -> None:
-    client, root = api
-    source = imported(client)
-    before = client.get("/resumes"), client.get("/library")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    link = root / "applications" / "linked"
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
-    body = {"application_folder": "applications/linked", "name": "Alex"}
-    if start == "tex":
-        body["tex"] = (FIXTURES / "jake-resume.tex").read_text(encoding="utf-8")
-    elif start == "copy":
-        body["copy_from"] = source["id"]
-
-    result = client.post("/resumes", body, status=400)
-    assert "outside its allowed workspace directory" in result["detail"]  # type: ignore[index]
-    assert (client.get("/resumes"), client.get("/library")) == before
-    assert list(outside.iterdir()) == []
-
-
-def test_versions_export_and_checks(api) -> None:
+def test_versions_download_and_checks(api) -> None:
     client, root = api
     version = imported(client)
     vid = version["id"]
     newer = client.post(f"/versions/{vid}/new-version")
     assert len(newer["versions"]) == 2  # type: ignore[index]
-    result = client.post(f"/versions/{vid}/export")
-    assert result["version"]["export"]["state"] == "current"  # type: ignore[index]
-    assert (root / result["result"]["pdf_path"]).is_file()  # type: ignore[index]
+    before = sorted(path for path in root.rglob("*") if path.is_file() and "cache" not in path.parts)
+    pdf = client.client.get(f"/api/studio/versions/{vid}/download/pdf")
+    assert pdf.content.startswith(b"%PDF") and pdf.headers["content-type"] == "application/pdf"
+    assert "attachment" in pdf.headers["content-disposition"]
+    assert "Acme" in pdf.headers["content-disposition"]
+    source = client.client.get(f"/api/studio/versions/{vid}/download/typ")
+    assert source.headers["content-type"].startswith("text/plain") and b"Alex Rivera" in source.content
+    assert client.client.get(f"/api/studio/versions/{vid}/download/exe").status_code == 422
+    after = sorted(path for path in root.rglob("*") if path.is_file() and "cache" not in path.parts)
+    assert before == after  # nothing is written to the workspace
     checks = client.get(f"/versions/{vid}/checks")
     assert checks["parse"]["result"] == "ok"  # type: ignore[index]
     client.post(
@@ -237,17 +217,13 @@ def test_pin_is_persisted_for_the_selected_version_and_not_copied(api) -> None:
     client, root = api
     original = imported(client)
     vid = original["id"]
-    client.post(f"/versions/{vid}/export")
     pinned = client.post(f"/versions/{vid}/pin", {"pinned": True})
     assert pinned["pinned"] is True  # type: ignore[index]
     assert pinned["updated_at"] == original["updated_at"]  # type: ignore[index]
-    assert pinned["export"]["state"] == "current"  # type: ignore[index]
 
     reopened = Api(root)
     newer = reopened.post(f"/versions/{vid}/new-version")
-    copy = reopened.post(
-        "/resumes", {"application_folder": "applications/globex", "name": "x", "copy_from": vid}
-    )
+    copy = reopened.post("/resumes", {"resume_name": "Globex", "name": "x", "copy_from": vid})
     assert newer["pinned"] is False and copy["pinned"] is False  # type: ignore[index]
     assert project_bullets(copy)[0]["text"] == project_bullets(original)[0]["text"]  # type: ignore[arg-type]
     flags = {v["id"]: v["pinned"] for r in reopened.get("/resumes") for v in r["versions"]}  # type: ignore[attr-defined]
@@ -257,7 +233,7 @@ def test_pin_is_persisted_for_the_selected_version_and_not_copied(api) -> None:
     assert client.get(f"/versions/{vid}")["pinned"] is False  # type: ignore[index]
 
 
-def test_ask_ai_and_import_variants(api) -> None:
+def test_ask_ai_and_wording_review(api) -> None:
     client, root = api
     version = imported(client)
     vid = version["id"]
@@ -288,9 +264,17 @@ def test_ask_ai_and_import_variants(api) -> None:
         encoding="utf-8",
     )
     assert client.get(f"/versions/{vid}/requests")[0]["status"] == "drafted"  # type: ignore[index]
-    result = client.post(f"/versions/{vid}/import-variants", {"request_path": request["request_path"]})  # type: ignore[index]
-    assert result["result"]["added"] == 1  # type: ignore[index]
-    assert project_bullets(result["version"])[0]["variants"][0]["text"] == "Tighter wording."  # type: ignore[index]
+    path = request["request_path"]  # type: ignore[index]
+    # removed in 0.4: suggestions are reviewed first
+    client.post(f"/versions/{vid}/import-variants", {"request_path": path}, status=405)
+    shown = client.get(f"/review?request_path={path}")
+    row = shown["rows"][0]  # type: ignore[index]
+    assert row["proposed"] == "Tighter wording." and row["no_evidence"]
+    assert project_bullets(client.get(f"/versions/{vid}"))[0]["variants"] == []  # type: ignore[arg-type]
+    after = client.post("/review", {"request_path": path, "key": row["key"], "choice": "use"})
+    assert after["rows"][0]["decision"]["choice"] == "use"  # type: ignore[index]
+    assert project_bullets(client.get(f"/versions/{vid}"))[0]["text"] == "Tighter wording."  # type: ignore[arg-type]
+    client.post("/review", {"request_path": path, "key": row["key"], "choice": "maybe"}, status=400)
 
 
 def test_evidence_import_and_links(api) -> None:

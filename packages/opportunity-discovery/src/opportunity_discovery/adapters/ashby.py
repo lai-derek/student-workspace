@@ -43,28 +43,25 @@ class AshbyAdapter:
             return AdapterResult(
                 ok=False, state="format-changed", detail="missing 'jobs' array", http_status=out.status
             )
-        records = []
-        for job in jobs:
-            content = job.get("descriptionPlain") or job.get("descriptionHtml")
-            facts = extract_description(content)
-            loc = job.get("location") or description_location(content) or ""
-            published = (job.get("publishedAt") or "")[:10] or None
-            records.append(
-                RawOpportunity(
-                    title=(job.get("title") or "").strip(),
-                    canonical_url=job.get("jobUrl") or job.get("applyUrl"),
-                    organization=org.replace("-", " ").title(),
-                    provider="ashby",
-                    provider_req_id=str(job.get("id")) if job.get("id") is not None else None,
-                    location_text=loc,
-                    remote_signal="remote" if "remote" in str(loc).lower() else None,
-                    posted_date=published,
-                    employment_type=(job.get("employmentType") or "").lower() or None,
-                    description_excerpt=bounded_excerpt(
-                        facts["requirements_text"] or content, ctx.excerpt_chars
-                    ),
-                    extra={"requirements_extracted": True},
-                    **facts,
-                )
-            )
+        records = [self._record(job, org, ctx.excerpt_chars) for job in jobs]
         return AdapterResult(ok=True, records=records, empty_ok=True, http_status=out.status)
+
+    def _record(self, job: dict, org: str, excerpt_chars: int) -> RawOpportunity:
+        content = job.get("descriptionPlain") or job.get("descriptionHtml")
+        facts = extract_description(content)
+        loc = job.get("location") or description_location(content) or ""
+        published = (job.get("publishedAt") or "")[:10] or None
+        return RawOpportunity(
+            title=(job.get("title") or "").strip(),
+            canonical_url=job.get("jobUrl") or job.get("applyUrl") or "",
+            organization=org.replace("-", " ").title(),
+            provider="ashby",
+            provider_req_id=str(job.get("id")) if job.get("id") is not None else None,
+            location_text=loc,
+            remote_signal="remote" if "remote" in str(loc).lower() else None,
+            posted_date=published,
+            employment_type=(job.get("employmentType") or "").lower() or None,
+            description_excerpt=bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
+            extra={"requirements_extracted": True},
+            **facts,
+        )

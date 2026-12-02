@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "application.schema.json",
+  "title": "application.json: one application, in its own folder below applications/",
+  "description": "Change it with `student-workspace application`, not by editing the file. Fields this version doesn't know are kept.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "application_id",
+    "title",
+    "opportunity_id",
+    "link",
+    "posting",
+    "status",
+    "history",
+    "deadline",
+    "next_action",
+    "resume",
+    "archived",
+    "created_at",
+    "updated_at",
+    "custom"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "application_id": {
+      "type": "string",
+      "pattern": "^app_[0-9a-f]{16}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "opportunity_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "link": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^https?://\\S+$"
+    },
+    "posting": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "text",
+        "kind",
+        "copied_at",
+        "source_sha256"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50000
+        },
+        "kind": {
+          "enum": [
+            "excerpt",
+            "full"
+          ]
+        },
+        "copied_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "status": {
+      "$ref": "#/$defs/status"
+    },
+    "history": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "status",
+          "on",
+          "recorded_at"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/$defs/status"
+          },
+          "on": {
+            "type": "string",
+            "format": "date"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "interview_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "deadline": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "date",
+        "time",
+        "time_zone",
+        "source"
+      ],
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "time_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "enum": [
+            "student",
+            "verified",
+            "stated"
+          ]
+        }
+      }
+    },
+    "next_action": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "text",
+        "date"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "resume": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "version_id",
+        "label",
+        "linked_at"
+      ],
+      "properties": {
+        "version_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "linked_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "custom": {
+      "type": "object"
+    },
+    "submissions": {
+      "description": "Recorded submissions, oldest first, each with the SHA-256 of its submission.json. Missing in records made before 0.4.0.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "submission_id",
+          "folder",
+          "sha256"
+        ],
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "pattern": "^sub_[0-9a-f]{12}$"
+          },
+          "folder": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}-sub_[0-9a-f]{12}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": {
+      "enum": [
+        "not-started",
+        "in-progress",
+        "submitted",
+        "interview",
+        "offered",
+        "rejected",
+        "withdrawn"
+      ]
+    }
+  }
+}

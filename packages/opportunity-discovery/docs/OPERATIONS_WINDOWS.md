@@ -2,9 +2,9 @@
 
 Opportunity Discovery is installed with Student Workspace: download
 [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip),
-extract it, run `Install.cmd` and choose Opportunity Discovery. Running setup
-again adds tools or updates them; it backs up the workspace first and changes
-only `tools/`.
+extract it and run `Install.cmd`; Opportunity Discovery installs with every
+part. Running setup again updates them; it backs up the workspace first and
+changes only `tools/`.
 
 Collector data lives in your workspace, not in the tool folder:
 

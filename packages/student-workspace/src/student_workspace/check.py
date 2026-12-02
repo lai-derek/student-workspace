@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .recovery import audit_workspace
 from .state import WorkspaceStateError, require_workspace
 from .tools import installed_version, registered_tools, resolve_command
@@ -75,6 +76,7 @@ def check_workspace(root: Path) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "workspace": str(root),
+        "version": __version__,
         "status": {OK: "current", STALE: "stale", ERROR: "error"}[code],
         "exit_code": code,
         "results": results,

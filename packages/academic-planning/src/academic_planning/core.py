@@ -21,6 +21,12 @@ from student_workspace.state import STATE_DIR, WorkspaceStateError
 from . import __version__
 
 
+NOT_STARTED = (
+    "No academic records yet. When the student asks to plan courses, run "
+    "`academic-planning --workspace . init` to create the starter records"
+)
+
+
 class PlanningError(ValueError):
     """A user-actionable record, provenance or file conflict."""
 
@@ -198,6 +204,29 @@ class Workspace:
                 f"Unsupported term {term!r}; use a configured period and four-digit year"
             )
         return int(match[2]), self.periods.index(match[1])
+
+    def started(self):
+        """False until the student first uses the tool: setup creates no records."""
+        return any(
+            within(self.root, path).exists()
+            for path in (
+                "knowledge/academics/academic.yaml",
+                "knowledge/academics/abroad.yaml",
+                "knowledge/academics/planning-config.json",
+                "artifacts/academic-planning/build-manifest.json",
+            )
+        )
+
+    def not_started(self):
+        # A plan can be saved before the academic records exist.
+        from .plans import load_plans
+
+        return {
+            "valid": True,
+            "started": False,
+            "plans": load_plans(self.root, self.term_key),
+            "notice": NOT_STARTED,
+        }
 
     def load(self):
         self._load_config()

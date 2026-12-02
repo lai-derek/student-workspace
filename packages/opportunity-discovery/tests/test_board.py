@@ -5,6 +5,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+from student_workspace.applications import find_application, start_application
 from student_workspace.state import WorkspaceStateError
 
 import opportunity_discovery.actions as actions_module
@@ -16,6 +17,7 @@ from opportunity_discovery.actions import (
 from opportunity_discovery.board import list_workspace_board
 from opportunity_discovery.cli import main
 from opportunity_discovery.review import apply_workspace_feedback, apply_workspace_review
+from tests.section import register
 from tests.test_review import (
     FEEDBACK_FIXTURE,
     make_generation,
@@ -31,6 +33,12 @@ SCENARIO = json.loads(
 )
 PROMOTED_ID = SCENARIO["opportunity_ids"]["promoted"]
 RESEARCH_ID = SCENARIO["opportunity_ids"]["research"]
+
+
+def start(root, opportunity_id, status, **where):
+    """An application with this status, through the shared record."""
+    register(root)
+    return start_application(root, opportunity_id=opportunity_id, status=status, **where)
 
 
 def test_board_page_filters_paginates_and_preserves_private_provenance(tmp_path):
@@ -80,11 +88,12 @@ def test_board_read_is_nonmutating_and_rejects_invalid_pagination(tmp_path, caps
     assert json.loads(capsys.readouterr().out)["total"] == 0
 
 
-def test_direct_done_preserves_submitted_pipeline_and_can_restore(tmp_path):
+def test_direct_done_keeps_the_application_and_can_restore(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)
     seed_user_state(root)
     apply_workspace_review(root, materialize_review(tmp_path), manifest_path=manifest)
+    application = start(root, PROMOTED_ID, "submitted")
 
     result = mark_workspace_opportunity(
         root, PROMOTED_ID, "done", reason_code="monitoring", prefer=("firmware",)
@@ -92,11 +101,11 @@ def test_direct_done_preserves_submitted_pipeline_and_can_restore(tmp_path):
     item = list_workspace_board(root, view="history")["items"][0]
     assert item["opportunity_id"] == PROMOTED_ID
     assert item["user_status"] == "done"
-    assert item["pipeline_state"] == "submitted"
+    assert item["application_status"] == "submitted"
     assert list_workspace_board(root, view="waiting")["total"] == 0
     assert item["user_state"]["custom"] == {"private-extension": "keep"}
     assert item["custom"] == {"board-extension": "keep"}
-    assert result["event"]["before"]["pipeline_state"] == "submitted"
+    assert result["event"]["before"]["application_status"] == "submitted"
     assert result["report_path"] == result["event"]["details"]["report_path"]
     assert "\\" not in result["report_path"]
     preferences = json.loads((root / "knowledge" / "PREFERENCES.json").read_text(encoding="utf-8"))
@@ -105,7 +114,8 @@ def test_direct_done_preserves_submitted_pipeline_and_can_restore(tmp_path):
     change_workspace_opportunity(root, PROMOTED_ID, "restore")
     restored = list_workspace_board(root, view="waiting")["items"][0]
     assert restored["user_status"] == "submitted"
-    assert restored["pipeline_state"] == "submitted"
+    assert restored["application_status"] == "submitted"
+    assert find_application(root, application["application_id"])["history"] == application["history"]
     assert restored["review"]["packet_generation_id"] == "a" * 64
 
     history = list_workspace_history(root, opportunity_id=PROMOTED_ID, limit=1)
@@ -118,7 +128,7 @@ def test_direct_done_preserves_submitted_pipeline_and_can_restore(tmp_path):
     assert all_history["total"] == 3  # review report, Done, restore; no duplicate feedback report
 
 
-def test_delete_restore_pipeline_wait_resume_and_purge(tmp_path):
+def test_delete_restore_wait_resume_and_purge(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)
     apply_workspace_review(root, materialize_review(tmp_path), manifest_path=manifest)
@@ -134,7 +144,8 @@ def test_delete_restore_pipeline_wait_resume_and_purge(tmp_path):
     change_workspace_opportunity(root, RESEARCH_ID, "restore")
     assert list_workspace_board(root, view="active", search="Robotics")["total"] == 1
 
-    change_workspace_opportunity(root, RESEARCH_ID, "pipeline", pipeline_state="preparing")
+    legacy = root / "applications" / RESEARCH_ID
+    started = start(root, RESEARCH_ID, "in-progress", folder="applications/robotics")
     change_workspace_opportunity(
         root,
         RESEARCH_ID,
@@ -144,20 +155,22 @@ def test_delete_restore_pipeline_wait_resume_and_purge(tmp_path):
     )
     waiting = list_workspace_board(root, view="waiting")["items"][0]
     assert waiting["waiting"]["until"] == SCENARIO["waiting_example"]["until"]
-    assert waiting["pipeline_state"] == "preparing"
+    assert waiting["application_status"] == "in-progress"
     change_workspace_opportunity(root, RESEARCH_ID, "done")
     assert list_workspace_board(root, view="history", user_status="done")["total"] == 1
     assert list_workspace_board(root, view="waiting")["total"] == 0
     change_workspace_opportunity(root, RESEARCH_ID, "restore")
     assert list_workspace_board(root, view="waiting")["total"] == 1
     change_workspace_opportunity(root, RESEARCH_ID, "resume")
-    assert list_workspace_board(root, view="active", pipeline_state="preparing")["total"] == 1
+    assert list_workspace_board(root, view="active", application_status="in-progress")["total"] == 1
 
     result = change_workspace_opportunity(root, RESEARCH_ID, "purge")
     assert result["removed_artifacts"] == [
+        "applications/robotics",
         f"opportunities/{RESEARCH_ID}",
         f"applications/{RESEARCH_ID}",
     ]
+    assert not legacy.exists() and not (root / started["path"]).exists()
     assert not artifact.exists()
     assert not application.exists()
     assert list_workspace_board(root, view="all")["total"] == 3
@@ -184,24 +197,28 @@ def test_purge_refuses_symlinked_artifacts_before_board_changes(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
-def test_done_without_reason_preserves_legacy_submitted_state_without_learning(tmp_path):
+def test_old_pipeline_values_are_ignored_and_the_rest_of_the_record_is_kept(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)
     seed_user_state(root)
     apply_workspace_review(root, materialize_review(tmp_path), manifest_path=manifest)
     board_path = root / ".student-workspace" / "board.json"
     board = json.loads(board_path.read_text(encoding="utf-8"))
-    board["opportunities"][PROMOTED_ID]["user_state"]["last_action"] = {"custom": {"user-extension": "keep"}}
+    board["opportunities"][PROMOTED_ID]["user_state"].update(
+        pipeline_state="interviewing", last_action={"custom": {"user-extension": "keep"}}
+    )
     board_path.write_text(json.dumps(board), encoding="utf-8")
+    # Neither the old pipeline value nor the older "submitted" status is read.
+    item = next(i for i in list_workspace_board(root)["items"] if i["opportunity_id"] == PROMOTED_ID)
+    assert (item["lane"], item["application_status"]) == ("active", "not-started")
     mark_workspace_opportunity(root, PROMOTED_ID, "done")
     history = list_workspace_board(root, view="history")["items"][0]
-    assert history["pipeline_state"] == "submitted"
     assert history["user_status"] == "done"
     assert history["user_state"]["last_action"]["custom"] == {"user-extension": "keep"}
-    assert list_workspace_board(root, view="waiting")["total"] == 0
+    assert history["user_state"]["pipeline_state"] == "interviewing"  # left as it was
     assert not (root / "knowledge" / "PREFERENCES.json").exists()
     change_workspace_opportunity(root, PROMOTED_ID, "restore")
-    assert list_workspace_board(root, view="waiting")["items"][0]["user_status"] == "submitted"
+    assert PROMOTED_ID in {i["opportunity_id"] for i in list_workspace_board(root)["items"]}
 
 
 def test_imported_feedback_cannot_reverse_later_direct_delete(tmp_path, monkeypatch):

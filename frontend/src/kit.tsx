@@ -1,5 +1,5 @@
 // The small shared component kit: every section builds from these.
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -40,6 +40,43 @@ export function Field({ label, children, hint }: { label: string; children: Reac
       {children}
       {hint && <span className="field-hint">{hint}</span>}
     </label>
+  );
+}
+
+const statusTone = { offered: "ok", interview: "ok", rejected: "neutral", withdrawn: "neutral" } as const;
+
+/** A status or state in plain words, such as "in progress". */
+export function words(value: string) {
+  return value.replace(/[-_]/g, " ");
+}
+
+export function StatusBadge({ status, archived }: { status: string; archived?: boolean }) {
+  const tone = statusTone[status as keyof typeof statusTone] ?? "neutral";
+  return (
+    <Badge tone={tone}>
+      {words(status)}
+      {archived ? ", archived" : ""}
+    </Badge>
+  );
+}
+
+/** Asks for a typed word before something that can't be undone, after showing what it affects. */
+export function ConfirmWord({ word, label, onConfirm }: { word: string; label: string; onConfirm: () => void }) {
+  const [typed, setTyped] = useState("");
+  return (
+    <div className="row">
+      <input
+        type="text"
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        aria-label={`Type ${word} to confirm`}
+        placeholder={`Type ${word} to confirm`}
+        autoComplete="off"
+      />
+      <Button variant="danger" size="small" disabled={typed !== word} onClick={onConfirm}>
+        {label}
+      </Button>
+    </div>
   );
 }
 

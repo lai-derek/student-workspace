@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
-from student_workspace.state import STATE_DIR
+from student_workspace.tools import register_tool
 from student_workspace.workspace import initialize_workspace
 
 from opportunity_discovery.actions import change_workspace_opportunity, mark_workspace_opportunity
 from opportunity_discovery.board import list_workspace_board
+from opportunity_discovery.discovery import default_manifest_path
 from opportunity_discovery.handoff import request_for_opportunity
 from opportunity_discovery.review import apply_workspace_review
 
@@ -56,14 +58,17 @@ def create_demo(root: Path) -> dict[str, object]:
                 "custom": {"synthetic": True},
             }
         )
-    generation = root / STATE_DIR / "demo-generation"
-    generation.mkdir()
+    register_tool(root, ENGINE, run_setup=False)
+    (root / "opportunities").mkdir(exist_ok=True)
+    generation = default_manifest_path(root).parent
+    generation.mkdir(parents=True)
     payload = "".join(json.dumps(item, sort_keys=True) + "\n" for item in candidates).encode("utf-8")
     (generation / "candidates.jsonl").write_bytes(payload)
     (generation / "review_queue.jsonl").write_bytes(payload)
     manifest = {
         "schema_version": "1.0",
         "generation_id": GENERATION_ID,
+        "generated_at": datetime.now(UTC).isoformat(),
         "files": [
             {"filename": name, "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
             for name in ("candidates.jsonl", "review_queue.jsonl")
@@ -122,7 +127,7 @@ def main() -> int:
         print(f"ERROR demo not created: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
-    print(f"Launch with: opdisc dashboard NEW-WORKSPACE-PATH --manifest {result['manifest_path']}")
+    print(f'Open it with: student-workspace serve "{result["workspace"]}"')
     return 0
 
 

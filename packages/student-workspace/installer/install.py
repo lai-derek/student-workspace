@@ -69,14 +69,13 @@ def documents_folder() -> Path:
 
 
 class Wizard(ttk.Frame):
-    PAGES = ("welcome", "location", "tools", "summary", "install", "finish")
+    PAGES = ("welcome", "location", "summary", "install", "finish")
 
     def __init__(self, master: tk.Tk, release: dict[str, Any], default_location: Path) -> None:
         super().__init__(master, padding=16)
         self.master = master
         self.release = release
         self.location = tk.StringVar(value=str(default_location))
-        self.selected: dict[str, tk.BooleanVar] = {}
         self.option_vars: dict[tuple[str, str], tk.BooleanVar] = {}
         self.page = 0
         self.result: dict[str, Any] | None = None
@@ -115,13 +114,10 @@ class Wizard(ttk.Frame):
         except core.InstallError:
             return {}
 
-    def chosen(self) -> set[str]:
-        return {name for name, var in self.selected.items() if var.get()}
-
     def options(self) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
         for (tool, option), var in self.option_vars.items():
-            if tool in self.chosen() and tool not in self.installed():
+            if tool not in self.installed():
                 result.setdefault(tool, [])
                 if var.get():
                     result[tool].append(option)
@@ -155,7 +151,7 @@ class Wizard(ttk.Frame):
     def show(self) -> None:
         self.clear()
         name = self.PAGES[self.page]
-        self.back_button.state(["!disabled"] if 0 < self.page < 4 else ["disabled"])
+        self.back_button.state(["!disabled"] if name in ("location", "summary") else ["disabled"])
         self.next_button.state(["!disabled"])
         self.next_button.configure(text="Next >")
         self.cancel_button.state(["!disabled"])
@@ -171,12 +167,12 @@ class Wizard(ttk.Frame):
         self.heading.configure(text="Welcome")
         self.text(
             "This sets up a private Student Workspace folder for your AI agent (Claude Code or Codex) "
-            "and the tools you choose. Your personal files stay in that folder on this computer.",
+            "and the app with its tools. Your personal files stay in that folder on this computer.",
             0,
         )
         self.text(
-            f"Release {self.release.get('release', '')}. Running setup again later adds tools or "
-            "updates them; it backs up the workspace first and changes only its tools folder.",
+            f"Version {self.release['release']}. Running setup again later updates it: setup backs up "
+            "the workspace first and changes only its tools folder.",
             1,
         )
 
@@ -202,8 +198,7 @@ class Wizard(ttk.Frame):
         notes = []
         installed = self.installed()
         if installed:
-            versions = ", ".join(f"{name} {item.get('version')}" for name, item in sorted(installed.items()))
-            notes.append(f"Existing workspace found ({versions}). Setup will update it.")
+            notes.append("Existing workspace found. Setup will update it.")
         git_root = core.inside_git_checkout(self.workspace())
         if git_root is not None:
             notes.append(
@@ -213,77 +208,46 @@ class Wizard(ttk.Frame):
         if hasattr(self, "location_note") and self.location_note.winfo_exists():
             self.location_note.configure(text="\n\n".join(notes))
 
-    def page_tools(self) -> None:
-        self.heading.configure(text="Tools")
-        installed = self.installed()
-        row = 0
-        for entry in self.release["tools"]:
-            name = entry["name"]
-            current = installed.get(name, {}).get("version")
-            required = name == core.CORE
-            label = entry["display_name"]
-            if required:
-                label += " (required)"
-            if current and current != entry["version"]:
-                label += f": installed {current}, will update to {entry['version']}"
-            elif current:
-                label += f": installed {current}"
-            else:
-                label += f" {entry['version']}"
-            var = self.selected.setdefault(name, tk.BooleanVar(value=required or bool(current)))
-            if required or current:
-                var.set(True)
-            box = ttk.Checkbutton(self.body, text=label, variable=var)
-            box.grid(row=row, column=0, sticky="w", pady=2)
-            if required or current:
-                box.state(["disabled"])
-            row += 1
-            if not current:
-                option_boxes: list[ttk.Checkbutton] = []
-                for option in entry.get("setup_options", []):
-                    key = (name, option["name"])
-                    option_var = self.option_vars.setdefault(key, tk.BooleanVar(value=option["default"]))
-                    option_box = ttk.Checkbutton(self.body, text=option["label"], variable=option_var)
-                    option_box.grid(row=row, column=0, sticky="w", padx=(28, 0), pady=1)
-                    option_boxes.append(option_box)
-                    row += 1
-
-                # An option only applies to a chosen tool, so it is greyed out until then.
-                def sync(var: tk.BooleanVar = var, boxes: list[ttk.Checkbutton] = option_boxes) -> None:
-                    for option_box in boxes:
-                        option_box.state(["!disabled"] if var.get() else ["disabled"])
-
-                box.configure(command=sync)
-                sync()
-
     def page_summary(self) -> None:
         self.heading.configure(text="Summary")
         try:
-            rows = core.plan(self.workspace(), self.release, self.chosen())
+            rows = core.plan(self.workspace(), self.release)
         except core.InstallError as exc:
             self.text(str(exc), 0)
             self.next_button.state(["disabled"])
             return
-        lines = [f"Folder: {self.workspace()}", ""]
-        for row in rows:
-            verb = {"install": "Install", "update": "Update", "keep": "Reinstall"}[row["action"]]
-            before = f" (from {row['installed_version']})" if row["action"] == "update" else ""
-            lines.append(f"{verb} {row['display_name']} {row['version']}{before}")
-            for option in self.options().get(row["name"], []):
-                labels = {item["name"]: item["label"] for item in row.get("setup_options", [])}
-                lines.append(f"    {labels.get(option, option)}")
-        if rows and all(row["action"] == "keep" for row in rows):
+        installed = self.installed()
+        verb = "Update to" if installed else "Install"
+        if all(row["action"] == "keep" for row in rows):
+            verb = "Reinstall"
+        lines = [
+            f"Folder: {self.workspace()}",
+            "",
+            f"{verb} Student Workspace {self.release['release']}, which includes:",
+        ]
+        lines += [f"    {row['display_name']}" for row in rows if row["name"] != core.CORE]
+        if verb == "Reinstall":
             lines += [
                 "",
                 "Everything is already current. Install reinstalls the same versions to repair them.",
             ]
-        if self.installed():
+        if installed:
             lines += [
                 "",
                 "A full backup is made first in .student-workspace/backups/ "
                 f"(setup keeps the {core.KEEP_UPDATE_BACKUPS} most recent).",
             ]
         self.text("\n".join(lines), 0)
+        # An option is asked once, when its tool is first installed; everything is off by default.
+        grid_row = 1
+        for row in rows:
+            for option in row.get("setup_options", []) if row["name"] not in installed else []:
+                var = self.option_vars.setdefault(
+                    (row["name"], option["name"]), tk.BooleanVar(value=option["default"])
+                )
+                box = ttk.Checkbutton(self.body, text=option["label"], variable=var)
+                box.grid(row=grid_row, column=0, sticky="w", pady=2)
+                grid_row += 1
         self.next_button.configure(text="Install")
 
     def page_install(self) -> None:
@@ -293,14 +257,13 @@ class Wizard(ttk.Frame):
         self.progress = ttk.Progressbar(self.body, maximum=1.0, length=500)
         self.progress.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.status = self.text("Starting...", 1)
-        workspace, chosen, options = self.workspace(), self.chosen(), self.options()
+        workspace, options = self.workspace(), self.options()
 
         def work() -> None:
             try:
                 result = core.install(
                     workspace,
                     self.release,
-                    chosen,
                     options=options,
                     progress=lambda fraction, message: self.events.put(("progress", (fraction, message))),
                 )
@@ -360,9 +323,6 @@ class Wizard(ttk.Frame):
             ttk.Button(buttons, text="Open Student Workspace", command=self.open_app).grid(
                 row=0, column=1, padx=(0, 6)
             )
-        dashboard = self.workspace() / "Open Dashboard.cmd"
-        if dashboard.is_file():
-            ttk.Button(buttons, text="Open dashboard", command=self.open_dashboard).grid(row=0, column=2)
 
     def open_folder(self) -> None:
         if os.name == "nt":
@@ -373,10 +333,6 @@ class Wizard(ttk.Frame):
     def open_app(self) -> None:
         if os.name == "nt":
             os.startfile(self.workspace() / "Open Student Workspace.cmd")  # type: ignore[attr-defined]
-
-    def open_dashboard(self) -> None:
-        if os.name == "nt":
-            os.startfile(self.workspace() / "Open Dashboard.cmd")  # type: ignore[attr-defined]
 
 
 def main(argv: list[str] | None = None) -> int:

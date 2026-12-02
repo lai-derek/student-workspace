@@ -4,13 +4,14 @@ Read this before changing anything in this repository.
 
 ## What this repository is
 
-Student Workspace and its tools. The core package is the backbone of a private
-student workspace: setup and updates, workspace state, the shared source
+Student Workspace, one app made of separate packages. The core package is the
+backbone of a private student workspace: setup and updates, workspace state, the shared source
 registry, knowledge snapshots, backup/restore/audit, a workspace-wide check,
 tool registration, application handoffs, and the shared application-writing
-skills. The tools (opportunity-discovery, academic-planning) depend on it and
-join a workspace through their `student-workspace-tool.json`. The hard rules
-below apply to the core; each tool's own rules add to them.
+skills, the shared application record and agent requests. Setup always installs
+the core and both tools. The tools
+(opportunity-discovery, academic-planning) depend on the core and join a workspace
+through their `student-workspace-tool.json`. The hard rules below apply to the core; each tool's own rules add to them.
 
 ## Hard rules
 
@@ -33,26 +34,39 @@ below apply to the core; each tool's own rules add to them.
    do not verify Windows behavior.
 7. **No submissions or authenticated automation.** Application handoffs prepare
    files for the user; nothing is submitted, sent or uploaded.
-8. **The local app listens only on 127.0.0.1**, and every request passes the
+8. **Shared information lives in shared records.** An application is one
+   `application.json`, read and changed only through `applications.py`, by the
+   app, the command line and every tool alike. A resume is independent: an
+   application links to a version and never contains or controls it. Changes to
+   an opportunity never change its application. A recorded submission is never
+   edited, and accepting a review suggestion never changes the original.
+9. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
 
 ## Where things live
 
-One repository, separate installable packages. Each package keeps its own
-`pyproject.toml`, tests and `student-workspace-tool.json`, and is zipped and
-installed on its own. A package reaches another only through that package's
-public functions, never its files or data. `packages/opportunity-discovery/`
+One repository and one app version (the core package's), separate packages. Each
+package keeps its own `pyproject.toml`, tests, internal version and
+`student-workspace-tool.json`, and is zipped on its own. A tool's setup creates no
+personal records until first use. A package reaches another only through that
+package's public functions, never its files or data. `packages/opportunity-discovery/`
 has its own `AGENTS.md` with rules for that tool.
 
 - `packages/student-workspace/` (the core):
   - `src/student_workspace/`: `state.py` (shared helpers), `workspace.py` (init),
     `sources.py` (registry), `context.py` (overview, topics, what tools publish),
     `changes.py` (propose/confirm/undo), `search.py` (local search index), `tools.py` (registration, WORKSPACE.md blocks,
-    pointers), `recovery.py`, `check.py`, `applications.py`,
-    `application_checks.py`, `installer.py` (install/update core), `cli.py`.
+    pointers), `recovery.py`, `check.py`, `applications.py` (the shared
+    application record), `agent_requests.py` (`requests/`),
+    `application_files.py` (the application page's files and suggested next
+    action), `submissions.py` (what was sent), `document_review.py` (changes,
+    checks and agent comments), `application_checks.py`, `installer.py`
+    (install/update core), `cli.py`, `studio/` (the resume drive; `review.py`
+    reviews agent wording).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
-    (routes), `security.py` (request checks), `serve.py` (startup).
+    (routes), `security.py` (request checks), `serve.py` (startup),
+    `tool_routes.py` (each tool's section, mounted behind the same checks).
   - `installer/`: `Install.cmd`, `setup.ps1` (finds Python) and `install.py` (wizard).
   - `schemas/`, `skills/`, `docs/`, `tests/`.
 - `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.
