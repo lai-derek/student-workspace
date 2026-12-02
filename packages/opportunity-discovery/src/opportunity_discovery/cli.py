@@ -9,21 +9,22 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from student_workspace.applications import ARTIFACT_TYPES
+from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.state import WorkspaceStateError
 
-from . import __version__
+from . import __version__, adding
 from . import audit as audit_mod
 from . import db as dbm
 from .actions import (
     change_workspace_opportunity,
     list_workspace_history,
     mark_workspace_opportunity,
+    purge_preview,
+    set_application_status,
 )
-from .board import BOARD_VIEWS, PIPELINE_STATES, list_workspace_board
+from .board import APPLICATION_STATUSES, BOARD_VIEWS, list_workspace_board
 from .config import load_config, load_workspace_config
 from .constraints import compact_review_batch
-from .dashboard import serve_dashboard
 from .discovery import default_manifest_path
 from .export import build_source_health, export_all
 from .handoff import request_for_opportunity
@@ -200,7 +201,7 @@ def cmd_workspace_board(args: argparse.Namespace) -> int:
             view=args.view,
             board_state=args.board_state,
             user_status=args.user_status,
-            pipeline_state=args.pipeline_state,
+            application_status=args.application_status,
             availability=args.availability,
             search=args.search,
             offset=args.offset,
@@ -237,7 +238,6 @@ def cmd_workspace_action(args: argparse.Namespace) -> int:
                 Path(args.workspace),
                 args.opportunity_id,
                 args.board_action,
-                pipeline_state=getattr(args, "pipeline_state", None),
                 wait_reason=getattr(args, "reason", None),
                 wait_until=getattr(args, "until", None),
             )
@@ -271,17 +271,82 @@ def cmd_workspace_history(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_dashboard(args: argparse.Namespace) -> int:
+def cmd_pipeline(args: argparse.Namespace) -> int:
     try:
-        serve_dashboard(
-            Path(args.workspace),
-            port=args.port,
-            manifest_path=Path(args.manifest) if args.manifest else None,
+        result = set_application_status(
+            Path(args.workspace), args.opportunity_id, args.status, student_said=args.student_said
         )
-    except (OSError, WorkspaceStateError, ValueError) as exc:
-        print(f"ERROR workspace dashboard not started: {exc}", file=sys.stderr)
+    except (OSError, WorkspaceStateError) as exc:
+        print(f"ERROR application status not changed: {exc}", file=sys.stderr)
         return 2
+    if args.json_output:
+        print(json.dumps(result, indent=2))
+    elif not args.quiet:
+        print(f"{result['path']}: {result['status']}")
     return 0
+
+
+def cmd_purge(args: argparse.Namespace) -> int:
+    """Name what Forget Completely would remove; remove it only with --confirm FORGET."""
+    root = Path(args.workspace)
+    try:
+        plan = purge_preview(root, args.opportunity_id)
+        if args.confirm == "FORGET":
+            result = change_workspace_opportunity(root, args.opportunity_id, "purge")
+        else:
+            result = {"action": "preview", **plan}
+    except (OSError, WorkspaceStateError) as exc:
+        print(f"ERROR workspace action not applied: {exc}", file=sys.stderr)
+        return 2
+    if args.json_output:
+        print(json.dumps(result, indent=2))
+    elif not args.quiet:
+        verb = "removed" if result["action"] == "purge" else "would remove"
+        print(f"{verb} the board record of {plan['title']}")
+        for application in plan["applications"]:
+            print(f"{verb} {application['folder']} ({len(application['files'])} files)")
+            for name in application["submissions"]:
+                print(f"{verb} {application['folder']}/submissions/{name}")
+            for path in application["requests"]:
+                print(f"{verb} {path}")
+        for path in (*plan["folders"], *plan["requests"]):
+            print(f"{verb} {path}")
+        if result["action"] == "preview":
+            print("Nothing was removed. Pass --confirm FORGET to remove all of this.")
+    return 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    """Add a posting to the private board. The student's own original is saved first."""
+    root = Path(args.workspace)
+    try:
+        if args.link and not args.text and not args.image:
+            result = adding.add_link(root, args.link, name=args.name)
+        else:
+            if args.text and args.image:
+                raise WorkspaceStateError("add either --text or --image")
+            if not args.text and not args.image:
+                raise WorkspaceStateError("add a posting with --link, --text or --image")
+            text = Path(args.text).read_text(encoding="utf-8-sig") if args.text else None
+            image = Path(args.image).read_bytes() if args.image else None
+            draft = adding.save_original(root, text=text, image=image, link=args.link)
+            fields = ("name", "organization", "location", "deadline", "deadline_time_zone", "engagement_type")
+            values = {key: getattr(args, key) for key in fields if getattr(args, key)}
+            if not values.get("name"):
+                raise WorkspaceStateError(f"the original is saved in {draft['path']}; now give --name")
+            result = adding.finish_draft(root, draft["draft_id"], values)
+    except (OSError, WorkspaceStateError) as exc:
+        print(f"ERROR posting not added: {exc}", file=sys.stderr)
+        return 2
+    if args.json_output:
+        print(json.dumps(result, indent=2))
+    elif not args.quiet:
+        print(
+            f"not added: {result['reason']}; add its text or an image"
+            if result["status"] == "needs-input"
+            else f"{result['status']}: {result['opportunity_id']}"
+        )
+    return 2 if result["status"] == "needs-input" else 0
 
 
 def cmd_request(args: argparse.Namespace) -> int:
@@ -314,7 +379,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
     elif not args.quiet:
         print(f"collector storage: {result['collector_state']}")
-        print(f"Open Dashboard.cmd: {result['dashboard_launcher']}")
         if result["scheduled_task"]:
             print(f"scheduled task: {result['scheduled_task']}")
     return 0
@@ -699,12 +763,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--view", choices=BOARD_VIEWS, default="active")
     p.add_argument("--board-state")
     p.add_argument("--user-status")
-    p.add_argument("--pipeline-state")
+    p.add_argument("--application-status", choices=APPLICATION_STATUSES)
     p.add_argument("--availability")
     p.add_argument("--search")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--limit", type=int, default=50)
-    for action in ("done", "delete", "restore", "purge", "resume"):
+    for action in ("done", "delete", "restore", "resume"):
         p = add(action, cmd_workspace_action, f"{action} a private board record")
         p.set_defaults(board_action=action)
         p.add_argument("workspace", help="private workspace root")
@@ -714,11 +778,26 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--reason-text")
             p.add_argument("--prefer", action="append", default=[], metavar="SIGNAL")
             p.add_argument("--avoid", action="append", default=[], metavar="SIGNAL")
-    p = add("pipeline", cmd_workspace_action, "set a private application pipeline state")
-    p.set_defaults(board_action="pipeline")
+    p = add("purge", cmd_purge, "name everything Forget Completely would remove, and remove it")
     p.add_argument("workspace", help="private workspace root")
     p.add_argument("opportunity_id", help="stable opportunity ID")
-    p.add_argument("pipeline_state", choices=sorted(PIPELINE_STATES))
+    p.add_argument("--confirm", help="FORGET removes what the command names")
+    p = add("pipeline", cmd_pipeline, "set the status of this opportunity's application")
+    p.add_argument("workspace", help="private workspace root")
+    p.add_argument("opportunity_id", help="stable opportunity ID")
+    p.add_argument("status", choices=APPLICATION_STATUSES)
+    p.add_argument("--student-said", required=True, help="what the student said happened")
+    p = add("add", cmd_add, "add a posting to the private board by link, text or image")
+    p.add_argument("workspace", help="private workspace root")
+    p.add_argument("--link")
+    p.add_argument("--text", help="UTF-8 file with the posting's text")
+    p.add_argument("--image", help="PNG, JPEG, WebP or GIF of the posting")
+    p.add_argument("--name", help="required for text and images")
+    p.add_argument("--organization")
+    p.add_argument("--location")
+    p.add_argument("--deadline", help="YYYY-MM-DD")
+    p.add_argument("--deadline-time-zone")
+    p.add_argument("--engagement-type")
     p = add("wait", cmd_workspace_action, "mark a private board record as waiting")
     p.set_defaults(board_action="wait")
     p.add_argument("workspace", help="private workspace root")
@@ -730,10 +809,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--opportunity-id")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--limit", type=int, default=50)
-    p = add("dashboard", cmd_dashboard, "open curated Home and full-queue Explore")
-    p.add_argument("workspace", help="private workspace root")
-    p.add_argument("--port", type=int, default=8765, help="localhost port (default: 8765)")
-    p.add_argument("--manifest", help="public export manifest (default: the workspace's collector output)")
     p = add("request", cmd_request, "create a manual application handoff for a board opportunity")
     p.add_argument("workspace", help="private workspace root")
     p.add_argument("opportunity_id", help="stable opportunity ID")

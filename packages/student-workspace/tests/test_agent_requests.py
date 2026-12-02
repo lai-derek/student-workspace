@@ -1,18 +1,22 @@
-"""Manual application handoffs with a caller-supplied target, and read-only checks."""
+"""Agent requests with a caller-supplied target, and read-only checks."""
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import jsonschema
 import pytest
 
-from student_workspace.application_checks import check_application_request
-from student_workspace.applications import (
-    create_application_request,
-    list_application_requests,
+from student_workspace.agent_requests import (
+    create_request,
+    list_requests,
+    request_folder,
     url_target,
     validate_target,
 )
+from student_workspace.application_checks import check_application_request
 from student_workspace.cli import main
 from student_workspace.state import WorkspaceStateError
 from student_workspace.workspace import initialize_workspace
@@ -26,7 +30,7 @@ TARGET = {
     "title": "Fictional embedded internship",
     "official_url": "https://synthetic.example/official/intern-open",
 }
-FOLDER = "applications/item-1"
+LINKS = [{"kind": "application", "id": "app_0123456789abcdef"}]
 
 
 def schema(name):
@@ -55,9 +59,7 @@ def response_for(result, *, status="drafted"):
 
 
 def prepared(root):
-    result = create_application_request(
-        root, TARGET, "short-answer", "Draft a fictional answer.", application_folder=FOLDER
-    )
+    result = create_request(root, TARGET, "short-answer", "Draft a fictional answer.", links=LINKS)
     folder = root / result["request_path"]
     (folder / "drafts/answer.txt").write_text("A simple prototype.\n", encoding="utf-8")
     return result, folder
@@ -69,16 +71,16 @@ def write_json(path, value):
 
 def test_request_files_schema_target_snapshot_and_nonoverwrite(tmp_path):
     root = seeded_workspace(tmp_path)
-    result = create_application_request(
+    result = create_request(
         root,
         TARGET,
         "resume",
         "Prepare a fictional resume.",
-        application_folder=FOLDER,
+        links=LINKS,
         references=("sources/synthetic-project.md",),
     )
     folder = root / result["request_path"]
-    assert result["request_path"].startswith(FOLDER + "/requests/req_")
+    assert result["request_path"].startswith("requests/req_")
     assert (folder / "drafts").is_dir() and (folder / "revisions").is_dir()
     assert not (folder / "response.json").exists()
     request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
@@ -93,13 +95,13 @@ def test_request_files_schema_target_snapshot_and_nonoverwrite(tmp_path):
         "knowledge/CATALOG.md",
     ]
     assert "WORKSPACE.md" in (folder / "HANDOFF.md").read_text(encoding="utf-8")
-    assert list_application_requests(root, FOLDER)[0]["has_response"] is False
+    [row] = list_requests(root, link=("application", LINKS[0]["id"]))["requests"]
+    assert row["response_status"] == "awaiting-response" and row["links"] == LINKS
+    assert list_requests(root, link=("application", "app_ffffffffffffffff"))["requests"] == []
 
     artifact = folder / "drafts" / "resume.md"
     artifact.write_text("User-edited synthetic resume", encoding="utf-8")
-    second = create_application_request(
-        root, TARGET, "cover-letter", "Second draft.", application_folder=FOLDER
-    )
+    second = create_request(root, TARGET, "cover-letter", "Second draft.", links=LINKS)
     assert second["request_path"] != result["request_path"]
     assert artifact.read_text(encoding="utf-8") == "User-edited synthetic resume"
 
@@ -115,12 +117,12 @@ def test_url_request_cli_keeps_existing_folder_content(tmp_path, capsys):
             [
                 "--json",
                 "apply",
-                "request-url",
+                "request",
                 str(root),
-                "applications/community-workshop",
-                "https://synthetic.example/apply",
                 "short-answer",
                 "Draft an answer using the supplied facts.",
+                "--url",
+                "https://synthetic.example/apply",
             ]
         )
         == 0
@@ -138,25 +140,91 @@ def test_url_request_cli_keeps_existing_folder_content(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    ("folder", "url"),
+    "url",
     [
-        ("../outside", "https://synthetic.example/apply"),
-        ("applications/../escape", "https://synthetic.example/apply"),
-        ("applications\\example", "https://synthetic.example/apply"),
-        ("applications/example", "file:///private"),
-        ("applications/example", "https://"),
-        ("applications/example", "https://synthetic.example/ space"),
-        ("applications/example", "https://synthetic.example:bad/apply"),
+        "file:///private",
+        "https://",
+        "https://synthetic.example/ space",
+        "https://synthetic.example:bad/apply",
     ],
 )
-def test_url_request_rejects_invalid_inputs_before_writing(tmp_path, folder, url):
+def test_url_request_rejects_invalid_inputs_before_writing(tmp_path, url):
     root = seeded_workspace(tmp_path)
-    before = set((root / "applications").rglob("*"))
     with pytest.raises(WorkspaceStateError):
-        create_application_request(
-            root, url_target(url), "essay", "Fictional request", application_folder=folder
-        )
-    assert set((root / "applications").rglob("*")) == before
+        create_request(root, url_target(url), "essay", "Fictional request")
+    assert list((root / "requests").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        [{"kind": "secret", "id": "x"}],
+        [{"kind": "application", "id": "../escape"}],
+        [{"kind": "application"}],
+        "application",
+    ],
+)
+def test_request_rejects_invalid_links_before_writing(tmp_path, links):
+    root = seeded_workspace(tmp_path)
+    with pytest.raises(WorkspaceStateError, match="links"):
+        create_request(root, TARGET, "essay", "Fictional request", links=links)
+    assert list((root / "requests").iterdir()) == []
+
+
+def test_a_damaged_request_is_reported_and_does_not_hide_the_others(tmp_path):
+    root = seeded_workspace(tmp_path)
+    good, _folder = prepared(root)
+    bad = create_request(root, TARGET, "essay", "Another one.", links=LINKS)
+    (root / bad["request_path"] / "request.json").write_text("{", encoding="utf-8")
+    found = list_requests(root)
+    assert [row["path"] for row in found["requests"]] == [good["request_path"]]
+    assert [row["path"] for row in found["problems"]] == [bad["request_path"]]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows junction test")
+def test_requests_reached_through_a_junction_are_refused(tmp_path):
+    root = seeded_workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    name = "req_20261201T000000Z_0123456789ab"
+    for target in (outside, root / "applications"):
+        link = root / "requests" / name
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        with pytest.raises(WorkspaceStateError):
+            request_folder(root, f"requests/{name}")
+        with pytest.raises(WorkspaceStateError):
+            check_application_request(root, f"requests/{name}")
+        assert list_requests(root)["requests"] == []
+        link.rmdir()
+    # The whole folder as a junction is refused too, before anything is written there.
+    (root / "requests").rmdir()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(root / "requests"), str(outside)], check=True, capture_output=True
+    )
+    with pytest.raises(WorkspaceStateError):
+        create_request(root, TARGET, "essay", "Fictional request")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "path", ["../requests/{}", "applications/x/{}", "requests", "requests/../requests/{}", "requests\\{}"]
+)
+def test_check_refuses_paths_that_are_not_requests(tmp_path, path):
+    root = seeded_workspace(tmp_path)
+    result, folder = prepared(root)
+    with pytest.raises(WorkspaceStateError):
+        check_application_request(root, path.format(folder.name))
+
+
+def test_a_request_made_before_the_shared_folder_can_be_checked_but_is_not_listed(tmp_path):
+    root = seeded_workspace(tmp_path)
+    result, folder = prepared(root)
+    old = root / "applications/opp_example/requests" / folder.name
+    old.parent.mkdir(parents=True)
+    shutil.move(folder, old)
+    relative = old.relative_to(root).as_posix()
+    assert check_application_request(root, relative)["response_status"] == "awaiting-response"
+    assert list_requests(root)["requests"] == []
 
 
 @pytest.mark.parametrize(
@@ -176,7 +244,7 @@ def test_target_descriptor_validation(target):
 
 def test_request_rejects_traversal_and_symlink_before_creating_files(tmp_path):
     root = seeded_workspace(tmp_path)
-    base = root / FOLDER
+    base = root / "requests"
     for reference in (
         "../knowledge/PROFILE.md",
         "sources/../knowledge/PROFILE.md",
@@ -184,15 +252,15 @@ def test_request_rejects_traversal_and_symlink_before_creating_files(tmp_path):
         "knowledge/missing.md",
     ):
         with pytest.raises(WorkspaceStateError):
-            create_application_request(
+            create_request(
                 root,
                 TARGET,
                 "resume",
                 "Synthetic request",
-                application_folder=FOLDER,
+                links=LINKS,
                 references=(reference,),
             )
-    assert not base.exists()
+    assert list(base.iterdir()) == []
     outside = tmp_path / "outside.md"
     outside.write_text("Private synthetic file", encoding="utf-8")
     try:
@@ -200,15 +268,15 @@ def test_request_rejects_traversal_and_symlink_before_creating_files(tmp_path):
     except OSError as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
     with pytest.raises(WorkspaceStateError, match="symlink"):
-        create_application_request(
+        create_request(
             root,
             TARGET,
             "resume",
             "Synthetic request",
-            application_folder=FOLDER,
+            links=LINKS,
             references=("sources/link.md",),
         )
-    assert not base.exists()
+    assert list(base.iterdir()) == []
 
 
 @pytest.mark.parametrize("status", ["drafted", "needs-input"])
@@ -217,8 +285,8 @@ def test_valid_response_states_and_cli_are_read_only(tmp_path, capsys, status):
     result, folder = prepared(root)
     write_json(folder / "response.json", response_for(result, status=status))
     before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
-    row = list_application_requests(root, FOLDER)[0]
-    assert (row["has_response"], row["response_status"], row["response_errors"]) == (True, status, [])
+    row = list_requests(root)["requests"][0]
+    assert (row["response_status"], row["response_errors"]) == (status, [])
     assert main(["--json", "apply", "check", str(root), result["request_path"]]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["valid"] is True
@@ -249,7 +317,7 @@ def test_invalid_response_does_not_become_a_draft(tmp_path, change, message):
     response = response_for(result)
     change(response)
     write_json(folder / "response.json", response)
-    row = list_application_requests(root, FOLDER)[0]
+    row = list_requests(root)["requests"][0]
     assert row["response_status"] == "invalid-response"
     assert message in row["response_errors"][0]
     assert check_application_request(root, result["request_path"])["valid"] is False
@@ -261,7 +329,7 @@ def test_field_limits_links_anchors_and_changed_reference_warning(tmp_path, caps
     source = root / "sources/synthetic-project.md"
     source.write_text("# Prototype\n# Prototype\n", encoding="utf-8")
     markdown = folder / "drafts/context.md"
-    relative_source = "../../../../../sources/synthetic-project.md"
+    relative_source = "../../../sources/synthetic-project.md"
     markdown.write_text(
         f"[reason]({relative_source}#prototype-1)\n[external](https://synthetic.example/no-fetch)\n",
         encoding="utf-8",
@@ -298,7 +366,7 @@ def test_field_limits_links_anchors_and_changed_reference_warning(tmp_path, caps
     assert any("missing Markdown anchor" in error for error in report["errors"])
 
 
-@pytest.mark.parametrize("link", ["../../../../../sources/missing.md", "../../../../../../outside.md"])
+@pytest.mark.parametrize("link", ["../../../sources/missing.md", "../../../../outside.md"])
 def test_local_links_cannot_be_missing_or_escape_workspace(tmp_path, link):
     root = seeded_workspace(tmp_path)
     result, folder = prepared(root)

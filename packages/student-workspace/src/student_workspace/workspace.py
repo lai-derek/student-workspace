@@ -12,7 +12,7 @@ from typing import Any
 from .sources import SOURCE_MANIFEST, manifest_text
 from .state import STATE_DIR, WORKSPACE_SCHEMA_VERSION
 
-WORKSPACE_DIRECTORIES = ("inbox", "sources", "knowledge", "applications", "tools", STATE_DIR)
+WORKSPACE_DIRECTORIES = ("inbox", "sources", "knowledge", "applications", "requests", "tools", STATE_DIR)
 
 PROVIDER_ENTRY = """# Workspace entry point
 

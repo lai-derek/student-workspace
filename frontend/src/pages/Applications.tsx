@@ -1,176 +1,237 @@
-import { useEffect, useState, type FormEvent } from "react";
+// Every application, whether or not it has a resume or an opportunity.
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, type ResumeSummary } from "../api";
-import { Button, Card, EmptyState, ErrorNote, Field } from "../kit";
+import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
+import { Button, Card, EmptyState, ErrorNote, Field, StatusBadge } from "../kit";
 
-type Start = "empty" | "tex" | "copy";
+/** Runs a start; if its folder exists, asks which folder to use instead of choosing one. */
+export function useFolderChoice(onStarted: (application: FullApplication) => void) {
+  const [taken, setTaken] = useState<FolderTaken | null>(null);
+  const [retry, setRetry] = useState<((folder?: string) => Promise<FullApplication>) | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async (action: (folder?: string) => Promise<FullApplication>, folder?: string) => {
+    setError(null);
+    try {
+      const application = await action(folder);
+      setTaken(null);
+      onStarted(application);
+    } catch (e) {
+      const choice = e instanceof ApiError ? e.data.folder_taken : undefined;
+      if (!choice) return setError((e as Error).message);
+      setTaken(choice);
+      setRetry(() => action);
+    }
+  };
+
+  const dialog = taken && retry && (
+    <div className="card" role="alert">
+      <p>
+        <code>{taken.folder}</code> already exists{taken.usable ? "." : " and is another application."} Which folder
+        should this application use?
+      </p>
+      <div className="row">
+        {taken.usable && (
+          <Button size="small" variant="primary" onClick={() => start(retry, taken.folder)}>
+            Use that folder
+          </Button>
+        )}
+        <Button size="small" onClick={() => start(retry, taken.alternative)}>
+          Create {taken.alternative}
+        </Button>
+        <Button size="small" variant="ghost" onClick={() => setTaken(null)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+  return { start, dialog, error, setError };
+}
+
+function Rows({ items }: { items: Application[] }) {
+  return (
+    <table className="terms">
+      <thead>
+        <tr>
+          <th>Application</th>
+          <th>Status</th>
+          <th>Deadline</th>
+          <th>Next action</th>
+          <th>Resume</th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((a) => (
+          <tr key={a.path}>
+            <td>
+              <Link to={`/applications/${a.application_id}`}>{a.title}</Link>
+              {a.opportunity?.organization && <div className="muted small">{a.opportunity.organization}</div>}
+            </td>
+            <td>
+              <StatusBadge status={a.status} archived={a.archived} />
+            </td>
+            <td className="small">
+              {a.effective_deadline?.date}
+              {a.effective_deadline?.source === "stated" && <span className="muted"> unverified</span>}
+            </td>
+            <td className="small">{a.next_action?.text}</td>
+            <td className="small">{a.resume && (a.resume.deleted ? "deleted" : a.resume.label)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 export default function Applications() {
   const navigate = useNavigate();
-  const [resumes, setResumes] = useState<ResumeSummary[] | null>(null);
+  const [list, setList] = useState<ApplicationList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState<"new" | "folder" | null>(null);
+  const [title, setTitle] = useState("");
+  const [link, setLink] = useState("");
+  const [appliedOn, setAppliedOn] = useState("");
   const [folder, setFolder] = useState("");
-  const [name, setName] = useState("");
-  const [template, setTemplate] = useState("jake");
-  const [start, setStart] = useState<Start>("empty");
-  const [tex, setTex] = useState("");
-  const [copyFrom, setCopyFrom] = useState("");
+  const [showClosed, setShowClosed] = useState(false);
 
+  const load = useCallback(() => api.applications().then(setList, (e: Error) => setLoadError(e.message)), []);
   useEffect(() => {
-    api.resumes().then(setResumes, (e: Error) => setLoadError(e.message));
-  }, []);
+    void load();
+  }, [load]);
 
-  const slug = folder.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  const copySources = resumes?.flatMap((resume) => resume.versions.map((version) => ({
-    id: version.id,
-    label: `${resume.application_folder.replace("applications/", "")} · ${version.name}`,
-    pinned: version.pinned,
-  }))) ?? [];
+  const { start, dialog, error, setError } = useFolderChoice((a) => navigate(`/applications/${a.application_id}`));
 
-  async function readFile(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    setTex("");
-    setError(null);
-    if (!file) return;
-    try {
-      const contents = await file.text();
-      if (input.isConnected && input.files?.[0] === file) setTex(contents);
-    } catch (e) {
-      if (input.isConnected && input.files?.[0] === file) {
-        setError(`Could not read the LaTeX file. ${(e as Error).message}`);
-      }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (form === "folder") {
+      void start(() => api.addFolder({ folder, title: title.trim() || undefined, link: link.trim() || undefined }));
+    } else {
+      void start((chosen) =>
+        api.startApplication({
+          title: title.trim(),
+          link: link.trim() || undefined,
+          applied_on: appliedOn || undefined,
+          folder: chosen,
+        }),
+      );
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setSaving(true);
+  async function keep(path: string) {
     try {
-      const version = await api.createResume({
-        application_folder: `applications/${slug}`,
-        name: name || "Your Name",
-        template,
-        tex: start === "tex" ? tex : undefined,
-        copy_from: start === "copy" ? copyFrom : undefined,
-      });
-      navigate(`/applications/${version.id}`);
+      await api.keepDuplicate(path);
+      await load();
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setSaving(false);
     }
   }
+
+  const open = list?.applications.filter((a) => a.open) ?? [];
+  const closed = list?.applications.filter((a) => !a.open) ?? [];
 
   return (
     <>
       <h1>Applications</h1>
       <ErrorNote error={error} onClose={() => setError(null)} />
+      {dialog}
+      {list?.problems.map((problem) => (
+        <ErrorNote key={problem.path} error={`${problem.path}: ${problem.error}`} />
+      ))}
+      {list?.duplicates.map((duplicate) => (
+        <div className="card" role="alert" key={duplicate.application_id}>
+          <p>
+            These folders have the same application ID. Which one should keep it? Nothing is deleted: each other folder
+            becomes a separate, archived application.
+          </p>
+          {duplicate.paths.map((path) => (
+            <div className="row" key={path}>
+              <code className="grow">{path}</code>
+              <Button size="small" onClick={() => keep(path)}>
+                Keep this one
+              </Button>
+            </div>
+          ))}
+        </div>
+      ))}
       <Card
-        title="Resumes"
+        title="Open applications"
         actions={
-          <Button variant="primary" disabled={saving} onClick={() => {
-            setTex("");
-            setError(null);
-            setCreating(!creating);
-          }}>
-            {creating ? "Cancel" : "New resume"}
-          </Button>
+          <>
+            <Button
+              onClick={() => {
+                setForm(form === "folder" ? null : "folder");
+                setFolder(list?.folders[0] ?? "");
+              }}
+            >
+              Add existing folder
+            </Button>
+            <Button variant="primary" onClick={() => setForm(form === "new" ? null : "new")}>
+              {form === "new" ? "Cancel" : "New application"}
+            </Button>
+          </>
         }
       >
-        {creating && (
+        {form && (
           <form onSubmit={submit} className="card" style={{ background: "#fafbfc" }}>
-            <Field label="Application name" hint={slug ? `Folder: applications/${slug}` : "For example, Summer research internship"}>
-              <input type="text" value={folder} onChange={(e) => setFolder(e.target.value)} required />
-            </Field>
-            <div className="row">
-              <Field label="Start from">
-                <select value={start} onChange={(e) => {
-                  setTex("");
-                  setStart(e.target.value as Start);
-                }}>
-                  <option value="empty">Blank resume</option>
-                  <option value="copy" disabled={!resumes?.length}>
-                    Copy an existing resume
-                  </option>
-                  <option value="tex">Import a LaTeX resume (Jake's style)</option>
-                </select>
-              </Field>
-              {start !== "copy" && (
-                <Field label="Template">
-                  <select value={template} onChange={(e) => setTemplate(e.target.value)}>
-                    <option value="jake">Jake-style</option>
-                    <option value="classic">Classic (Harvard-style)</option>
-                    <option value="modern">Modern</option>
-                  </select>
-                </Field>
-              )}
-            </div>
-            {start === "tex" && (
+            {form === "folder" && (
               <Field
-                label=".tex file"
-                hint="Studio uses this file to import your resume content. Previews and exports use Typst."
+                label="Folder"
+                hint={
+                  list?.folders.length
+                    ? "Only application.json is added. Nothing else in the folder changes."
+                    : "Every folder in applications/ is already an application."
+                }
               >
-                <input type="file" accept=".tex,text/plain" required onChange={(e) => readFile(e.currentTarget)} />
-              </Field>
-            )}
-            {start === "copy" && (
-              <Field label="Resume to copy" hint="Copy the selected version’s content, template, and layout, then edit it for the new application.">
-                <select value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} required>
-                  <option value="">Choose…</option>
-                  {[
-                    { label: "Pinned starting points", sources: copySources.filter((source) => source.pinned) },
-                    { label: "Other resumes", sources: copySources.filter((source) => !source.pinned) },
-                  ].filter(({ sources }) => sources.length > 0).map(({ label, sources }) => (
-                    <optgroup key={label} label={label}>
-                      {sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
-                    </optgroup>
+                <select value={folder} onChange={(e) => setFolder(e.target.value)} required>
+                  {list?.folders.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
                   ))}
                 </select>
               </Field>
             )}
-            {start === "empty" && (
-              <Field label="Your name">
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Field
+              label="Title"
+              hint={form === "new" ? "To start from an opportunity, use Start application on the board." : "Leave empty to use the folder's name."}
+            >
+              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} required={form === "new"} />
+            </Field>
+            <Field label="Link (optional)">
+              <input type="text" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" />
+            </Field>
+            {form === "new" && (
+              <Field label="I already applied on (optional)">
+                <input type="date" value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
               </Field>
             )}
-            <Button variant="primary" type="submit" disabled={saving || !slug || (start === "tex" && !tex)}>
-              {saving ? "Creating…" : "Create resume"}
+            <Button variant="primary" type="submit" disabled={form === "new" ? !title.trim() : !folder}>
+              {form === "new" ? "Create application" : "Add folder"}
             </Button>
           </form>
         )}
         {loadError ? (
-          <ErrorNote error={`Could not load resumes. ${loadError}`} />
-        ) : resumes === null ? (
-          <p className="muted">Loading resumes…</p>
-        ) : resumes.length === 0 ? (
-          creating ? null : <EmptyState title="No resumes yet" />
+          <ErrorNote error={`Could not load applications. ${loadError}`} />
+        ) : list === null ? (
+          <p className="muted">Loading applications…</p>
+        ) : open.length === 0 ? (
+          form ? null : (
+            <EmptyState title="No open applications">
+              <p>Start one from an opportunity, or with New application.</p>
+            </EmptyState>
+          )
         ) : (
-          <table className="terms">
-            <thead>
-              <tr>
-                <th>Application</th>
-                <th>Latest version</th>
-                <th>Exported</th>
-              </tr>
-            </thead>
-            <tbody>
-              {resumes.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <Link to={`/applications/${r.versions[0].id}`}>{r.application_folder.replace("applications/", "")}</Link>
-                  </td>
-                  <td>{r.versions[0].name}</td>
-                  <td className="muted">{r.versions[0].exported_at ? r.versions[0].exported_at.slice(0, 10) : "not yet"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <Rows items={open} />
         )}
       </Card>
+      {closed.length > 0 && (
+        <Card
+          title={`History (${closed.length})`}
+          actions={<Button onClick={() => setShowClosed(!showClosed)}>{showClosed ? "Hide" : "Show"}</Button>}
+        >
+          {showClosed && <Rows items={closed} />}
+        </Card>
+      )}
     </>
   );
 }

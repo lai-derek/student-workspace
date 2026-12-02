@@ -13,7 +13,7 @@ from student_workspace.workspace import initialize_workspace
 
 from opportunity_discovery.cli import main
 from opportunity_discovery.config import collector_dir, load_workspace_config
-from opportunity_discovery.tool_setup import DASHBOARD_CMD, check_workspace
+from opportunity_discovery.tool_setup import DASHBOARD_MARKER, check_workspace
 
 REPO_ROOT = Path(__file__).parent.parent
 
@@ -44,8 +44,7 @@ def test_registration_runs_setup_and_writes_instructions(tmp_path):
     workspace_md = (root / "WORKSPACE.md").read_text(encoding="utf-8")
     assert "<!-- student-workspace:begin opportunity-discovery -->" in workspace_md
     assert "opdisc screen WORKSPACE" in workspace_md
-    if os.name == "nt":
-        assert (root / "Open Dashboard.cmd").read_bytes() == DASHBOARD_CMD.encode("utf-8")
+    assert not (root / "Open Dashboard.cmd").exists()  # the dashboard is part of the app
     metadata = json.loads((root / ".student-workspace" / "workspace.json").read_text(encoding="utf-8"))
     assert [tool["name"] for tool in metadata["tools"]] == ["opportunity-discovery"]
     assert check_all(root)["exit_code"] == 0
@@ -58,6 +57,15 @@ def test_setup_keeps_a_user_owned_dashboard_launcher(tmp_path):
     launcher.write_bytes(b"@echo off\r\necho my own launcher\r\n")
     register_tool(root, REPO_ROOT)
     assert launcher.read_bytes() == b"@echo off\r\necho my own launcher\r\n"
+
+
+def test_setup_removes_the_launcher_an_earlier_setup_wrote(tmp_path):
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    launcher = root / "Open Dashboard.cmd"
+    launcher.write_text(f"@echo off\n{DASHBOARD_MARKER}\n", encoding="utf-8")
+    register_tool(root, REPO_ROOT)
+    assert not launcher.exists()
 
 
 def test_workspace_config_uses_the_registered_tool_and_workspace_paths(tmp_path):

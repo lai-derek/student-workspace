@@ -8,7 +8,8 @@ Student Workspace, one app made of separate packages. The core package is the
 backbone of a private student workspace: setup and updates, workspace state, the shared source
 registry, knowledge snapshots, backup/restore/audit, a workspace-wide check,
 tool registration, application handoffs, and the shared application-writing
-skills. Setup always installs the core and both tools. The tools
+skills, the shared application record and agent requests. Setup always installs
+the core and both tools. The tools
 (opportunity-discovery, academic-planning) depend on the core and join a workspace
 through their `student-workspace-tool.json`. The hard rules below apply to the core; each tool's own rules add to them.
 
@@ -33,7 +34,12 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
    do not verify Windows behavior.
 7. **No submissions or authenticated automation.** Application handoffs prepare
    files for the user; nothing is submitted, sent or uploaded.
-8. **The local app listens only on 127.0.0.1**, and every request passes the
+8. **Shared information lives in shared records.** An application is one
+   `application.json`, read and changed only through `applications.py`, by the
+   app, the command line and every tool alike. A resume is independent: an
+   application links to a version and never contains or controls it. Changes to
+   an opportunity never change its application.
+9. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
 
@@ -50,10 +56,13 @@ has its own `AGENTS.md` with rules for that tool.
   - `src/student_workspace/`: `state.py` (shared helpers), `workspace.py` (init),
     `sources.py` (registry), `context.py` (overview, topics, what tools publish),
     `changes.py` (propose/confirm/undo), `search.py` (local search index), `tools.py` (registration, WORKSPACE.md blocks,
-    pointers), `recovery.py`, `check.py`, `applications.py`,
-    `application_checks.py`, `installer.py` (install/update core), `cli.py`.
+    pointers), `recovery.py`, `check.py`, `applications.py` (the shared
+    application record), `agent_requests.py` (`requests/`),
+    `application_checks.py`, `installer.py` (install/update core), `cli.py`,
+    `studio/` (the resume drive).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
-    (routes), `security.py` (request checks), `serve.py` (startup).
+    (routes), `security.py` (request checks), `serve.py` (startup),
+    `tool_routes.py` (each tool's section, mounted behind the same checks).
   - `installer/`: `Install.cmd`, `setup.ps1` (finds Python) and `install.py` (wizard).
   - `schemas/`, `skills/`, `docs/`, `tests/`.
 - `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.

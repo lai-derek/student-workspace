@@ -124,3 +124,17 @@ table.terms td, table.terms th { text-align: left; padding: 4px 6px; border-bott
   .nav-title { width: 100%; padding-bottom: 6px; }
   .main { padding: 12px; }
 }
+
+/* Opportunities */
+.opportunity { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+.opportunity:hover { background: #f1f4f8; }
+.opportunity.selected { background: var(--accent-soft); }
+.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 8px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 12px; margin: 6px 0 12px; }
+.facts dt { font-weight: 600; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.prewrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.warning-text { color: var(--warn); }
+input[type="search"], input[type="date"], input[type="time"] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
+a.btn { text-decoration: none; color: inherit; }
+a.btn-primary { color: #fff; }

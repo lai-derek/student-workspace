@@ -11,7 +11,6 @@ import pytest
 from student_workspace.state import WorkspaceStateError
 
 from opportunity_discovery.cli import main
-from opportunity_discovery.dashboard import render_dashboard
 from opportunity_discovery.discovery import list_explore
 from opportunity_discovery.review import apply_workspace_review
 from opportunity_discovery.screening import (
@@ -24,6 +23,7 @@ from opportunity_discovery.screening import (
     set_screening_profile,
     validate_profile,
 )
+from tests.section import section
 from tests.test_review import make_generation, make_workspace, materialize_review
 
 PROFILE = json.loads((Path(__file__).parent / "fixtures/demo/screening-profile.json").read_text())
@@ -378,7 +378,7 @@ def test_semantic_pass_cannot_clear_unknown_gpa_or_promote_explicit_mismatch(tmp
     assert not (root / ".student-workspace/screening.json").exists()
 
 
-def test_cli_and_dashboard_preserve_sections_and_separate_screening_from_checks(tmp_path, capsys):
+def test_cli_and_app_separate_screening_from_checks(tmp_path, capsys):
     root, manifest = setup(tmp_path, [lead(title='<script>alert("synthetic")</script> Physics Intern')])
     profile_path = tmp_path / "profile.json"
     profile_path.write_text(json.dumps(PROFILE))
@@ -388,11 +388,13 @@ def test_cli_and_dashboard_preserve_sections_and_separate_screening_from_checks(
     assert json.loads(capsys.readouterr().out)["updated"] == 1
     assert main(["screening", str(root), "--manifest", str(manifest), "--limit", "1"]) == 0
     assert len(json.loads(capsys.readouterr().out)["items"]) == 1
-    page = render_dashboard(root, "token", {"view": "explore"}, manifest_path=manifest)
-    assert "Personal screening" in page and "officially checked (reported): 0" in page
-    assert "&lt;script&gt;" in page and '<script>alert("synthetic")</script>' not in page
-    assert "view=feed" not in page
-    assert all(label in page for label in ("Home", "Explore", "Waiting", "Dismissed", "History"))
+    with section(root, manifest) as app:
+        page = app.get("/items", view="explore")
+    [item] = page["items"]
+    assert item["screening"]["state"] and item["screening_saved"] is True
+    assert item["research_status"] == "not-checked"
+    assert page["summary"]["coverage"]["officially_checked"] == 0
+    assert page["summary"]["coverage"]["screened"] == 1
 
 
 def test_manifest_or_private_state_corruption_fails_before_mutating(tmp_path):

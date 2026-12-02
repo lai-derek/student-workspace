@@ -5,7 +5,7 @@ description: Draft or revise applications, profiles, and targeted outreach, incl
 
 # Synthesize Application Content
 
-Follow `WORKSPACE.md`. Establish audience, prompt, format, and all stated limits. Ask only about consequential gaps. Use screenshots' visible prompts; factual fields need the value or label, and navigation needs no drafting workflow. Give paste-ready text in chat unless saved work is requested or the dashboard requires it.
+Follow `WORKSPACE.md`. Establish audience, prompt, format, and all stated limits. Ask only about consequential gaps. Use screenshots' visible prompts; factual fields need the value or label, and navigation needs no drafting workflow. Give paste-ready text in chat unless saved work is requested or the app requires it.
 
 On the first substantive pass, read only the relevant reference; reuse it while context remains current:
 
@@ -48,6 +48,6 @@ Before delivering a complete substantive persuasive draft, use [review-reader-im
 
 ## Save and verify
 
-For a handoff request, read `HANDOFF.md` and use its draft/revision folders; otherwise use a descriptive `applications/` folder for requested saved work. Preserve request files, tool state, and submission status. Map claims and material choices in a neighboring `<name>.sources.md` using the [template](assets/provenance-sidecar.md). Requested application-response JSON must use the installed schema. Existing engine handoffs support board requests and requests attached to an application folder and URL; use the engine's application check when it replaces otherwise repeated artifact, reference, or declared-limit checks. It does not assess persuasive quality.
+For a handoff request, read `HANDOFF.md` and use its draft/revision folders; otherwise use a descriptive `applications/` folder for requested saved work. Preserve request files, tool state, and submission status. Map claims and material choices in a neighboring `<name>.sources.md` using the [template](assets/provenance-sidecar.md). Requested application-response JSON must use the installed schema. Agent requests in `requests/` are linked to an application, a resume, an opportunity or a URL; use the engine's application check when it replaces otherwise repeated artifact, reference, or declared-limit checks. It does not assess persuasive quality.
 
 Reuse reader-impact's completed checks. When that review was not needed, check changed claims, prompt coverage, applicable limits, links, and anchors directly. After transfer to a form or file, verify the saved text once; repeat content checks only for subsequent changes. Reasonable compression or rounding must preserve meaning and exact facts in saved provenance. Chat drafts need no files. Do not submit, message, or change public profiles without explicit authorization.

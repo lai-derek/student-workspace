@@ -7,6 +7,79 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-01: One shared application record
+
+**Problem.** The Applications page listed only resumes, so an application
+without one couldn't appear and a test resume looked like an application.
+Application status was stored on the opportunity board, so applications that
+didn't come from the board had no status. This replaces
+[Opportunities owns application status; Applications owns documents](#2026-11-20-earlier-decisions-from-the-roadmap):
+both parts read and change the same record instead of one owning it.
+
+**Options.** Keep status on the board; a table in the Studio database; one file
+per application folder.
+
+**Choice.** One folder below `applications/` is one application, marked by its
+`application.json`: title, an optional link to an opportunity, the posting copy,
+status with every change, deadline, next action, a link to one resume version,
+and whether it is archived. Its functions are in the core
+(`applications.py`), and the app, the command line and Opportunity Discovery all
+use them. The board keeps only facts about the opportunity, plus Done, Waiting
+and Delete, and reads application status from the record. Nothing is migrated:
+pipeline values on the board are ignored.
+
+**Reason.** Agents work in folders, and some applications have no resume or no
+board item. A file in the application's own folder survives a renamed folder
+(the ID is inside it) and is backed up with it.
+
+**Costs.** The record is a file anyone can edit, so a damaged one is shown as an
+error and never overwritten, and two folders with one ID are shown until the
+student chooses. Reading the board now reads every `application.json`.
+
+**How we'll know.** A status changed on the board shows on the application page,
+and the reverse, with one record behind both.
+
+---
+
+## 2026-12-01: Resumes are independent of applications
+
+**Problem.** Each resume belonged to one application folder: its name, where it
+was exported, and where its agent requests went. One resume couldn't serve two
+applications, and removing an application could take its resume with it.
+
+**Choice.** Application Studio works like a drive. A resume has its own name and
+versions and exists whether or not anything uses it. An application links to one
+exact version, which later versions don't change; one version can serve several
+applications, and editing it warns which ones use it. Download saves a PDF or
+`.typ` wherever the student chooses, and the studio stops tracking the file.
+The database change keeps existing resumes, named after their folders; no files move.
+
+**Costs.** The studio no longer notices hand edits to a downloaded `.typ`, and
+resume names must be unique.
+
+**How we'll know.** Forgetting one of two applications that use a resume leaves
+the resume and the other application intact.
+
+---
+
+## 2026-12-01: One requests folder
+
+**Problem.** Agent requests lived inside an application folder, so a request
+about a resume or an opportunity had to pretend to belong to an application.
+
+**Choice.** `requests/` serves the whole workspace. Each request records what
+it is for (an application, a resume version, an opportunity, or several) and
+appears wherever one of them is shown. The safety checks stay: inside the
+workspace, never through a symlink or junction, a valid request ID. Older request
+folders stay where they are; they can still be checked, but the app doesn't list
+them. Forgetting an application removes the requests only it uses and keeps
+wording already saved.
+
+**How we'll know.** A request made on the board appears on the application page,
+and Interview Prep and Courses can use the same folder without new rules.
+
+---
+
 ## 2026-12-01: One app, always installed whole
 
 **Problem.** Students chose which tools to install, so every tool needed a

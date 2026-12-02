@@ -9,6 +9,14 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from student_workspace.agent_requests import request_folder, requests_linked_to
+from student_workspace.applications import (
+    RECORD,
+    forget_application,
+    forget_preview,
+    list_applications,
+    set_status,
+)
 from student_workspace.state import (
     STATE_DIR,
     STATE_SCHEMA_VERSION,
@@ -20,12 +28,12 @@ from student_workspace.state import (
     require_workspace,
     secure_workspace_path,
     utc_now,
+    workspace_lock,
     write_checkpoint,
 )
 
-from .board import PIPELINE_STATES, _item
+from .board import _item, applications_of
 from .review import (
-    LEGACY_PIPELINE_STATUSES,
     OPPORTUNITY_ID,
     USER_ACTIONS,
     _validated_board,
@@ -49,12 +57,12 @@ def _record(board: dict[str, Any], opportunity_id: str) -> dict[str, Any]:
     return require_object(opportunities[opportunity_id], "board opportunity")
 
 
-def _summary(opportunity_id: str, record: dict[str, Any]) -> dict[str, Any]:
-    item = _item(opportunity_id, record)
+def _summary(root: Path, opportunity_id: str, record: dict[str, Any]) -> dict[str, Any]:
+    item = _item(opportunity_id, record, applications_of(root))
     return {
         "lane": item["lane"],
         "user_status": item["user_status"],
-        "pipeline_state": item["pipeline_state"],
+        "application_status": item["application_status"],
         "waiting": item["waiting"],
     }
 
@@ -117,7 +125,7 @@ def mark_workspace_opportunity(
         return change_workspace_opportunity(root, opportunity_id, action)
     root, _metadata = require_workspace(root)
     _board_path, board = _board(root)
-    before = _summary(opportunity_id, _record(board, opportunity_id))
+    before = _summary(root, opportunity_id, _record(board, opportunity_id))
     _event_path(root, uuid.uuid4().hex)  # preflight the history path before feedback changes state
     entry: dict[str, Any] = {
         "feedback_id": uuid.uuid4().hex,
@@ -140,7 +148,7 @@ def mark_workspace_opportunity(
     raw = (json.dumps(document, sort_keys=True) + "\n").encode("utf-8")
     result = apply_workspace_feedback_bytes(root, raw)
     _board_path, updated = _board(root)
-    after = _summary(opportunity_id, _record(updated, opportunity_id))
+    after = _summary(root, opportunity_id, _record(updated, opportunity_id))
     event = _event(
         root,
         opportunity_id,
@@ -165,15 +173,12 @@ def change_workspace_opportunity(
     opportunity_id: str,
     action: str,
     *,
-    pipeline_state: str | None = None,
     wait_reason: str | None = None,
     wait_until: str | None = None,
 ) -> dict[str, Any]:
-    """Change visibility, pipeline, or waiting without touching verified facts."""
-    if action not in {"done", "delete", "restore", "pipeline", "wait", "resume", "purge"}:
+    """Change visibility or waiting without touching verified facts or any application."""
+    if action not in {"done", "delete", "restore", "wait", "resume", "purge"}:
         raise WorkspaceStateError("unknown board action")
-    if action == "pipeline" and pipeline_state not in PIPELINE_STATES:
-        raise WorkspaceStateError(f"pipeline state must be one of {sorted(PIPELINE_STATES)}")
     if action == "wait":
         if not wait_reason or not wait_reason.strip():
             raise WorkspaceStateError("waiting requires a reason")
@@ -183,16 +188,21 @@ def change_workspace_opportunity(
             except ValueError as exc:
                 raise WorkspaceStateError("wait_until must be an ISO date") from exc
     root, _metadata = require_workspace(root)
+    with workspace_lock(root, "board"):
+        return _change(root, opportunity_id, action, wait_reason, wait_until)
+
+
+def _change(
+    root: Path, opportunity_id: str, action: str, wait_reason: str | None, wait_until: str | None
+) -> dict[str, Any]:
     board_path, board = _board(root)
     record = _record(board, opportunity_id)
-    before = _summary(opportunity_id, record)
+    before = _summary(root, opportunity_id, record)
     user_state = require_object(record.get("user_state", {}), "user_state")
     now = utc_now()
     if action in USER_ACTIONS:
         previous = user_state.get("status", "unreviewed")
         prior_action = require_object(user_state.get("last_action", {}), "user_state.last_action")
-        if "pipeline_state" not in user_state and previous in LEGACY_PIPELINE_STATUSES:
-            user_state["pipeline_state"] = previous
         if previous in USER_ACTIONS:
             feedback = require_object(user_state.get("feedback", {}), "user_state.feedback")
             previous = prior_action.get("prior_status", feedback.get("prior_status", "unreviewed"))
@@ -213,9 +223,6 @@ def change_workspace_opportunity(
             previous if isinstance(previous, str) and previous not in USER_ACTIONS else "unreviewed"
         )
         user_state["restored_at"] = now
-    elif action == "pipeline":
-        user_state["pipeline_state"] = pipeline_state
-        user_state["pipeline_updated_at"] = now
     elif action == "wait":
         waiting = require_object(user_state.get("waiting", {}), "user_state.waiting")
         user_state["waiting"] = {
@@ -242,7 +249,7 @@ def change_workspace_opportunity(
         record["updated_at"] = now
     _advance_updated_at(board, now)
     atomic_json(board_path, board)
-    after = _summary(opportunity_id, record)
+    after = _summary(root, opportunity_id, record)
     event = _event(root, opportunity_id, action, before, after)
     write_checkpoint(
         root,
@@ -256,6 +263,70 @@ def change_workspace_opportunity(
     return {"schema_version": STATE_SCHEMA_VERSION, "event": event}
 
 
+def set_application_status(
+    root: Path, opportunity_id: str, status: str, *, student_said: str
+) -> dict[str, Any]:
+    """Change the status of the opportunity's application, through the shared record."""
+    root, _metadata = require_workspace(root)
+    _board_path, board = _board(root)
+    _record(board, opportunity_id)
+    if not student_said.strip():
+        raise WorkspaceStateError("say what the student said happened")
+    application = _item(opportunity_id, board["opportunities"][opportunity_id], applications_of(root))[
+        "application"
+    ]
+    if application is None:
+        raise WorkspaceStateError(
+            "this opportunity has no application; start one with "
+            f"`student-workspace application start WORKSPACE --opportunity {opportunity_id}`"
+        )
+    return set_status(
+        root,
+        application["application_id"],
+        status,
+        note=f"Reported by an agent. The student said: {student_said.strip()}",
+    )
+
+
+def purge_preview(root: Path, opportunity_id: str) -> dict[str, Any]:
+    """Everything Forget Completely would remove, found through the application records."""
+    root, _metadata = require_workspace(root)
+    _board_path, board = _board(root)
+    return _purge_plan(root, _record(board, opportunity_id), opportunity_id)
+
+
+def _purge_plan(root: Path, record: dict[str, Any], opportunity_id: str) -> dict[str, Any]:
+    listing = list_applications(root)
+    damaged = [row for row in listing["problems"] if row["opportunity_id"] == opportunity_id]
+    if damaged:
+        raise WorkspaceStateError(f"fix this opportunity's application first: {damaged[0]['error']}")
+    applications = [
+        forget_preview(root, item["application_id"])
+        for item in listing["applications"]
+        if item["opportunity_id"] == opportunity_id
+    ]
+    folders = []
+    for name in ("opportunities", "applications"):
+        base = root / name
+        path = secure_workspace_path(root, base, base / opportunity_id, "purge artifact")
+        # An older folder named by the opportunity ID has no record of its own.
+        if path.exists() and not (name == "applications" and (path / RECORD).exists()):
+            folders.append(path.relative_to(root).as_posix())
+    claimed = {path for plan in applications for path in (*plan["requests"], *plan["kept_requests"])}
+    requests = [
+        row["path"]
+        for row in requests_linked_to(root, "opportunity", opportunity_id)
+        if row["path"] not in claimed and not any(link["kind"] == "application" for link in row["links"])
+    ]
+    return {
+        "opportunity_id": opportunity_id,
+        "title": _item(opportunity_id, record, listing)["title"],
+        "applications": applications,
+        "folders": folders,
+        "requests": requests,
+    }
+
+
 def _purge(
     root: Path,
     board_path: Path,
@@ -263,10 +334,7 @@ def _purge(
     opportunity_id: str,
     before: dict[str, Any],
 ) -> dict[str, Any]:
-    artifacts: list[Path] = []
-    for folder in ("opportunities", "applications"):
-        base = root / folder
-        artifacts.append(secure_workspace_path(root, base, base / opportunity_id, "purge artifact"))
+    plan = _purge_plan(root, _record(board, opportunity_id), opportunity_id)
     history_dir = root / STATE_DIR / "history" / "board"
     events: list[Path] = []
     if history_dir.exists():
@@ -275,23 +343,28 @@ def _purge(
             secure = secure_workspace_path(root, history_dir, path, "board event")
             if read_json(secure, {}).get("opportunity_id") == opportunity_id:
                 events.append(secure)
-    board["opportunities"].pop(opportunity_id)
-    _advance_updated_at(board, utc_now())
-    atomic_json(board_path, board)
-    existing_artifacts = [path for path in artifacts if path.exists()]
-    for path in existing_artifacts:
+    # The board record goes last, so an interrupted removal can be repeated.
+    for application in plan["applications"]:
+        forget_application(root, application["application_id"])
+    for relative in plan["requests"]:
+        shutil.rmtree(request_folder(root, relative))
+    for relative in plan["folders"]:
+        path = root / relative
         if path.is_dir():
             shutil.rmtree(path)
-        elif path.exists():
+        else:
             path.unlink()
     for path in events:
         path.unlink()
+    board["opportunities"].pop(opportunity_id)
+    _advance_updated_at(board, utc_now())
+    atomic_json(board_path, board)
     write_checkpoint(
         root,
         operation="board-purge",
         operation_id=uuid.uuid4().hex,
         status="complete",
-        completed_steps=["removed-board-record", "removed-artifacts", "removed-board-history"],
+        completed_steps=["removed-artifacts", "removed-board-history", "removed-board-record"],
         exact_next_action="review the private board and retained backup archives",
         input_sha256=None,
     )
@@ -299,7 +372,12 @@ def _purge(
         "schema_version": STATE_SCHEMA_VERSION,
         "action": "purge",
         "before": before,
-        "removed_artifacts": [path.relative_to(root).as_posix() for path in existing_artifacts],
+        "removed_artifacts": [
+            *(item["folder"] for item in plan["applications"]),
+            *(path for item in plan["applications"] for path in item["requests"]),
+            *plan["requests"],
+            *plan["folders"],
+        ],
         "removed_board_events": len(events),
     }
 

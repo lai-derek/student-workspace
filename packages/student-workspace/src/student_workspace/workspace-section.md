@@ -53,9 +53,20 @@ The student talks normally and never needs to know these commands. Run them from
 
 ## Applications
 
-Application work happens in `applications/`. A handoff folder created with
-`student-workspace apply request-url` (or by a tool such as the opportunity
-dashboard) holds `HANDOFF.md`; follow it. Check drafts with
+One folder below `applications/` is one application, marked by its
+`application.json` (status and its history, deadline, next action, posting, and a
+link to one resume version). Read and change it only with
+`student-workspace application` (`list`, `show`, `start`, `add-folder`,
+`next-action`, `deadline`, `posting`, `resume`, `status`); never edit the file.
+Start or add applications, and set the next action, when the student asks.
+Change a status with `--student-said` only when the student says it happened. If
+a record can't be read, say so and leave it alone. A resume is independent of the
+applications that use it; `student-workspace resume export WORKSPACE VERSION PATH`
+writes one to a file.
+
+Agent requests live in `requests/`. Create one with
+`student-workspace apply request WORKSPACE TYPE "TEXT" --application ID` (or
+`--url URL`), follow its `HANDOFF.md`, and check the result with
 `student-workspace apply check WORKSPACE REQUEST_PATH`. The application skills
 listed under `.agents/skills/` cover evidence retrieval, synthesis, resumes,
 cover letters and review.

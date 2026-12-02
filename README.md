@@ -9,8 +9,9 @@ run locally.
 
 It installs as one app with:
 
-- [Application Studio](#application-studio): build, tailor and export resumes.
-- [Opportunity Discovery](packages/opportunity-discovery): collect and rank internships, research positions, programs and events, with a local dashboard.
+- [Application Studio](#application-studio): build, tailor and download resumes.
+- **Applications**: one record per application, with its status, deadline, posting and resume.
+- [Opportunity Discovery](packages/opportunity-discovery): collect and rank internships, research positions, programs and events, and add postings you find.
 - [Academic Planning](packages/academic-planning): UCLA course plans and section schedules.
 - [Context, plans and search](packages/student-workspace/docs/context.md): your agent finds your notes and keeps your plans in one place.
 
@@ -50,15 +51,24 @@ To check the setup from PowerShell in the workspace folder:
 It prints `workspace check: current` when all is well. Otherwise it names the
 tool that needs attention and what to do.
 
+### Applications and opportunities
+
+**Opportunities** has your board: recommendations, saved items, Explore for the
+whole collection, and **Add a posting** for one you found yourself. **Start
+application** creates the application's folder and record; it then appears in
+**Applications** with its status, deadline, next action and posting. See
+[applications and agent requests](packages/student-workspace/docs/applications.md).
+
 ### Application Studio
 
-In **Applications**, select **New resume**. Start with a blank resume, import a
+In **Resumes**, select **New resume**. Start with a blank resume, import a
 Jake-style LaTeX file, or choose **Copy an existing resume** under **Start
-from** to reuse a previous version's content and layout. In the editor, select
-**Pin as a starting point** to put that version at the top of the copy picker.
-Double-click bullets in the preview to edit them. **Export .typ + .pdf**
-writes Typst source and a PDF to the application folder. **Screening checks**
-checks PDF readability and highlights the job posting terms your resume covers.
+from**. A resume has its own name and doesn't belong to an application; an
+application links to one version of it, and one version can serve several. In
+the editor, select **Pin as a starting point** to put that version at the top of
+the copy picker. Double-click bullets in the preview to edit them. **Download
+PDF** and **Download .typ** save the file wherever you choose. **Screening
+checks** checks PDF readability and the terms of a posting your resume covers.
 
 To ask your own agent for alternatives, use **Agent handoff**. Give it the
 saved `HANDOFF.md`, then refresh the request list and import its variants.

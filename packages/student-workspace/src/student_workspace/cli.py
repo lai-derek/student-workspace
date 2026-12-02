@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from . import applications as records
+from .agent_requests import ARTIFACT_TYPES, create_request, list_requests, url_target
 from .application_checks import check_application_request
-from .applications import ARTIFACT_TYPES, create_application_request, list_application_requests, url_target
 from .changes import cancel, confirm, list_changes, propose, set_autosave, undo
 from .check import check_workspace
 from .context import autosave_enabled, overview, topic
@@ -200,6 +201,11 @@ def _overview_lines(result: dict[str, Any]) -> list[str]:
         lines.append(f"{title}:")
         rows = [f"  [{row['status']}] {row['title']}: {row['summary']}  {row['id']}" for row in result[key]]
         lines += rows or ["  none"]
+    lines.append("Open applications:")
+    lines += [
+        f"  [{row['status']}] {row['title']}: {row['summary']}  ({row['path']})"
+        for row in result["applications"]
+    ] or ["  none"]
     lines.append("Topics:")
     lines += [f"  {row['title']}  {row['id']}  ({row['path']})" for row in result["topics"]] or ["  none"]
     if result["waiting_for_confirmation"]:
@@ -311,16 +317,111 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 1 if report.errors else 0
 
 
+def _request_target(root: Path, args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    if args.application:
+        application = records.find_application(root, args.application)
+        links = records.application_links(application)
+        if not args.url:
+            return records.application_target(application), links
+        return url_target(args.url), links
+    if not args.url:
+        raise WorkspaceStateError("name what the request is for with --application or --url")
+    return url_target(args.url), []
+
+
+def _application_lines(item: dict[str, Any]) -> list[str]:
+    deadline = item.get("effective_deadline") or item["deadline"]
+    lines = [
+        f"{item['title']} [{item['status']}{', archived' if item['archived'] else ''}]"
+        f"  {item['application_id']}",
+        f"  folder: {item['path']}",
+    ]
+    if deadline:
+        unverified = " (unverified)" if deadline["source"] == "stated" else ""
+        when = " ".join(str(deadline[key]) for key in ("date", "time", "time_zone") if deadline[key])
+        lines.append(f"  deadline: {when}{unverified}")
+    if item["next_action"]:
+        due = f" by {item['next_action']['date']}" if item["next_action"]["date"] else ""
+        lines.append(f"  next: {item['next_action']['text']}{due}")
+    if item["resume"]:
+        lines.append(f"  resume: {item['resume']['label']}  {item['resume']['version_id']}")
+    if item["posting"]:
+        lines.append(f"  posting: {item['posting']['kind']}, copied {item['posting']['copied_at'][:10]}")
+    return lines + [f"  note: {note}" for note in item.get("notes", [])]
+
+
+def cmd_application(args: argparse.Namespace) -> int:
+    """Applications from the command line, through the same functions as the app."""
+    root = Path(args.workspace)
+    action = args.application_command
+    if action == "list":
+        found = records.list_applications(root)
+        shown = [item for item in found["applications"] if args.all or item["open"]]
+        _emit(
+            args,
+            {**found, "applications": shown},
+            [line for item in shown for line in _application_lines(item)] or ["no open applications"],
+        )
+        _warnings([f"{row['path']}: {row['error']}" for row in found["problems"]])
+        _warnings([f"{' and '.join(row['paths'])} share an ID" for row in found["duplicates"]])
+        return 0
+    if action == "start":
+        result = records.start_application(
+            root,
+            opportunity_id=args.opportunity,
+            title=args.title,
+            link=args.link,
+            folder=args.folder,
+        )
+    elif action == "add-folder":
+        result = records.add_existing_folder(
+            root, args.folder, title=args.title, opportunity_id=args.opportunity, link=args.link
+        )
+    elif action == "status":
+        if not args.student_said.strip():
+            raise WorkspaceStateError("--student-said must hold what the student said happened")
+        result = records.set_status(
+            root,
+            args.application_id,
+            args.status,
+            on=args.on,
+            interview_on=args.interview_on,
+            note=f"Reported by an agent. The student said: {args.student_said.strip()}",
+        )
+    elif action == "next-action":
+        value = None if args.clear else {"text": args.text, "date": args.date}
+        result = records.set_details(root, args.application_id, next_action=value)
+    elif action == "deadline":
+        deadline = None if args.clear else {"date": args.date, "time": args.time, "time_zone": args.time_zone}
+        result = records.set_details(root, args.application_id, deadline=deadline)
+    elif action == "posting":
+        raw = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
+        result = records.set_posting(root, args.application_id, raw.decode("utf-8-sig"))
+    elif action == "link":
+        result = records.set_details(root, args.application_id, link=args.url or None)
+    elif action == "opportunity":
+        result = records.link_opportunity(root, args.application_id, args.opportunity_id or None)
+    elif action == "resume":
+        from .studio.store import Studio
+        from .studio.usage import use_version
+
+        with Studio(root) as studio:
+            result = use_version(studio, args.application_id, args.version_id or None)
+    elif action in ("archive", "unarchive"):
+        result = records.set_archived(root, args.application_id, action == "archive")
+    else:
+        result = records.find_application(root, args.application_id)
+    result = records.describe(root, records.find_application(root, result["application_id"]))
+    _emit(args, result, _application_lines(result))
+    return 0
+
+
 def cmd_apply(args: argparse.Namespace) -> int:
     root = Path(args.workspace)
-    if args.apply_command == "request-url":
-        result = create_application_request(
-            root,
-            url_target(args.target_url),
-            args.artifact_type,
-            args.request_text,
-            application_folder=args.application_folder,
-            references=tuple(args.reference),
+    if args.apply_command == "request":
+        target, links = _request_target(root, args)
+        result = create_request(
+            root, target, args.artifact_type, args.request_text, links=links, references=tuple(args.reference)
         )
         _emit(
             args,
@@ -332,12 +433,20 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         return 0
     if args.apply_command == "list":
-        rows = list_application_requests(root, args.application_folder)
-        _emit(
-            args,
-            rows,
-            [f"{row['request_id']}  {row['artifact_type']}  {row['response_status']}" for row in rows],
+        link = next(
+            (
+                (kind, value)
+                for kind in ("application", "resume", "opportunity")
+                if (value := getattr(args, kind))
+            ),
+            None,
         )
+        found = list_requests(root, link=link, limit=args.limit)
+        lines = [
+            f"{row['path']}  {row['artifact_type']}  {row['response_status']}" for row in found["requests"]
+        ]
+        _emit(args, found, lines or ["no requests"])
+        _warnings([f"{row['path']}: {row['error']}" for row in found["problems"]])
         return 0
     result = check_application_request(root, args.request_path)
     lines = [
@@ -396,7 +505,7 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     """Application Studio from the command line (for scripts and AI agents)."""
-    from .studio import ats, export, handoff, importer
+    from .studio import ats, export, handoff, importer, usage
     from .studio.render import Renderer
     from .studio.store import Studio
 
@@ -406,13 +515,12 @@ def cmd_resume(args: argparse.Namespace) -> int:
         if action == "list":
             rows = studio.resumes()
             lines = [
-                f"{r['application_folder']}: " + ", ".join(f"{v['name']} ({v['id']})" for v in r["versions"])
-                for r in rows
+                f"{r['name']}: " + ", ".join(f"{v['name']} ({v['id']})" for v in r["versions"]) for r in rows
             ] or ["no resumes yet"]
             _emit(args, rows, lines)
         elif action == "import-tex":
             text = Path(args.tex_file).read_text(encoding="utf-8")
-            result = importer.import_resume(studio, args.application_folder, text, template=args.template)
+            result = importer.import_resume(studio, args.name, text, template=args.template)
             _emit(
                 args,
                 result,
@@ -426,7 +534,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
             _emit(args, {"evidence_ids": ids}, [f"imported {len(ids)} evidence notes"])
         elif action == "show":
             version = studio.version(args.version_id)
-            lines = [f"{version['name']} ({version['template']}) for {version['application_folder']}"]
+            lines = [f"{version['resume_name']}: {version['name']} ({version['template']})"]
             for section in version["sections"]:
                 lines.append(
                     f"## {section['title']}{' (hidden)' if section['hidden'] else ''}  [{section['id']}]"
@@ -440,28 +548,15 @@ def cmd_resume(args: argparse.Namespace) -> int:
                         lines.append(f"    * {bullet['text']}{mark}  [{bullet['id']}]")
             _emit(args, version, lines)
         elif action == "export":
-            result = export.export_version(studio, args.version_id, replace_outside_edits=args.replace)
-            _emit(args, result, [f"wrote {result['source_path']} and {result['pdf_path']}"])
-        elif action == "verify":
-            ok = export.verify_export(studio, args.version_id)
-            state = export.export_state(studio, args.version_id)
-            _emit(
-                args,
-                {"matches": ok, **state},
-                [
-                    f"{state['pdf_path']}: "
-                    + ("matches its source" if ok else f"does not match ({state['state']})")
-                ],
-            )
-            return 0 if ok else 1
+            path = export.write_file(studio, args.version_id, Path(args.path), replace=args.replace)
+            _emit(args, {"path": str(path)}, [f"wrote {path}"])
         elif action == "check":
             version = studio.version(args.version_id)
             data = studio.render_data(args.version_id)
             rendered = Renderer().render(data, version["template"])
             report = ats.parse_check(rendered.pdf, data, margin_in=data["settings"]["margin"])
-            coverage = ats.keyword_coverage(
-                version["posting_text"], report["extracted_text"], studio.evidence()
-            )
+            posting = usage.posting_text(studio, version, args.application)
+            coverage = ats.keyword_coverage(posting, report["extracted_text"], studio.evidence())
             report.pop("extracted_text")
             lines = [f"[{f['level']}] {f['message']}" for f in report["findings"]]
             if coverage["terms"]:
@@ -469,7 +564,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
             _emit(args, {"parse": report, "keywords": coverage}, lines)
             return 1 if report["result"] == "error" else 0
         elif action == "ask-ai":
-            result = handoff.ask_ai(studio, args.version_id, args.section_id, args.request_text)
+            result = handoff.ask_ai(
+                studio,
+                args.version_id,
+                args.section_id,
+                args.request_text,
+                application_id=args.application,
+            )
             _emit(args, result, [f"created {result['request_path']}; give its HANDOFF.md to your AI agent"])
         elif action == "import-variants":
             result = handoff.import_variants(studio, args.request_path)
@@ -580,26 +681,75 @@ def build_parser() -> argparse.ArgumentParser:
         if name != "list":
             p.add_argument("snapshot_id")
     add("audit", cmd_audit, "audit workspace exposure and references without changes")
-    apply = sub.add_parser("apply", help="manual application handoffs")
+    application = sub.add_parser("application", help="the applications the student is working on")
+    application_sub = application.add_subparsers(dest="application_command", required=True)
+
+    def application_cmd(name: str, help_text: str, *extra: str) -> argparse.ArgumentParser:
+        command = application_sub.add_parser(name, help=help_text)
+        command.set_defaults(func=cmd_application)
+        command.add_argument("workspace")
+        for argument in extra:
+            command.add_argument(argument)
+        return command
+
+    p = application_cmd("list", "list open applications")
+    p.add_argument("--all", action="store_true", help="include archived, rejected and withdrawn ones")
+    application_cmd("show", "show one application", "application_id")
+    p = application_cmd("start", "create an application's folder and record, and copy its posting")
+    p.add_argument("--opportunity", help="board opportunity ID")
+    p.add_argument("--title", help="needed without --opportunity")
+    p.add_argument("--link")
+    p.add_argument("--folder", help="use this folder below applications/ instead of the suggested one")
+    p = application_cmd("add-folder", "turn an existing folder into an application", "folder")
+    p.add_argument("--opportunity", help="board opportunity ID")
+    p.add_argument("--title")
+    p.add_argument("--link")
+    p = application_cmd("status", "record a status change the student reported", "application_id")
+    p.add_argument("status", choices=records.STATUSES)
+    p.add_argument("--student-said", required=True, help="what the student said happened")
+    p.add_argument("--on", help="date it happened, YYYY-MM-DD (default: today)")
+    p.add_argument("--interview-on", help="interview date, YYYY-MM-DD")
+    p = application_cmd("next-action", "set or clear the next action", "application_id")
+    p.add_argument("text", nargs="?")
+    p.add_argument("--date", help="YYYY-MM-DD")
+    p.add_argument("--clear", action="store_true", help="go back to the suggested next action")
+    p = application_cmd("deadline", "set or clear the student's own deadline", "application_id")
+    p.add_argument("date", nargs="?", help="YYYY-MM-DD")
+    p.add_argument("--time", help="HH:MM")
+    p.add_argument("--time-zone")
+    p.add_argument("--clear", action="store_true")
+    application_cmd("posting", "replace the posting copy with a text file", "application_id", "file")
+    p = application_cmd("link", "set the application's link; leave it out to clear it", "application_id")
+    p.add_argument("url", nargs="?")
+    p = application_cmd("opportunity", "link a board item; leave it out to unlink", "application_id")
+    p.add_argument("opportunity_id", nargs="?")
+    p = application_cmd("resume", "link a resume version; leave it out to unlink", "application_id")
+    p.add_argument("version_id", nargs="?")
+    application_cmd("archive", "hide an application", "application_id")
+    application_cmd("unarchive", "show an archived application again", "application_id")
+    apply = sub.add_parser("apply", help="requests for the student's AI agent")
     apply_sub = apply.add_subparsers(dest="apply_command", required=True)
-    p = apply_sub.add_parser("request-url", help="create a handoff for a user-supplied application URL")
+    p = apply_sub.add_parser("request", help="create a request for an application or a link")
     p.set_defaults(func=cmd_apply)
     p.add_argument("workspace")
-    p.add_argument("application_folder", help="workspace-relative path below applications/")
-    p.add_argument("target_url", help="HTTP(S) application URL; not fetched")
     p.add_argument("artifact_type", choices=ARTIFACT_TYPES)
     p.add_argument("request_text", help="what the chosen agent should prepare")
+    p.add_argument("--application", metavar="ID", help="the application it is for")
+    p.add_argument("--url", help="HTTP(S) link it is about; not fetched")
     p.add_argument(
         "--reference", action="append", default=[], metavar="PATH", help="sources/ or knowledge/ path"
     )
-    p = apply_sub.add_parser("list", help="list recent handoffs in an application folder")
+    p = apply_sub.add_parser("list", help="list requests, newest first")
     p.set_defaults(func=cmd_apply)
     p.add_argument("workspace")
-    p.add_argument("application_folder")
-    p = apply_sub.add_parser("check", help="check a handoff without changing it")
+    p.add_argument("--application", metavar="ID")
+    p.add_argument("--resume", metavar="VERSION_ID")
+    p.add_argument("--opportunity", metavar="ID")
+    p.add_argument("--limit", type=int, default=20)
+    p = apply_sub.add_parser("check", help="check a request and its response without changing them")
     p.set_defaults(func=cmd_apply)
     p.add_argument("workspace")
-    p.add_argument("request_path", help="applications/.../requests/req_... folder")
+    p.add_argument("request_path", help="requests/req_... folder")
     resume = sub.add_parser("resume", help="Application Studio: resumes as data, typeset with Typst")
     resume_sub = resume.add_subparsers(dest="resume_command", required=True)
 
@@ -612,23 +762,22 @@ def build_parser() -> argparse.ArgumentParser:
         return command
 
     resume_cmd("list", "list resumes and their versions")
-    p = resume_cmd(
-        "import-tex", "create a resume from a Jake's-style LaTeX file", "application_folder", "tex_file"
-    )
+    p = resume_cmd("import-tex", "create a resume from a Jake's-style LaTeX file", "name", "tex_file")
     p.add_argument("--template", choices=("jake", "classic", "modern"), default="jake")
     resume_cmd("import-evidence", "add an evidence-matrix.md table's rows as evidence notes", "matrix")
     resume_cmd("show", "print a version with its ids", "version_id")
-    p = resume_cmd("export", "write resume-YYYY-MM-DD.typ and .pdf into the application folder", "version_id")
-    p.add_argument("--replace", action="store_true", help="overwrite files changed outside the studio")
-    resume_cmd("verify", "recompile the exported source and compare it with the exported PDF", "version_id")
-    resume_cmd("check", "resume screening checks (parse check and posting keywords)", "version_id")
-    resume_cmd(
+    p = resume_cmd("export", "write a version to a .pdf or .typ file you name", "version_id", "path")
+    p.add_argument("--replace", action="store_true", help="overwrite an existing file")
+    p = resume_cmd("check", "resume screening checks (parse check and posting keywords)", "version_id")
+    p.add_argument("--application", metavar="ID", help="check against this application's posting")
+    p = resume_cmd(
         "ask-ai",
         "create a handoff asking your AI for variants of one section",
         "version_id",
         "section_id",
         "request_text",
     )
+    p.add_argument("--application", metavar="ID", help="use this application's posting")
     resume_cmd("import-variants", "store the variants from an answered studio handoff", "request_path")
     p = add("serve", cmd_serve, "open the Student Workspace app in the browser (runs until stopped)")
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")

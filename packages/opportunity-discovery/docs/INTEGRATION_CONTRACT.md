@@ -63,12 +63,12 @@ context flags indicate that further source interpretation is needed.
   promoted to anything actionable;
 - personal eligibility, fit, priority, ranking;
 - the "Do now" / "Prepare next" action view;
-- application pipeline status, outcomes, dismissal history;
+- application status and outcomes (in each application's `application.json`), dismissal history;
 - essays, resumes, drafts, and any model inference.
 
 Collector SQLite, public exports, and Git-tracked files must never store or
 export personal eligibility, personal priority, applicant work-authorization
-status, graduation date, academic standing, pipeline status/outcomes,
+status, graduation date, academic standing, application status/outcomes,
 dismissals, or application materials.
 
 ## Artifacts (all atomic, versioned)
@@ -137,7 +137,7 @@ An export-only refresh has no current collection health; its header says so
 and treats any existing `run_summary.json` as an earlier run. In both cases,
 read `source_health.json` for individual source checks.
 
-The private dashboard Home reads imported workspace review decisions, not the
+The app's Consider first view reads imported workspace review decisions, not the
 collector packet. With a configured private screening profile, Explore reads
 all manifest-verified `candidates.jsonl` records, including leads excluded from
 the generic queue. Screening status and official research status are separate.

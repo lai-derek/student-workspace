@@ -11,8 +11,9 @@ talks to it over HTTP the way the browser does. It measures:
   (reorder, hide, reword, pick a variant, fit the page), each timed as the
   change request plus the preview the interface then loads;
 - endurance: many edits in a row (time per edit and the server's memory);
-- the end of the session: export, a byte-for-byte check that the PDF matches its
-  source, and the parse check.
+- the end of the session: downloading the PDF and the .typ, a byte-for-byte check
+  that compiling the downloaded .typ reproduces the downloaded PDF, and the parse
+  check.
 
 Nothing is written outside the throwaway workspace. Run it from a Python
 environment with student-workspace installed (pip install -e packages/student-workspace).
@@ -38,7 +39,7 @@ from typing import Any
 
 import uvicorn
 
-from student_workspace.studio.render import Renderer, typst_version
+from student_workspace.studio.render import Renderer, compile_source, typst_version
 from student_workspace.studio.store import TEMPLATES, Studio
 from student_workspace.web.app import create_app
 from student_workspace.workspace import initialize_workspace
@@ -92,6 +93,14 @@ class Client:
         if status != 200:
             raise RuntimeError(f"{method} {path}: {status} {data[:200]!r}")
         return json.loads(data)
+
+    def download(self, vid: str, kind: str) -> bytes:
+        """A file exactly as the Download button saves it."""
+        path = f"/api/studio/versions/{vid}/download/{kind}"
+        status, _headers, data = self.raw("GET", path)
+        if status != 200:
+            raise RuntimeError(f"GET {path}: {status} {data[:200]!r}")
+        return data
 
 
 def start_server(root: Path) -> tuple[uvicorn.Server, threading.Thread, int]:
@@ -200,9 +209,7 @@ def run(tex_path: Path, endurance: int) -> dict[str, Any]:
     client = Client(port)
 
     start = time.perf_counter()
-    version = client.call(
-        "POST", "/resumes", {"application_folder": "applications/benchmark", "name": "", "tex": tex}
-    )
+    version = client.call("POST", "/resumes", {"resume_name": "Benchmark", "name": "", "tex": tex})
     report["import_ms"] = round((time.perf_counter() - start) * 1000, 1)
     vid = version["id"]
     report["resume_size"] = {
@@ -244,17 +251,14 @@ def run(tex_path: Path, endurance: int) -> dict[str, Any]:
     }
 
     start = time.perf_counter()
-    exported = client.call("POST", f"/versions/{vid}/export", {"replace": False})
-    report["export_ms"] = round((time.perf_counter() - start) * 1000, 1)
-    with Studio(root) as studio:
-        from student_workspace.studio.export import verify_export
-
-        start = time.perf_counter()
-        matches = verify_export(studio, vid)
-        report["verify_ms"] = round((time.perf_counter() - start) * 1000, 1)
-    pdf = (root / exported["result"]["pdf_path"]).read_bytes()
-    report["pdf_matches_source"] = matches
+    pdf = client.download(vid, "pdf")
+    source = client.download(vid, "typ")
+    report["download_ms"] = round((time.perf_counter() - start) * 1000, 1)
+    start = time.perf_counter()
+    report["pdf_matches_source"] = compile_source(source.decode("utf-8")) == pdf
+    report["verify_ms"] = round((time.perf_counter() - start) * 1000, 1)
     report["pdf_kb"] = round(len(pdf) / 1024, 1)
+    report["typ_kb"] = round(len(source) / 1024, 1)
     start = time.perf_counter()
     checks = client.call("GET", f"/versions/{vid}/checks")
     report["checks_ms"] = round((time.perf_counter() - start) * 1000, 1)
@@ -303,7 +307,7 @@ def markdown(report: dict[str, Any]) -> str:
         f"{report['session']['ai_turns']} AI turns, {report['session']['total_ms']:.0f} ms in total "
         f"(median {report['session']['per_edit']['median_ms']} ms per edit including the new preview).",
         f"- **PDF matches its source:** {'yes' if report['pdf_matches_source'] else 'NO'} "
-        "(the exported .typ recompiled from disk reproduces the exported PDF byte for byte).",
+        "(compiling the downloaded .typ reproduces the downloaded PDF byte for byte).",
         f"- **Parse check:** {report['parse_check']['result']}.",
         "",
         "## Edit session (change + preview)",
@@ -336,11 +340,12 @@ def markdown(report: dict[str, Any]) -> str:
         f"| Server start | {report['server_start_ms']} ms |",
         f"| Import the LaTeX resume | {report['import_ms']} ms |",
         f"| First preview (includes loading fonts) | {report['first_preview_ms']} ms |",
-        f"| Export (.typ + .pdf) | {report['export_ms']} ms |",
-        f"| Verify export (recompile and compare) | {report['verify_ms']} ms |",
+        f"| Download (.pdf + .typ) | {report['download_ms']} ms |",
+        f"| Verify (compile the downloaded .typ and compare) | {report['verify_ms']} ms |",
         f"| Screening checks | {report['checks_ms']} ms |",
         "",
-        f"Preview response: {report['preview_payload_kb']} KB; exported PDF: {report['pdf_kb']} KB.",
+        f"Preview response: {report['preview_payload_kb']} KB; downloaded PDF: {report['pdf_kb']} KB, "
+        f".typ: {report['typ_kb']} KB.",
         "",
         "## Endurance",
         "",

@@ -43,16 +43,18 @@ workflow.
 | `export.py` | Atomic versioned artifacts incl. paginated delta packets |
 | `review_contract.py` | Provider-neutral review-response validation and atomic boundary import |
 | `review.py` | Validated private review/feedback application to the board |
-| `board.py`, `actions.py` | Private board pages and user actions (done, delete, wait, pipeline) |
+| `board.py`, `actions.py` | Private board pages and user actions (done, delete, wait, forget); application status is read from the shared application record |
 | `discovery.py` | Read-only curated Home and manifest-verified Explore |
 | `screening.py` | Private profile, whole-collection screening, optional semantic imports, category balance, and research freshness |
 | `constraints.py` | Compare source requirements with documented private facts and prepare compact review inputs |
-| `dashboard.py` | Localhost dashboard (Home, Explore, board actions, application requests) |
-| `handoff.py` | Application handoffs for board records through student-workspace |
-| `tool_setup.py` | Student Workspace setup and check hooks, dashboard launcher, daily task |
+| `web.py` | Opportunities in the app: views, board actions, requests, adding postings (served behind the app's request checks) |
+| `adding.py`, `single.py` | Postings the student adds: one posting fetched from its link, or saved text and images |
+| `handoff.py` | Agent requests for board records through student-workspace |
+| `tool_setup.py` | Student Workspace setup and check hooks, daily task |
 
 Workspace initialization, state helpers, recovery, backups, the source registry
-and application handoff files belong to the separate `student-workspace` package.
+the shared application record and agent requests belong to the separate
+`student-workspace` package.
 | `runner.py` | The normal workflow behind `opdisc run` |
 | `validate_sources.py` | Live probes that record validation status |
 | `audit.py` | Repository publication-safety audit |

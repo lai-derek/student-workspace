@@ -474,6 +474,7 @@ def _state_roots(root: Path) -> tuple[str, ...]:
         ".claude",
         "knowledge",
         "applications",
+        "requests",
         STATE_DIR,
     }
     for owned in _tool_manifest_paths(root, "owned_paths"):

@@ -454,4 +454,5 @@ def test_the_release_is_named_by_the_app_version_and_hides_package_versions(tmp_
     notes = build_release.release_notes(version, tools)
     assert "Academic Planning" in notes and "numbered by date" in notes
     assert "own version number; the first is 0.4.0" in notes
-    assert [tool["version"] for tool in tools if tool["version"] in notes] == [version]
+    assert not [tool["version"] for tool in tools if tool["version"] != version and tool["version"] in notes]
+    assert "| Version |" not in notes

@@ -315,7 +315,7 @@ def _parse_skills(body: str, i: int, skills: list[dict[str, str]]) -> int:
 
 def import_resume(
     studio: Studio,
-    application_folder: str,
+    name: str,
     tex: str,
     *,
     template: str = "jake",
@@ -325,7 +325,7 @@ def import_resume(
     parsed = parse_resume(tex)
     with studio.transaction():
         resume_id, version_id = studio.create_resume(
-            application_folder,
+            name,
             header={"name": parsed["name"], "contact": parsed["contact"]},
             skills=parsed["skills"],
             template=template,

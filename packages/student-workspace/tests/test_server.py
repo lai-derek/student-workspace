@@ -127,12 +127,17 @@ def test_dev_origin_is_accepted_only_when_given(workspace: Path) -> None:
 
 def test_sections_follow_registered_tools(workspace: Path) -> None:
     client = signed_in(make_app(workspace))
-    assert [s["id"] for s in client.get("/api/sections").json()] == ["home", "applications", "workspace"]
+    assert [s["id"] for s in client.get("/api/sections").json()] == [
+        "home",
+        "applications",
+        "resumes",
+        "workspace",
+    ]
 
     register_name(workspace, "academic-planning")
     sections = client.get("/api/sections").json()
-    assert [s["id"] for s in sections] == ["home", "applications", "courses", "workspace"]
-    assert sections[2] == {"id": "courses", "label": "Courses", "path": "/courses"}
+    assert [s["id"] for s in sections] == ["home", "applications", "resumes", "courses", "workspace"]
+    assert sections[3] == {"id": "courses", "label": "Courses", "path": "/courses", "error": None}
 
 
 def test_workspace_status_reports_the_check(workspace: Path) -> None:

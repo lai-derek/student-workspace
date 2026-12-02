@@ -22,7 +22,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["opportunity_id", "lane", "title", "organization", "canonical_url", "official_url", "board_state", "updated_at", "routing_state", "availability", "exact_deadline", "pipeline_state", "user_status", "waiting", "duplicate_of", "verified_facts", "eligibility", "review", "user_state", "provenance", "collector_custom", "custom"],
+        "required": ["opportunity_id", "lane", "title", "organization", "canonical_url", "official_url", "board_state", "updated_at", "routing_state", "availability", "exact_deadline", "deadline", "application_status", "application", "earlier_applications", "application_error", "added", "user_status", "waiting", "duplicate_of", "verified_facts", "eligibility", "review", "user_state", "provenance", "collector_custom", "custom"],
         "properties": {
           "opportunity_id": {"type": "string", "pattern": "^opp_[0-9a-f]{32}$"},
           "lane": {"enum": ["active", "waiting", "dismissed", "history"]},
@@ -35,7 +35,30 @@
           "routing_state": {"type": ["string", "null"]},
           "availability": {"type": "string"},
           "exact_deadline": {"type": ["string", "null"]},
-          "pipeline_state": {"type": "string"},
+          "deadline": {
+            "description": "The verified deadline, otherwise the one the source states.",
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["date", "time", "time_zone", "source"],
+            "properties": {
+              "date": {"type": "string", "format": "date"},
+              "time": {"type": ["string", "null"]},
+              "time_zone": {"type": ["string", "null"]},
+              "source": {"enum": ["verified", "stated"]}
+            }
+          },
+          "application_status": {"enum": ["not-started", "in-progress", "submitted", "interview", "offered", "rejected", "withdrawn"]},
+          "application": {
+            "description": "The open application, or the latest closed one, from the shared application record.",
+            "type": ["object", "null"],
+            "required": ["application_id", "title", "status", "path", "open", "archived"]
+          },
+          "earlier_applications": {"type": "array", "items": {"type": "object"}},
+          "application_error": {"type": ["string", "null"]},
+          "added": {
+            "description": "Set when the student added this posting.",
+            "type": ["object", "null"]
+          },
           "user_status": {"type": "string"},
           "waiting": {"type": "object"},
           "duplicate_of": {"type": ["string", "null"]},

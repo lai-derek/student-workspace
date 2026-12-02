@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, type Bullet, type Preview, type Settings, type Version } from "../api";
-import { Badge, Button, ErrorNote, Meter, Toolbar } from "../kit";
+import { saveFile } from "../download";
+import { Button, ErrorNote, Meter, Toolbar } from "../kit";
 import MarkupEditor from "../studio/MarkupEditor";
 import Outline from "../studio/Outline";
 import { AskAiPanel, ChecksPanel, HeaderPanel } from "../studio/Panels";
@@ -21,21 +22,6 @@ function findBullet(version: Version, id: string): Bullet | undefined {
 function isEntry(version: Version, id: string) {
   return version.sections.some((s) => s.entries.some((e) => e.id === id));
 }
-
-const exportTone = {
-  current: "ok",
-  outdated: "warning",
-  "not-exported": "neutral",
-  "changed-outside": "error",
-  missing: "warning",
-} as const;
-const exportLabel = {
-  current: "Export up to date",
-  outdated: "Edited since export",
-  "not-exported": "Not exported",
-  "changed-outside": "Export changed outside Studio",
-  missing: "Export files missing",
-} as const;
 
 export default function Studio() {
   const { versionId = "" } = useParams();
@@ -122,23 +108,21 @@ export default function Studio() {
     }
   }
 
-  async function doExport() {
+  async function download(kind: "pdf" | "typ") {
     if (!version) return;
-    let replace = false;
-    if (version.export.state === "changed-outside") {
-      replace = window.confirm(
-        `${version.export.source_path} or its PDF was changed outside the studio. Replace those files with the studio's version?`,
-      );
-      if (!replace) return;
+    setError(null);
+    try {
+      await saveFile(api.downloadUrl(version.id, kind), `${version.resume_name} ${version.name}.${kind}`);
+    } catch (e) {
+      setError((e as Error).message);
     }
-    await run(async () => (await api.exportFiles(version.id, replace)).version);
   }
 
   if (!version) {
     return (
       <>
         <ErrorNote error={error} />
-        {error ? <Link to="/applications">Back to Applications</Link> : <p className="muted">Loading resume…</p>}
+        {error ? <Link to="/resumes">Back to Resumes</Link> : <p className="muted">Loading resume…</p>}
       </>
     );
   }
@@ -151,14 +135,26 @@ export default function Studio() {
     <>
       <div className="row" style={{ marginBottom: 12 }}>
         <h1 className="grow" style={{ margin: 0 }}>
-          <Link to="/applications">Applications</Link> / {version.application_folder.replace("applications/", "")}
+          <Link to="/resumes">Resumes</Link> / {version.resume_name}
         </h1>
-        <Badge tone={exportTone[version.export.state]}>{exportLabel[version.export.state]}</Badge>
       </div>
+      {version.used_by.length > 0 && (
+        <p className="small" role="status">
+          Used by{" "}
+          {version.used_by.map((use, i) => (
+            <span key={use.path}>
+              {i > 0 && ", "}
+              <Link to={`/applications/${use.application_id}`}>{use.title}</Link>
+            </span>
+          ))}
+          . Editing this version changes the resume those applications link to. Make a new version first to keep it
+          as it is.
+        </p>
+      )}
       <ErrorNote error={error} onClose={() => setError(null)} />
       <div className="card">
         <Toolbar>
-          <select aria-label="Resume version" disabled={busy} value={version.id} onChange={(e) => navigate(`/applications/${e.target.value}`)} style={{ width: "auto" }}>
+          <select aria-label="Resume version" disabled={busy} value={version.id} onChange={(e) => navigate(`/resumes/${e.target.value}`)} style={{ width: "auto" }}>
             {version.versions.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name}
@@ -167,7 +163,7 @@ export default function Studio() {
           </select>
           <Button size="small" disabled={busy} onClick={() => run(async () => {
             const next = await api.newVersion(version.id);
-            navigate(`/applications/${next.id}`);
+            navigate(`/resumes/${next.id}`);
             return next;
           })}>
             New version
@@ -181,10 +177,14 @@ export default function Studio() {
               variant="danger"
               disabled={busy}
               onClick={() => {
-                if (!window.confirm(`Delete ${version.name}? Exported files stay in the application folder.`)) return;
+                const users = version.used_by.map((use) => use.title).join(", ");
+                const warning = users
+                  ? `${version.name} is used by ${users}. They will show that their resume was deleted; copies already submitted are kept. Delete it?`
+                  : `Delete ${version.name}? Files you downloaded are kept.`;
+                if (!window.confirm(warning)) return;
                 void run(async () => {
-                  const next = await api.deleteVersion(version.id);
-                  navigate(`/applications/${next.id}`);
+                  const next = await api.deleteVersion(version.id, Boolean(users));
+                  navigate(`/resumes/${next.id}`);
                   return next;
                 });
               }}
@@ -203,8 +203,11 @@ export default function Studio() {
             <option value="modern">Modern</option>
           </select>
           <span className="grow" />
-          <Button variant="primary" onClick={doExport} disabled={busy}>
-            Export .typ + .pdf
+          <Button onClick={() => download("typ")} disabled={busy}>
+            Download .typ
+          </Button>
+          <Button variant="primary" onClick={() => download("pdf")} disabled={busy}>
+            Download PDF
           </Button>
         </Toolbar>
         {settings && (
@@ -222,11 +225,6 @@ export default function Studio() {
               <input type="range" min={0.4} max={1} step={0.05} value={settings.margin} onChange={(e) => changeSetting("margin", Number(e.target.value))} />
             </label>
           </Toolbar>
-        )}
-        {(version.export.state === "current" || version.export.state === "outdated") && (
-          <p className="small muted" style={{ margin: "6px 0 0" }}>
-            Exported to <code>{version.export.pdf_path}</code>
-          </p>
         )}
       </div>
 

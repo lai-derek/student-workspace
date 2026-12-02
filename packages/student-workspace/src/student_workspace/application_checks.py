@@ -173,21 +173,23 @@ def _markdown_targets(text: str) -> list[str]:
 
 
 def check_application_request(root: Path, request_path: str) -> dict[str, Any]:
-    """Validate a saved request, response, references, local links and declared limits."""
+    """Validate a saved request, response, references, local links and declared limits.
+
+    Requests live in `requests/`. One made by 2026.11.1 or earlier can still be checked where it is.
+    """
     root, _metadata = require_workspace(root)
     portable = PurePosixPath(request_path)
     if (
         "\\" in request_path
         or portable.is_absolute()
         or portable.as_posix() != request_path
-        or len(portable.parts) < 4
-        or portable.parts[0] != "applications"
+        or len(portable.parts) < 2
         or portable.parts[-2] != "requests"
         or not REQUEST_ID.fullmatch(portable.name)
         or any(part in {".", ".."} or ":" in part for part in portable.parts)
     ):
-        raise WorkspaceStateError("request_path must name an application requests/req_... folder")
-    folder = secure_workspace_path(root, root / "applications", root / request_path, "application request")
+        raise WorkspaceStateError("request_path must name a requests/req_... folder")
+    folder = secure_workspace_path(root, root, root / request_path, "agent request")
     request = _document(secure_workspace_path(root, folder, folder / "request.json", "request manifest"))
     if request.get("request_id") != folder.name:
         raise WorkspaceStateError("request identity does not match its folder")

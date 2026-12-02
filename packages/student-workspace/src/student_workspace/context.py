@@ -6,8 +6,11 @@ A tool publishes its current records by declaring an entry point in the
 - `INTERFACE_VERSION`: 1
 - `records(root)`: `{"records": [...], "superseded": [...]}`
 - `CHANGE_KINDS` and `prepare_change(root, kind, payload)`: optional, see `changes.py`
+- `opportunity_facts(root, ids)`: optional, what the tool knows now about the
+  opportunities applications link to
 
-Only tools registered in the workspace are asked. A tool that fails is reported
+Only tools registered in the workspace are asked. The core adds its own records,
+the applications. A tool that fails is reported
 as unavailable; its failure never looks like "no records".
 """
 
@@ -30,6 +33,7 @@ from .state import (
 )
 
 INTERFACE_VERSION = 1
+CORE = "student-workspace"
 ENTRY_POINT_GROUP = "student_workspace.context"
 PROFILE = "knowledge/PROFILE.md"
 CATALOG = "knowledge/CATALOG.md"
@@ -129,6 +133,94 @@ def tool_records(root: Path) -> dict[str, Any]:
     return {"records": records, "superseded": superseded, "unavailable": problems}
 
 
+def _facts(tool: str, identifier: str, value: Any) -> dict[str, Any]:
+    from .applications import validate_deadline
+
+    raw = require_object(value, f"{tool} opportunity")
+    texts = {}
+    for key in ("organization", "link", "posting_text"):
+        if raw.get(key) is not None and not isinstance(raw[key], str):
+            raise WorkspaceStateError(f"{tool} opportunity {key} must be text or null")
+        texts[key] = raw.get(key)
+    return {
+        "id": identifier,
+        "tool": tool,
+        "title": require_string(raw.get("title"), f"{tool} opportunity title"),
+        **texts,
+        "posting_kind": "full" if raw.get("posting_kind") == "full" else "excerpt",
+        "deadline": validate_deadline(raw.get("deadline")),
+        "notes": require_string_array(raw.get("notes", []), f"{tool} opportunity notes"),
+    }
+
+
+def opportunity_facts(root: Path, ids: list[str]) -> dict[str, Any]:
+    """What the registered tools know now about these opportunities, and the tools that failed."""
+    root, _metadata = require_workspace(root)
+    found, problems = providers(root)
+    items: dict[str, dict[str, Any]] = {}
+    for provider in found:
+        read = getattr(provider.module, "opportunity_facts", None)
+        if read is None:
+            continue
+        try:
+            answers = require_object(read(root, list(ids)), f"{provider.tool} opportunities")
+            items.update({key: _facts(provider.tool, key, value) for key, value in answers.items()})
+        except Exception as exc:  # A broken tool must not hide applications.
+            problems.append({"tool": provider.tool, "error": str(exc)})
+    return {"items": items, "unavailable": problems}
+
+
+def _application_records(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """The core's own records: every application that can be read, and a warning for each that can't."""
+    from .applications import RECORD, list_applications
+
+    listing = list_applications(root)
+    warnings = [f"{row['path']}: {row['error']}" for row in listing["problems"]]
+    warnings += [
+        f"{' and '.join(row['paths'])} share an application ID; ask the student which one to keep"
+        for row in listing["duplicates"]
+    ]
+    records = []
+    shared = {row["application_id"] for row in listing["duplicates"]}
+    for item in listing["applications"]:
+        deadline, action = item["deadline"], item["next_action"]
+        facts = [
+            item["status"].replace("-", " ") + (", archived" if item["archived"] else ""),
+            f"deadline {deadline['date']} ({deadline['source']})" if deadline else "",
+            f"next: {action['text']}" if action else "",
+        ]
+        name = item["path"].removeprefix("applications/")
+        records.append(
+            {
+                "id": f"{CORE}/application/"
+                + (
+                    f"{item['application_id']}/{name}"
+                    if item["application_id"] in shared
+                    else item["application_id"]
+                ),
+                "tool": CORE,
+                "title": item["title"],
+                "kind": "application",
+                "status": item["status"],
+                "summary": "; ".join(fact for fact in facts if fact),
+                "aliases": [name] if name != item["title"] else [],
+                "path": f"{item['path']}/{RECORD}",
+                "evidence": [],
+                "details": {
+                    "application_id": item["application_id"],
+                    "folder": item["path"],
+                    "archived": item["archived"],
+                    "opportunity_id": item["opportunity_id"],
+                    "link": item["link"],
+                    "deadline": deadline,
+                    "next_action": action,
+                    "resume": item["resume"],
+                },
+            }
+        )
+    return records, warnings
+
+
 def frontmatter(text: str) -> dict[str, Any]:
     """Flat `key: value` fields, with `[a, b]` or `- item` lists. Not a YAML parser."""
     match = re.match(r"---\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", text, re.S)
@@ -212,11 +304,12 @@ def topic_notes(root: Path) -> list[dict[str, Any]]:
 
 
 def all_records(root: Path) -> dict[str, Any]:
-    """Tool records first, then topic notes the student or their agent keeps in knowledge/."""
+    """Tool records and applications, then topic notes kept in knowledge/."""
     root, _metadata = require_workspace(root)
     result = tool_records(root)
+    applications, warnings = _application_records(root)
+    result["records"] += applications
     seen = {record["id"].casefold() for record in result["records"]}
-    warnings = []
     for note in topic_notes(root):
         if note["id"].casefold() in seen:
             warnings.append(f"{note['path']} repeats the id {note['id']}; give it its own id")
@@ -285,6 +378,13 @@ def overview(root: Path) -> dict[str, Any]:
     root, metadata = require_workspace(root)
     found = all_records(root)
     waiting = list_changes(root, status="proposed", warnings=found["warnings"])
+    open_applications = {
+        record["id"]
+        for record in found["records"]
+        if record["kind"] == "application"
+        and not record["details"]["archived"]
+        and record["status"] not in {"rejected", "withdrawn"}
+    }
     brief = [
         {key: record[key] for key in ("id", "title", "kind", "status", "summary", "path")}
         for record in found["records"]
@@ -297,10 +397,15 @@ def overview(root: Path) -> dict[str, Any]:
         "catalog": CATALOG if (root / CATALOG).is_file() else None,
         "plans": [row for row in brief if row["kind"] == "plan" and row["status"] != "cancelled"],
         "rules": [row for row in brief if row["kind"] == "recommendation-rule"],
+        "applications": [
+            {key: row[key] for key in ("id", "title", "status", "summary", "path")}
+            for row in brief
+            if row["kind"] == "application" and row["id"] in open_applications
+        ],
         "topics": [
             {key: row[key] for key in ("id", "title", "status", "path")}
             for row in brief
-            if row["kind"] not in {"plan", "recommendation-rule"}
+            if row["kind"] not in {"plan", "recommendation-rule", "application"}
         ],
         "waiting_for_confirmation": [
             {key: change[key] for key in ("change_id", "summary", "scope")} for change in waiting

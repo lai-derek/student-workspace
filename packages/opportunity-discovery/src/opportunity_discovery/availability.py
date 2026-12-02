@@ -229,6 +229,54 @@ def records(root: Path) -> dict[str, Any]:
     return {"records": found, "superseded": []}
 
 
+def opportunity_facts(root: Path, ids: list[str]) -> dict[str, Any]:
+    """What the board says now about these opportunities, for the applications that link to them.
+
+    Changes here never change an application; they only add a note to it.
+    """
+    # Imported here: the board reads applications, which read these facts.
+    from .adding import added_text
+    from .board import board_deadline
+    from .discovery import _board_records
+
+    records = _board_records(root)
+    found = {}
+    for identifier in ids:
+        record = records.get(identifier)
+        if record is None:
+            continue
+        collector = require_object(record.get("collector_snapshot", {}), "collector_snapshot")
+        facts = require_object(record.get("verified_facts", {}), "verified_facts")
+        status = require_object(record.get("user_state", {}), "user_state").get("status")
+        notes = []
+        if status == "done":
+            notes.append("This opportunity is marked Done on the board.")
+        if status == "delete" or record.get("board_state") == "dismissed":
+            notes.append("This opportunity is dismissed on the board.")
+        if record.get("board_state") == "duplicate":
+            notes.append(f"This opportunity is marked as a duplicate of {record.get('duplicate_of')}.")
+        if (
+            facts.get("availability") == "closed"
+            or collector.get("application_state") == "closed"
+            or collector.get("active") is False
+        ):
+            notes.append("This opportunity is reported closed.")
+        own = added_text(root, record)
+        parts = [collector.get("requirements_text"), collector.get("description_excerpt")]
+        found[identifier] = {
+            "title": collector.get("title") or "Untitled opportunity",
+            "organization": collector.get("organization"),
+            "link": facts.get("official_url")
+            or collector.get("application_url")
+            or collector.get("canonical_url"),
+            "deadline": board_deadline(facts, collector),
+            "posting_text": own or "\n\n".join(dict.fromkeys(part for part in parts if part)) or None,
+            "posting_kind": "full" if own else "excerpt",
+            "notes": notes,
+        }
+    return found
+
+
 @dataclass(frozen=True)
 class Availability:
     plans: list[tuple[dict[str, Any], Window]]

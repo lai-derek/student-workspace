@@ -11,6 +11,8 @@ For a requested cover letter, or one required within a requested application pac
 
 ## Establish the content and layout baseline
 
+For a resume kept in Application Studio, work through its Agent handoff request so the student reviews your wording in the app; don't edit the Studio database. The rest of this skill covers LaTeX resumes.
+
 For a revision, locate and open the LaTeX source associated with the supplied or accepted PDF before authoring. Follow application folders and source/provenance links; do not assume the source is unavailable after checking only the current folder. Preserve imported originals and retain the prior application version when replacing working files.
 
 Default to changing the document body while preserving the existing preamble, font families and sizes, macros, margins, alignment, spacing, colors, and link treatment. Reuse the source itself, not a new approximation built from its template. Make a requested layout improvement locally; it does not authorize a wholesale restyling. If only a PDF is available, identify that limitation and use it as the visual baseline rather than claiming source reuse. Use [assets/jakes-resume.tex](assets/jakes-resume.tex) for a new resume or when no reusable source exists.
@@ -19,7 +21,7 @@ Carry forward accepted wording and explicit keep-unchanged instructions. Ask onl
 
 ## Select and substantiate
 
-Read the actual prompt or posting. Preserve a dated target snapshot in that application folder or cite official links with access dates. Separate requirements from inferred fit. Use `retrieve-application-evidence` and `synthesize-application-content` for bounded evidence and wording.
+Read the actual prompt or posting. Save it as the application's dated posting copy with `student-workspace application posting`, or cite official links with access dates. Separate requirements from inferred fit. Use `retrieve-application-evidence` and `synthesize-application-content` for bounded evidence and wording.
 
 Distinguish required from preferred qualifications and map the highest-priority requirements to supported evidence in the evidence matrix. Order projects and bullets by relevance. Use the posting's terminology where it accurately describes the experience; do not add unsupported skills or repeat keywords merely to increase matches.
 

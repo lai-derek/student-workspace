@@ -9,7 +9,7 @@ $sw = ".\tools\.venv\Scripts\student-workspace.exe"
 
 ## Backup and restore
 
-Stop the dashboard and other workspace-changing commands before backing up or restoring.
+Close the app and stop other workspace-changing commands before backing up or restoring.
 
 Create a full backup outside your workspace:
 

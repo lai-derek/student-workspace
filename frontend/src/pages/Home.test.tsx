@@ -11,6 +11,9 @@ afterEach(() => {
 
 it("reports a resume load failure without showing the empty state", async () => {
   vi.spyOn(api, "resumes").mockRejectedValue(new Error("Workspace unavailable"));
+  vi.spyOn(api, "applications").mockResolvedValue({
+    applications: [], problems: [], duplicates: [], folders: [], statuses: [],
+  });
   render(<MemoryRouter><Home /></MemoryRouter>);
 
   expect(screen.getByText("Loading resumes…")).toBeTruthy();

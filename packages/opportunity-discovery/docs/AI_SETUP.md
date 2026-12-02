@@ -53,16 +53,16 @@ Send this prompt to create it:
 > leads, approaching deadlines, and stale useful findings. Interpret captured
 > requirements when needed and check official pages before recommending action.
 > Keep unresolved facts visible. Save and import your findings, confirm the import,
-> then open the dashboard in its own window. Report source failures and coverage:
+> then tell me to look at Opportunities in the app. Report source failures and coverage:
 > screened, plausible, officially checked, awaiting investigation, and selected
 > or deferred for later work.
 
 Your AI needs web and command access to complete this step. The first
 collection in a new workspace takes about 10 minutes before screening starts.
 
-The dashboard has two views:
+**Opportunities** in the app has two main views for this:
 
-- **Home** shows opportunities your AI has reviewed that need your attention.
+- **Consider first** shows opportunities your AI has reviewed that need your attention.
   It's empty until the first review is imported.
 - **Explore** shows every collected lead, ranked against your screening profile.
   Leads your AI has checked on the official page are labeled separately from
@@ -72,21 +72,21 @@ The dashboard has two views:
 
 ## 3. Open and use it afterward
 
-On Windows, double-click **Open Dashboard.cmd** in your workspace.
-Keep its window open while using the dashboard. Close it or press Ctrl+C to stop.
-If the browser does not open, visit [the dashboard](http://127.0.0.1:8765/).
+On Windows, double-click **Open Student Workspace.cmd** in your workspace and
+choose **Opportunities**. Keep its window open while you use the app.
 
 Use **Done** when no further action is needed, **Delete** to hide an unwanted
-item, and **Restore** to bring either back.
+item, and **Restore** to bring either back. **Add a posting** puts a posting you
+found yourself on your board, by link, pasted text or an image.
 
 Daily collection, if you turned it on in setup, adds new leads to Explore but
-doesn't update Home; to turn it on later, see
+doesn't update Consider first; to turn it on later, see
 [Collection on Windows](OPERATIONS_WINDOWS.md#daily-collection). To refresh
-recommendations, stop the dashboard and send the step 2 prompt again. Ranking
-runs locally; only the research your AI does uses your AI tool.
+recommendations, send the step 2 prompt again. Ranking runs locally; only the
+research your AI does uses your AI tool.
 
-For application drafts, select an opportunity's **Application preparation**
-section and describe what you want. Give the resulting HANDOFF.md to your AI.
-Review drafts yourself before applying.
+To apply, select an opportunity and choose **Start application**, or **I already
+applied**. The application opens in **Applications**, where you track its status
+and deadline and ask your AI for drafts. Review drafts yourself before applying.
 
 See [workspace operations](PRIVATE_WORKSPACE_OPERATIONS.md) for manual commands, or [troubleshooting](TROUBLESHOOTING.md) if a step fails.

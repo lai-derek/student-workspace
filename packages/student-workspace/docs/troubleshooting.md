@@ -17,8 +17,8 @@ student-workspace Releases page.
 **Setup stopped.** Read the message on the last page and
 `.student-workspace/install.log`. Setup puts the
 previous tools back if the final workspace check reports an error. A stale check after a
-successful install means a tool needs a refresh. Close any open dashboard or
-running collection before retrying setup.
+successful install means a tool needs a refresh. Close the app's window (Open
+Student Workspace) and any running collection before retrying setup.
 
 If the process was interrupted, any `tools/.previous-*` folders contain files
 from the previous installation. Keep them while recovering the workspace.

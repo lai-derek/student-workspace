@@ -2,9 +2,12 @@
 
 Collection runs daily when scheduled, or on request with
 `opdisc --workspace WORKSPACE run`; its database, exports and logs live in
-`.student-workspace/opportunity-discovery/`. Open `Open Dashboard.cmd` in a
-separate window on Windows, or run `opdisc dashboard WORKSPACE`. Stop an open
-dashboard before changing board state.
+`.student-workspace/opportunity-discovery/`. The student uses Opportunities in the
+app. A posting the student found goes on the board with
+`opdisc add WORKSPACE --link URL`, or `--text FILE` or `--image FILE` with
+`--name`. Application status is not kept on the board: use the
+`student-workspace application` commands, and change a status only when the
+student says it happened.
 
 ### Screening profile
 

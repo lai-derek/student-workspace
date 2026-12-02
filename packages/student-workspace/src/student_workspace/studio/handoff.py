@@ -1,7 +1,7 @@
-""" "Ask the AI" for one section: an application handoff, and importing the variants it returns.
+""" "Ask the AI" for one section: an agent request, and importing the variants it returns.
 
-The studio doesn't call any AI. It writes a normal application request (the
-same mechanism as `student-workspace apply`) whose target snapshot holds the
+The studio doesn't call any AI. It writes a normal agent request (the same
+mechanism as `student-workspace apply`) whose target snapshot holds the
 section's bullets and their ids. The student's own agent writes
 `drafts/variants.json` and `response.json`; importing checks the response with
 the existing `apply check` and stores each variant for the student to pick.
@@ -13,10 +13,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..agent_requests import create_request, request_folder, requests_linked_to
 from ..application_checks import check_application_request
-from ..applications import create_application_request, list_application_requests
-from ..state import secure_workspace_path
+from ..applications import find_application
 from .store import Studio, StudioError, _text
+from .usage import posting_text
 
 TARGET_KIND = "studio-section"
 VARIANTS_FILE = "drafts/variants.json"
@@ -24,8 +25,15 @@ MAX_VARIANTS = 200
 
 
 def ask_ai(
-    studio: Studio, version_id: str, section_id: str, instruction: str, *, references: tuple[str, ...] = ()
+    studio: Studio,
+    version_id: str,
+    section_id: str,
+    instruction: str,
+    *,
+    application_id: str | None = None,
+    references: tuple[str, ...] = (),
 ) -> dict[str, Any]:
+    """Ask about one section, optionally for an application, whose posting the request then uses."""
     version = studio.version(version_id)
     section = next((s for s in version["sections"] if s["id"] == section_id), None)
     if section is None:
@@ -51,8 +59,14 @@ def ask_ai(
             for entry in section["entries"]
             if not entry["hidden"]
         ],
-        "posting_excerpt": version["posting_text"][:3000],
+        "posting_excerpt": posting_text(studio, version, application_id)[:3000],
     }
+    links = [{"kind": "resume", "id": version_id}]
+    if application_id is not None:
+        links.append({"kind": "application", "id": application_id})
+        opportunity = find_application(studio.root, application_id)["opportunity_id"]
+        if opportunity:
+            links.append({"kind": "opportunity", "id": opportunity})
     request_text = (
         "Application Studio: suggest alternative wordings for the bullets in the "
         f'"{section["title"]}" section of {version["name"]}.\n\n'
@@ -65,27 +79,15 @@ def ask_ai(
         '"drafted" and artifacts [{"path": "drafts/variants.json", "kind": "draft"}], and run the apply '
         "check. The student picks variants in the studio; don't edit any resume files."
     )
-    return create_application_request(
-        studio.root,
-        target,
-        "resume",
-        request_text,
-        application_folder=version["application_folder"],
-        references=references,
-    )
+    return create_request(studio.root, target, "resume", request_text, links=links, references=references)
 
 
 def requests_for(studio: Studio, version_id: str) -> list[dict[str, Any]]:
-    """This application's studio requests (newest first) and whether each has an answer."""
-    version = studio.version(version_id)
+    """This version's studio requests (newest first) and whether each has an answer."""
     rows = []
-    for item in list_application_requests(studio.root, version["application_folder"]):
-        folder = studio.root / item["path"]
-        try:
-            target = json.loads((folder / "target.json").read_text(encoding="utf-8"))
-        except OSError, ValueError:
-            continue
-        if target.get("kind") != TARGET_KIND or target.get("version_id") != version_id:
+    for item in requests_linked_to(studio.root, "resume", version_id):
+        target = item["target"]
+        if target.get("kind") != TARGET_KIND:
             continue
         imported = studio.conn.execute(
             "SELECT COUNT(*) FROM bullet_variants WHERE request_id = ?", (item["request_id"],)
@@ -96,7 +98,7 @@ def requests_for(studio: Studio, version_id: str) -> list[dict[str, Any]]:
                 "request_id": item["request_id"],
                 "section": target.get("section"),
                 "status": item["response_status"],
-                "created_at": item.get("created_at"),
+                "created_at": item["created_at"],
                 "imported_variants": imported,
             }
         )
@@ -111,9 +113,7 @@ def import_variants(studio: Studio, request_path: str) -> dict[str, Any]:
         )
     if check["response_status"] != "drafted":
         raise StudioError(f"the request isn't answered yet ({check['response_status']})")
-    folder = secure_workspace_path(
-        studio.root, studio.root / "applications", studio.root / request_path, "application request"
-    )
+    folder = request_folder(studio.root, request_path)
     target = json.loads((folder / "target.json").read_text(encoding="utf-8"))
     request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
     if target.get("kind") != TARGET_KIND:

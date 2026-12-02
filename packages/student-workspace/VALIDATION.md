@@ -1,5 +1,27 @@
 # Validation
 
+## 0.3.0: shared application record and Opportunities in the app (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Adds `applications.py` (one `application.json` per application folder),
+`agent_requests.py` (one `requests/` folder), the resume drive (Studio migration
+0003), each tool's section in the app (`web/tool_routes.py`), and the
+Applications, Resumes and Opportunities screens. The old Opportunity Discovery
+dashboard is removed.
+
+| Check | Result |
+| --- | --- |
+| Core `python -m pytest` | 373 passed on both versions, from a clean export of the stage. New: `test_application_records.py` (49 cases), `test_app_routes.py` (15) and `test_agent_requests.py` (45, which replaces `test_applications.py`). |
+| Opportunity Discovery, Academic Planning | See their VALIDATION.md; both passed on both versions. |
+| Static checks and frontend | Ruff lint and format and mypy passed on both versions. TypeScript check, Vitest (15 passed) and the production build passed on Node 24. |
+| Failure cases (tests) | Damaged `application.json` (truncated, empty, a list, bad bytes, unknown schema, fields edited into nonsense) is listed as a problem, refused by every change and never rewritten. Two folders with one ID are both listed and every change refuses until the student keeps one; the other keeps its files, gets a new ID and is archived. A junction to outside or inside the workspace is reported and never followed or written through, for application folders, `requests/` and single requests; a symlinked record is refused. An interrupted write leaves the previous record; an interrupted start or forget can be repeated. Eight concurrent starts for one opportunity make one application; 24 concurrent status changes lose none; a process killed while holding the write lock doesn't block the next one. A broken or old tool shows its error in its own section while applications still work; tool routes pass the same Host, session, Origin and header checks. |
+| Migration from a 0.2.0 Studio database | A database made by 0.2.0's migrations keeps every resume, named after its folder (`applications/labs/acme` becomes `labs/acme`), with pins, posting text and bullets, and passes `PRAGMA foreign_key_check`; exported files are not moved. A migration that fails partway leaves the 0.2.0 database as it was. In the app: the workspace made with the 0.2.0 app below was upgraded with the 0.3.0 setup, and its three resumes opened with their content. |
+| Fresh install | From a locally built setup ZIP on each Python version: all parts installed, `check` exited 0, `requests/` created, no `Open Dashboard.cmd`. |
+| Upgrades | The workspace made with the 0.2.0 app (three resumes, an export) upgraded with exit 0 and its generated dashboard launcher removed. The copy of a real workspace that had been upgraded to 0.2.0 upgraded to 0.3.0 in 187 s: its Studio database migrated to version 3, the board read with no application problems, and the real scheduled task was unchanged. `check` reported stale for the copy's old collection and for Academic Planning outputs, which a changed generator makes stale after any update until `academic-planning build` runs. The copy was deleted. |
+| Done when, in the app (Chromium, the installed 0.3.0 `serve`, a fresh and the upgraded workspace) | Added a posting by link (a public page), by pasted text and by an image; all three appeared under Saved, marked as added. Started an application from one; set Submitted on the application page and it moved to Waiting on the board; set Interview or Offered with the board's status control and the application page showed it, and an offer stayed under Saved. Reused one resume version on two applications (a new one in the fresh workspace, a migrated 0.2.0 one in the upgraded workspace), forgot one application, and the other application and the resume, with the same bullets, stayed. No console errors. |
+| Old dashboard parity | Before removing it, the 0.2.0 dashboard and the 0.3.0 app ran side by side on the same synthetic demo board. Every view (Home, Active, Waiting, Dismissed, History, Explore), the unreviewed filter and a search listed the same items. Each dashboard action was then done in the app: Done with a reason, Restore, Delete, Wait and Resume, an agent request with its status, the status control (now the application's), Forget Completely after typing FORGET, the Explore detail, filters and paging. `tests/test_web.py` in Opportunity Discovery covers the same list. The parity run found two gaps, now fixed: Explore had no count in its tab, and a request made on the board before the application existed didn't show on the application page. |
+
+Not verified: GitHub CI; adding a posting from a live job site (the five supported sites are tested with synthetic fixtures through the same code; the live check used a public page); the native save dialog for downloads (Chromium under automation, and the fallback download, were not driven); a screen reader.
+
 ## 0.2.0: one app (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Setup installs every part, Academic Planning creates no records until first use,

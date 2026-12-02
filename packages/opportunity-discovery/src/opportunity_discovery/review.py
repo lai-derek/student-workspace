@@ -31,6 +31,7 @@ from student_workspace.state import (
     require_timestamp,
     require_workspace,
     secure_workspace_path,
+    workspace_lock,
     write_checkpoint,
 )
 from student_workspace.workspace import CATALOG_MD
@@ -42,15 +43,6 @@ ELIGIBILITY_CONCLUSIONS = {"no-known-hard-failure", "hard-failure", "unknown"}
 MATERIAL_EFFECTS = {"none", "eligibility", "ranking", "contradiction", "application"}
 PROTECTED_TARGETS = {"engine-code", "source-registry", "schema", "hard-filter", "workspace-instructions"}
 USER_ACTIONS = {"done", "delete"}
-LEGACY_PIPELINE_STATUSES = {
-    "not-started",
-    "preparing",
-    "submitted",
-    "interviewing",
-    "offer",
-    "rejected",
-    "withdrawn",
-}
 PREFERENCE_DIRECTIONS = {"prefer", "avoid"}
 OPPORTUNITY_ID = re.compile(r"^opp_[0-9a-f]{32}$")
 
@@ -257,7 +249,7 @@ def validate_workspace_review(document: Any) -> dict[str, Any]:
 
 
 def _validate_for_generation(
-    input_path: Path, manifest_path: Path
+    root: Path, input_path: Path, manifest_path: Path
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
     try:
         raw = input_path.read_bytes()
@@ -269,6 +261,10 @@ def _validate_for_generation(
         generation_id, candidates = load_generation_candidates(manifest_path)
     except ReviewContractError as exc:
         raise WorkspaceStateError(str(exc)) from exc
+    # Postings the student added are reviewed the same way, though no collection contains them.
+    from .adding import with_added
+
+    candidates = {item["opportunity_id"]: item for item in with_added(root, list(candidates.values()))}
     if normalized["packet_generation_id"] != generation_id:
         raise WorkspaceStateError("packet_generation_id does not match the current export manifest")
     for index, decision in enumerate(normalized["decisions"]):
@@ -468,7 +464,12 @@ def apply_workspace_review(
 ) -> WorkspaceApplyResult:
     """Apply a validated review without changing collector data or user decisions."""
     root, _metadata = require_workspace(root)
-    normalized, candidates, input_sha256 = _validate_for_generation(response_path, manifest_path)
+    with workspace_lock(root, "board"):
+        return _apply_review(root, response_path, manifest_path)
+
+
+def _apply_review(root: Path, response_path: Path, manifest_path: Path) -> WorkspaceApplyResult:
+    normalized, candidates, input_sha256 = _validate_for_generation(root, response_path, manifest_path)
     operation_id = _operation_id("review", normalized["reviewed_at"], input_sha256)
 
     board_path = secure_workspace_path(
@@ -872,6 +873,11 @@ def apply_workspace_feedback(root: Path, feedback_path: Path) -> WorkspaceFeedba
 def apply_workspace_feedback_bytes(root: Path, raw: bytes) -> WorkspaceFeedbackResult:
     """Apply the same feedback contract from a direct user command."""
     root, _metadata = require_workspace(root)
+    with workspace_lock(root, "board"):
+        return _apply_feedback(root, raw)
+
+
+def _apply_feedback(root: Path, raw: bytes) -> WorkspaceFeedbackResult:
     try:
         normalized = validate_workspace_feedback(json.loads(raw))
     except json.JSONDecodeError as exc:
@@ -972,12 +978,8 @@ def apply_workspace_feedback_bytes(root: Path, raw: bytes) -> WorkspaceFeedbackR
                 previous_status = prior_action.get(
                     "prior_status", prior_feedback.get("prior_status", "unreviewed")
                 )
-            pipeline_state = prior_user_state.get("pipeline_state")
-            if pipeline_state is None and current_status in LEGACY_PIPELINE_STATUSES:
-                pipeline_state = current_status
             record["user_state"] = {
                 **prior_user_state,
-                **({"pipeline_state": pipeline_state} if pipeline_state is not None else {}),
                 "status": entry["action"],
                 "last_action": {
                     **prior_action,

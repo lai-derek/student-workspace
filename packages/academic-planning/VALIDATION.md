@@ -1,5 +1,10 @@
 # Validation
 
+## 0.3.3 in Student Workspace 0.3.0 (checked 2026-12-01)
+
+Only the dependency on student-workspace 0.3 changed. The unittest suite passed
+on Python 3.14.10 and 3.15.2.
+
 ## 0.3.2 in Student Workspace 0.2.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Setup no longer runs `init`: the tool creates no records until the student first

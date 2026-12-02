@@ -323,9 +323,6 @@ class Wizard(ttk.Frame):
             ttk.Button(buttons, text="Open Student Workspace", command=self.open_app).grid(
                 row=0, column=1, padx=(0, 6)
             )
-        dashboard = self.workspace() / "Open Dashboard.cmd"
-        if dashboard.is_file():
-            ttk.Button(buttons, text="Open dashboard", command=self.open_dashboard).grid(row=0, column=2)
 
     def open_folder(self) -> None:
         if os.name == "nt":
@@ -336,10 +333,6 @@ class Wizard(ttk.Frame):
     def open_app(self) -> None:
         if os.name == "nt":
             os.startfile(self.workspace() / "Open Student Workspace.cmd")  # type: ignore[attr-defined]
-
-    def open_dashboard(self) -> None:
-        if os.name == "nt":
-            os.startfile(self.workspace() / "Open Dashboard.cmd")  # type: ignore[attr-defined]
 
 
 def main(argv: list[str] | None = None) -> int:

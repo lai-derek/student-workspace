@@ -1,12 +1,36 @@
 // Studio side panels for screening checks, agent handoffs, and the header and skills.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
+import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import type { Run } from "./Outline";
+
+/** The application whose posting to use, or none for the resume's own text. */
+function ApplicationChoice({ version, value, onChange }: { version: Version; value: string; onChange: (id: string) => void }) {
+  const [applications, setApplications] = useState<Application[]>([]);
+  useEffect(() => {
+    api.applications().then((list) => setApplications(list.applications), () => setApplications([]));
+  }, []);
+  const used = new Set(version.used_by.map((use) => use.application_id));
+  const shown = applications.filter((a) => a.open || used.has(a.application_id));
+  return (
+    <Field label="Posting from">
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">This resume's own pasted text</option>
+        {shown.map((a) => (
+          <option key={a.path} value={a.application_id}>
+            {a.title}
+            {a.posting ? "" : " (no posting yet)"}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
 
 export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
   const [checks, setChecks] = useState<Checks | null>(null);
   const [posting, setPosting] = useState(version.posting_text);
+  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -14,10 +38,10 @@ export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
     setLoading(true);
     setError(null);
     api
-      .checks(version.id)
+      .checks(version.id, application || undefined)
       .then(setChecks, (e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [version.id]);
+  }, [version.id, application]);
 
   useEffect(load, [load, version.updated_at]);
 
@@ -40,12 +64,17 @@ export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
         ))}
       </ul>
       <h3 style={{ marginTop: 16 }}>Posting keywords</h3>
-      <Field label="Job posting text" hint="Paste the posting to see which of its terms your resume covers.">
-        <textarea value={posting} onChange={(e) => setPosting(e.target.value)} style={{ minHeight: 100 }} />
-      </Field>
-      <Button size="small" onClick={() => run(() => api.setPosting(version.id, posting))}>
-        Save posting
-      </Button>
+      <ApplicationChoice version={version} value={application} onChange={setApplication} />
+      {application === "" && (
+        <>
+          <Field label="Job posting text" hint="Paste the posting to see which of its terms your resume covers.">
+            <textarea value={posting} onChange={(e) => setPosting(e.target.value)} style={{ minHeight: 100 }} />
+          </Field>
+          <Button size="small" onClick={() => run(() => api.setPosting(version.id, posting)).then(load)}>
+            Save posting
+          </Button>
+        </>
+      )}
       {checks && checks.keywords.terms.length > 0 && (
         <>
           <p className="small">
@@ -88,6 +117,7 @@ const requestStatus: Record<string, string> = {
 export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
   const [section, setSection] = useState(version.sections[0]?.id ?? "");
   const [text, setText] = useState("");
+  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [requests, setRequests] = useState<HandoffRequest[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +134,7 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
     setError(null);
     setMessage(null);
     try {
-      const result = await api.askAi(version.id, section, text);
+      const result = await api.askAi(version.id, section, text, application || undefined);
       setMessage(`Request saved. Give your agent ${result.request_path}/HANDOFF.md.`);
       setText("");
       await load();
@@ -141,6 +171,7 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
           ))}
         </select>
       </Field>
+      <ApplicationChoice version={version} value={application} onChange={setApplication} />
       <Field label="What should change?">
         <textarea
           value={text}

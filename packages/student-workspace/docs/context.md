@@ -104,6 +104,21 @@ like the tool, that loads a module with:
   `student_workspace.changes.PreparedChange` for one record in a JSON record file
   inside the tool's `owned_paths`.
 
+Optionally, the module also has `opportunity_facts(root, ids)`, returning what the
+tool knows now about the opportunities applications link to:
+`{id: {"title", "organization", "link", "deadline", "posting_text", "posting_kind", "notes"}}`.
+Applications read it to show a deadline, notes such as "marked Done on the board"
+and a changed posting; it never changes an application.
+
+A tool adds its own section to the app with an entry point in the
+`student_workspace.web` group, named like the tool, that loads a module with
+`INTERFACE_VERSION = 1` and `router(root)` returning a FastAPI `APIRouter`. Its
+routes are served below `/api/tools/<tool>/`, behind the app's request checks. A
+tool that fails to load shows the error in its own section.
+
+The core adds its own records: each application is a record of kind `application`
+whose path is its `application.json`. The overview lists the open ones.
+
 Only tools registered in the workspace are asked. Tools read each other's records
 through `student_workspace.context.tool_records`. Its `unavailable` list must be
 reported, so an unreadable tool never looks like one with no plans.
