@@ -39,7 +39,8 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
             conn.execute("PRAGMA journal_mode = WAL").fetchone()
             return
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
+            # The low byte is the primary code, e.g. SQLITE_BUSY for SQLITE_BUSY_RECOVERY.
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
                 raise
             sleep(0.02)
 

@@ -8,12 +8,14 @@ import sys
 import yaml
 
 from . import __version__
-from .core import PlanningError, Workspace, import_source
+from .core import NOT_STARTED, PlanningError, Workspace, import_source
 from .records import demo, initialize
 
 
 def check_summary(result):
     """One line for `student-workspace check`; the JSON form stays the agent interface."""
+    if not result.get("started", True):
+        return "no academic records yet; ask your AI to plan your courses"
     records = f"{result.get('requirements', 0)} requirements, {result.get('assignments', 0)} planned courses"
     if result.get("outputs_stale"):
         return f"{records}; outputs are out of date, run `academic-planning build`"
@@ -67,11 +69,14 @@ def main(argv=None):
             result = import_source(args.workspace, args.file)
         else:
             workspace = Workspace(args.workspace)
-            result = (
-                workspace.context(args.focus)
-                if args.command == "context"
-                else getattr(workspace, args.command)()
-            )
+            if not workspace.started():
+                if args.command == "build":
+                    raise PlanningError(NOT_STARTED)
+                result = workspace.not_started()
+            elif args.command == "context":
+                result = workspace.context(args.focus)
+            else:
+                result = getattr(workspace, args.command)()
         if getattr(args, "summary", False):
             print(check_summary(result))
         else:

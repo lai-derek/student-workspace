@@ -58,13 +58,13 @@ class Section(BaseModel):
 
 class ToolStatus(BaseModel):
     name: str
-    version: str | None
     status: Status
     detail: list[str]
 
 
 class WorkspaceStatus(BaseModel):
     root: str
+    version: str
     status: Literal["current", "stale", "error"]
     findings: list[str]
     tools: list[ToolStatus]
@@ -100,12 +100,12 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
         audit, *tools = result["results"]
         return WorkspaceStatus(
             root=result["workspace"],
+            version=result["version"],
             status=result["status"],
             findings=audit["detail"],
             tools=[
                 ToolStatus(
                     name=item["name"],
-                    version=item.get("version"),
                     status=_STATUS[item["status"]],
                     detail=item["detail"],
                 )

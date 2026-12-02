@@ -15,8 +15,7 @@ You need Windows, Python 3.14 or newer (setup can install it), and an AI agent
 that can read files, run commands and browse the web.
 
 1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip), extract it and run `Install.cmd`.
-2. Choose Opportunity Discovery in the wizard. You can also turn on daily
-   collection at 7:30 a.m.; it's off unless you check it.
+2. Choose a folder. Daily collection at 7:30 a.m. is off unless you check it.
 3. Follow [set up your profile and first recommendations](docs/AI_SETUP.md).
    The first collection takes about 10 minutes.
 

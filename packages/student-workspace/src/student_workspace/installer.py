@@ -145,26 +145,23 @@ def inside_git_checkout(path: Path) -> Path | None:
     return None
 
 
-def plan(workspace: Path, release: dict[str, Any], chosen: set[str]) -> list[dict[str, Any]]:
-    """What an install of `chosen` tools does: core and installed tools are always kept current."""
+def plan(workspace: Path, release: dict[str, Any]) -> list[dict[str, Any]]:
+    """What an install does: every tool in the release is installed, as one app."""
     current = installed_tools(workspace)
-    wanted = {CORE, *current, *chosen}
     rows = []
     for entry in release["tools"]:
-        if entry["name"] not in wanted:
-            continue
         before = current.get(entry["name"], {}).get("version")
         action = "install" if before is None else ("keep" if before == entry["version"] else "update")
         rows.append({**entry, "installed_version": before, "action": action})
-    missing = wanted - {row["name"] for row in rows}
+    missing = set(current) - {row["name"] for row in rows}
     if missing:
         raise InstallError(f"this release does not include installed tools: {sorted(missing)}")
     return rows
 
 
-def already_current(workspace: Path, release: dict[str, Any], chosen: set[str]) -> bool:
-    """True when every planned tool is installed at the release version and the environment exists."""
-    rows = plan(workspace, release, chosen)
+def already_current(workspace: Path, release: dict[str, Any]) -> bool:
+    """True when every tool is installed at the release version and the environment exists."""
+    rows = plan(workspace, release)
     venv = Path(workspace) / "tools" / ".venv"
     return (
         _venv_bin(venv, CORE).is_file()
@@ -282,7 +279,6 @@ class _Log:
 def install(
     workspace: Path,
     release: dict[str, Any],
-    chosen: set[str],
     *,
     options: dict[str, list[str]] | None = None,
     python: str | None = None,
@@ -292,7 +288,7 @@ def install(
     workspace = Path(workspace).expanduser().resolve()
     if workspace.exists() and not workspace.is_dir():
         raise InstallError(f"{workspace} is a file, not a folder")
-    rows = plan(workspace, release, chosen)
+    rows = plan(workspace, release)
     current = installed_tools(workspace)
     tools = workspace / "tools"
     for row in rows:
@@ -382,6 +378,8 @@ def install(
         log.write(f"!! {exc}; restoring the previous tools")
         _rollback(workspace, venv if venv_replaced else None, placed, moved, saved_files)
         _remove_tree(staging)
+        with contextlib.suppress(OSError):
+            previous.rmdir()  # only when everything in it was put back
         if isinstance(exc, InstallError):
             raise
         raise InstallError(f"installation failed and the previous tools were restored: {exc}") from exc
@@ -396,6 +394,7 @@ def install(
     log.step(1.0, "Done")
     return {
         "workspace": str(workspace),
+        "release": release["release"],
         "tools": [{"name": row["name"], "version": row["version"], "action": row["action"]} for row in rows],
         "backup": str(backup) if backup else None,
         "check_exit_code": check_code,
@@ -461,13 +460,12 @@ def _rollback(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python installer.py WORKSPACE [--release SOURCE] [--add NAME] [--option NAME:OPTION]`."""
+    """`python installer.py WORKSPACE [--release SOURCE] [--option NAME:OPTION]`."""
     import argparse
 
     parser = argparse.ArgumentParser(description="Install or update a student workspace without the wizard.")
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--release", default=RELEASE_URL, help="release.json path or URL")
-    parser.add_argument("--add", action="append", default=[], metavar="TOOL", help="add a tool")
     parser.add_argument("--option", action="append", default=[], metavar="TOOL:OPTION")
     args = parser.parse_args(argv)
     options: dict[str, list[str]] = {}
@@ -478,7 +476,6 @@ def main(argv: list[str] | None = None) -> int:
         result = install(
             args.workspace,
             load_release(args.release),
-            set(args.add),
             options=options,
             progress=lambda _fraction, message: print(message, flush=True),
         )

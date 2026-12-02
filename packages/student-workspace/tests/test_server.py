@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from student_workspace import __version__
 from student_workspace.web import app as app_module
 from student_workspace.web import serve as serve_module
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH, cookie_name
@@ -137,11 +138,11 @@ def test_sections_follow_registered_tools(workspace: Path) -> None:
 def test_workspace_status_reports_the_check(workspace: Path) -> None:
     register_name(workspace, "missing-tool")
     body = signed_in(make_app(workspace)).get("/api/workspace").json()
-    assert body["root"] == str(workspace.resolve())
+    assert body["root"] == str(workspace.resolve()) and body["version"] == __version__
     assert body["status"] == "error"
     assert isinstance(body["findings"], list)
     [tool] = body["tools"]
-    assert tool["name"] == "missing-tool" and tool["status"] == "error" and tool["version"] is None
+    assert tool["name"] == "missing-tool" and tool["status"] == "error"
 
 
 def test_unknown_api_path_is_404_not_the_interface(workspace: Path) -> None:

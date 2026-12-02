@@ -2,38 +2,19 @@
 
 Students can ask their agent what they planned, find notes, or discuss a
 change in ordinary chat. The commands below are for the agent and for testing.
-They are available from this source checkout.
+Run them from PowerShell in your workspace folder.
 
-## Try from source
-
-Open PowerShell in the repository root. Use Python 3.15 and a fresh demo
-workspace. The environment for all three packages lives next to the demo
-workspace.
+## Set up
 
 ```powershell
-$demo = Join-Path $env:TEMP ("student-context-demo-" + [guid]::NewGuid())
-$environment = Join-Path $demo "env"
-$workspace = Join-Path $demo "workspace"
-New-Item -ItemType Directory -Path $demo | Out-Null
-py -3.15 -m venv $environment
-if ($LASTEXITCODE -ne 0) { throw "Could not create the demo environment." }
-& (Join-Path $environment "Scripts\python.exe") -m pip install -e packages/student-workspace -e packages/academic-planning -e packages/opportunity-discovery
-if ($LASTEXITCODE -ne 0) { throw "Could not install the source packages." }
-$sw = Join-Path $environment "Scripts\student-workspace.exe"
-& $sw init $workspace
-if ($LASTEXITCODE -ne 0) { throw "Could not initialize the demo workspace." }
-foreach ($tool in "academic-planning", "opportunity-discovery") {
-    & $sw register $workspace (Resolve-Path "packages/$tool").Path
-    if ($LASTEXITCODE -ne 0) { throw "Could not register $tool." }
-}
-& $sw check $workspace
+$workspace = (Get-Location).Path
+$sw = ".\tools\.venv\Scripts\student-workspace.exe"
 ```
 
-A fresh demo reports `workspace check: current` with no collection or saved
-plans. The collection hint in the check output assumes a workspace installed
-with the wizard. For this demo, use the executables in `$environment`. Keep the
-same PowerShell window for the commands below. Open the demo workspace folder
-in your agent if you want to try the chat workflow.
+To try them without your own workspace, follow
+[run from source](https://github.com/lai-derek/student-workspace#run-from-source), then set `$workspace` to
+the demo folder and `$sw` to `.\.venv\Scripts\student-workspace.exe`. Use Python
+3.15 and open the demo folder in your agent to try the chat workflow.
 
 ## Look things up
 

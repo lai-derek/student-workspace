@@ -13,7 +13,8 @@ academic-planning --workspace . import-source FILE
 python -m academic_planning.scheduling --workspace . inspect
 ```
 
-For a new student, follow `knowledge/academics/INTAKE.md`: preserve the audit
+Setup creates no academic records. For a new student who asks to plan courses,
+run `academic-planning --workspace . init`, then follow `knowledge/academics/INTAKE.md`: preserve the audit
 (DARS) and goals, prepare a sourced extraction, review it with the student, then
 adopt the facts. Use the plan-academics skill for audits and decisions,
 plan-course-schedules for section alternatives, ucla-class-planner for requested

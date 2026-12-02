@@ -1,5 +1,14 @@
 # Validation
 
+## 0.3.2 in Student Workspace 0.2.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Setup no longer runs `init`: the tool creates no records until the student first
+uses it. Before that, `check` reports "no academic records yet" and exits 0,
+`context` says how to start, and `build` explains instead of failing on a missing
+file. A workspace that has other academic records but no `academic.yaml` still
+fails the check. `python -m unittest discover -s tests` passed on both versions, and
+a fresh install from the local setup ZIP created no `knowledge/academics/` folder.
+
 ## 0.3.2 in progress: plans (checked 2026-11-29 and 2026-11-30, native Windows 11, Python 3.15.2 and 3.14.10)
 
 Adds `knowledge/academics/plans.json`, the `save-plan` change and the context

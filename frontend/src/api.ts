@@ -11,13 +11,13 @@ export interface Section {
 
 export interface ToolStatus {
   name: string;
-  version: string | null;
   status: "ok" | "stale" | "error";
   detail: string[];
 }
 
 export interface WorkspaceStatus {
   root: string;
+  version: string;
   status: "current" | "stale" | "error";
   findings: string[];
   tools: ToolStatus[];

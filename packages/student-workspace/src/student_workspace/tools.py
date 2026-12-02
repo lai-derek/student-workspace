@@ -15,6 +15,7 @@ from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import __version__
 from .state import (
     STATE_DIR,
     WorkspaceStateError,
@@ -226,7 +227,7 @@ def _core_section() -> str:
 
 
 def _tools_section(root: Path, rows: list[ToolRow]) -> str:
-    lines = ["## Installed tools", ""]
+    lines = ["## Installed tools", "", f"Student Workspace {__version__} includes:", ""]
     for record, folder, manifest, error in rows:
         try:
             shown = folder.relative_to(root).as_posix()
@@ -235,7 +236,7 @@ def _tools_section(root: Path, rows: list[ToolRow]) -> str:
         if manifest is None:
             lines.append(f"- `{record.get('name')}` in `{shown}`: manifest unreadable ({error}).")
             continue
-        detail = f"- **{manifest['display_name']}** {record.get('version')} in `{shown}/`."
+        detail = f"- **{manifest['display_name']}** in `{shown}/`."
         if manifest["check_command"]:
             detail += f" Check: `{' '.join(manifest['check_command'])}`."
         if manifest["owned_paths"]:

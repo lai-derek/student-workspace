@@ -4,13 +4,13 @@ Read this before changing anything in this repository.
 
 ## What this repository is
 
-Student Workspace and its tools. The core package is the backbone of a private
-student workspace: setup and updates, workspace state, the shared source
+Student Workspace, one app made of separate packages. The core package is the
+backbone of a private student workspace: setup and updates, workspace state, the shared source
 registry, knowledge snapshots, backup/restore/audit, a workspace-wide check,
 tool registration, application handoffs, and the shared application-writing
-skills. The tools (opportunity-discovery, academic-planning) depend on it and
-join a workspace through their `student-workspace-tool.json`. The hard rules
-below apply to the core; each tool's own rules add to them.
+skills. Setup always installs the core and both tools. The tools
+(opportunity-discovery, academic-planning) depend on the core and join a workspace
+through their `student-workspace-tool.json`. The hard rules below apply to the core; each tool's own rules add to them.
 
 ## Hard rules
 
@@ -39,10 +39,11 @@ below apply to the core; each tool's own rules add to them.
 
 ## Where things live
 
-One repository, separate installable packages. Each package keeps its own
-`pyproject.toml`, tests and `student-workspace-tool.json`, and is zipped and
-installed on its own. A package reaches another only through that package's
-public functions, never its files or data. `packages/opportunity-discovery/`
+One repository and one app version (the core package's), separate packages. Each
+package keeps its own `pyproject.toml`, tests, internal version and
+`student-workspace-tool.json`, and is zipped on its own. A tool's setup creates no
+personal records until first use. A package reaches another only through that
+package's public functions, never its files or data. `packages/opportunity-discovery/`
 has its own `AGENTS.md` with rules for that tool.
 
 - `packages/student-workspace/` (the core):

@@ -1,5 +1,30 @@
 # Validation
 
+## 0.2.0: one app (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Setup installs every part, Academic Planning creates no records until first use,
+students see one app version, and the release script requires it to be the core's.
+
+| Check | Result |
+| --- | --- |
+| Core `python -m pytest` | 299 passed on both versions, from a clean export of the stage (one Starlette test-client deprecation warning each). The installer tests were rerun after the rollback fix below. |
+| Opportunity Discovery, Academic Planning | `pytest -m "not live"` passed with 88% coverage and `opdisc audit .` found nothing, on both versions; Academic Planning's unittest suite passed on both |
+| Static checks | Ruff lint and format and mypy passed for the core, the release scripts and Opportunity Discovery on both versions |
+| Frontend | TypeScript check, Vitest (10 passed) and the production build passed on Node 24 |
+| Fresh install | From a locally built `Student-Tools-Setup.zip` (`build_release.py --local-archives`), on each Python version: all three parts installed, `check` exited 0, `knowledge/academics/` was not created, and no option was on. |
+| First launch and résumés | In the fresh 3.15 install, driven in Chromium through the installed `serve`: created a blank résumé, imported a Jake-style LaTeX file (the preview drew), pinned it, edited a bullet, exported it, and copied the pinned version into a new résumé; the picker listed it under pinned starting points and the copy kept the edit. |
+| First open from several processes | 25 rounds of 8 processes opening a new workspace's Studio at the same moment: no errors. The existing 12-thread test also passed. The WAL retry now also treats extended busy codes (such as `SQLITE_BUSY_RECOVERY`) as busy. |
+| Upgrade from 2026.11.1, on a copy of a real workspace | The copy (its SQLite databases copied with the backup API) had its tool list cleared, so no recorded daily-collection option could reach it, and got a clean 2026.11.1 install. Updating with the new setup: the backup took 112 s (3.14) and 107 s (3.15) and was 583 MB; the whole update took 193 s and 177 s. Afterwards every personal file was byte-identical, the collection database had the same row counts, the real scheduled task was unchanged, a second update said "Already current", and the app opened with all sections. The copies were deleted. |
+| Forced upgrade failure | On the same copy, an update whose Opportunity Discovery setup fails restored the previous tools: same versions, the old CLI, `check` as before, every personal file unchanged. It left an empty `tools/.previous-*` folder; setup now removes it when everything in it was put back, and the installer test checks that. |
+
+`check` reported `stale` on the copy before and after, because its collection
+is more than three days old; that is the copy's state, not the update's.
+
+Not verified: GitHub CI, the visible setup wizard on a real desktop (the wizard
+tests drive its pages in a hidden Tk window), and the 2026.11.1 updater's own
+`update` command against this build (it installs only the tools a workspace
+already has; the docs say to run it twice or use `Install.cmd`).
+
 ## 0.2.0 in progress: résumé starting points (native Windows)
 
 - The full core pytest suite passed on Python 3.14.10 and 3.15.2 (297 tests
@@ -44,7 +69,7 @@ Adds `context`, `find`, `change` and `autosave` ([docs/context.md](docs/context.
 | Prior concurrency check | The retained log shows a passing run of the 10-test subset for simultaneous searches and confirmations. Earlier repeats were recorded in the same overwritten log. |
 | Prior deliberate faults | The initial tests detected 47 of 51 single-rule mutations across the three packages. Tests added in response brought the rerun to 50 of 51. The remaining mutation removed one of two checks that a tool owns a path. |
 | Search benchmark ([docs/benchmarks.md](../../docs/benchmarks.md#search-benchmark)) | The public keyword baseline on Python 3.15.2 found 6 of 16 development paraphrases and 4 of 24 held-out paraphrases in the first five results. A rerun of the held-out test after the content-hash change again found 4 of 24. The historical private and embedding runs were not repeated. |
-| A real workspace, read-only | 697 searchable files: first index about 6 s, later searches about 0.27 s; every file size and timestamp unchanged |
+| A real workspace, read-only | First index about 6 s, later searches about 0.27 s; every file size and timestamp unchanged |
 | Local test release (`--local-archives --no-frontend-build`) | fresh install, and an update of a published 2026.11.1 workspace with its own updater: `check` exit 0, the commands above worked, personal files and custom `WORKSPACE.md` text unchanged |
 
 A separate pre-PR smoke test packaged the fresh frontend build with the three

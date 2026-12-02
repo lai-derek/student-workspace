@@ -7,6 +7,69 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-01: One app, always installed whole
+
+**Problem.** Students chose which tools to install, so every tool needed a
+version, a compatibility range and a test for each combination, and the app had
+to work around tools that might be missing. Every target student would use both.
+
+**Choice.** Setup always installs the core, Opportunity Discovery and Academic
+Planning. The tool picker is gone. The packages stay separate in the code. A part
+the student didn't choose before gets its code and instructions but creates no
+personal records until first use, and daily collection stays off unless the
+student turns it on. This settles and replaces
+[Open: one app, or separately installed tools?](#open-one-app-or-separately-installed-tools)
+
+**Reason.** One install to test, and the parts can share records without checking
+whether the other is there.
+
+**Costs.** The 2026.11.1 updater still adds only the tools a workspace already
+had, so updating that way takes two runs. `Install.cmd` does it in one.
+
+**How we'll know.** A fresh install and an update both end with every part
+registered, and an unused part has no records.
+
+---
+
+## 2026-12-01: Version numbers instead of dates
+
+**Problem.** Releases were numbered by date (2026.11.1), and each package also
+showed its own version.
+
+**Options.** Keep dates; number every package the same; one app version with
+internal package versions.
+
+**Choice.** Students see one version, which is the core package's. Releases are
+tagged with it. The other packages keep internal versions, so Academic Planning
+doesn't go backward from 0.3.2. The release script refuses any other number.
+
+**Costs.** 0.4.0, the first release numbered this way, sorts below 2026.11.1.
+Updates compare package versions, not
+release names, so nothing breaks, but a release must be marked latest by hand.
+The release notes explain the change.
+
+**How we'll know.** No student-facing page shows a package version.
+
+---
+
+## 2026-12-01: The order of the next updates
+
+**Problem.** Finding an opportunity, applying, and preparing for the interview
+each depend on the same records, which don't exist yet.
+
+**Choice.** 0.2.0, 0.3.0 and 0.4.0 were built in that order as separate
+commits and released together as 0.4.0, the first release numbered by the app
+version. 0.2.0 makes what is built one app. 0.3.0 adds the shared application
+record and moves Opportunities into the app. 0.4.0 adds the application page,
+submissions and review. Interview Prep (0.5.0) follows because
+it needs a stable application, a dated posting and the résumé that was sent. AI
+inside the app (0.6.0) and a desktop app (0.7.0) come after and need their own
+planning. See the [updates plan](app-updates-plan.md).
+
+**How we'll know.** Each update works without the next one.
+
+---
+
 ## Open: one app, or separately installed tools?
 
 **Problem.** Students choose which tools to install. That made sense when the

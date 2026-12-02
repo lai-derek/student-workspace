@@ -95,11 +95,10 @@ def cmd_instructions(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     report = check_workspace(Path(args.workspace))
-    lines = [f"workspace check: {report['status']}"]
+    lines = [f"workspace check: {report['status']} (Student Workspace {report['version']})"]
     for item in report["results"]:
         label = {0: "ok", 1: "error", 2: "stale"}[item["status"]]
-        version = f" {item['version']}" if item.get("version") else ""
-        lines.append(f"  [{label}] {item['name']}{version}")
+        lines.append(f"  [{label}] {item['name']}")
         lines.extend(f"      {line}" for line in item["detail"])
     _emit(args, report, lines)
     return int(report["exit_code"])
@@ -365,20 +364,19 @@ def cmd_update(args: argparse.Namespace) -> int:
         options.setdefault(tool, []).append(option)
     try:
         release = installer.load_release(args.release)
-        if not args.reinstall and installer.already_current(Path(args.workspace), release, set(args.add)):
+        if not args.reinstall and installer.already_current(Path(args.workspace), release):
             _emit(
                 args,
                 {"schema_version": "1.0", "release": release.get("release"), "changed": False},
                 [
-                    f"Already current with release {release.get('release')}; nothing to install.",
-                    "Use --reinstall to reinstall the same versions (for example to repair tools/).",
+                    f"Already current: Student Workspace {release['release']}; nothing to install.",
+                    "Use --reinstall to reinstall it (for example to repair tools/).",
                 ],
             )
             return 0
         result = installer.install(
             Path(args.workspace),
             release,
-            set(args.add),
             options=options,
             progress=None
             if args.quiet or args.json_output
@@ -390,7 +388,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     _emit(
         args,
         result,
-        [f"{row['action']}: {row['name']} {row['version']}" for row in result["tools"]]
+        [f"installed: Student Workspace {result['release']}"]
         + [f"backup: {result['backup']}", f"check exit code: {result['check_exit_code']}"],
     )
     return 0
@@ -644,7 +642,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p = add("update", cmd_update, "install the latest tested release into tools/ (backs up first)")
     p.add_argument("--release", default=None, help="release.json path or URL (default: latest release)")
-    p.add_argument("--add", action="append", default=[], metavar="TOOL", help="also install this tool")
     p.add_argument("--option", action="append", default=[], metavar="TOOL:OPTION")
     p.add_argument(
         "--reinstall", action="store_true", help="reinstall even when everything is already current"

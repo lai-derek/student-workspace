@@ -15,8 +15,8 @@ internet show this once; choose Run if you downloaded the ZIP from the
 student-workspace Releases page.
 
 **Setup stopped.** Read the message on the last page and
-`.student-workspace/install.log`. The installer in this checkout rolls back
-the tools if the final workspace check reports an error. A stale check after a
+`.student-workspace/install.log`. Setup puts the
+previous tools back if the final workspace check reports an error. A stale check after a
 successful install means a tool needs a refresh. Close any open dashboard or
 running collection before retrying setup.
 
@@ -28,18 +28,8 @@ again on the same folder, or run
 `.\tools\.venv\Scripts\student-workspace.exe update . --reinstall` in PowerShell
 from your workspace.
 
-**The tools environment or its launcher is missing.** The 2026.11.1 installer
-requires that launcher to make a backup before repair. Restore a saved backup
-into a fresh workspace using [backup and recovery](recovery.md#backup-and-restore),
-or use the repaired source installer with the current published packages.
-From PowerShell in this source checkout, run:
-
-```powershell
-$workspace = Read-Host "Full path to the workspace to repair"
-py -3.15 .\packages\student-workspace\src\student_workspace\installer.py $workspace
-```
-
-The source installer creates a temporary backup command, saves a full backup,
+**The tools environment or its launcher is missing.** Run `Install.cmd` again on
+the same folder. Setup creates a temporary backup command, saves a full backup,
 then rebuilds the tools environment.
 
 **The app shows "This page needs that link to sign in".** The browser tab was
@@ -65,6 +55,7 @@ scripts: exit code 0 is current, 2 stale, 1 error.)
 
 **Updating from PowerShell instead of the wizard.** From the workspace folder,
 `.\tools\.venv\Scripts\student-workspace.exe update .` installs the latest
-release, or says you're already current. Like the wizard, it backs up first;
+version, or says you're already current. From 2026.11.1 the older updater adds only
+the parts you already had; run the same command once more to add the rest. Like the wizard, it backs up first;
 setup keeps the three most recent of these backups in
 `.student-workspace\backups\`.

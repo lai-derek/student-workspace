@@ -197,7 +197,7 @@ def test_release_documents_validate_against_the_schema(releases):
 
 def test_fresh_install_with_a_tool_and_option(tmp_path, releases):
     root = tmp_path / "Student Workspace"
-    result = installer.install(root, releases["r1"], {"fake-tool"}, options={"fake-tool": ["flag"]})
+    result = installer.install(root, releases["r1"], options={"fake-tool": ["flag"]})
 
     assert [(row["name"], row["action"]) for row in result["tools"]] == [
         ("student-workspace", "install"),
@@ -217,9 +217,21 @@ def test_fresh_install_with_a_tool_and_option(tmp_path, releases):
     assert cli(root, "check", str(root)).returncode == 0
 
 
+def test_a_tool_the_student_had_not_installed_arrives_with_its_options_off(tmp_path, releases):
+    root = tmp_path / "workspace"
+    installer.install(root, releases["core-only"])
+    installer.install(root, releases["r1"])
+    metadata = json.loads((root / ".student-workspace" / "workspace.json").read_text())
+    assert [(t["name"], t["options"]) for t in metadata["tools"]] == [
+        ("student-workspace", []),
+        ("fake-tool", []),
+    ]
+    assert (root / "fake-tool-data" / "setup.txt").read_text() == "0.1.0 "
+
+
 def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_path, releases):
     root = tmp_path / "workspace"
-    installer.install(root, releases["core-only"], set())
+    installer.install(root, releases["core-only"])
     (root / "knowledge" / "PROFILE.md").write_bytes(b"# Synthetic profile\r\nKeep these bytes.\r\n")
     (root / "sources" / "originals").mkdir()
     (root / "sources" / "originals" / "resume.pdf").write_bytes(b"%PDF synthetic \x00\xff")
@@ -230,7 +242,7 @@ def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_
         handle.write("\n## My notes\n\nUser-owned text outside generated blocks.\n")
     personal = personal_digest(root)
 
-    added = installer.install(root, releases["r1"], {"fake-tool"})
+    added = installer.install(root, releases["r1"])
     assert [(row["name"], row["action"]) for row in added["tools"]] == [
         ("student-workspace", "keep"),
         ("fake-tool", "install"),
@@ -238,7 +250,7 @@ def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_
     assert Path(added["backup"]).is_file()
     assert personal_digest(root) == personal
 
-    updated = installer.install(root, releases["r2"], set())
+    updated = installer.install(root, releases["r2"])
     assert [(row["name"], row["action"]) for row in updated["tools"]] == [
         ("student-workspace", "update"),
         ("fake-tool", "update"),
@@ -254,7 +266,7 @@ def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_
     tool_manifest = (root / "tools" / "fake-tool" / "student-workspace-tool.json").read_bytes()
 
     with pytest.raises(installer.InstallError, match="synthetic setup failure"):
-        installer.install(root, releases["broken"], set())
+        installer.install(root, releases["broken"])
 
     assert personal_digest(root) == personal
     assert {path: path.read_bytes() for path in before_failure} == before_failure
@@ -262,6 +274,7 @@ def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_
     assert "## Fake tool 0.2.0" in (root / "tools" / "fake-tool" / "section.md").read_text()
     assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
     assert cli(root, "check", str(root)).returncode == 0
+    assert not list((root / "tools").glob(".previous-*")) and not list((root / "tools").glob(".staging-*"))
     backups = root / ".student-workspace" / "backups"
     assert len(list(backups.glob("pre-update-*.zip"))) == 3
 
@@ -282,7 +295,7 @@ def test_git_checkout_tools_are_never_replaced(tmp_path, releases):
     root = tmp_path / "workspace"
     (root / "tools" / "student-workspace" / ".git").mkdir(parents=True)
     with pytest.raises(installer.InstallError, match="Git checkout"):
-        installer.install(root, releases["core-only"], set())
+        installer.install(root, releases["core-only"])
     assert sorted(path.name for path in (root / "tools").iterdir()) == ["student-workspace"]
 
 
@@ -292,22 +305,22 @@ def test_same_version_git_checkout_is_protected_during_reinstall(tmp_path, relea
     metadata = root / ".student-workspace/workspace.json"
     metadata.parent.mkdir()
     _write(metadata, {"tools": [{"name": "student-workspace", "version": "0.1.0"}]})
-    assert installer.plan(root, releases["core-only"], set())[0]["action"] == "keep"
+    assert installer.plan(root, releases["core-only"])[0]["action"] == "keep"
 
     with pytest.raises(installer.InstallError, match="Git checkout"):
-        installer.install(root, releases["core-only"], set())
+        installer.install(root, releases["core-only"])
 
     assert (root / "tools/student-workspace/.git").is_dir()
 
 
 def test_repair_with_a_missing_environment_backs_up_before_replacing_tools(tmp_path, releases):
     root = tmp_path / "workspace"
-    installer.install(root, releases["core-only"], set())
+    installer.install(root, releases["core-only"])
     note = root / "inbox/note.txt"
     note.write_bytes(b"Keep this synthetic student note.\r\n")
     (root / "tools/.venv").rename(tmp_path / "old-env")
 
-    result = installer.install(root, releases["core-only"], set())
+    result = installer.install(root, releases["core-only"])
 
     assert result["check_exit_code"] == 0
     assert cli(root, "check", str(root)).returncode == 0
@@ -319,7 +332,7 @@ def test_repair_with_a_missing_environment_backs_up_before_replacing_tools(tmp_p
 
 def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, releases):
     root = tmp_path / "workspace"
-    installer.install(root, releases["r1"], {"fake-tool"})
+    installer.install(root, releases["r1"])
     old_workspace = (root / "WORKSPACE.md").read_bytes()
     old_metadata = (root / ".student-workspace/workspace.json").read_bytes()
 
@@ -333,14 +346,15 @@ def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, release
     assert cli(root, "check", str(root)).returncode == 0
     assert list((root / ".student-workspace/backups").glob("pre-update-*.zip"))
 
-    result = installer.install(root, releases["check-stale"], set())
+    result = installer.install(root, releases["check-stale"])
 
     assert result["check_exit_code"] == 2
     assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
 
 
 def test_plan_and_release_validation(tmp_path, releases):
-    assert [row["action"] for row in installer.plan(tmp_path, releases["r1"], set())] == ["install"]
+    # Every tool in the release is installed; nothing is chosen.
+    assert [row["action"] for row in installer.plan(tmp_path, releases["r1"])] == ["install", "install"]
     with pytest.raises(installer.InstallError, match="lists no tools"):
         installer.load_release(_write(tmp_path / "bad.json", {"schema_version": "1.0", "tools": []}))
     only_tool = {"schema_version": "1.0", "tools": [dict(releases["r1"]["tools"][1])]}
@@ -350,8 +364,11 @@ def test_plan_and_release_validation(tmp_path, releases):
     del unchecked["tools"][0]["sha256"]
     with pytest.raises(installer.InstallError, match="sha256"):
         installer.load_release(_write(tmp_path / "unchecked.json", unchecked))
+    metadata = tmp_path / "installed/.student-workspace/workspace.json"
+    metadata.parent.mkdir(parents=True)
+    _write(metadata, {"tools": [{"name": "fake-tool", "version": "0.1.0"}]})
     with pytest.raises(installer.InstallError, match="does not include"):
-        installer.plan(tmp_path, releases["core-only"], {"fake-tool"})
+        installer.plan(tmp_path / "installed", releases["core-only"])
 
 
 def test_download_rejects_checksum_mismatch_and_unsafe_archives(tmp_path):
@@ -406,7 +423,7 @@ def test_a_retry_preserves_recovery_files_from_an_interrupted_install(tmp_path, 
 
     monkeypatch.setattr(installer, "_download", fail_download)
     with pytest.raises(installer.InstallError, match="synthetic download failure"):
-        installer.install(tmp_path, releases["core-only"], set())
+        installer.install(tmp_path, releases["core-only"])
     assert marker.read_bytes() == b"previous tools"
 
 
@@ -418,11 +435,23 @@ def test_current_versions_with_a_missing_python_still_need_repair(tmp_path, rele
     launcher = installer._venv_bin(venv, "student-workspace")
     launcher.parent.mkdir(parents=True)
     launcher.touch()
-    assert not installer.already_current(tmp_path, releases["core-only"], set())
+    assert not installer.already_current(tmp_path, releases["core-only"])
     installer._venv_bin(venv, "python").touch()
-    assert installer.already_current(tmp_path, releases["core-only"], set())
+    assert installer.already_current(tmp_path, releases["core-only"])
 
 
 def _write(path: Path, value: dict) -> Path:
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
+
+
+def test_the_release_is_named_by_the_app_version_and_hides_package_versions(tmp_path, capsys):
+    version = build_release.tool_info(REPO)["version"]
+    with pytest.raises(SystemExit):
+        build_release.main(["--release", "2026.12.0", "--output", str(tmp_path), "--no-frontend-build"])
+    assert f"must be the core package's version, {version}" in capsys.readouterr().err
+    tools = [build_release.tool_info(build_release.PACKAGES / name) for name in build_release.TOOLS]
+    notes = build_release.release_notes(version, tools)
+    assert "Academic Planning" in notes and "numbered by date" in notes
+    assert "own version number; the first is 0.4.0" in notes
+    assert [tool["version"] for tool in tools if tool["version"] in notes] == [version]

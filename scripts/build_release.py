@@ -1,9 +1,10 @@
 """Build the files for a Student Workspace release.
 
-    python scripts/build_release.py --release 2026.12.0
+    python scripts/build_release.py --release 0.4.0
 
-Each package in packages/ (by default all of them; choose with --tool NAME) is
-zipped from the release tag with `git archive <tag>:packages/<name>`, so every
+The release is one app with one version, which is the core package's version.
+The other packages keep their own internal versions, which students don't see.
+Each package in packages/ is zipped from the release tag with `git archive <tag>:packages/<name>`, so every
 ZIP has one top-level folder <name>-<version>/ with the package's
 student-workspace-tool.json at its root. The script records each ZIP's SHA-256
 in release.json and writes Student-Tools-Setup.zip, all into --output (default
@@ -15,10 +16,13 @@ The interface (frontend/, React) is built once here with `npm ci` and
 students install only Python packages. --no-frontend-build reuses an existing
 build.
 
-Publish by tagging the release commit <release> (e.g. 2026.12.0), running this
+Publish by tagging the release commit <release> (e.g. 0.4.0), running this
 script, and creating a release on lai-derek/student-workspace with that tag,
 using RELEASE_NOTES.md as the description (`--notes-file`) and uploading every
-other file from --output; the release.json URLs point at those uploads.
+other file from --output; the release.json URLs point at those uploads. Releases
+through 2026.11.1 were tagged by date, which sorts above 0.4.0, so pass
+`gh release create --latest` explicitly: installed copies update from the release
+marked latest.
 
 With --local-archives DIR the script instead zips each package's Git-visible
 working files into DIR and points release.json at them as file: URLs, which is
@@ -43,7 +47,7 @@ FRONTEND = ROOT / "frontend"
 # The built interface: produced by `npm run build`, ignored by Git, added to the core's ZIP here.
 STATIC = CORE / "src" / "student_workspace" / "web" / "static"
 OWNER = "lai-derek"
-DEFAULT_TOOLS = ("student-workspace", "opportunity-discovery", "academic-planning")
+TOOLS = ("student-workspace", "opportunity-discovery", "academic-planning")
 SETUP_FILES = {
     "Install.cmd": CORE / "installer" / "Install.cmd",
     "setup.ps1": CORE / "installer" / "setup.ps1",
@@ -136,20 +140,20 @@ def add_built_interface(archive: Path, top: str) -> int:
 
 
 def release_notes(release: str, tools: list[dict]) -> str:
-    """Release description: one obvious download link, then the tested versions."""
+    """Release description: one obvious download link, then what it installs."""
     base = f"https://github.com/{OWNER}/student-workspace"
     setup = f"{base}/releases/download/{release}/Student-Tools-Setup.zip"
-    rows = "\n".join(
-        f"| [{tool['display_name']}]({base}/tree/{release}/packages/{tool['name']}) | {tool['version']} |"
-        for tool in tools
+    parts = ", ".join(
+        f"[{tool['display_name']}]({base}/tree/{release}/packages/{tool['name']})" for tool in tools
     )
     return (
         f"**Install (Windows):** download **[Student-Tools-Setup.zip]({setup})**, extract it "
-        "(right-click, Extract All) and double-click `Install.cmd`. Then choose a folder and the "
-        "tools you want. You need Python 3.14 or newer; setup offers to install it with winget "
-        "if it's missing.\n\n"
-        "The other files below are downloaded by setup; you don't need them.\n\n"
-        f"| Tool | Version |\n| --- | --- |\n{rows}\n"
+        "(right-click, Extract All) and double-click `Install.cmd`. Then choose a folder. "
+        "You need Python 3.14 or newer; setup offers to install it with winget if it's missing.\n\n"
+        f"Setup installs {parts} together as one app.\n\n"
+        "Student Workspace now uses its own version number; the first is 0.4.0. Releases through "
+        "2026.11.1 were numbered by date, and this one is newer.\n\n"
+        "The other files below are downloaded by setup; you don't need them.\n"
     )
 
 
@@ -157,10 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--release", required=True, help="release name and tag, e.g. 2026.12.0")
-    parser.add_argument(
-        "--tool", action="append", choices=DEFAULT_TOOLS, help="package to include (default: all)"
-    )
+    parser.add_argument("--release", required=True, help="app version and tag, e.g. 0.4.0")
     parser.add_argument("--ref", help="git ref to archive (default: the --release tag)")
     parser.add_argument(
         "--local-archives", type=Path, help="zip working files here and reference them as file: URLs"
@@ -173,14 +174,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     output = args.output.resolve()
-    names = args.tool or list(DEFAULT_TOOLS)
-    if "student-workspace" not in names:
-        parser.error("the release must include student-workspace")
+    version = tool_info(CORE)["version"]
+    if args.release != version:
+        parser.error(f"the release must be the core package's version, {version}")
     if not args.no_frontend_build:
         build_frontend()
 
     tools = []
-    for name in names:
+    for name in TOOLS:
         package = PACKAGES / name
         info = tool_info(package)
         if args.local_archives:
