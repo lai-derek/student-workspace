@@ -1,5 +1,24 @@
 # Validation
 
+## 0.4.0: applications (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Adds the application page's files, previews and suggested next action
+(`application_files.py`), submissions (`submissions.py`), the wording review
+(`studio/review.py`, replacing the direct import of agent variants) and the
+document review (`document_review.py`), with their screens.
+
+| Check | Result |
+| --- | --- |
+| Core `python -m pytest` | 392 passed on both versions from a clean export of the stage. In an earlier run of the same tests on 3.15, `test_installer.py::test_repair_with_a_missing_environment_backs_up_before_replacing_tools` failed once with `PermissionError: [WinError 5]` when the test itself renamed the `.venv` an install had just created; it passed three times when rerun alone and in the final run. The test and the installer are unchanged since 0.2.0, so it is recorded as a flaky test, not fixed. New: `test_submissions.py` (11), `test_document_review.py` (6), wording review cases in `test_studio.py` and `test_studio_api.py`. |
+| Opportunity Discovery, Academic Planning | Only their dependency on student-workspace 0.4 changed; both suites passed on both versions. |
+| Static checks and frontend | Ruff lint and format and mypy passed on both versions. TypeScript check, Vitest (18 passed) and the production build passed on Node 24. |
+| Failure cases (tests) | An interrupted submission (the rename into place fails) leaves no folder and the record unchanged; a folder renamed into place before the record was updated is reported as interrupted; a changed or missing submitted file, or a missing submission folder, is reported. A junction in place of `submissions/` is refused and nothing is written outside. Restoring a full backup puts back submitted files byte for byte, including a submitted SQLite file, and their hashes still match. Damaged or text-less PDFs are refused with a message; a scanned PDF is marked unreadable and can't be sent for comments. Submitted files download as attachments and only from a submission folder. A comment quoting a passage that was edited is outdated; one quoting a passage that was never there is flagged. |
+| Fresh install | From a locally built setup ZIP on each Python version: Student Workspace 0.4.0, Opportunity Discovery 0.3.1 and Academic Planning 0.3.4 installed, `check` exited 0, the app's PDF viewer included. |
+| Upgrade | The workspace made with the 0.3.0 app (an application, resumes) updated to 0.4.0 with a backup and `check` exit 0. Its `application.json`, written by 0.3.0 without `submissions`, read with no problems, and a submission was recorded on it. A second update reported it already current. |
+| Done when, in the app (Chromium, the 0.4.0 `serve` on a new synthetic workspace) | Saved a Studio Agent handoff request, wrote a synthetic answer as the agent, and reviewed it from the application page: changed words highlighted, a citation the agent wasn't given flagged, an uncited suggestion flagged; Use selected the wording in the version and Reject added nothing. Reviewed an essay: a 20-word limit was reported, a review request was saved, two suggestions were accepted as `essay-rev1.md` and `essay-rev2.md` in the request's `revisions/`, and the original's SHA-256 was unchanged. Downloaded the resume PDF from Studio (the browser's download path), then recorded a submission with the resume, the revised essay and a pasted answer; the status became Submitted. Edited the resume's bullet in Studio afterward: every submitted file, including `resume.pdf` and `resume-structure.json`, still matched its SHA-256, `application submissions` exited 0, and the page showed "copies unchanged". The downloaded PDF and the frozen copy had the same hash. A PDF previewed in the page, and the Studio resume's review showed its PDF checks. No console errors or warnings. |
+
+Not verified: GitHub CI; the native save dialog (downloads were driven through the fallback); a screen reader. Web links in documents are checked for form only, by design. The copy of a real workspace was not upgraded again for 0.4.0: this stage has no database migration and only adds an optional field to `application.json`.
+
 ## 0.3.0: shared application record and Opportunities in the app (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Adds `applications.py` (one `application.json` per application folder),

@@ -4,11 +4,13 @@ import { api, type Section } from "./api";
 import { ErrorNote } from "./kit";
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
+import DocumentReview from "./pages/DocumentReview";
 import Home from "./pages/Home";
 import InfoPage from "./pages/InfoPage";
 import Opportunities from "./pages/Opportunities";
 import Resumes from "./pages/Resumes";
 import Studio from "./pages/Studio";
+import WordingReview from "./pages/WordingReview";
 import WorkspaceView from "./pages/WorkspaceView";
 
 export default function App() {
@@ -39,6 +41,8 @@ export default function App() {
           <Route path="/home" element={<Home />} />
           <Route path="/applications" element={<Applications />} />
           <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          <Route path="/applications/:applicationId/review" element={<DocumentReview />} />
+          <Route path="/review/wording" element={<WordingReview />} />
           <Route path="/resumes" element={<Resumes />} />
           <Route path="/resumes/:versionId" element={<Studio />} />
           <Route path="/workspace" element={<WorkspaceView />} />

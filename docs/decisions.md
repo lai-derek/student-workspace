@@ -7,6 +7,37 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-01: What was sent is kept, and reviews never change originals
+
+**Problem.** A student couldn't see later exactly which resume and answers went
+to an application: exports were overwritten and resumes kept changing. Agent
+wording was imported straight into the resume library, and nothing showed how a
+suggestion compared with the original or what supported it.
+
+**Options.** Record only the date; keep a reference to the resume version; copy
+the files.
+
+**Choice.** **Record submission** copies the files into the application's
+`submissions/<date>-<id>/` with their SHA-256, freezes the resume PDF from the
+linked version, and saves the resume's structure (sections, entries, bullets and
+evidence IDs) next to it. A record is never edited; a correction is a new one.
+Agent wording and document comments are reviewed one by one before anything is
+saved: Studio bullets through Use, Keep or Reject, Markdown and text as a new
+revision beside the request, Word and PDF as text to copy.
+
+**Reason.** A version reference changes meaning when the version is edited, and
+interview practice needs what was actually sent. Reviewing before saving keeps
+the library and the student's files free of wording they didn't choose.
+
+**Costs.** Copies use disk space. Backups copy submission files byte for byte,
+including SQLite files, so their hashes stay valid. Link checks don't visit web
+pages, so a dead web link isn't caught.
+
+**How we'll know.** Editing a resume after recording a submission leaves the
+submitted PDF, its structure and their hashes unchanged.
+
+---
+
 ## 2026-12-01: One shared application record
 
 **Problem.** The Applications page listed only resumes, so an application

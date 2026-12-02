@@ -14,7 +14,7 @@ import pytest
 from pypdf import PdfReader
 
 from student_workspace.cli import main as cli_main
-from student_workspace.studio import ats, db, export, handoff, importer
+from student_workspace.studio import ats, db, export, handoff, importer, review
 from student_workspace.studio.markup import plain, segments, smarten
 from student_workspace.studio.render import Renderer, compile_source, export_source
 from student_workspace.studio.store import TEMPLATES, Studio, StudioError
@@ -541,7 +541,7 @@ def test_keyword_coverage_marks_missing_terms_and_evidence(studio: Studio) -> No
 # ---------- AI handoff ----------
 
 
-def answer(studio: Studio, request_path: str, variants: list[dict[str, str]]) -> None:
+def answer(studio: Studio, request_path: str, variants: list[dict[str, object]]) -> None:
     folder = studio.root / request_path
     (folder / "drafts" / "variants.json").write_text(
         json.dumps({"schema_version": "1.0", "variants": variants}), encoding="utf-8"
@@ -565,30 +565,110 @@ def answer(studio: Studio, request_path: str, variants: list[dict[str, str]]) ->
 def test_ask_ai_round_trip(studio: Studio) -> None:
     ids = build(studio)
     v = ids["version"]
+    note = studio.add_evidence("Benchmark notes", "Nine models, one talk, WER 3.1% vs 5.6%")
+    studio.link_evidence(note, "bullet", ids["b2"])
     request = handoff.ask_ai(studio, v, ids["proj"], "Make the benchmark bullet more specific")
     target = json.loads((studio.root / request["request_path"] / "target.json").read_text(encoding="utf-8"))
     assert target["kind"] == "studio-section"
-    assert [b["bullet_id"] for b in target["entries"][0]["bullets"]] == [ids["b1"], ids["b2"], ids["b3"]]
+    bullets = target["entries"][0]["bullets"]
+    assert [b["bullet_id"] for b in bullets] == [ids["b1"], ids["b2"], ids["b3"]]
+    assert bullets[1]["evidence"] == [
+        {"id": note, "title": "Benchmark notes", "body": "Nine models, one talk, WER 3.1% vs 5.6%"}
+    ]
     with pytest.raises(StudioError, match="isn't answered yet"):
-        handoff.import_variants(studio, request["request_path"])
+        review.wording_review(studio, request["request_path"])
     assert handoff.requests_for(studio, v)[0]["status"] == "awaiting-response"
 
     answer(
         studio,
         request["request_path"],
         [
-            {"bullet_id": ids["b2"], "text": "Benchmarked nine models on one talk: 3.1% vs 5.6% word error."},
+            {
+                "bullet_id": ids["b2"],
+                "text": "Benchmarked nine models on one talk: 3.1% vs 5.6% word error.",
+                "evidence": [note],
+            },
+            {
+                "bullet_id": ids["b1"],
+                "text": "Built an offline app for structured notes.",
+                "evidence": ["ev_made_up"],
+            },
+            {"bullet_id": ids["b3"], "text": "Labeled 40 photos."},
             {"bullet_id": "bul_not_in_this_section", "text": "ignored"},
         ],
     )
-    result = handoff.import_variants(studio, request["request_path"])
-    assert result["added"] == 1 and len(result["skipped"]) == 1
-    bullet = studio.version(v)["sections"][1]["entries"][0]["bullets"][1]
+    shown = review.wording_review(studio, request["request_path"])
+    rows = shown["rows"]
+    assert shown["pages_now"] == 1 and "problem" in rows[3]
+    first, second, third = rows[:3]
+    # Nothing is saved before review.
+    assert all(not b["variants"] for b in studio.version(v)["sections"][1]["entries"][0]["bullets"])
+    assert first["evidence"][0]["id"] == note and not first["unknown_evidence"] and not first["no_evidence"]
+    assert second["unknown_evidence"] == ["ev_made_up"] and third["no_evidence"]
+    assert first["pages_if_used"] == 1 and not first["conflict"]
+    assert {"change": "added", "text": "Benchmarked"} in first["diff"]
+    assert any(part["change"] == "removed" for part in first["diff"])
+
+    # Use saves and selects it; Keep saves it for later; Reject adds nothing.
+    review.choose(studio, request["request_path"], first["key"], "use")
+    review.choose(studio, request["request_path"], second["key"], "keep")
+    review.choose(studio, request["request_path"], third["key"], "reject")
+    bullets = studio.version(v)["sections"][1]["entries"][0]["bullets"]
     assert (
-        bullet["variants"][0]["source"] == "ai"
-        and bullet["variants"][0]["request_id"] == request["request_id"]
+        bullets[1]["text"] == first["proposed"]
+        and bullets[1]["variants"][0]["request_id"] == request["request_id"]
     )
-    assert handoff.requests_for(studio, v)[0]["imported_variants"] == 1
+    assert bullets[0]["text"].startswith("Built an **offline**") and [
+        x["text"] for x in bullets[0]["variants"]
+    ] == [second["proposed"]]
+    assert bullets[2]["variants"] == []
+    decisions = json.loads(
+        (studio.root / request["request_path"] / "review.json").read_text(encoding="utf-8")
+    )
+    assert {row["choice"] for row in decisions["decisions"].values()} == {"use", "keep", "reject"}
+    assert (studio.root / request["request_path"] / "response.json").is_file()
+    assert handoff.requests_for(studio, v)[0]["imported_variants"] == 2
+
+    # Choices are remembered and can be changed: Reject after Use puts the old wording back.
+    again = review.wording_review(studio, request["request_path"])
+    assert again["rows"][0]["decision"]["choice"] == "use"
+    review.choose(studio, request["request_path"], first["key"], "reject")
+    bullets = studio.version(v)["sections"][1]["entries"][0]["bullets"]
+    assert bullets[1]["text"].startswith("Compared nine models") and bullets[1]["variants"] == []
+
+    # A bullet edited after the request shows both wordings and is flagged.
+    studio.edit_bullet(v, ids["b3"], "Collected and labeled 40 photos.")
+    row = review.wording_review(studio, request["request_path"])["rows"][2]
+    assert (
+        row["conflict"]
+        and row["based_on"].startswith("Collected 40")
+        and row["current"].startswith("Collected and")
+    )
+    with pytest.raises(StudioError, match="choose one of"):
+        review.choose(studio, request["request_path"], first["key"], "maybe")
+
+
+def test_wording_review_flags_a_suggestion_that_adds_a_page(studio: Studio) -> None:
+    ids = build(studio)
+    v = ids["version"]
+    request = handoff.ask_ai(studio, v, ids["proj"], "Longer")
+    answer(studio, request["request_path"], [{"bullet_id": ids["b1"], "text": "Long wording. " * 900}])
+    row = review.wording_review(studio, request["request_path"])["rows"][0]
+    assert row["pages_if_used"] > 1
+
+
+def test_cli_wording_review(studio: Studio, capsys: pytest.CaptureFixture[str]) -> None:
+    ids = build(studio)
+    request = handoff.ask_ai(studio, ids["version"], ids["proj"], "Tighten")
+    answer(studio, request["request_path"], [{"bullet_id": ids["b1"], "text": "Built an offline notes app."}])
+    root, path = str(studio.root), request["request_path"]
+    assert cli_main(["--json", "resume", "review", root, path]) == 0
+    key = json.loads(capsys.readouterr().out)["rows"][0]["key"]
+    assert "no evidence cited" in (
+        cli_main(["resume", "review", root, path]) == 0 and capsys.readouterr().out
+    )
+    assert cli_main(["resume", "choose", root, path, key, "use"]) == 0
+    assert bullet_texts(studio, ids["version"])[0] == "Built an offline notes app."
 
 
 # ---------- command line ----------

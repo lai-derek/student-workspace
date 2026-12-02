@@ -19,5 +19,6 @@ dist/
 # Built front end (produced by the release build, not committed)
 /packages/student-workspace/src/student_workspace/web/static/
 
-# Front-end dependencies
+# Front-end dependencies and TypeScript build info
 node_modules/
+frontend/*.tsbuildinfo

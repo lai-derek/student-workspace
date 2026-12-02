@@ -224,9 +224,119 @@ export interface Application {
   updated_at: string;
 }
 
+export interface AppFile {
+  path: string;
+  source: "folder" | "drafts" | "revisions";
+  request: string | null;
+  kind: "pdf" | "markdown" | "text" | "word" | "other";
+  bytes: number;
+}
+
+export interface Submission {
+  folder: string;
+  path: string;
+  submission_id?: string;
+  submitted_on?: string;
+  recorded_at?: string;
+  note?: string | null;
+  corrects?: string | null;
+  resume?: { kind: "studio" | "file"; label?: string; version_id?: string; file: string; structure: string } | null;
+  files?: { name: string; sha256: string; bytes: number; from: string }[];
+  problems: string[];
+}
+
 export interface FullApplication extends Application {
   requests: AgentRequest[];
   request_problems: { path: string; error: string }[];
+  files: AppFile[];
+  submissions: Submission[];
+  suggested_action: string;
+}
+
+export interface SubmissionBody {
+  on?: string;
+  note?: string;
+  files: string[];
+  answers: { prompt: string; text: string }[];
+  version_id?: string;
+  resume_file?: string;
+  resume_lines?: string[];
+  corrects?: string;
+}
+
+export interface WordDiff {
+  change: "same" | "added" | "removed";
+  text: string;
+}
+
+export interface WordingRow {
+  index: number;
+  problem?: string;
+  key: string;
+  bullet_id: string;
+  entry: string | null;
+  based_on: string;
+  current: string | null;
+  in_version: boolean;
+  conflict: boolean;
+  proposed: string;
+  diff: WordDiff[];
+  evidence: { id: string; title: string; body: string }[];
+  unknown_evidence: string[];
+  no_evidence: boolean;
+  pages_if_used: number | null;
+  decision: { choice: "use" | "keep" | "reject" } | null;
+}
+
+export interface WordingReview {
+  request_path: string;
+  version_id: string;
+  version: string;
+  resume_name: string;
+  section: string | null;
+  pages_now: number;
+  rows: WordingRow[];
+}
+
+export interface DocumentRef {
+  ref: string;
+  kind: "studio" | "pdf" | "markdown" | "text" | "word";
+  name: string;
+  source?: string;
+}
+
+export type ChangeRow =
+  | { change: "same"; lines: number; text: string[] }
+  | { change: "changed"; old: string; new: string; words: WordDiff[] }
+  | { change: "removed"; old: string }
+  | { change: "added"; new: string };
+
+export interface ReviewComment {
+  index: number;
+  key: string;
+  quote: string;
+  kind: string;
+  comment: string;
+  suggestion: string | null;
+  state: "current" | "outdated" | "not-found";
+  decision: { choice: string; revision?: string } | null;
+  accept: "revision" | "copy" | "choose" | null;
+  bullet_id?: string;
+  proposed?: string;
+}
+
+export interface DocumentReview {
+  document: DocumentRef & { readable: boolean };
+  text: string | null;
+  unreadable?: string;
+  compare_options: DocumentRef[];
+  changes: { with: string; rows: ChangeRow[] } | null;
+  checks: Finding[];
+  requests: { path: string; created_at: string | null; response_status: string; request_text: string }[];
+  request_path?: string;
+  revision?: string;
+  comments: ReviewComment[];
+  comment_problems: string[];
 }
 
 export interface ApplicationList {
@@ -331,6 +441,28 @@ export const api = {
     request<FullApplication>("POST", app(id, "/archive"), { archived }),
   requestForApplication: (id: string, body: { artifact_type: string; request_text: string; references: string[] }) =>
     request<FullApplication>("POST", app(id, "/requests"), body),
+  previewText: (id: string, path: string) =>
+    request<{ kind: string; path: string; text: string }>("GET", app(id, `/preview?path=${encodeURIComponent(path)}`)),
+  previewUrl: (id: string, path: string) => app(id, `/preview?path=${encodeURIComponent(path)}`),
+  openFolder: (id: string) => request<{ opened: string }>("POST", app(id, "/open-folder")),
+  recordSubmission: (id: string, body: SubmissionBody) => request<FullApplication>("POST", app(id, "/submissions"), body),
+  submissionFileUrl: (id: string, folder: string, name: string) =>
+    app(id, `/submissions/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`),
+  extractedLines: (id: string, path: string) =>
+    request<{ lines: string[] }>("GET", app(id, `/extracted-lines?path=${encodeURIComponent(path)}`)),
+  documents: (id: string) => request<DocumentRef[]>("GET", app(id, "/documents")),
+  documentReview: (
+    id: string,
+    params: { document: string; compare_with?: string; request_path?: string; words?: number; characters?: number },
+  ) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") query.set(key, String(value));
+    return request<DocumentReview>("GET", app(id, `/review?${query}`));
+  },
+  requestReview: (id: string, document: string, request_text: string) =>
+    request<{ request_path: string }>("POST", app(id, "/review/request"), { document, request_text }),
+  chooseComment: (id: string, body: { document: string; request_path: string; key: string; choice: string }) =>
+    request<DocumentReview>("POST", app(id, "/review/choose"), body),
   forgetPreview: (id: string) => request<ForgetPlan>("GET", app(id, "/forget")),
   forgetApplication: (id: string, confirm: string) => request<ForgetPlan>("POST", app(id, "/forget"), { confirm }),
 
@@ -383,8 +515,13 @@ export const api = {
       request: text,
       application_id: application_id || null,
     }),
-  importVariants: (id: string, request_path: string) =>
-    request<{ result: { added: number; skipped: string[] }; version: Version }>("POST", v(id, "/import-variants"), { request_path }),
+  wordingReview: (request_path: string, version_id?: string) =>
+    request<WordingReview>(
+      "GET",
+      studio(`/review?request_path=${encodeURIComponent(request_path)}${version_id ? `&version_id=${encodeURIComponent(version_id)}` : ""}`),
+    ),
+  chooseWording: (body: { request_path: string; key: string; choice: string; version_id?: string }) =>
+    request<WordingReview>("POST", studio("/review"), body),
 
   evidence: () => request<Evidence[]>("GET", studio("/evidence")),
   importEvidence: (path: string) => request<{ ids: string[] }>("POST", studio("/evidence/import"), { path }),

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
 from ..state import secure_workspace_path
-from ..studio import ats, export, handoff, importer, usage
+from ..studio import ats, export, handoff, importer, review, usage
 from ..studio.render import Rendered, Renderer
 from ..studio.store import ENTRY_KINDS, Studio, StudioError
 
@@ -131,8 +131,11 @@ class AskBody(BaseModel):
     application_id: str | None = None
 
 
-class RequestPathBody(BaseModel):
+class ChoiceBody(BaseModel):
     request_path: str
+    key: str
+    choice: str
+    version_id: str | None = None
 
 
 class EvidenceBody(BaseModel):
@@ -405,11 +408,15 @@ def studio_router(root: Path) -> APIRouter:
                 s, version_id, body.section_id, body.request, application_id=body.application_id
             )
 
-    @router.post("/versions/{version_id}/import-variants")
-    def import_variants(version_id: str, body: RequestPathBody) -> dict[str, Any]:
+    @router.get("/review")
+    def wording(request_path: str, version_id: str | None = None) -> dict[str, Any]:
         with opened() as s:
-            result = handoff.import_variants(s, body.request_path)
-            return {"result": result, "version": full(s, version_id)}
+            return review.wording_review(s, request_path, version_id)
+
+    @router.post("/review")
+    def choose(body: ChoiceBody) -> dict[str, Any]:
+        with opened() as s:
+            return review.choose(s, body.request_path, body.key, body.choice, body.version_id)
 
     # ---------- evidence ----------
 

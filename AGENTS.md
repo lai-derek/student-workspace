@@ -38,7 +38,8 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
    application links to a version and never contains or controls it. Changes to
-   an opportunity never change its application.
+   an opportunity never change its application. A recorded submission is never
+   edited, and accepting a review suggestion never changes the original.
 9. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
@@ -58,8 +59,11 @@ has its own `AGENTS.md` with rules for that tool.
     `changes.py` (propose/confirm/undo), `search.py` (local search index), `tools.py` (registration, WORKSPACE.md blocks,
     pointers), `recovery.py`, `check.py`, `applications.py` (the shared
     application record), `agent_requests.py` (`requests/`),
-    `application_checks.py`, `installer.py` (install/update core), `cli.py`,
-    `studio/` (the resume drive).
+    `application_files.py` (the application page's files and suggested next
+    action), `submissions.py` (what was sent), `document_review.py` (changes,
+    checks and agent comments), `application_checks.py`, `installer.py`
+    (install/update core), `cli.py`, `studio/` (the resume drive; `review.py`
+    reviews agent wording).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
     (routes), `security.py` (request checks), `serve.py` (startup),
     `tool_routes.py` (each tool's section, mounted behind the same checks).

@@ -1,8 +1,9 @@
-// One application: status and deadline, next action, posting, resume, requests.
+// One application: status and deadline, next action, posting, resume, drafts and requests, submissions.
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, type ForgetPlan, type FullApplication, type ResumeSummary, type Status } from "../api";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { FilesCard, SubmissionsCard } from "./ApplicationParts";
 
 type Run = (action: () => Promise<FullApplication>) => Promise<boolean>;
 
@@ -69,7 +70,9 @@ export default function ApplicationPage() {
       <NextActionCard key={`next-${application.updated_at}`} application={application} run={run} />
       <PostingCard key={`posting-${application.updated_at}`} application={application} run={run} />
       <ResumeCard application={application} run={run} />
+      <FilesCard application={application} />
       <RequestsCard application={application} run={run} reload={load} />
+      <SubmissionsCard key={`submissions-${application.updated_at}`} application={application} run={run} />
       <ManageCard
         key={`manage-${application.updated_at}`}
         application={application}
@@ -198,8 +201,19 @@ function NextActionCard({ application, run }: { application: FullApplication; ru
   const [date, setDate] = useState(application.next_action?.date ?? "");
   return (
     <Card title="Next action">
+      {application.next_action ? (
+        <p>
+          <b>{application.next_action.text}</b>
+          {application.next_action.date && ` by ${application.next_action.date}`}{" "}
+          <span className="small muted">(yours; clear it to see the suggestion again)</span>
+        </p>
+      ) : (
+        <p>
+          <b>{application.suggested_action}</b> <span className="small muted">(suggested)</span>
+        </p>
+      )}
       <div className="row">
-        <Field label="What to do next">
+        <Field label="Your own next action">
           <input type="text" value={text} onChange={(e) => setText(e.target.value)} />
         </Field>
         <Field label="By (optional)">
@@ -413,6 +427,22 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
                 <code>{path}</code>
               </div>
             ))}
+            {request.response_status === "drafted" && request.target.kind === "studio-section" && (
+              <Link
+                to={`/review/wording?request=${encodeURIComponent(request.path)}${
+                  typeof request.target.version_id === "string" ? `&version=${encodeURIComponent(request.target.version_id)}` : ""
+                }`}
+              >
+                Review agent wording
+              </Link>
+            )}
+            {request.target.kind === "document-review" && typeof request.target.document === "string" && (
+              <Link
+                to={`/applications/${application.application_id}/review?document=${encodeURIComponent(request.target.document)}&request=${encodeURIComponent(request.path)}`}
+              >
+                Review the agent's comments
+              </Link>
+            )}
           </li>
         ))}
       </ul>

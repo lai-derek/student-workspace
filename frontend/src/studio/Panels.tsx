@@ -1,5 +1,6 @@
 // Studio side panels for screening checks, agent handoffs, and the header and skills.
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router";
 import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import type { Run } from "./Outline";
@@ -114,7 +115,7 @@ const requestStatus: Record<string, string> = {
   drafted: "Ready to import",
 };
 
-export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
+export function AskAiPanel({ version }: { version: Version; run?: Run }) {
   const [section, setSection] = useState(version.sections[0]?.id ?? "");
   const [text, setText] = useState("");
   const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
@@ -145,21 +146,11 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
     }
   }
 
-  async function importFrom(path: string) {
-    await run(async () => {
-      const result = await api.importVariants(version.id, path);
-      const count = result.result.added;
-      setMessage(`Imported ${count} ${count === 1 ? "variant" : "variants"}. Open a bullet in Edit to choose one.`);
-      return result.version;
-    });
-    load();
-  }
-
   return (
     <div>
       <p className="small muted">
         Save a request for one section, then give its <code>HANDOFF.md</code> to your agent. When it finishes, select
-        Refresh requests and import the suggested wordings.
+        Refresh requests and review the suggested wordings. Nothing is saved until you choose.
       </p>
       <ErrorNote error={error} />
       <Field label="Section">
@@ -193,12 +184,15 @@ export function AskAiPanel({ version, run }: { version: Version; run: Run }) {
               {r.section} <span className="muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
             </span>
             <Badge tone={r.status === "drafted" ? "ok" : r.status.startsWith("invalid") ? "error" : "neutral"}>
-              {r.status === "drafted" && r.imported_variants ? "Imported" : requestStatus[r.status] ?? r.status}
+              {requestStatus[r.status] ?? r.status}
             </Badge>
             {r.status === "drafted" && (
-              <Button size="small" onClick={() => importFrom(r.request_path)}>
-                {r.imported_variants ? "Import again" : "Import variants"}
-              </Button>
+              <Link
+                className="btn btn-secondary btn-small"
+                to={`/review/wording?request=${encodeURIComponent(r.request_path)}&version=${encodeURIComponent(version.id)}`}
+              >
+                Review wording
+              </Link>
             )}
           </div>
           <code className="muted" style={{ overflowWrap: "anywhere" }}>{r.request_path}/HANDOFF.md</code>

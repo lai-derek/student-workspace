@@ -1,5 +1,10 @@
 # Validation
 
+## 0.3.1 in Student Workspace 0.4.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
+
+Only the dependency on student-workspace 0.4 changed. `pytest -m "not live"`
+passed on both versions with 88% coverage; Ruff, mypy and `opdisc audit .` passed.
+
 ## 0.3.0 in Student Workspace 0.3.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Opportunities moves into the app (`web.py`, served by student-workspace behind

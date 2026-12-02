@@ -1,6 +1,6 @@
 # Student Workspace: updates plan
 
-**Written:** 2026-12-01. **Status:** confirmed plan. Later sections describe work that may not be built yet; [decisions](decisions.md) records why the main choices were made.
+**Written:** 2026-12-01. **Status:** 0.2.0 through 0.4.0 are built and released together as 0.4.0; 0.5.0 onward is not built. "Why" describes the app before 0.2.0; [decisions](decisions.md) records why the main choices were made.
 
 This plan turns Student Workspace into one app that covers finding an opportunity, preparing an application, submitting it, and preparing for the interview. 0.2.0 through 0.4.0 are planned in detail. Later updates are direction only and need their own planning session.
 

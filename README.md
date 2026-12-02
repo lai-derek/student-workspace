@@ -10,7 +10,7 @@ run locally.
 It installs as one app with:
 
 - [Application Studio](#application-studio): build, tailor and download resumes.
-- **Applications**: one record per application, with its status, deadline, posting and resume.
+- [Applications](packages/student-workspace/docs/applications.md): one record per application, with its status, deadline, posting, resume, drafts, reviews and a copy of what you sent.
 - [Opportunity Discovery](packages/opportunity-discovery): collect and rank internships, research positions, programs and events, and add postings you find.
 - [Academic Planning](packages/academic-planning): UCLA course plans and section schedules.
 - [Context, plans and search](packages/student-workspace/docs/context.md): your agent finds your notes and keeps your plans in one place.
@@ -56,8 +56,11 @@ tool that needs attention and what to do.
 **Opportunities** has your board: recommendations, saved items, Explore for the
 whole collection, and **Add a posting** for one you found yourself. **Start
 application** creates the application's folder and record; it then appears in
-**Applications** with its status, deadline, next action and posting. See
-[applications and agent requests](packages/student-workspace/docs/applications.md).
+**Applications** with its status, deadline, next action and posting. The
+application page also shows its drafts with a preview, reviews of your agent's
+wording and documents, and **Record submission**, which keeps an unchanging copy
+of what you sent. See
+[applications, submissions and reviews](packages/student-workspace/docs/applications.md).
 
 ### Application Studio
 
@@ -71,7 +74,8 @@ PDF** and **Download .typ** save the file wherever you choose. **Screening
 checks** checks PDF readability and the terms of a posting your resume covers.
 
 To ask your own agent for alternatives, use **Agent handoff**. Give it the
-saved `HANDOFF.md`, then refresh the request list and import its variants.
+saved `HANDOFF.md`, then refresh the request list and select **Review wording**.
+Nothing is saved until you choose Use or Keep for a suggestion.
 
 ## Update
 
@@ -112,7 +116,7 @@ More: [backup and recovery](packages/student-workspace/docs/recovery.md),
 
 One app and one version, made of separate Python packages:
 
-- `packages/student-workspace/`: the core (setup, workspace state, backups, application handoffs, shared skills) and the setup wizard in `installer/`.
+- `packages/student-workspace/`: the core (setup, workspace state, backups, the application record, submissions and reviews, agent requests, Application Studio, the local app, shared skills) and the setup wizard in `installer/`.
 - `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.
 - `scripts/build_release.py`: builds one tested release of all packages.
 

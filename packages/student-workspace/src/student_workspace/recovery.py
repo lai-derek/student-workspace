@@ -500,6 +500,22 @@ def _is_sqlite(path: Path) -> bool:
         return False
 
 
+_SUBMITTED = re.compile(r"\d{4}-\d{2}-\d{2}-sub_[0-9a-f]{12}")
+
+
+def _frozen(relative: str) -> bool:
+    """A file in a recorded submission, which is copied byte for byte so its hashes stay valid."""
+    parts = PurePosixPath(relative).parts
+    return (
+        len(parts) >= 4
+        and parts[0] == "applications"
+        and any(
+            parts[index] == "submissions" and _SUBMITTED.fullmatch(parts[index + 1])
+            for index in range(1, len(parts) - 2)
+        )
+    )
+
+
 def _is_sqlite_sidecar(path: Path) -> bool:
     for suffix in SQLITE_SIDECARS:
         if path.name.endswith(suffix):
@@ -531,8 +547,9 @@ def _backup_files(root: Path, kind: str, output_path: Path) -> tuple[list[Path],
             candidate.is_file()
             and candidate.absolute() != output_absolute
             and candidate.absolute() != output_absolute.with_suffix(output_absolute.suffix + ".tmp")
-            and not _is_workspace_backup(candidate)
-            and not _is_sqlite_sidecar(candidate)
+            and (
+                _frozen(relative) or not _is_workspace_backup(candidate) and not _is_sqlite_sidecar(candidate)
+            )
         ):
             files.append(candidate)
     files = list(set(files))
@@ -602,7 +619,10 @@ def backup_workspace(
         files, skipped = _backup_files(root, kind, output_path)
         scratch_dir = tempfile.TemporaryDirectory(prefix="student-workspace-backup-")
         scratch = Path(scratch_dir.name)
-        copies = {path: _consistent_copy(path, scratch) for path in files}
+        copies = {
+            path: path if _frozen(_safe_relative(root, path)) else _consistent_copy(path, scratch)
+            for path in files
+        }
         manifest_files = [
             {
                 "path": _safe_relative(root, path),
@@ -845,7 +865,7 @@ def restore_workspace_backup(
                             {**current_metadata, "custom": archived_custom},
                         )
                     os.replace(temporary, target)
-                    if _is_sqlite(target):
+                    if _is_sqlite(target) and not _frozen(name):
                         # A journal from the replaced database must not be replayed onto the restored one.
                         for suffix in SQLITE_SIDECARS:
                             target.with_name(target.name + suffix).unlink(missing_ok=True)

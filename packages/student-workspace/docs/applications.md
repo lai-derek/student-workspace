@@ -48,6 +48,87 @@ $sw = ".\tools\.venv\Scripts\student-workspace.exe"
 The [record's format](../schemas/application.schema.json) is published for
 reading. Change it only through these commands.
 
+### The application page
+
+The page shows, in order: title, status and deadline; the next action; the
+posting; the resume; drafts and files; agent requests; submissions.
+
+- **Next action** is suggested from facts, such as "Paste the posting", "Review
+  agent wording" or "Record submission". Your own text and date replace it until
+  you clear them.
+- **Resume** offers New, Copy, Reuse or none; each links to an independent resume.
+- **Drafts and files** lists the application folder and your agent's drafts and
+  revisions. PDF, text and Markdown show in the app; **Open folder** opens the
+  folder for anything else. Edit files in your own editor or with your agent.
+
+## Submissions
+
+**Record submission** copies what you sent into
+`submissions/<date>-<id>/` inside the application folder and sets the status to
+Submitted (a later status, such as Interview, is left as it is):
+
+- the resume PDF, frozen from the version linked to the application at that
+  moment, so nothing needs exporting first, with its structure: each visible
+  section, entry and bullet and the IDs of their evidence;
+- for a resume made elsewhere, the PDF and its text, one line per line, which
+  you correct before recording;
+- any files from the application folder or its requests, and answers you paste.
+
+Each record keeps the date, each file's SHA-256 and an optional note, and is
+never edited: a correction or a second submission is a new record. You can
+record a submission without files; the page then shows "No copy saved" with
+**Add a copy**. Changing the status later never removes a submission. Backups
+include submissions byte for byte, and the page reports a file that changed or
+went missing since it was recorded. [Format](../schemas/submission.schema.json).
+
+```powershell
+& $sw application submit $workspace APPLICATION_ID --student-said "I sent it today" --resume-version VERSION_ID --file applications/example/essay.md
+& $sw application submissions $workspace APPLICATION_ID
+```
+
+## Reviews
+
+### Agent wording (Studio bullets)
+
+A Studio **Agent handoff** request includes the evidence linked to each entry and
+bullet, with IDs. When the agent has answered, **Review wording** (in Studio or on
+the application page) shows each suggestion with the original and proposed
+wording, the changed words highlighted, the evidence the agent cited (checked
+against the IDs it was given; missing citations are flagged), and whether
+choosing it makes the resume longer than one page. If the bullet changed after
+the request, both wordings are shown and the conflict is flagged.
+
+Nothing is saved before you choose. **Use** saves the wording and selects it in
+this version; **Keep** saves it for later; **Reject** adds nothing. Choices are
+kept in the request's `review.json` and can be changed; the agent's response
+stays in the request folder. Whether the evidence supports a claim is your call.
+From PowerShell: `& $sw resume review $workspace REQUEST_PATH` and
+`& $sw resume choose $workspace REQUEST_PATH KEY use`.
+
+### Documents (resumes, essays, letters, answers)
+
+**Review** on a file or on the linked resume opens one screen with three parts:
+
+1. **Changes** from another version: another file of the application, a revision,
+   or another version of the same Studio resume.
+2. **Automatic checks**, without AI: length limits you enter, headings with no
+   answer under them (Markdown), placeholder text such as TODO or `[Your Name]`,
+   broken links (malformed, or to a local file that doesn't exist; web pages
+   aren't visited), and, for a Studio resume, the PDF checks from Screening checks.
+3. **Agent comments.** Saving a review request asks your agent to comment on
+   passages, quoting each one: unclear claims, weak evidence, generic writing, or
+   not answering the prompt. The agent writes `drafts/comments.json`
+   ([format](../schemas/document-comments.schema.json)). A comment whose passage
+   was edited since is marked outdated; one quoting a passage that was never
+   there is flagged.
+
+| Document | Changes | Checks | Comments | Accepting a suggestion |
+| --- | --- | --- | --- | --- |
+| Studio resume | Yes | Yes | Yes | Use, Keep or Reject, as above |
+| Markdown, text | Yes | Yes | Yes | Saves a new revision in the request's `revisions/`; the original never changes |
+| Word, PDF | Text only | Where they apply | Yes | Copies the suggested text for you to paste |
+| Scanned PDF | No | No | No | Marked unreadable |
+
 ## Resumes
 
 A resume in **Resumes** has its own name and versions and exists whether or not
@@ -64,8 +145,9 @@ a handoff. It records what it's for (an application, a resume, an opportunity) a
 appears wherever that is shown. The agent drafts the material from your saved
 documents and notes, and a check confirms that the result is complete.
 
-Opportunity Discovery and the application page create requests, and Application
-Studio's **Agent handoff** creates one for a resume section. From PowerShell:
+Opportunity Discovery and the application page create requests, Application
+Studio's **Agent handoff** creates one for a resume section, and **Review**
+creates one for comments on a document. From PowerShell:
 
 ```powershell
 & $sw apply request $workspace short-answer "Draft answers using my supplied prompts and evidence." --application APPLICATION_ID

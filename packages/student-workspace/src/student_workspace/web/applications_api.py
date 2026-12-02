@@ -6,10 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
+from fastapi.responses import Response
 from pydantic import BaseModel
 
+from .. import application_files, document_review, submissions
 from .. import applications as records
-from ..agent_requests import create_request, list_requests
+from ..agent_requests import create_request, list_requests, request_folder
 from ..context import opportunity_facts
 from ..studio import usage
 from ..studio.store import Studio
@@ -85,6 +87,43 @@ class RequestBody(BaseModel):
     references: list[str] = []
 
 
+class AnswerBody(BaseModel):
+    prompt: str = ""
+    text: str
+
+
+class SubmissionBody(BaseModel):
+    on: str | None = None
+    note: str | None = None
+    files: list[str] = []
+    answers: list[AnswerBody] = []
+    version_id: str | None = None
+    resume_file: str | None = None
+    resume_lines: list[str] | None = None
+    corrects: str | None = None
+
+
+class ReviewRequestBody(BaseModel):
+    document: str
+    request_text: str
+
+
+class CommentChoiceBody(BaseModel):
+    document: str
+    request_path: str
+    key: str
+    choice: str
+
+
+def _download(path: Path) -> Response:
+    """A file's bytes, never shown as a page in the app's origin."""
+    return Response(
+        path.read_bytes(),
+        media_type="application/pdf" if path.suffix.lower() == ".pdf" else "application/octet-stream",
+        headers={"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 def confirm_forget(value: str) -> None:
     if value != "FORGET":
         raise records.ApplicationError("Type FORGET to confirm complete removal")
@@ -105,10 +144,21 @@ def applications_router(root: Path) -> APIRouter:
         if application["opportunity_id"]:
             wanted.append({"kind": "opportunity", "id": application["opportunity_id"]})
         requests = list_requests(root)
+        related = [row for row in requests["requests"] if any(link in wanted for link in row["links"])]
+        sent = submissions.list_submissions(root, application)
+        reviewed = {
+            row["path"] for row in related if (request_folder(root, row["path"]) / "review.json").is_file()
+        }
+        result = shown(application)
         return {
-            **shown(application),
-            "requests": [row for row in requests["requests"] if any(link in wanted for link in row["links"])],
+            **result,
+            "requests": related,
             "request_problems": requests["problems"],
+            "files": application_files.list_files(root, application),
+            "submissions": sent,
+            "suggested_action": application_files.suggested_next_action(
+                result, related, sent, reviewed=reviewed
+            ),
         }
 
     @router.get("")
@@ -197,6 +247,78 @@ def applications_router(root: Path) -> APIRouter:
             references=tuple(body.references),
         )
         return full(application_id)
+
+    @router.get("/{application_id}/preview")
+    def preview(application_id: str, path: str) -> Any:
+        shown_file = application_files.preview(root, application_id, path)
+        if shown_file["kind"] == "pdf":
+            return Response(
+                shown_file["bytes"],
+                media_type="application/pdf",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
+        return shown_file
+
+    @router.post("/{application_id}/open-folder")
+    def open_folder(application_id: str) -> dict[str, str]:
+        return {"opened": application_files.open_folder(root, application_id)}
+
+    @router.post("/{application_id}/submissions")
+    def record(application_id: str, body: SubmissionBody) -> dict[str, Any]:
+        submissions.record_submission(
+            root,
+            application_id,
+            on=body.on,
+            note=body.note,
+            files=body.files,
+            answers=[row.model_dump() for row in body.answers],
+            version_id=body.version_id,
+            resume_file=body.resume_file,
+            resume_lines=body.resume_lines,
+            corrects=body.corrects,
+        )
+        return full(application_id)
+
+    @router.get("/{application_id}/submissions/{folder}/{name}")
+    def submitted_file(application_id: str, folder: str, name: str) -> Response:
+        return _download(submissions.submission_file(root, application_id, folder, name))
+
+    @router.get("/{application_id}/extracted-lines")
+    def extracted(application_id: str, path: str) -> dict[str, Any]:
+        return {"lines": submissions.extracted_lines(root, application_id, path)}
+
+    @router.get("/{application_id}/documents")
+    def reviewable(application_id: str) -> list[dict[str, Any]]:
+        return document_review.documents(root, application_id)
+
+    @router.get("/{application_id}/review")
+    def review(
+        application_id: str,
+        document: str,
+        compare_with: str | None = None,
+        request_path: str | None = None,
+        words: int | None = None,
+        characters: int | None = None,
+    ) -> dict[str, Any]:
+        return document_review.review(
+            root,
+            application_id,
+            document,
+            compare_with=compare_with or None,
+            request_path=request_path or None,
+            words=words,
+            characters=characters,
+        )
+
+    @router.post("/{application_id}/review/request")
+    def review_request(application_id: str, body: ReviewRequestBody) -> dict[str, Any]:
+        return document_review.request_review(root, application_id, body.document, body.request_text)
+
+    @router.post("/{application_id}/review/choose")
+    def review_choice(application_id: str, body: CommentChoiceBody) -> dict[str, Any]:
+        return document_review.decide(
+            root, application_id, body.document, body.request_path, body.key, body.choice
+        )
 
     @router.get("/{application_id}/forget")
     def forget_preview(application_id: str) -> dict[str, Any]:

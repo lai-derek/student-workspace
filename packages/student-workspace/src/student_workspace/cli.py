@@ -409,6 +409,33 @@ def cmd_application(args: argparse.Namespace) -> int:
             result = use_version(studio, args.application_id, args.version_id or None)
     elif action in ("archive", "unarchive"):
         result = records.set_archived(root, args.application_id, action == "archive")
+    elif action == "submit":
+        from .submissions import record_submission
+
+        if not args.student_said.strip():
+            raise WorkspaceStateError("--student-said must hold what the student said they sent")
+        sent = record_submission(
+            root,
+            args.application_id,
+            on=args.on,
+            note=args.note or f"Reported by an agent. The student said: {args.student_said.strip()}",
+            files=args.file,
+            version_id=args.resume_version,
+            resume_file=args.resume_file,
+        )
+        _emit(args, sent, [f"recorded {sent['path']} with {len(sent['files'])} file(s)"])
+        return 0
+    elif action == "submissions":
+        from .submissions import list_submissions
+
+        rows = list_submissions(root, records.find_application(root, args.application_id))
+        lines = [
+            f"{row['folder']}: {len(row.get('files', []))} file(s)"
+            + "".join(f"\n  problem: {problem}" for problem in row["problems"])
+            for row in rows
+        ]
+        _emit(args, rows, lines or ["no submissions recorded"])
+        return 1 if any(row["problems"] for row in rows) else 0
     else:
         result = records.find_application(root, args.application_id)
     result = records.describe(root, records.find_application(root, result["application_id"]))
@@ -563,6 +590,32 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 lines.append(f"posting terms covered: {coverage['covered']} of {len(coverage['terms'])}")
             _emit(args, {"parse": report, "keywords": coverage}, lines)
             return 1 if report["result"] == "error" else 0
+        elif action == "review":
+            from .studio import review
+
+            shown = review.wording_review(studio, args.request_path, args.version)
+            lines = []
+            for row in shown["rows"]:
+                if "problem" in row:
+                    lines.append(f"#{row['index']}: {row['problem']}")
+                    continue
+                decision = row["decision"]["choice"] if row["decision"] else "not reviewed"
+                flags = [
+                    *(["bullet changed since the request"] if row["conflict"] else []),
+                    *(["no evidence cited"] if row["no_evidence"] else []),
+                    *(
+                        [f"unknown evidence {', '.join(row['unknown_evidence'])}"]
+                        if row["unknown_evidence"]
+                        else []
+                    ),
+                ]
+                lines += [f"{row['key']} [{decision}] {row['proposed']}"] + [f"  {flag}" for flag in flags]
+            _emit(args, shown, lines or ["no suggestions"])
+        elif action == "choose":
+            from .studio import review
+
+            shown = review.choose(studio, args.request_path, args.key, args.choice, args.version)
+            _emit(args, shown, [f"{args.choice}: {args.key}"])
         elif action == "ask-ai":
             result = handoff.ask_ai(
                 studio,
@@ -572,9 +625,6 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 application_id=args.application,
             )
             _emit(args, result, [f"created {result['request_path']}; give its HANDOFF.md to your AI agent"])
-        elif action == "import-variants":
-            result = handoff.import_variants(studio, args.request_path)
-            _emit(args, result, [f"imported {result['added']} variants; skipped {len(result['skipped'])}"])
     return 0
 
 
@@ -727,6 +777,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("version_id", nargs="?")
     application_cmd("archive", "hide an application", "application_id")
     application_cmd("unarchive", "show an archived application again", "application_id")
+    p = application_cmd("submit", "record what the student sent (copies the files)", "application_id")
+    p.add_argument("--student-said", required=True, help="what the student said they sent")
+    p.add_argument("--on", help="date it was sent, YYYY-MM-DD (default: today)")
+    p.add_argument("--note")
+    p.add_argument(
+        "--file", action="append", default=[], metavar="PATH", help="one of the application's files"
+    )
+    p.add_argument("--resume-version", metavar="VERSION_ID", help="freeze this resume version's PDF")
+    p.add_argument("--resume-file", metavar="PATH", help="which --file is a resume made elsewhere")
+    application_cmd("submissions", "list recorded submissions and check their hashes", "application_id")
     apply = sub.add_parser("apply", help="requests for the student's AI agent")
     apply_sub = apply.add_subparsers(dest="apply_command", required=True)
     p = apply_sub.add_parser("request", help="create a request for an application or a link")
@@ -778,7 +838,13 @@ def build_parser() -> argparse.ArgumentParser:
         "request_text",
     )
     p.add_argument("--application", metavar="ID", help="use this application's posting")
-    resume_cmd("import-variants", "store the variants from an answered studio handoff", "request_path")
+    p = resume_cmd("review", "show an answered ask-ai request's suggestions", "request_path")
+    p.add_argument(
+        "--version", metavar="VERSION_ID", help="compare with this version (default: the request's)"
+    )
+    p = resume_cmd("choose", "use, keep or reject one suggestion", "request_path", "key")
+    p.add_argument("choice", choices=("use", "keep", "reject"))
+    p.add_argument("--version", metavar="VERSION_ID", help="use it in this version (default: the request's)")
     p = add("serve", cmd_serve, "open the Student Workspace app in the browser (runs until stopped)")
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p.add_argument("--no-browser", action="store_true", help="print the link instead of opening it")

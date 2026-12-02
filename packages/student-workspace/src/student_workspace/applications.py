@@ -190,6 +190,14 @@ def _validate(document: Any) -> dict[str, Any]:
         _text(resume["version_id"], "resume version", limit=80)
         _text(resume["label"], "resume label")
     _require(isinstance(document.get("archived"), bool), "archived must be true or false")
+    submitted = document.get("submissions", [])
+    _require(
+        isinstance(submitted, list)
+        and all(
+            isinstance(row, dict) and {"submission_id", "folder", "sha256"} <= set(row) for row in submitted
+        ),
+        "submissions must list each submission's id, folder and hash",
+    )
     _require(isinstance(document.get("custom", {}), dict), "custom must be an object")
     for key in ("created_at", "updated_at"):
         parse_timestamp(document.get(key), key)
@@ -425,6 +433,7 @@ def _new_record(
         "deadline": info["deadline"] if info else None,
         "next_action": None,
         "resume": None,
+        "submissions": [],
         "archived": False,
         "created_at": now,
         "updated_at": now,

@@ -64,6 +64,13 @@ a record can't be read, say so and leave it alone. A resume is independent of th
 applications that use it; `student-workspace resume export WORKSPACE VERSION PATH`
 writes one to a file.
 
+Submissions in an application's `submissions/` are copies of what was sent and
+are never edited. Record one with `student-workspace application submit` only
+when the student says what they sent. For a Studio section request, write
+suggested wording with the evidence IDs you used; for a review request, write
+comments that quote the document exactly. The student reviews both in the app;
+never edit the resume or the original document.
+
 Agent requests live in `requests/`. Create one with
 `student-workspace apply request WORKSPACE TYPE "TEXT" --application ID` (or
 `--url URL`), follow its `HANDOFF.md`, and check the result with

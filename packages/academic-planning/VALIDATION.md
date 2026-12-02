@@ -1,5 +1,10 @@
 # Validation
 
+## 0.3.4 in Student Workspace 0.4.0 (checked 2026-12-01)
+
+Only the dependency on student-workspace 0.4 changed. The unittest suite passed
+on Python 3.14.10 and 3.15.2.
+
 ## 0.3.3 in Student Workspace 0.3.0 (checked 2026-12-01)
 
 Only the dependency on student-workspace 0.3 changed. The unittest suite passed

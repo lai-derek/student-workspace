@@ -233,7 +233,7 @@ def test_pin_is_persisted_for_the_selected_version_and_not_copied(api) -> None:
     assert client.get(f"/versions/{vid}")["pinned"] is False  # type: ignore[index]
 
 
-def test_ask_ai_and_import_variants(api) -> None:
+def test_ask_ai_and_wording_review(api) -> None:
     client, root = api
     version = imported(client)
     vid = version["id"]
@@ -264,9 +264,17 @@ def test_ask_ai_and_import_variants(api) -> None:
         encoding="utf-8",
     )
     assert client.get(f"/versions/{vid}/requests")[0]["status"] == "drafted"  # type: ignore[index]
-    result = client.post(f"/versions/{vid}/import-variants", {"request_path": request["request_path"]})  # type: ignore[index]
-    assert result["result"]["added"] == 1  # type: ignore[index]
-    assert project_bullets(result["version"])[0]["variants"][0]["text"] == "Tighter wording."  # type: ignore[index]
+    path = request["request_path"]  # type: ignore[index]
+    # removed in 0.4: suggestions are reviewed first
+    client.post(f"/versions/{vid}/import-variants", {"request_path": path}, status=405)
+    shown = client.get(f"/review?request_path={path}")
+    row = shown["rows"][0]  # type: ignore[index]
+    assert row["proposed"] == "Tighter wording." and row["no_evidence"]
+    assert project_bullets(client.get(f"/versions/{vid}"))[0]["variants"] == []  # type: ignore[arg-type]
+    after = client.post("/review", {"request_path": path, "key": row["key"], "choice": "use"})
+    assert after["rows"][0]["decision"]["choice"] == "use"  # type: ignore[index]
+    assert project_bullets(client.get(f"/versions/{vid}"))[0]["text"] == "Tighter wording."  # type: ignore[arg-type]
+    client.post("/review", {"request_path": path, "key": row["key"], "choice": "maybe"}, status=400)
 
 
 def test_evidence_import_and_links(api) -> None:

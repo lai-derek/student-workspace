@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "submission.schema.json",
+  "title": "submission.json: what was sent, in submissions/<date>-<id>/ inside an application folder",
+  "description": "Written once by `student-workspace application submit` or the app, and never edited. Each file's SHA-256 shows a later change.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "submission_id",
+    "application_id",
+    "submitted_on",
+    "recorded_at",
+    "note",
+    "corrects",
+    "resume",
+    "files"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "submission_id": {
+      "type": "string",
+      "pattern": "^sub_[0-9a-f]{12}$"
+    },
+    "application_id": {
+      "type": "string",
+      "pattern": "^app_[0-9a-f]{16}$"
+    },
+    "submitted_on": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "recorded_at": {
+      "type": "string"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "corrects": {
+      "description": "An earlier submission this one corrects or adds a copy for.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sub_[0-9a-f]{12}$"
+    },
+    "resume": {
+      "description": "The resume sent: a Studio version frozen as a PDF, or a file made elsewhere. `structure` names the JSON file with its sections, entries and bullets (Studio) or its corrected lines (elsewhere).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "kind",
+        "file",
+        "structure"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "studio",
+            "file"
+          ]
+        },
+        "version_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "structure": {
+          "type": "string"
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "sha256",
+          "bytes",
+          "from"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "from": {
+            "description": "A workspace path, `studio:<version id>`, `studio` (the structure), `extracted` or `pasted`.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
