@@ -182,6 +182,7 @@ def register_tool(
     *,
     options: tuple[str, ...] = (),
     run_setup: bool = True,
+    agent_instructions: bool = True,
 ) -> dict[str, Any]:
     """Record a tool in workspace.json, run its setup hook and refresh instructions."""
     root, metadata = require_workspace(root)
@@ -195,7 +196,7 @@ def register_tool(
     try:
         stored = tool_dir.relative_to(root).as_posix()
     except ValueError:
-        stored = str(tool_dir)
+        stored = tool_dir.as_posix()
     record = {"name": manifest["name"], "version": version, "path": stored, "options": sorted(options)}
     tools = [item for item in metadata.get("tools", []) if item.get("name") != manifest["name"]]
     tools.append(record)
@@ -209,7 +210,9 @@ def register_tool(
         setup = {"exit_code": completed.returncode, "output": (completed.stdout + completed.stderr).strip()}
         if completed.returncode != 0:
             raise WorkspaceStateError(f"{manifest['name']} setup failed: {setup['output'][-2000:]}")
-    refresh = refresh_workspace(root)
+    refresh = (
+        refresh_workspace(root) if agent_instructions else {"created": [], "updated": [], "warnings": []}
+    )
     return {"tool": record, "setup": setup, **refresh}
 
 

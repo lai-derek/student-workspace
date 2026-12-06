@@ -11,6 +11,7 @@ A record file is JSON: `{"schema_version": "1.0", "records": {ID: RECORD}, "cust
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from .state import (
     STATE_DIR,
     WorkspaceStateError,
     atomic_json,
+    atomic_text,
     read_json,
     require_object,
     require_string,
@@ -105,9 +107,12 @@ def _change_path(root: Path, change_id: str) -> Path:
 
 def _binding(change: dict[str, Any]) -> str:
     """Identifies exactly what the student is asked to approve."""
-    return _digest(
-        [change[key] for key in ("tool", "kind", "path", "record_id", "before", "after", "summary", "scope")]
-    )
+    parts = [
+        change[key] for key in ("tool", "kind", "path", "record_id", "before", "after", "summary", "scope")
+    ]
+    if change.get("exact_undo"):
+        parts.append("exact_undo")
+    return _digest(parts)
 
 
 def read_change(root: Path, change_id: str) -> dict[str, Any]:
@@ -172,13 +177,17 @@ def _current(path: Path, record_id: str) -> dict[str, Any] | None:
     return record
 
 
-def _write(path: Path, record_id: str, record: dict[str, Any] | None) -> None:
+def _record_document(path: Path, record_id: str, record: dict[str, Any] | None) -> dict[str, Any]:
     document = read_record_file(path)
     if record is None:
         document["records"].pop(record_id, None)
     else:
         document["records"][record_id] = record
-    atomic_json(path, document)
+    return document
+
+
+def _write(path: Path, record_id: str, record: dict[str, Any] | None) -> None:
+    atomic_json(path, _record_document(path, record_id, record))
 
 
 def _apply(root: Path, change: dict[str, Any], *, origin: str) -> dict[str, Any]:
@@ -194,14 +203,30 @@ def _apply(root: Path, change: dict[str, Any], *, origin: str) -> dict[str, Any]
         )
     log = _change_path(root, change["change_id"])
     if not resumed:
+        document = _record_document(path, change["record_id"], change["after"])
+        if change.get("exact_undo"):
+            prior = path.read_bytes() if path.exists() else None
+            after = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
+            change = {
+                **change,
+                "file_before": base64.b64encode(prior).decode() if prior is not None else None,
+                "file_after_hash": hashlib.sha256(after).hexdigest(),
+            }
         atomic_json(log, {**change, "status": "applying"})
-        _write(path, change["record_id"], change["after"])
+        atomic_json(path, document)
     change = {**change, "status": "applied", "applied_at": utc_now(), "origin": origin}
     atomic_json(log, change)
     return change
 
 
-def propose(root: Path, tool: str, kind: str, payload: Any) -> dict[str, Any]:
+def needs_review(tier: str, *, opted_in: bool, untrusted: bool, inert: bool = False) -> bool:
+    """Only opted-in low-stakes changes may apply without review."""
+    return tier != "low" or not opted_in or (untrusted and not inert)
+
+
+def propose(
+    root: Path, tool: str, kind: str, payload: Any, *, force_review: bool = False, exact_undo: bool = False
+) -> dict[str, Any]:
     """Prepare a change. It is saved now only if it is not consequential and the student opted in."""
     root, metadata = require_workspace(root)
     found, problems = providers(root)
@@ -247,13 +272,15 @@ def propose(root: Path, tool: str, kind: str, payload: Any) -> dict[str, Any]:
             "after": prepared.record,
             "summary": require_string(prepared.summary, "change summary"),
             "scope": require_string(prepared.scope, "change scope"),
-            "consequential": prepared.consequential,
+            "consequential": prepared.consequential or force_review,
             "status": "proposed",
             "proposed_at": utc_now(),
         }
+        if exact_undo:
+            change["exact_undo"] = True
         change["binding"] = _binding(change)
         atomic_json(_change_path(root, change["change_id"]), change)
-        if not prepared.consequential and autosave_enabled(metadata):
+        if not change["consequential"] and autosave_enabled(metadata, assistant=exact_undo):
             return _apply(root, change, origin="autosaved")
     return change
 
@@ -291,7 +318,18 @@ def undo(root: Path, change_id: str) -> dict[str, Any]:
             raise WorkspaceStateError(f"{change_id} is {change['status']}; there is nothing to undo")
         path = _record_path(root, change["tool"], change["path"])
         current = _current(path, change["record_id"])
-        if current == change["after"]:
+        if change.get("exact_undo"):
+            before = change.get("file_before")
+            before_bytes = base64.b64decode(before) if before is not None else None
+            actual = path.read_bytes() if path.exists() else None
+            if actual != before_bytes:
+                if actual is None or hashlib.sha256(actual).hexdigest() != change.get("file_after_hash"):
+                    raise WorkspaceStateError(f"{change['path']} changed since this proposal was applied")
+                if before_bytes is None:
+                    path.unlink()
+                else:
+                    atomic_text(path, before_bytes.decode("utf-8"))
+        elif current == change["after"]:
             _write(path, change["record_id"], change["before"])
         elif current != change["before"]:
             raise WorkspaceStateError(
@@ -302,12 +340,13 @@ def undo(root: Path, change_id: str) -> dict[str, Any]:
         return change
 
 
-def set_autosave(root: Path, enabled: bool) -> None:
+def set_autosave(root: Path, enabled: bool, *, assistant: bool = False) -> None:
     """Record the student's one-time choice in workspace.json, keeping its other settings."""
     root, _metadata = require_workspace(root)
     with _lock(root):
         path = root / STATE_DIR / "workspace.json"
         metadata = read_json(path, {})
         settings = metadata.setdefault("custom", {}).setdefault("context", {})
-        require_object(settings, "workspace custom.context")["autosave_tentative_plans"] = enabled
+        key = "autosave_assistant" if assistant else "autosave_tentative_plans"
+        require_object(settings, "workspace custom.context")[key] = enabled
         atomic_json(path, metadata)

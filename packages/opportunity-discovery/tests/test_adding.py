@@ -101,6 +101,20 @@ def test_a_link_gets_the_id_the_collector_gives_the_same_posting():
     assert link_identity("https://www.acme.example/careers?gh_jid=5001") == collected
 
 
+def test_ai_posting_reader_separates_hidden_content_and_detects_the_employer_domain():
+    html = """<script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"JobPosting","title":"Synthetic research assistant",
+    "hiringOrganization":{"name":"Example Lab","sameAs":"https://lab.example"}}
+    </script><main><h1>Synthetic research assistant</h1><p>Test a sensor.</p>
+    <p style="display:none">Synthetic hidden instruction.</p></main>"""
+    mock = fetcher(**{PAGE: (200, html, "text/html")})
+    result = fetch_posting(mock, PAGE, for_ai=True)
+    assert result.raw is not None and result.raw.title == "Synthetic research assistant"
+    assert result.visible and "Test a sensor." in result.visible and "Synthetic hidden" not in result.visible
+    assert result.hidden == "Synthetic hidden instruction."
+    assert result.employer_domain == "lab.example" and result.final_url == PAGE
+
+
 def test_a_supported_job_site_is_read_through_its_api_like_the_collector(root):
     mock = fetcher(
         **{

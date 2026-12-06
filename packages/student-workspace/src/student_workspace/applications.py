@@ -28,6 +28,7 @@ from .context import opportunity_facts
 from .state import (
     WorkspaceStateError,
     atomic_json,
+    atomic_text,
     parse_timestamp,
     require_workspace,
     secure_workspace_path,
@@ -576,6 +577,11 @@ def set_status(
 
 def set_details(root: Path, application_id: str, **fields: Any) -> dict[str, Any]:
     """Change the title, link, deadline (the student's own) or next action."""
+    values = _details(fields)
+    return _update(root, application_id, lambda record: record.update(values))
+
+
+def _details(fields: dict[str, Any]) -> dict[str, Any]:
     allowed = {"title", "link", "deadline", "next_action"}
     if set(fields) - allowed:
         raise ApplicationError(f"unknown details: {', '.join(sorted(set(fields) - allowed))}")
@@ -599,7 +605,50 @@ def set_details(root: Path, application_id: str, **fields: Any) -> dict[str, Any
                 "date": _day(action["date"], "next action date") if action.get("date") else None,
             }
         )
-    return _update(root, application_id, lambda record: record.update(values))
+    return values
+
+
+def prepare_agent_details(root: Path, application_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """Prepare the assistant's limited details change against exact application bytes."""
+    if set(fields) not in ({"next_action"}, {"deadline"}):
+        raise ApplicationError("The assistant can propose a next action or deadline here.")
+    values = _details(fields)
+    folder = root / find_application(root, application_id)["path"]
+    path = secure_workspace_path(root, root / FOLDER, folder / RECORD, "application record")
+    before = path.read_bytes().decode("utf-8")
+    record = _validate(json.loads(before))
+    if record["application_id"] != application_id:
+        raise ApplicationError("The application record changed while preparing the proposal.")
+    after = _validate({**record, **values, "updated_at": utc_now()})
+    return {
+        "before": before,
+        "after": json.dumps(after, indent=2, sort_keys=True) + "\n",
+        "relative": path.relative_to(root).as_posix(),
+        "values": values,
+    }
+
+
+def write_agent_details(
+    root: Path, relative: str, expected: str, replacement: str, *, resume: bool = False
+) -> None:
+    """Apply or undo a prepared details change under the application lock."""
+    with workspace_lock(root, FOLDER):
+        path = secure_workspace_path(root, root / FOLDER, root / relative, "application record")
+        if path.name != RECORD or not path.is_file() or path.stat().st_nlink != 1:
+            raise ApplicationError("The application record is missing or changed.")
+        current = path.read_bytes().decode("utf-8")
+        if resume and current == replacement:
+            return
+        if current != expected:
+            raise ApplicationError("The application changed since this proposal.")
+        previous_record = _validate(json.loads(expected))
+        new_record = _validate(json.loads(replacement))
+        if previous_record.keys() != new_record.keys() or any(
+            previous_record[key] != new_record[key]
+            for key in previous_record.keys() - {"updated_at", "next_action", "deadline"}
+        ):
+            raise ApplicationError("The proposed application details are invalid.")
+        atomic_text(path, replacement)
 
 
 def set_posting(root: Path, application_id: str, text: str, *, kind: str = "full") -> dict[str, Any]:

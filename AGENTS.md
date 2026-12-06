@@ -15,9 +15,11 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 
 ## Hard rules
 
-1. **No model or LLM dependency, no telemetry.** The code is deterministic;
-   the user's own agent does the AI work. Third-party packages are added only
-   for a feature that needs them (the local app uses FastAPI and uvicorn).
+1. **AI is optional and off until connected.** The core works without a model.
+   AI runs only when the student starts it. There is no telemetry. Before
+   connecting, show what a run may send: the posting, résumé, relevant workspace
+   knowledge and drafts. Keep never-held and semi-sensitive values out of model
+   requests. Add a dependency only when a feature needs it.
 2. **No personal data in this repository.** Skills, fixtures and examples are
    synthetic or generic. Private state lives only in a user-selected workspace.
 3. **Updates never touch personal files.** The installer changes only
@@ -26,14 +28,18 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 4. **`src/student_workspace/installer.py` stays standard-library only and
    imports nothing from this package**: the wizard loads it before anything is
    installed.
-5. **Never overwrite user-owned files.** Generated WORKSPACE.md blocks and skill
-   pointers are rewritten only when setup created them; text outside the blocks
-   and files setup did not write are left alone.
+5. **Never overwrite user-owned files.** Outside-agent conventions are optional:
+   WORKSPACE.md blocks, skill pointers, manifest `instructions` and `skills`,
+   and handoffs under `requests/`. Preserve existing WORKSPACE.md blocks and
+   personal text. Save reviewed document edits as new revisions. The CLI remains
+   available for maintenance and tests.
 6. **Windows is the primary platform.** Use `pathlib`, `os.replace` for atomic
    writes, and forward slashes in any path written to JSON. WSL/Linux results
    do not verify Windows behavior.
-7. **No submissions or authenticated automation.** Application handoffs prepare
-   files for the user; nothing is submitted, sent or uploaded.
+7. **Application submission requires the student's confirmation of the exact
+   package.** Only the submission feature may send that confirmed package. No
+   other sending, uploading or submitting for the student. The foundation has
+   no browser or submission tool.
 8. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
@@ -43,6 +49,12 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 9. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
+10. **Never hold personal secrets in student records.** Do not ask for or store
+    national IDs, identity document numbers or scans, payment details, login
+    credentials, immigration document numbers, tax documents, medical or
+    disability data, background-check consents, or criminal-history details.
+    There is no override. Provider authentication material is handled only by
+    the provider connection, outside the workspace.
 
 ## Where things live
 

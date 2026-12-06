@@ -1,5 +1,39 @@
 # Validation
 
+## 0.5.0 Foundation (2026-12-06)
+
+Tests ran on native Windows. The test environments used Python 3.14.6 and
+3.15.2. Fresh installer trials used Python 3.14.10 and 3.15.2.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Full suites including installer tests passed on both versions (458 passed and two wizard tests skipped on 3.14.6, 460 passed on 3.15.2). After the plan re-consent fix, both versions passed the full non-installer suite (443 tests each, including the two wizard tests). Both also passed the 69 focused AI and workspace-tool tests. |
+| Static checks | Ruff lint and format and mypy passed on both interpreters. Ruff checks for the release scripts passed. |
+| Frontend | TypeScript, Vitest (19 passed) and the Vite production build passed on Node 24.18.0. The run review test displayed all 11 proposals and the full URL before sending confirmation. |
+| Fresh install and first launch | Local 0.5.0 release archives installed all three packages on both native Python versions. Each workspace check exited 0. The installed app served the built frontend and all three AI declarations with AI off. |
+| Upgrade | Upgraded disposable copies of a real workspace from the published 0.4.0 release on Python 3.14.10 and 3.15.2. The 0.5.0 backups measured 583,114,551 bytes in 45.2 seconds and 583,114,715 bytes in 72.4 seconds, respectively. Both copies retained byte-identical outside-agent instructions and served the installed app with AI off. The workspace check reported stale data (exit 2) before and after both upgrades. Both copies were deleted. |
+
+The automated provider and workspace fixtures are synthetic. The fake provider
+ran on a local HTTP server and supplied OAuth and Responses replies to the
+production connection and run routes. Confirmations used the normal session,
+Origin and header checks. The app has no test mode or auto-confirm setting.
+
+| Foundation requirement | Verification |
+| --- | --- |
+| Existing app without AI | The local application routes worked with AI disconnected. The test fails if the app calls the OpenAI transport in that state. |
+| ChatGPT sign-in and restart | The fake authorization exercised PKCE, the loopback callback, a signed synthetic ID token, scope checks and credential reload by a new app. Live sign-in and restart: **not verified (needs owner sign-in)**. |
+| DPAPI and backups | Native DPAPI protected the fake tokens in Local AppData. The test inspected the full backup and workspace and checked that the token material stayed out. |
+| Refresh, sign-out and usage limits | Two refresh callers produced one exchange and read the rotated token. Sign-out called revocation with that token and deleted the connection. A scripted provider limit returned a readable error. Live refresh, revocation and exhaustion: **not verified (needs owner sign-in)**. |
+| OpenAI API key and connection notice | The fake API-key flow ran the same task path. The UI and route presented what is sent and the storage and training distinction. Live key-funded tasks: **not verified (needs an authorized API key)**. |
+| Three modules and extensibility | Installed declarations loaded for Core, Opportunity Discovery and Academic Planning. A synthetic fourth module ran a tool without adding routes. A broken declaration surfaced independently. |
+| Tiers and proposed revisions | Verified default review, explicit opt-in, the separate legacy preference, post-reading restrictions and the full tool inventory. Codex-format patches produced diffs, wrote new revisions after confirmation and preserved originals. |
+| Untrusted posting data and link confirmation | The posting step had no tools. After untrusted tool input, a labeled note autosaved and the next action waited for review. A model-suggested link made no fetch before an authenticated same-origin confirmation that displayed the full URL. |
+| Run review and undo | Eleven proposals appeared in the API and screen. Undo restored the application-record hash, removed untouched new files and listed the student-edited file with its hash preserved. Existing wording and document decisions were exercised through their review and undo routes. |
+| Text, image and link posting reads | Tested each input against the fake model. Hidden fixture text was flagged and withheld. Independent rule warnings covered fees, Telegram, an SSN request and a differing employer domain, and survived a model reply with no warnings. Live hidden-text run: **not verified (needs owner sign-in)**. |
+| Wording and document comments | Scripted results appeared in the existing review screens. The original résumé wording and document bytes were unchanged before review. Live ChatGPT first-use runs: **not verified (needs owner sign-in)**. |
+| Docs | Updated `AGENTS.md`, the public updates plan and the decisions log. The training-setting finding cites the provider documentation. |
+
+
 ## 0.4.0: applications (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Adds the application page's files, previews and suggested next action

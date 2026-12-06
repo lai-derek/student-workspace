@@ -240,16 +240,19 @@ def add_link(
     return _result("added", opportunity_id=identifier)
 
 
-def _fetch(root: Path, url: str, fetcher: Fetcher | None) -> FetchedPosting:
+def _fetch(root: Path, url: str, fetcher: Fetcher | None, *, for_ai: bool = False) -> FetchedPosting:
+    def fetch(client: Fetcher) -> FetchedPosting:
+        return fetch_posting(client, url, for_ai=True) if for_ai else fetch_posting(client, url)
+
     if fetcher is not None:
-        return fetch_posting(fetcher, url)
+        return fetch(fetcher)
     cfg, errors = load_workspace_config(root)
     if errors:
         raise WorkspaceStateError("configuration errors: " + "; ".join(errors))
     cfg.fetch.max_retries = min(cfg.fetch.max_retries, 1)  # the student is waiting
     own = Fetcher(cfg)  # in-memory cache: the collection database is not touched
     try:
-        return fetch_posting(own, url)
+        return fetch(own)
     finally:
         own.close()
         own.conn.close()

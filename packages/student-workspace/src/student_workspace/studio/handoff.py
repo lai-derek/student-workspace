@@ -25,22 +25,19 @@ def _evidence(note: dict[str, Any]) -> dict[str, Any]:
     return {"id": note["id"], "title": note["title"], "body": note["body"]}
 
 
-def ask_ai(
+def section_target(
     studio: Studio,
     version_id: str,
     section_id: str,
-    instruction: str,
     *,
     application_id: str | None = None,
-    references: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Ask about one section, optionally for an application, whose posting the request then uses."""
+    """The existing handoff and in-app wording review use the same section snapshot."""
     version = studio.version(version_id)
     section = next((s for s in version["sections"] if s["id"] == section_id), None)
     if section is None:
         raise StudioError("section not found in this version")
-    instruction = _text(instruction, "request", limit=1500)
-    target = {
+    return {
         "kind": TARGET_KIND,
         "id": section_id,
         "url": None,
@@ -68,6 +65,22 @@ def ask_ai(
         ],
         "posting_excerpt": posting_text(studio, version, application_id)[:3000],
     }
+
+
+def ask_ai(
+    studio: Studio,
+    version_id: str,
+    section_id: str,
+    instruction: str,
+    *,
+    application_id: str | None = None,
+    references: tuple[str, ...] = (),
+    target: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ask about one section, optionally for an application, whose posting the request then uses."""
+    instruction = _text(instruction, "request", limit=1500)
+    if target is None:
+        target = section_target(studio, version_id, section_id, application_id=application_id)
     links = [{"kind": "resume", "id": version_id}]
     if application_id is not None:
         links.append({"kind": "application", "id": application_id})
@@ -76,7 +89,7 @@ def ask_ai(
             links.append({"kind": "opportunity", "id": opportunity})
     request_text = (
         "Application Studio: suggest alternative wordings for the bullets in the "
-        f'"{section["title"]}" section of {version["name"]}.\n\n'
+        f'"{target["section"]}" section of {target["version"]}.\n\n'
         f"What the student asked: {instruction}\n\n"
         "The section's bullets and their ids are in target.json. Write drafts/variants.json as\n"
         '{"schema_version": "1.0", "variants": '

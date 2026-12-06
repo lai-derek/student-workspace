@@ -15,12 +15,13 @@ import difflib
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..agent_requests import request_folder
 from ..application_checks import check_application_request
-from ..state import WorkspaceStateError, atomic_json, utc_now, workspace_lock
+from ..state import WorkspaceStateError, atomic_json, workspace_lock
 from .handoff import MAX_VARIANTS, TARGET_KIND, VARIANTS_FILE
 from .markup import plain
 from .render import Renderer
@@ -65,14 +66,14 @@ def save_decision(root: Path, request_path: str, key: str, decision: dict[str, A
         if decision is None:
             decisions.pop(key, None)
         else:
-            decisions[key] = {**decision, "decided_at": utc_now()}
+            decisions[key] = {**decision, "decided_at": datetime.now(UTC).isoformat()}
         atomic_json(
             request_folder(root, request_path) / REVIEW_FILE,
             {"schema_version": "1.0", "decisions": decisions},
         )
 
 
-def _key(bullet_id: str, text: str) -> str:
+def suggestion_key(bullet_id: str, text: str) -> str:
     return f"{bullet_id}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
 
@@ -146,7 +147,7 @@ def wording_review(studio: Studio, request_path: str, version_id: str | None = N
         rows.append(
             {
                 "index": index,
-                "key": _key(bullet_id, text.strip()),
+                "key": suggestion_key(bullet_id, text.strip()),
                 "bullet_id": bullet_id,
                 "entry": based_on[bullet_id]["entry"],
                 "based_on": original,
@@ -165,7 +166,7 @@ def wording_review(studio: Studio, request_path: str, version_id: str | None = N
                 "pages_if_used": _pages_with(studio, version_id, version, bullet_id, text.strip())
                 if now
                 else None,
-                "decision": decisions.get(_key(bullet_id, text.strip())),
+                "decision": decisions.get(suggestion_key(bullet_id, text.strip())),
             }
         )
     return {
@@ -269,3 +270,29 @@ def _undo(studio: Studio, version_id: str, row: dict[str, Any], previous: dict[s
         ).fetchone()
         if in_use is None:
             studio.delete_variant(variant_id)
+
+
+def undo_run_choice(root: Path, request_path: str, key: str, decision: dict[str, Any]) -> None:
+    """Reverse a run's saved variant while leaving newer edits and selections in place."""
+    version_id = decision["version_id"]
+    bullet_id = decision["bullet_id"]
+    variant = decision.get("variant_id")
+    with Studio(root) as studio, studio.transaction():
+        if decision["choice"] == "use":
+            current = studio._version_bullet(version_id, bullet_id)
+            if (
+                current["variant_id"] != variant
+                or current["override_text"] is not None
+                or current["raw_typst"] is not None
+                or current["variant_text"] != decision["proposed"]
+            ):
+                raise StudioError("The selected wording changed since this proposal was used.")
+        if decision.get("created_variant"):
+            used_elsewhere = studio.conn.execute(
+                "SELECT 1 FROM version_bullets WHERE variant_id = ? AND (? != 'use' OR version_id != ?)",
+                (variant, decision["choice"], version_id),
+            ).fetchone()
+            if used_elsewhere:
+                raise StudioError("The saved wording was selected since this proposal was reviewed.")
+        _undo(studio, version_id, {"bullet_id": bullet_id}, decision)
+    save_decision(root, request_path, key, None)

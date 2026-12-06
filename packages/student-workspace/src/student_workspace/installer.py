@@ -364,11 +364,18 @@ def install(
 
         log.step(0.8, "Registering tools")
         cli = str(_venv_bin(venv, CORE))
-        log.run([cli, "init", str(workspace)])
+        core_version = release_tool(release, CORE)["version"].split(".")[:2]
+        preserve = (
+            ["--preserve-instructions"]
+            if all(part.isdecimal() for part in core_version)
+            and tuple(int(part) for part in core_version) >= (0, 5)
+            else []
+        )
+        log.run([cli, "init", str(workspace), *preserve])
         for row in rows:
             recorded = current.get(row["name"], {}).get("options")
             chosen_options = (options or {}).get(row["name"], recorded if isinstance(recorded, list) else [])
-            command = [cli, "register", str(workspace), str(tools / row["name"])]
+            command = [cli, "register", str(workspace), str(tools / row["name"]), *preserve]
             for option in chosen_options:
                 command += ["--option", option]
             log.run(command)

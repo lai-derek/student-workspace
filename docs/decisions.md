@@ -7,6 +7,117 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-06: AI is optional and runs inside the app
+
+**Problem.** The handoff workflow makes students switch apps and move the
+same material between them. Each module needs the same way to offer help and
+show proposed changes.
+
+**Choice.** Keep all deterministic features available without AI. A student
+connects a provider and starts each run. The core discovers tools declared by
+registered modules and keeps the proposals for run review and undo. A student
+can opt into automatic low-stakes changes. After reading untrusted content,
+the assistant can automatically save only labeled posting fields, notes and
+drafts. Consequential changes require review.
+
+**How we'll know.** A disconnected app stays offline. A broken module
+declaration leaves the other modules available. Run review lists every proposal
+and undo leaves subsequent student edits alone.
+
+---
+
+## 2026-12-06: Application submission requires a confirmed package
+
+**Problem.** A posting or form can change after a student reviews their
+answers. Submitting the resulting form could send something the student did
+not authorize.
+
+**Choice.** In stage 3, bind confirmation to the package hash, destination,
+answers, exact files and attestations. The app compares the filled form to
+that package before allowing Submit on a checked system. The student clicks on
+other systems. A manual submission stays available through a copy sheet.
+Foundation and Drafting have no agent submission tool.
+
+**How we'll know.** Changing the package or introducing a form discrepancy
+blocks Submit. The recorded submission agrees with the confirmed package and
+the form values the app read.
+
+---
+
+## 2026-12-06: Data the workspace never holds
+
+**Problem.** Some application questions ask for information that does not
+belong in a student workspace, its backups, or a model request.
+
+**Choice.** Do not collect identity numbers and documents, payment details,
+credentials, tax documents, health and disability data, criminal-history
+details, or background-check consents. Recognizable patterns can be flagged.
+The Personal details feature will use encrypted values for authorized contact
+and eligibility fields, with placeholders for model calls. A form requiring
+never-held data goes to the manual copy sheet.
+
+**How we'll know.** Fixtures cover the recognized patterns and confirm that
+defined private values stay out of model requests, search and logs.
+
+---
+
+## 2026-12-06: Sign in with ChatGPT first
+
+**Problem.** Many students already use ChatGPT. The app needs common tooling
+and review behavior across billing options.
+
+**Choice.** Use Sign in with ChatGPT for plan usage, with an OpenAI API key as
+an alternative. Both send Responses requests with `store: false`. The app
+stores authentication material with Windows DPAPI outside the workspace. The
+connection screen describes which material a run may send. OpenAI documents
+API data controls and the ChatGPT consumer training preference separately. Its
+developer documentation does not specify whether that preference applies to
+third-party Sign in with ChatGPT inference. The interface makes no training
+opt-out claim based on the Responses storage setting.
+
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) ·
+[Using a ChatGPT plan in other apps](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) ·
+[ChatGPT data use](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance) ·
+[OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data)
+
+**How we'll know.** Sign-in survives an app restart, refreshes serialize,
+sign-out revokes the session, and both billing routes use the same tasks.
+
+---
+
+## 2026-12-06: Adopt the Codex patch format for local proposals
+
+**Problem.** The assistant needs to read evidence and propose targeted edits
+without a shell or direct access to change student documents.
+
+**Choice.** Follow Codex's line-oriented read and search workflow and use its
+patch envelope for text additions and updates. The Python implementation and
+tool instructions are original. Patch operations produce a reviewable diff.
+The reviewed output is a new revision. Supported file types and workspace
+paths are checked before reading or proposing. Protected records use their
+own functions. [Codex patch implementation](https://github.com/openai/codex/blob/main/codex-rs/apply-patch/src/lib.rs) ·
+[Codex base instructions](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/prompts/base_instructions/default.md)
+
+**How we'll know.** A patch with an ineligible path is refused and the original
+stays byte-for-byte intact after a student accepts a revision.
+
+---
+
+## 2026-12-06: AI moves ahead of Interview Prep
+
+**Problem.** The later résumé walk-through stages need in-app AI feedback.
+
+**Choice.** Build optional AI in 0.5.0, Interview Prep in 0.6.0 and plan the
+desktop installer for 0.7.0. Interview practice uses the application and
+submission records from 0.4.0 and the optional provider connection from
+0.5.0. This replaces [The order of the next updates](#2026-12-01-the-order-of-the-next-updates).
+
+**How we'll know.** The foundation runs in the existing local app, and its
+deterministic features still work without a provider.
+
+---
+
+
 ## 2026-12-01: What was sent is kept, and reviews never change originals
 
 **Problem.** A student couldn't see later exactly which resume and answers went
