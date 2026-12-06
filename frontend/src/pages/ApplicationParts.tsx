@@ -95,7 +95,7 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
     <li className="submission">
       <div className="row">
         <b className="grow">
-          Sent {submission.submitted_on ?? submission.folder.slice(0, 10)}
+          {submission.method === "manual" ? "Submitted manually" : "Sent"} {submission.submitted_on ?? submission.folder.slice(0, 10)}
           {submission.corrects && <span className="muted"> · corrects {submission.corrects}</span>}
         </b>
         {submission.problems.length === 0 && files.length > 0 && <Badge tone="ok">copies unchanged</Badge>}

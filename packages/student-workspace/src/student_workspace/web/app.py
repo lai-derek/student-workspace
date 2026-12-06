@@ -24,6 +24,8 @@ from ..state import WorkspaceStateError
 from ..tools import registered_tools
 from .agent_api import agent_router
 from .applications_api import applications_router
+from .drafting_api import drafting_router
+from .personal_details_api import personal_details_router
 from .security import LocalGuard
 from .studio_api import studio_router
 from .tool_routes import mount_tools
@@ -98,6 +100,8 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(applications_router(root))
     app.include_router(studio_router(root))
     app.include_router(agent_router(root))
+    app.include_router(personal_details_router(root))
+    app.include_router(drafting_router(root))
     tools = mount_tools(app, root)
 
     def section_error(tool: str | None) -> str | None:

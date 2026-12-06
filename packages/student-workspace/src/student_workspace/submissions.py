@@ -33,6 +33,7 @@ from .applications import (
     read_record,
 )
 from .state import require_workspace, secure_workspace_path, utc_now, workspace_lock
+from .windows_protection import dpapi
 
 SUBMISSIONS = "submissions"
 SUBMISSION_ID = re.compile(r"sub_[0-9a-f]{12}")
@@ -130,6 +131,8 @@ def record_submission(
     resume_file: str | None = None,
     resume_lines: list[str] | None = None,
     corrects: str | None = None,
+    confirmed_package: dict[str, Any] | None = None,
+    private_answers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Record what was sent. Files are optional: without them the page says "No copy saved"."""
     root, _metadata = require_workspace(root)
@@ -168,7 +171,10 @@ def record_submission(
     for path in chosen:
         relative = path.relative_to(root).as_posix()
         name = _file_name(path.name, taken)
-        written.append((name, path.read_bytes(), relative))
+        data = path.read_bytes()
+        if confirmed_package is not None and confirmed_package["file_hashes"].get(relative) != _sha256(data):
+            raise ApplicationError("A confirmed attachment changed before the submission was recorded.")
+        written.append((name, data, relative))
         if relative == resume_file:
             lines = (
                 resume_lines
@@ -200,6 +206,18 @@ def record_submission(
             raise ApplicationError(f"the answers are longer than {MAX_ANSWER} characters")
         written.append((_file_name("answers.md", taken), (body + "\n").encode("utf-8"), "pasted"))
 
+    if confirmed_package is not None:
+        written.append(
+            (
+                _file_name("confirmed-package.json", taken),
+                (json.dumps(confirmed_package, indent=2, sort_keys=True) + "\n").encode(),
+                "confirmed package",
+            )
+        )
+        if private_answers:
+            encrypted = dpapi(json.dumps(private_answers, ensure_ascii=False).encode(), protect=True)
+            written.append((_file_name("private-answers.bin", taken), encrypted, "encrypted answers"))
+
     submission_id = f"sub_{secrets.token_hex(6)}"
     record = {
         "schema_version": "1.0",
@@ -215,6 +233,10 @@ def record_submission(
             for name, content, origin in written
         ],
     }
+    if confirmed_package is not None:
+        record.update(
+            method="manual", package_hash=confirmed_package["hash"], destination=confirmed_package["url"]
+        )
     record_bytes = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
     with workspace_lock(root, FOLDER):
         folder = application_folder(root, find_application(root, application_id)["path"])

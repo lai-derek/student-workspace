@@ -1,0 +1,131 @@
+"""Personal details use the normal student-only routes and native Windows protection."""
+
+from __future__ import annotations
+
+import base64
+import json
+import zipfile
+
+import pytest
+import typst
+from fastapi.testclient import TestClient
+
+from student_workspace import context, personal_details, recovery, search
+from student_workspace.state import STATE_DIR, WorkspaceStateError
+from student_workspace.web.app import create_app
+from student_workspace.web.security import CSRF_HEADER
+from student_workspace.workspace import initialize_workspace
+
+ORIGIN = "http://127.0.0.1:8767"
+HEADERS = {"origin": ORIGIN, CSRF_HEADER: "1"}
+API = "/api/personal-details"
+ADDRESS = "47 Fictional Compass Terrace\nExample City"
+EMAIL = "synthetic-field-address@example.invalid"
+
+
+@pytest.fixture
+def app(tmp_path):
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    with TestClient(create_app(root, "synthetic-session", port=8767), base_url=ORIGIN) as browser:
+        assert (
+            browser.get("/api/session/start?token=synthetic-session", follow_redirects=False).status_code
+            == 303
+        )
+        yield root, browser
+
+
+def post(browser, path, *, status=200, **body):
+    response = browser.post(API + path, json=body, headers=HEADERS)
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def test_details_are_session_protected_encrypted_and_kept_out_of_search_and_context(app, tmp_path):
+    root, browser = app
+    with TestClient(create_app(root, "synthetic-session", port=8767), base_url=ORIGIN) as unsigned:
+        assert unsigned.get(API).status_code == 401
+    assert browser.post(API + "/home_address", json={}).status_code == 403
+    first = post(browser, "/home_address", revision=None, value=ADDRESS, may_include=False)
+    saved = post(browser, "/email", revision=first["revision"], value=EMAIL, may_include=True)
+    stale = post(browser, "/email", status=400, revision=first["revision"], value=EMAIL, may_include=False)
+    assert "another window" in stale["detail"]
+
+    path = root / STATE_DIR / "student-workspace" / "personal-details.bin"
+    encrypted = path.read_bytes()
+    assert ADDRESS.encode() not in encrypted and EMAIL.encode() not in encrypted
+    assert personal_details.load(root).authorized() == {"email": EMAIL}
+    asked = browser.get(API).json()
+    assert asked == saved
+    assert {item["id"] for item in asked["fields"]} == personal_details.FIELDS.keys()
+
+    index, _ = search.open_index(root)
+    try:
+        indexed = "\n".join(str(row) for row in index.iterdump())
+        assert ADDRESS not in indexed and EMAIL not in indexed and path.name not in indexed
+    finally:
+        index.close()
+    overview = json.dumps(context.overview(root))
+    assert "Fictional Compass" not in overview and EMAIL not in overview
+    destination = tmp_path / "backup.zip"
+    recovery.backup_workspace(root, destination, kind="state")
+    with zipfile.ZipFile(destination) as backup:
+        assert backup.read(path.relative_to(root).as_posix()) == encrypted
+
+    cleared = post(browser, "/email", revision=saved["revision"], value=None, may_include=False)
+    assert cleared["revision"] != saved["revision"]
+    assert personal_details.load(root).authorized() == {}
+
+
+def test_recovery_requires_explicit_reentry_when_windows_cannot_decrypt(app):
+    root, browser = app
+    valid = post(browser, "/email", revision=None, value=EMAIL, may_include=False)
+    vault = root / STATE_DIR / "student-workspace" / "personal-details.bin"
+    vault.write_bytes(b"An encrypted envelope that this Windows account cannot decrypt.")
+    unreadable = browser.get(API).json()
+    assert unreadable["revision"] != valid["revision"] and "Re-enter" in unreadable["error"]
+    refused = post(
+        browser, "/email", status=400, revision=unreadable["revision"], value=EMAIL, may_include=False
+    )
+    assert "Re-enter" in refused["detail"] and not personal_details.load(root).values
+    with pytest.raises(WorkspaceStateError, match="Re-enter"):
+        personal_details.load(root).authorized()
+    recovered = post(
+        browser,
+        "/email",
+        revision=unreadable["revision"],
+        value=EMAIL,
+        may_include=False,
+        replace_unreadable=True,
+    )
+    assert recovered["error"] is None and not personal_details.load(root).authorized()
+
+
+def test_sensitive_patterns_are_reported_locally_without_echoing_values(app):
+    root, browser = app
+    # Synthetic, publicly documented test numbers. No account or student data.
+    numbers = ["123-45-6789", "4111 1111 1111 1111", "021000021"]
+    result = post(browser, "/inspect", text="\n".join(numbers))
+    assert {item["kind"] for item in result["findings"]} == {"national_id", "card_number", "routing_number"}
+    body = json.dumps(result)
+    assert all(number not in body for number in numbers)
+    refusal = post(browser, "/ssn", status=400, revision=None, value=numbers[0], may_include=True)
+    assert numbers[0] not in json.dumps(refusal)
+    refusal = post(browser, "/home_address", status=400, revision=None, value=numbers[1], may_include=True)
+    assert "Payment card number pattern" in refusal["detail"]
+    assert numbers[1] not in json.dumps(refusal)
+    assert not personal_details.load(root).values
+
+
+def test_transcript_bytes_are_encrypted_and_not_returned_to_the_browser(app):
+    root, browser = app
+    content = typst.compile(b"Synthetic transcript")
+    encoded = base64.b64encode(content).decode()
+    stored = post(browser, "/transcript", revision=None, value=encoded, may_include=False)
+    transcript = next(item for item in stored["fields"] if item["id"] == "transcript")
+    assert transcript["present"] and transcript["value"] == ""
+    assert encoded not in json.dumps(stored)
+    assert personal_details.load(root).authorized() == {}
+    opted = post(browser, "/transcript", revision=stored["revision"], may_include=True)
+    assert opted["revision"] != stored["revision"]
+    assert personal_details.load(root).authorized() == {"transcript": encoded}

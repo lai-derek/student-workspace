@@ -14,7 +14,6 @@ from ..studio import handoff
 from ..studio.review import suggestion_key
 from ..studio.store import Studio
 from ..tools import registered_tools
-from .privacy import clean
 from .provider import OpenAI
 from .runner import schema, structured
 from .runs import Run
@@ -90,14 +89,14 @@ def _review_candidate(
             {
                 "type": "input_text",
                 "text": json.dumps(
-                    clean({"student_request": prompt, "material": target}),
+                    run.privacy.data({"student_request": prompt, "material": target}),
                     ensure_ascii=False,
                 ),
             }
         ],
     )
     rows = result.get(field)
-    return clean([item for item in rows[:50] if isinstance(item, dict)]) if isinstance(rows, list) else []
+    return [item for item in rows[:50] if isinstance(item, dict)] if isinstance(rows, list) else []
 
 
 def _write_response(
@@ -155,9 +154,9 @@ def review(provider: OpenAI, run: Run, kind: str, prompt: str, focus: dict[str, 
                 studio,
                 version,
                 section,
-                prompt,
+                run.privacy.text(prompt),
                 application_id=application,
-                target=target,
+                target=run.privacy.data(target),
             )
         _write_response(run.root, request, handoff.VARIANTS_FILE, "variants", rows)
         url = "/review/wording?" + urlencode({"request": request["request_path"], "version": version})
@@ -188,7 +187,9 @@ def review(provider: OpenAI, run: Run, kind: str, prompt: str, focus: dict[str, 
         ]
         if not rows:
             return "The model returned no comments tied to a unique passage."
-        request = document_review.request_review(run.root, application, ref, prompt, document=document)
+        request = document_review.request_review(
+            run.root, application, ref, run.privacy.text(prompt), document=run.privacy.data(document)
+        )
         _write_response(run.root, request, document_review.COMMENTS_FILE, "comments", rows)
         url = f"/applications/{application}/review?" + urlencode(
             {"document": ref, "request": request["request_path"]},

@@ -6,6 +6,8 @@ from typing import Any
 
 from ..applications import find_application, list_applications
 from ..state import WorkspaceStateError
+from ..studio.store import Studio
+from ..submissions import list_submissions, submission_file
 from . import Module, Tool, ToolContext
 from .runner import schema
 
@@ -121,4 +123,50 @@ def declare() -> Module:
             ),
         ),
         workspace.instructions,
+    )
+
+
+def _resume_evidence(ctx: ToolContext, args: dict[str, Any]) -> list[dict[str, Any]]:
+    query = _text(args, "query", 160).casefold()
+    ctx.mark_untrusted()
+    with Studio(ctx.root) as studio:
+        return [
+            {"id": item["id"], "title": item["title"], "body": item["body"][:2000]}
+            for item in studio.evidence()
+            if query in (item["title"] + "\n" + item["body"]).casefold()
+        ][:20]
+
+
+def _submitted_answers(ctx: ToolContext, args: dict[str, Any]) -> list[dict[str, str]]:
+    identifier = _text(args, "application_id", 64)
+    app = find_application(ctx.root, identifier)
+    ctx.mark_untrusted()
+    answers = []
+    for record in list_submissions(ctx.root, app)[:6]:
+        if record.get("method") != "manual" or record["problems"]:
+            continue
+        for item in record["files"]:
+            if item["name"] != "answers.md" or item["from"] != "pasted" or item["bytes"] > 240_000:
+                continue
+            path = submission_file(ctx.root, identifier, record["folder"], item["name"])
+            answers.append({"submitted_on": record["submitted_on"], "text": path.read_text("utf-8")[:5000]})
+    return answers
+
+
+def drafting_reads() -> tuple[Tool, ...]:
+    return (
+        Tool(
+            "search_resume_evidence",
+            "Search the student's résumé drive for evidence notes by text. Results include evidence IDs.",
+            schema({"query": STRING}),
+            "read",
+            _resume_evidence,
+        ),
+        Tool(
+            "read_submitted_answers",
+            "Read recorded manual answers for an application, with private values kept as placeholders.",
+            schema({"application_id": STRING}),
+            "read",
+            _submitted_answers,
+        ),
     )

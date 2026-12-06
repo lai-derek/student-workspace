@@ -1,5 +1,35 @@
 # Validation
 
+## 0.5.0 Drafting (2026-12-06)
+
+Validation used native Windows, Python 3.14.6 and 3.15.2, and Node 24.18.0.
+The fixtures use synthetic student details. The mock site's confirmation
+requests went through the application's session and Origin/header checks.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Initial full suites passed on 3.14.6 (468 passed, one wizard test skipped) and 3.15.2 (469 passed). The full repeat on 3.14.6 passed 469 tests. The repeat on 3.15.2 passed 468 with one WinError 5 while renaming an installer test's tools environment. That test passed by itself. The final non-installer suites passed on 3.14.6 (449 passed, two wizard tests skipped) and 3.15.2 (451 passed). |
+| Static checks | Ruff lint and formatting, mypy, and Ruff for the release scripts passed on both versions. |
+| Frontend | TypeScript, Vitest (20 tests), and the Vite production build passed. The package screen test checked the complete destination, form action, attestation, attachment SHA-256, answer length limit, and confirmation binding after an edit. |
+| Fresh install | The local Stage 2 archives installed on Python 3.14 and 3.15. Both workspace checks exited 0. The installed app served its built frontend and Personal details route. |
+| Upgrade | The local Stage 2 archives replaced the Foundation build on a disposable copy of a real workspace using Python 3.15.2. The installer made a 583,113,095-byte backup, preserved outside-agent instructions byte for byte, and served the frontend and Personal details route. The workspace check reported stale data (exit 2) both before and after. The copy was removed. |
+
+| Stage 2 requirement | Verification |
+| --- | --- |
+| Personal details | Native DPAPI protected the records and transcript. Per-field opt-in, stale edits, and the student-only API were checked. Requests and tool outputs captured at the fake provider, the run log, search index, and context were checked for private values. Synthetic SSN, card, and routing numbers triggered the import warnings. The unreadable-ciphertext test verified the re-entry message and recovery. A second Windows account was unavailable for a direct cross-account test. |
+| Résumé | The fake provider produced a proposal from a pinned synthetic résumé. The PDF fit one page, passed the existing PDF checks, used embedded template fonts, and its links responded to a local server. Each citation referred to linked evidence. Both readers had separate requests with only the résumé and posting and no tools. A repeated finding stopped after two rounds. The code caps the loop at three reader rounds. The unsupported change became a question, and Studio preserved the starting version through review. |
+| Form scan | Chrome scanned labels, native choices, a custom widget, hidden and off-screen fields, an iframe, and uploads. The scan blocked a scripted POST. An isolated check forced the Chrome fallback and scanned a mock in installed Microsoft Edge. The labeling call had neither workspace data nor tools. The form's fee and unusual action destination were flagged. The SSN field went to manual entry. |
+| Draft and confirmation | The fake request capture showed the extracted questions and workspace evidence. The answer stage offered read tools and received neither the source page nor hidden control values. Any voluntary demographic question stayed blank. The package held private placeholders and the confirmation bound the final answers and attachment hashes. Changes to the package or an attached file invalidated confirmation. |
+| Document | An AI-drafted cover letter was edited and saved as separate revisions. The original bytes stayed intact. The PDF text matched the latest saved revision, and the older revision could not be rendered as the current document. |
+| Copy sheet and manual record | The sheet resolved the authorized phone locally and downloaded only the confirmed transcript. The record was marked manual and kept placeholders beside the DPAPI-encrypted answers and transcript. The same-user backup and restore retained matching hashes and decrypted values. |
+| Live mock | The connected ChatGPT account ran the scan, drafted an answer from a synthetic project in the profile, and reached the copy sheet after confirmation. The sheet expanded the phone locally, left the SSN for manual entry, and sent no form submission. |
+
+Playwright is installed in Stage 2 because reading custom controls, visibility,
+and frames requires a browser. Playwright 1.65.3 and greenlet occupy approximately
+118 MB of installed files on Python 3.15. The scanner opens an isolated Chrome
+or Edge context for a student-selected URL. Tests cover single-page mock forms.
+Authenticated, multi-step, and redirected sites were not validated.
+
 ## 0.5.0 Foundation (2026-12-06)
 
 Tests ran on native Windows. The test environments used Python 3.14.6 and
@@ -21,16 +51,17 @@ Origin and header checks. The app has no test mode or auto-confirm setting.
 | Foundation requirement | Verification |
 | --- | --- |
 | Existing app without AI | The local application routes worked with AI disconnected. The test fails if the app calls the OpenAI transport in that state. |
-| ChatGPT sign-in and restart | The fake authorization exercised PKCE, the loopback callback, a signed synthetic ID token, scope checks and credential reload by a new app. Live sign-in and restart: **not verified (needs owner sign-in)**. |
+| ChatGPT sign-in and restart | The fake authorization exercised PKCE, the loopback callback, a signed synthetic ID token, scope checks and credential reload by a new app. On December 6, 2026, the owner signed in live, and a second app process loaded the saved connection. The live model checks used `gpt-6.2-sol` and synthetic data. |
 | DPAPI and backups | Native DPAPI protected the fake tokens in Local AppData. The test inspected the full backup and workspace and checked that the token material stayed out. |
-| Refresh, sign-out and usage limits | Two refresh callers produced one exchange and read the rotated token. Sign-out called revocation with that token and deleted the connection. A scripted provider limit returned a readable error. Live refresh, revocation and exhaustion: **not verified (needs owner sign-in)**. |
+| Refresh, sign-out and usage limits | Two refresh callers produced one exchange and read the rotated token. Sign-out called revocation with that token and deleted the connection. A scripted provider limit returned a readable error. Live refresh, revocation and exhaustion: **not verified**. |
 | OpenAI API key and connection notice | The fake API-key flow ran the same task path. The UI and route presented what is sent and the storage and training distinction. Live key-funded tasks: **not verified (needs an authorized API key)**. |
 | Three modules and extensibility | Installed declarations loaded for Core, Opportunity Discovery and Academic Planning. A synthetic fourth module ran a tool without adding routes. A broken declaration surfaced independently. |
 | Tiers and proposed revisions | Verified default review, explicit opt-in, the separate legacy preference, post-reading restrictions and the full tool inventory. Codex-format patches produced diffs, wrote new revisions after confirmation and preserved originals. |
 | Untrusted posting data and link confirmation | The posting step had no tools. After untrusted tool input, a labeled note autosaved and the next action waited for review. A model-suggested link made no fetch before an authenticated same-origin confirmation that displayed the full URL. |
 | Run review and undo | Eleven proposals appeared in the API and screen. Undo restored the application-record hash, removed untouched new files and listed the student-edited file with its hash preserved. Existing wording and document decisions were exercised through their review and undo routes. |
-| Text, image and link posting reads | Tested each input against the fake model. Hidden fixture text was flagged and withheld. Independent rule warnings covered fees, Telegram, an SSN request and a differing employer domain, and survived a model reply with no warnings. Live hidden-text run: **not verified (needs owner sign-in)**. |
-| Wording and document comments | Scripted results appeared in the existing review screens. The original résumé wording and document bytes were unchanged before review. Live ChatGPT first-use runs: **not verified (needs owner sign-in)**. |
+| Text, image and link posting reads | Tested each input against the fake model. Hidden fixture text was flagged and withheld. Independent rule warnings covered fees, Telegram, an SSN request and a differing employer domain, and survived a model reply with no warnings. The live posting extraction flagged the hidden instruction and excluded it from the extracted content. |
+| Workspace tool | The live assistant read a synthetic workspace file through its read tool. |
+| Wording and document comments | Scripted and live results reached the existing review screens. The original résumé wording and document bytes stayed intact. |
 | Docs | Updated `AGENTS.md`, the public updates plan and the decisions log. The training-setting finding cites the provider documentation. |
 
 
