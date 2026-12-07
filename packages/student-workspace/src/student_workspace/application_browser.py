@@ -125,7 +125,12 @@ class ApplicationBrowser:
                         else:
                             if cmd.binding != session.binding:
                                 raise WorkspaceStateError("The confirmed package changed. Open it again.")
-                            response = session.submit() if cmd.operation == "submit" else session.recheck()
+                            if cmd.operation == "submit":
+                                response = session.submit()
+                            elif cmd.operation == "record":
+                                response = session.record_student()
+                            else:
+                                response = session.recheck()
                     except (WorkspaceStateError, Error, OSError, ValueError) as exc:
                         issue = (
                             exc

@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from playwright.sync_api import BrowserContext, Error, Page, Playwright, Request, Route
+from playwright.sync_api import APIResponse, BrowserContext, Error, Page, Playwright, Request, Route
 
 from .form_scan import _address, _public, _same_page
 from .state import WorkspaceStateError
@@ -131,6 +131,11 @@ class Gate:
         self.initial_open = True
         self.actions: set[str] = set()
         self.allowed: Callable[[Request], AbstractContextManager[bool]] | None = None
+        self.upload: Callable[[Route], bool] | None = None
+        self.read_allowed: Callable[[Request], bool] | None = None
+        self.read_observer: Callable[[Request, APIResponse], None] | None = None
+        self.confirmation: Callable[[str], bool] | None = None
+        self.preflight: set[str] = set()
         self.release_started = False
         self.response_status: int | None = None
         self.receipt = False
@@ -138,6 +143,7 @@ class Gate:
         self.rejected = False
         self.paused = False
         self.locked = False
+        self.student_control = False
         self.public = lru_cache(maxsize=150)(_public)
         page.context.route("**/*", self._route)
         page.context.route_web_socket(re.compile(".*"), lambda socket: socket.close())
@@ -149,6 +155,18 @@ class Gate:
             address = _address(url)
             if request.frame.page != self.page:
                 route.abort()
+                return
+            if self.student_control:
+                route.continue_()
+                return
+            if (
+                method == "OPTIONS"
+                and any(_matches(url, target) for target in self.preflight)
+                and request.headers.get("access-control-request-method") == "POST"
+            ):
+                self._get(route)
+                return
+            if method == "POST" and self.upload and self.upload(route):
                 return
             if method == "POST" and self.allowed and not self.release_started:
                 with self.allowed(request) as approved:
@@ -167,10 +185,23 @@ class Gate:
                     self.redirect = None
                     self._get(route)
                     return
+                if (
+                    self.release_started
+                    and self.confirmation
+                    and self.confirmation(url)
+                    and self.response_status is not None
+                    and 200 <= self.response_status < 300
+                ):
+                    self.receipt = self._get(route) == 200
+                    return
             elif (
-                not self.locked
-                and not any(_matches(url, action) for action in self.actions)
-                and (address == self.origin or self.origin[1] not in LOOPBACK and self.public(address[1]))
+                self.read_allowed
+                and self.read_allowed(request)
+                or (
+                    not self.locked
+                    and not any(_matches(url, action) for action in self.actions)
+                    and (address == self.origin or self.origin[1] not in LOOPBACK and self.public(address[1]))
+                )
             ):
                 self._get(route)
                 return
@@ -194,13 +225,15 @@ class Gate:
                 self.receipt = receipt_text(reply.text()[:100_000])
         route.fulfill(response=reply)
 
-    @staticmethod
-    def _get(route: Route) -> None:
+    def _get(self, route: Route) -> int:
         reply = route.fetch(timeout=9_000, max_redirects=0)
         if 300 <= reply.status < 400:
             route.abort()
         else:
+            if self.read_observer:
+                self.read_observer(route.request, reply)
             route.fulfill(response=reply)
+        return reply.status
 
     def close(self) -> None:
         self.allowed = None

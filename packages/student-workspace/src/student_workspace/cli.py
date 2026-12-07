@@ -529,7 +529,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         args,
         result,
         [f"installed: Student Workspace {result['release']}"]
-        + [f"backup: {result['backup']}", f"check exit code: {result['check_exit_code']}"],
+        + [f"backup: {result['backup']}", f"check exit code: {result['check_exit_code']}"]
+        + [f"Before the update: {problem}" for problem in result["preexisting_problems"]],
     )
     return 0
 

@@ -11,7 +11,7 @@ import pytest
 
 import test_ai_foundation as foundation
 from conftest import mock_form
-from student_workspace import form_browser, greenhouse
+from student_workspace import form_browser, greenhouse, greenhouse_transport
 from student_workspace.application_browser import browser_for
 from student_workspace.form_fill import ApplicationForm
 from test_ai_foundation import MODEL, call, client, connect, message, post
@@ -45,6 +45,12 @@ HTML = b"""<!doctype html>
 </form>
 <script>
  const city = document.querySelector('#city');
+ if (location.pathname === '/scripted') {
+   document.querySelector('form').onsubmit = async event => {
+     event.preventDefault();
+     await fetch('/scripted-receipt', {method:'POST', body:new FormData(event.target)});
+   };
+ }
  city.onclick = () => document.querySelector('#cities').hidden = false;
  document.querySelector('#springfield').onclick = () => {
     city.value = 'Springfield';
@@ -72,7 +78,7 @@ HTML = b"""<!doctype html>
  }
 </script>
 </body>"""
-SEND_METHODS = [("checked", "automated"), ("unchecked", "student")]
+SEND_METHODS = [("checked", "automated"), ("unchecked", "student"), ("scripted", "student")]
 
 
 @pytest.fixture
@@ -179,7 +185,9 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
         monkeypatch.setattr(greenhouse, "seed", lambda _url, _rows: None)
     api = client(root)
     connect(api)
-    app, base, approved, data = prepared(root, api, forms)
+    app, base, approved, data = prepared(
+        root, api, forms, path="/scripted" if system == "scripted" else "/apply"
+    )
     binding = approved["hash"]
     image_fallback = system == "checked" and channel == "msedge"
     wire.output.append(helper_call("click_reference", {"ref": "field"}))
@@ -201,15 +209,19 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     if method == "student":
         assert ready["state"] == "manual_submit", ready
         post(api, base + "/browser/submit", {"binding": binding}, status=400)
+        post(api, base + "/browser/record", {"binding": binding}, status=400)
         assert not forms.posts
         switch.student_click = True
         deadline = time.monotonic() + 20
         outcome = {}
         while time.monotonic() < deadline:
             outcome = api.get(base + "/browser").json()
-            if outcome.get("state") != "manual_submit":
+            if outcome.get("state") == "student_control" and forms.posts:
                 break
             time.sleep(0.1)
+        assert outcome["state"] == "student_control", outcome
+        assert not api.get(f"/api/applications/{app['application_id']}").json()["submissions"]
+        outcome = post(api, base + "/browser/record", {"binding": binding})
     else:
         assert ready["state"] == "ready", ready
         assert not forms.posts
@@ -234,7 +246,11 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     record_dir = root / submissions[0]["path"]
     assert (record_dir / "resume.pdf").read_bytes() == data
     assert hashlib.sha256(data).hexdigest() in (record_dir / "confirmed-package.json").read_text("utf-8")
-    assert "observed" in json.loads((record_dir / "confirmed-package.json").read_text("utf-8"))
+    snapshot = json.loads((record_dir / "confirmed-package.json").read_text("utf-8"))
+    assert "observed" in snapshot
+    if method == "student":
+        assert submissions[0]["confirmation_source"] == "student"
+        assert snapshot["observation_stage"] == "before_handover"
     if method == "automated":
         post(api, base + "/browser/submit", {"binding": binding})
         assert len(forms.posts) == 1
@@ -398,6 +414,226 @@ def test_unchecked_page_cannot_submit_without_a_trusted_browser_click(root, wire
     }"""
     post(api, base + "/browser/recheck", {"binding": binding})
     assert not forms.posts
+
+
+def test_unchecked_scripted_handoff_blocks_a_changed_hidden_field(root, browser, forms):
+    switch, _, _ = browser
+    api = client(root)
+    _, base, package, _ = prepared(root, api, forms, path="/scripted")
+    switch.change = "() => document.querySelector('#source').value = 'changed'"
+    outcome = post(api, base + "/browser/start", {"binding": package["hash"]})
+    assert outcome["state"] == "blocked", outcome
+    assert "hidden, disabled, or off-screen value changed" in json.dumps(outcome)
+    assert not forms.posts
+
+
+HOSTED_PAGE = b"""<!doctype html><body>
+<form id="application-form" method="get" action="/mock/jobs/123">
+  <label>First Name <input id="first_name" required></label>
+  <label>Project <textarea id="question_42" required></textarea></label>
+  <label>Technology <select id="question_43" required><option value="">Choose</option>
+    <option value="17">Python</option></select></label>
+  <div class="file-upload" role="group" aria-labelledby="upload-label-resume" aria-required="true">
+    <div id="upload-label-resume">Resume</div>
+    <input id="resume" type="file" style="position:absolute;clip:rect(0,0,0,0)" required>
+  </div>
+  <input type="hidden" id="source" value="original">
+  <button type="submit">Submit application</button>
+</form>
+<script>
+let attachment;
+const loaders = window.__remixContext.state.loaderData;
+const submitPath = loaders['routes/$url_token_.jobs_.$job_post_id'].submitPath;
+const policy = fetch(loaders.root.ENV.JBEN_URL +
+  '/uncacheable_attributes/presigned_fields?fields%5B%5D=resume').then(r => r.json());
+const field = document.querySelector('#resume');
+field.onchange = async () => {
+  const form = new FormData();
+  const config = await policy;
+  const key = config.resume.key.replace('{timestamp}', String(Date.now())).replace('{unique_id}', 'abc123');
+  const file = field.files[0];
+  form.append('utf8', '\xe2\x9c\x93');
+  for (const [name,value] of Object.entries(config.resume.fields)) form.append(name, value);
+  form.append('key', key);
+  form.append('authenticity_token', '1234');
+  form.append('Content-Type', 'application/octet-stream');
+  form.append('file', document.body.dataset.mode === 'upload' ? new File(['changed'], file.name) : file);
+  const uploader = field.closest('.file-upload');
+  field.remove();
+  const response = await fetch(config.url, {method:'POST',body:form});
+  if (response.ok) {
+    attachment = {name:file.name, url:config.url + '/' + key};
+    const label = document.createElement('div');
+    label.className = 'file-upload__filename';
+    label.textContent = file.name;
+    uploader.append(label);
+  }
+};
+document.querySelector('form').onsubmit = async event => {
+  event.preventDefault();
+  if (!attachment) return;
+  const body = {
+    fingerprint: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    job_application: {
+      first_name: document.querySelector('#first_name').value,
+      last_name: '', email: '', from_job_board_renderer: true,
+      resume_url: attachment.url, resume_url_filename: attachment.name,
+      answers_attributes: {
+        42: {question_id:'42', priority:0, text_value:document.querySelector('#question_42').value},
+        43: {question_id:'43', priority:1, answer_selected_options_attributes:{
+          0:{question_option_id:document.querySelector('#question_43').value}
+        }},
+      },
+      demographic_answers:[], data_compliance:{}, attachments:{}, employments:[], mapped_url_token:null,
+      appcast_click_id:null, time_zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+    },
+  };
+  const original = JSON.stringify(body);
+  const altered = document.body.dataset.mode === 'json';
+  if (altered) body.job_application.answers_attributes[42].text_value = 'changed';
+  if (document.body.dataset.mode === 'reference') body.job_application.resume_url += '-other';
+  const destination = document.body.dataset.mode === 'destination' ? '/different' : submitPath;
+  const send = text => fetch(destination, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:text
+  });
+  const response = await send(JSON.stringify(body)).catch(() => altered ? send(original) : null);
+  if (response?.ok) location.assign('/mock/jobs/123/confirmation');
+};
+</script></body>"""
+
+
+@pytest.fixture
+def hosted_form(monkeypatch):
+    received = []
+
+    def board_get(path):
+        if path.startswith("/uncacheable_attributes/presigned_fields?"):
+            return (
+                200,
+                json.dumps(
+                    {
+                        "url": storage.url + "/storage",
+                        "resume": {
+                            "key": "fixture/uploads/resume/{timestamp}-{unique_id}",
+                            "fields": {
+                                "policy": "synthetic policy",
+                                "x-amz-signature": "synthetic signature",
+                            },
+                        },
+                    }
+                ).encode(),
+                "application/json",
+            )
+        return 404, b"Missing"
+
+    def posting_get(path):
+        if path == "/mock/jobs/123/confirmation":
+            return 200, b"<p>Thank you for applying.</p>"
+        payload = {
+            "state": {
+                "loaderData": {
+                    "root": {"ENV": {"JBEN_URL": board.url}},
+                    "routes/$url_token_.jobs_.$job_post_id": {
+                        "jobPostId": "123",
+                        "urlToken": "mock",
+                        "submitPath": board.url + "/mock/jobs/123",
+                        "confirmationPath": "/mock/jobs/123/confirmation",
+                        "jobPost": {
+                            "fingerprint": "a" * 40,
+                            "questions": [
+                                {"fields": [{"name": "first_name", "type": "input_text"}]},
+                                {"fields": [{"name": "question_42", "type": "textarea"}]},
+                                {"fields": [{"name": "question_43", "type": "multi_value_single_select"}]},
+                                {"fields": [{"name": "resume", "type": "input_file"}]},
+                            ],
+                        },
+                    },
+                }
+            },
+        }
+        page = HOSTED_PAGE.replace(
+            b"<body>",
+            b"<body><script>window.__remixContext = " + json.dumps(payload).encode() + b";</script>",
+            1,
+        )
+        return 200, page
+
+    with (
+        mock_form(b"", post=lambda _path: (201, b""), posts=received, cors=True) as storage,
+        mock_form(
+            b"", get=board_get, post=lambda _path: (200, b"{}", "application/json"), posts=received, cors=True
+        ) as board,
+        mock_form(b"", get=posting_get, posts=received) as site,
+    ):
+        monkeypatch.setattr(greenhouse, "posting", lambda _url: ("mock", "123"))
+        monkeypatch.setattr(greenhouse, "seed", lambda _url, _rows: None)
+        monkeypatch.setattr(
+            greenhouse_transport, "target_for", lambda _url: (board.url, "mock", "123", "/mock/jobs/123")
+        )
+        monkeypatch.setattr(greenhouse_transport, "storage_url", lambda url: url == storage.url + "/storage")
+        yield site
+
+
+@pytest.mark.parametrize(
+    ("change", "messages", "requests"),
+    [
+        ("exact", "confirmed receipt", ["/storage", "/mock/jobs/123"]),
+        ("upload", "upload file or SHA-256 differs", []),
+        ("json", "JSON differs", ["/storage"]),
+        ("reference", "JSON differs", ["/storage"]),
+        ("destination", "destination differs", ["/storage"]),
+        ("hidden", "hidden, disabled, or off-screen value changed", []),
+    ],
+)
+def test_hosted_greenhouse_compares_upload_and_application_json(
+    root, browser, hosted_form, change, messages, requests
+):
+    switch, _, _ = browser
+    api = client(root)
+    url = hosted_form.url + "/mock/jobs/123"
+    app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+    base = f"/api/applications/{app['application_id']}/drafting"
+    draft = post(api, base + "/scan", {"url": url})
+    assert draft["package"]["submit_url"] != url
+    fields = {row["name"]: row["id"] for row in draft["package"]["fields"]}
+    attachment = app["path"] + "/resume.pdf"
+    data = b"%PDF-1.4\nsynthetic hosted resume"
+    (root / attachment).write_bytes(data)
+    edited = post(
+        api,
+        base + "/edit",
+        {
+            "binding": draft["hash"],
+            "answers": {
+                fields["first_name"]: "Sample",
+                fields["question_42"]: "Synthetic project",
+                fields["question_43"]: "17",
+            },
+            "files": [attachment],
+            "uploads": {fields["resume"]: [attachment]},
+        },
+    )
+    approved = post(api, base + "/confirm", {"binding": edited["hash"]})
+    binding = approved["hash"]
+    outcome = post(api, base + "/browser/start", {"binding": binding})
+    assert outcome["state"] == "ready", outcome
+    assert not hosted_form.posts
+    switch.change = (
+        "() => document.querySelector('#source').value = 'changed'"
+        if change == "hidden"
+        else f"() => document.body.dataset.mode = {json.dumps(change)}"
+    )
+    outcome = post(api, base + "/browser/submit", {"binding": binding})
+    assert outcome["state"] == ("submitted" if change == "exact" else "blocked"), outcome
+    assert messages in json.dumps(outcome)
+    assert [path for path, _ in hosted_form.posts] == requests
+    if change == "exact":
+        assert data in hosted_form.posts[0][1]
+        record = api.get(f"/api/applications/{app['application_id']}").json()["submissions"][0]
+        assert record["method"] == "automated"
+        assert (root / record["path"] / "resume.pdf").read_bytes() == data
+        snapshot = json.loads((root / record["path"] / "confirmed-package.json").read_text("utf-8"))
+        assert snapshot["submit_url"] == draft["package"]["submit_url"]
 
 
 def test_greenhouse_api_seeds_closed_options(monkeypatch):

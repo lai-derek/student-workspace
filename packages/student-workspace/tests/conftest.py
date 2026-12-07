@@ -5,21 +5,36 @@ from types import SimpleNamespace
 
 
 @contextmanager
-def mock_form(content):
-    posts = []
+def mock_form(content, *, get=None, post=None, posts=None, cors=False):
+    if posts is None:
+        posts = []
 
     class Site(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.reply(200, content)
+            if get is None:
+                self.reply(200, content)
+            else:
+                self.reply(*get(self.path))
 
         def do_POST(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             posts.append((self.path, raw))
-            self.reply(200, b"<p>Thank you for applying.</p>")
+            if post is None:
+                self.reply(200, b"<p>Thank you for applying.</p>")
+            else:
+                self.reply(*post(self.path))
 
-        def reply(self, status, content):
+        def do_OPTIONS(self):
+            self.reply(204, b"")
+
+        def reply(self, status, content, media_type="text/html; charset=utf-8"):
             self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", media_type)
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))
+                self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS, POST")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)

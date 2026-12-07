@@ -24,7 +24,9 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
    synthetic or generic. Private state lives only in a user-selected workspace.
 3. **Updates never touch personal files.** The installer changes only
    `tools/`, backs up the workspace first, and restores the previous `tools/`
-   on failure. It refuses to replace a tool folder that is a Git checkout.
+   on failure. A workspace check error triggers a rollback only if it was
+   absent before the update. Setup reports existing errors. It refuses to
+   replace a tool folder that is a Git checkout.
 4. **`src/student_workspace/installer.py` stays standard-library only and
    imports nothing from this package**: the wizard loads it before anything is
    installed.

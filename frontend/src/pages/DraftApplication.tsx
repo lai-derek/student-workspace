@@ -40,6 +40,7 @@ interface Package {
   answers: Record<string, string>;
   files: Attachment[];
   uploads?: Record<string, string[]>;
+  submit_url?: string;
   warnings: string[];
 }
 interface DraftView {
@@ -293,6 +294,9 @@ export default function DraftApplication() {
           <Card title="Confirm package">
             <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
             {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
+            {current.submit_url && (
+              <p style={{ overflowWrap: "anywhere" }}>Greenhouse submission destination {current.submit_url}</p>
+            )}
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
             <Button disabled={busy || !view?.hash} onClick={() => void perform("Saving package…", async () => {
               const assignment = Object.keys(uploads).length || Object.keys(current.uploads ?? {}).length
@@ -331,6 +335,11 @@ export default function DraftApplication() {
               <Button disabled={busy} variant="primary"
                 onClick={() => void perform("Submitting the confirmed package…", () => browserAction("submit"))}>
                 Submit confirmed package
+              </Button>
+            )}
+            {browser?.binding === view.hash && browser.state === "student_control" && (
+              <Button disabled={busy} onClick={() => void perform("Recording receipt…", () => browserAction("record"))}>
+                Confirm that the site accepted my application
               </Button>
             )}
             {browser && browser.state !== "closed" && <Button disabled={busy}

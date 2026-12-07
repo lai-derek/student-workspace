@@ -250,6 +250,8 @@ def record_submission(
         record.update(
             method=method, package_hash=confirmed_package["hash"], destination=confirmed_package["url"]
         )
+        if method == "student":
+            record["confirmation_source"] = "student"
     record_bytes = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
     with workspace_lock(root, FOLDER):
         folder = application_folder(root, find_application(root, application_id)["path"])

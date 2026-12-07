@@ -11,10 +11,10 @@ Drafting.
 
 | Install and package checks | Result |
 | --- | --- |
-| Core pytest | The full native Windows suites passed on Python 3.14.6 (492 tests) and 3.15.2 (492 tests). Six Chrome and Edge cases passed on each version after the final click guard and crop changes. |
-| Static and frontend | Native Windows Ruff, mypy, and release-script lint passed on Python 3.14 and 3.15. Frontend typecheck, all 20 tests, and the production build passed. |
-| Fresh install | Both native Python 3.14 and 3.15 installed the local release archives, passed the workspace check with exit 0, and served the built frontend and Stage 3 routes with AI off. |
-| Upgrade | The installer replaced Stage 2 on a synthetic workspace on Python 3.15 and passed the workspace check with exit 0. The synthetic note and outside-agent instructions were retained and the new app started. Upgrade on a real-workspace copy was not verified. The copy already failed the Stage 2 audit with a source hash mismatch, and the Stage 3 installer refused the final check and used its rollback path. The original workspace was read only, and the disposable copies were removed. |
+| Core pytest | After the follow-up, the full native Windows suites passed on Python 3.14.6 and 3.15.2, 509 tests each, with none skipped. The suites include the Chrome and Edge cases in `test_form_submission.py`. |
+| Static and frontend | Native Windows Ruff check, Ruff format check, mypy (68 files), and release-script lint passed on Python 3.14 and 3.15. Frontend typecheck, all 20 tests, and the production build passed. |
+| Fresh install | Native Python 3.14 and 3.15 installed the final follow-up release archives in 56.5 s and 51.8 s. Both passed the workspace check with exit 0 and served the built frontend and Stage 3 routes with AI off. |
+| Upgrade | The installer replaced Stage 2 on a synthetic workspace on Python 3.15 and passed the workspace check with exit 0. The synthetic note and outside-agent instructions were retained and the new app started. Before the follow-up, the Stage 3 installer rolled back a copy that already had an audit error. The follow-up result is below. |
 
 | Stage 3 requirement | Verification |
 | --- | --- |
@@ -31,15 +31,36 @@ Drafting.
 | Browser isolation | Chrome and Edge used an application-only profile outside the workspace. A forced Chrome-unavailable trial opened installed Edge, and a cookie in a separate synthetic profile was absent. No existing browser profile or credentials were imported. |
 | Live workflow | A previously connected ChatGPT account running `gpt-6.2-sol` drafted answers and used the helper on the synthetic mock. The app compared the package, submitted to loopback, received a receipt, and recorded the résumé with the same SHA-256. |
 
-A read-only inspection of the hosted Headlands Greenhouse application found a
-JavaScript-managed JSON submission and separate attachment upload. The current
-browser gate supports native POST forms. The inspected hosted form therefore
-requires the copy sheet. Release support for that transport needs a verified
-way to compare the exact JSON and upload requests with the confirmed package.
-The same native-form limitation applies to unchecked systems that submit through
-JavaScript. No real submission was attempted.
-[Public form](https://job-boards.greenhouse.io/headlandstechnologiesllc/jobs/4227795009)
-[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+### Stage 3 follow-up
+
+- On native Chrome and Edge, a synthetic unchecked JavaScript form reached
+  handover only after an exact comparison. A changed hidden value blocked it.
+  A scripted POST and an app Submit call could not submit it. A trusted student
+  click reached the mock, and the student's own confirmation recorded the
+  comparison taken before handover.
+- The hosted Greenhouse mock uses the public form's two-request structure.
+  The posting, application endpoint, and storage endpoint use separate origins.
+  Tests allowed the exact file and JSON and reached the confirmation page.
+  They rejected different file bytes, an altered answer, an unknown attachment
+  reference, a different submission destination, and an injected hidden value.
+  Read-only Chrome checks on three public postings identified the configured
+  job endpoints, inspected signed upload metadata, and recognized the wrapped
+  file inputs with mutating requests blocked. Real end-to-end submission is not
+  verified (requires a real application). Payload shapes the adapter cannot
+  derive from the reviewed controls remain blocked.
+  [Public form](https://job-boards.greenhouse.io/headlandstechnologiesllc/jobs/4227795009)
+  [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+- Workspace setup tests cover reporting pre-existing errors and rolling back
+  when the new tool introduces a different error. Fresh installs on native
+  Python 3.14 and 3.15 passed and started with AI off. A Stage 2 upgrade on a
+  disposable real-workspace copy, using the final follow-up archives, completed
+  on Python 3.15.2. The installer took 199.2 seconds, including the
+  pre-update check and backup. The full run took 291.8 seconds, including
+  copying and baseline preparation. The backup was 583,199,342 bytes. Setup
+  reported the existing error without rolling back, preserved outside-agent
+  instructions, and served the updated app. The copy was removed. The existing
+  error reproduces with the 0.4.0 check on the same snapshot, so stages 1–3
+  did not cause it.
 
 ## 0.5.0 Drafting (2026-12-06)
 

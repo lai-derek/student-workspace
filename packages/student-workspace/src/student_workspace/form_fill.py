@@ -12,10 +12,10 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
-from playwright.sync_api import BrowserContext, ElementHandle, Error, FilePayload, Page, Request
+from playwright.sync_api import BrowserContext, ElementHandle, Error, FilePayload, Page, Request, Route
 
 from . import applications, drafting, form_scan, greenhouse, submissions
 from .agent.privacy import Redactor
@@ -24,12 +24,9 @@ from .agent.runner import Source
 from .application_files import application_file
 from .form_browser import MAX_PAYLOAD, Gate, Payload, file_entry, receipt_text, request_payload, text_entry
 from .form_widget import Widget, fill_widget
+from .greenhouse_transport import ATTACHMENT, Hosted
 from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace_path, utc_now, workspace_lock
 
-_FILE_INFO = """async el => Promise.all(Array.from(el.files || [], async file => {
-  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return [file.name, Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')];
-}))"""
 _PROTECTED = ("hidden", "offscreen", "disabled")
 _CHECKED = {"check", "true", "yes", "on", "1"}
 _UNCHECKED = {"", "leave unchecked", "false", "no", "off", "0"}
@@ -143,9 +140,19 @@ class ApplicationForm:
         context.on("page", lambda page: page.close() if page != self.page else None)
         self.gate = Gate(self.page, self.url)
         self.gate.actions = {field["action"] for field in self.fields.values()} | {self.url}
+        self.hosted = Hosted.for_page(self.url)
+        if self.hosted:
+            if self.package.get("submit_url") != self.hosted.destination:
+                raise WorkspaceStateError("Scan and confirm the hosted Greenhouse submission destination.")
+            self.gate.actions.add(self.hosted.destination)
+            self.gate.read_allowed = self.hosted.permitted_read
+            self.gate.read_observer = self.hosted.read_response
+            self.gate.confirmation = self.hosted.confirmation
         self.state: dict[str, Any] = {"state": "opening", "browser": browser, "binding": binding}
         self.filled = False
-        self.plan: tuple[str, Payload, dict[str, Any], ElementHandle] | None = None
+        self.plan: tuple[str, Payload | dict[str, Any], dict[str, Any], ElementHandle] | None = None
+        self.manual_observed: dict[str, Any] | None = None
+        self.wire_issue = ""
         self.click_time = 0.0
         self.armed_at = 0.0
         _, package_path = drafting._target(root, identifier)
@@ -197,12 +204,16 @@ class ApplicationForm:
 
         def click(event: dict[str, Any]) -> None:
             if (
-                self.plan
+                self.state["state"] == "manual_submit"
                 and event.get("executionContextId") == context_id
                 and event.get("name") == name
-                and event.get("payload") == self.plan[0]
+                and event.get("payload") == "student"
+                and self._page_matches()
             ):
-                self.click_time = time.monotonic()
+                self.gate.student_control = True
+                self._status(
+                    "student_control", "Confirm receipt here after the site accepts your application."
+                )
 
         self.cdp.on("Runtime.bindingCalled", click)
         self.cdp.send(
@@ -213,11 +224,13 @@ class ApplicationForm:
             (() => {{
               const grant = globalThis.{name};
               document.addEventListener('click', event => {{
-                const target = event.target.closest?.('button,input[type=submit]');
-                if (event.isTrusted && target?.form && target.type === 'submit') {{
-                  const action = target.hasAttribute('formaction') ? target.formAction : target.form.action;
-                  grant(action);
-                }}
+                const target = event.target.closest?.('button,input[type=submit],[role=button]');
+                if (!event.isTrusted || !target) return;
+                const label = (target.getAttribute('aria-label') ||
+                               target.value || target.innerText || '').trim();
+                if (target.form && target.type === 'submit' ||
+                    /^(submit|send|complete)( my| your)? application$|^submit$|^apply now$/i.test(label))
+                  grant('student');
               }}, true);
             }})();
         """,
@@ -248,7 +261,8 @@ class ApplicationForm:
             return self._status("blocked", "The browser could not load the reviewed link.")
         with suppress(Error):
             self.page.wait_for_load_state("load", timeout=2400)
-        self._install_click_listener()
+        if greenhouse.posting(self.url) is None:
+            self._install_click_listener()
         self.gate.locked = True
         return self.recheck()
 
@@ -267,7 +281,8 @@ class ApplicationForm:
 
     def _controls(self, row: dict[str, Any]) -> list[ElementHandle]:
         frame = self.page.frames[row["frame"] - 1]
-        return [form_scan.element_at(frame, slot) for slot in row["_slots"]]
+        hosted = greenhouse.posting(self.url) is not None
+        return [form_scan.element_at(frame, slot, hosted=hosted) for slot in row["_slots"]]
 
     def _diff(self, field: str, detail: str) -> dict[str, str]:
         return {"field": self.redact.text(field), "detail": detail}
@@ -319,7 +334,19 @@ class ApplicationForm:
     def _value(self, row: dict[str, Any]) -> Any:
         if row["kind"] == "file":
             (control,) = self._controls(row)
-            return control.evaluate(_FILE_INFO)
+            selected = control.evaluate(form_scan.FILE_INFO)
+            if not selected and self.hosted and (upload := self.hosted.uploaded.get(row["name"])):
+                filename, sha, _url = upload
+                shown = control.evaluate("""el => {
+                    const label = el.querySelector('.file-upload__filename');
+                    if (!label?.checkVisibility()) return null;
+                    const copy = label.cloneNode(true);
+                    copy.querySelectorAll('button').forEach(button => button.remove());
+                    return copy.textContent.trim();
+                }""")
+                if shown == filename:
+                    return [[filename, sha]]
+            return selected
         return row["_current"]
 
     def _geared(self, field: dict[str, Any], row: dict[str, Any]) -> Any:
@@ -333,7 +360,7 @@ class ApplicationForm:
         kind = row["kind"]
         if kind == "file":
             names = self.package.get("uploads", {}).get(field["id"], [])
-            if names:
+            if names and (not self.hosted or self.gate.upload):
                 payload: list[FilePayload] = [
                     {
                         "name": self.files[name]["name"],
@@ -342,9 +369,16 @@ class ApplicationForm:
                     }
                     for name in names
                 ]
-                self.gate.paused = True
+                self.gate.paused = self.gate.upload is None
                 try:
-                    target.set_input_files(payload, timeout=2000)
+                    control = (
+                        target
+                        if (target.get_attribute("type") or "").lower() == "file"
+                        else target.query_selector("input[type=file]")
+                    )
+                    if control is None:
+                        raise WorkspaceStateError("The website did not offer the reviewed file control.")
+                    control.set_input_files(payload, timeout=2000)
                     self.page.wait_for_timeout(150)
                 finally:
                     self.gate.paused = False
@@ -444,6 +478,16 @@ class ApplicationForm:
                 observed[field["id"]] = {"protected_value": row.get("protected_value")}
                 continue
             desired, actual = self._geared(field, row), self._value(row)
+            if (
+                self.hosted
+                and row["kind"] == "file"
+                and desired
+                and not actual
+                and row["name"] not in self.hosted.uploaded
+            ):
+                # Hosted uploads start on the approved submit action, after other fields match.
+                observed[field["id"]] = {"files": desired}
+                continue
             if not _equivalent(desired, actual) or field["required"] and desired in ("", None, [], False):
                 message = (
                     "The selected file and its SHA-256 do not match."
@@ -475,11 +519,11 @@ class ApplicationForm:
         if len(candidates) != 1:
             raise WorkspaceStateError("This page does not have one reviewable form. Use the copy sheet.")
         frame, index, action, method = candidates.pop()
-        if method != "post" and greenhouse.posting(self.url) is not None:
+        if method != "post" and not self.hosted:
             raise WorkspaceStateError(
                 "This Greenhouse page uses a separate upload and submission flow. Use the copy sheet."
             )
-        if frame != 1 or method != "post" or drafting._origin(action) != drafting._origin(self.url):
+        if frame != 1 or drafting._origin(action) != drafting._origin(self.url):
             raise WorkspaceStateError(
                 "The form uses a different destination or an unsupported submission method."
             )
@@ -499,6 +543,19 @@ class ApplicationForm:
             raise WorkspaceStateError("The Submit button overrides the reviewed form settings.")
         if not form.count():
             raise WorkspaceStateError("The reviewed form disappeared.")
+        if self.hosted:
+            if (
+                method != "get"
+                or not self.hosted.configured
+                or form.get_attribute("id") != "application-form"
+            ):
+                raise WorkspaceStateError(
+                    "The hosted Greenhouse job could not be verified. Use the copy sheet."
+                )
+            values = self._hosted_values(rows)
+            timezone = self.page.evaluate("() => Intl.DateTimeFormat().resolvedOptions().timeZone")
+            self.plan = self.hosted.destination, self.hosted.expected(values, timezone), observed, button
+            return
         wire: Payload = Counter()
         for row in rows.values():
             if row["form"] != index or row["frame"] != 1 or row["disabled"] or not row["_submit_name"]:
@@ -522,7 +579,100 @@ class ApplicationForm:
                 wire[text_entry(name, value)] += 1
         self.plan = action, wire, observed, button
 
+    def _hosted_values(self, rows: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        assert self.hosted is not None
+        values: dict[str, Any] = {}
+        for key, field in self.fields.items():
+            row = rows[key]
+            name = row["name"]
+            if any(field[flag] for flag in (*_PROTECTED, "never_held", "voluntary")):
+                continue
+            if row["kind"] == "file":
+                assignment = self._expected_files(field)
+                if assignment and (
+                    len(assignment) != 1
+                    or not ATTACHMENT.fullmatch(name)
+                    or name not in self.hosted.questions
+                ):
+                    raise WorkspaceStateError("The selected file has no known Greenhouse upload field.")
+                continue
+            answer = self.answers[field["id"]]
+            if row["kind"] == "checkbox" and name.endswith("[]"):
+                if _answer(row, field, answer):
+                    option = row["_dom_id"].removeprefix(name + "_")
+                    if not option.isdecimal():
+                        raise WorkspaceStateError("A Greenhouse checkbox option could not be verified.")
+                    values.setdefault(name, []).append(option)
+            elif name:
+                values[name] = (
+                    _choice(field, answer) if row["role"] == "combobox" else self._geared(field, row)
+                )
+        return values
+
+    def _upload_hosted(self, field: dict[str, Any], row: dict[str, Any], filename: str, sha: str) -> None:
+        hosted = self.hosted
+        assert hosted is not None
+        name = row["name"]
+        if name not in hosted.presign:
+            raise WorkspaceStateError(
+                "Greenhouse did not provide an upload destination for the reviewed file."
+            )
+
+        def send(route: Route) -> bool:
+            if name in hosted.uploaded or self.wire_issue:
+                return False
+            try:
+                if route.request.frame != self.page.main_frame or not self._page_matches():
+                    raise WorkspaceStateError("The page left the confirmed job during the Greenhouse upload.")
+                remote = hosted.check_upload(route.request, name, filename, sha)
+                with self._binding_locks():
+                    reply = route.fetch(timeout=13_000, max_redirects=0)
+                if not 200 <= reply.status < 300:
+                    raise WorkspaceStateError("Greenhouse did not accept the reviewed attachment.")
+                hosted.uploaded[name] = filename, sha, remote
+                route.fulfill(response=reply)
+                return True
+            except (Error, OSError, TypeError, ValueError, KeyError, WorkspaceStateError) as exc:
+                self.wire_issue = (
+                    str(exc)
+                    if isinstance(exc, WorkspaceStateError)
+                    else "The Greenhouse upload could not be verified."
+                )
+                return False
+
+        self.gate.upload = send
+        self.gate.preflight = {hosted.upload_url}
+        self.wire_issue = ""
+        try:
+            self._fill_native(field, row, [[filename, sha]])
+            deadline = time.monotonic() + 12
+            while name not in hosted.uploaded and not self.wire_issue and time.monotonic() < deadline:
+                self.page.wait_for_timeout(100)
+        finally:
+            self.gate.upload = None
+            self.gate.preflight.clear()
+        if name in hosted.uploaded:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if _equivalent(self._value(row), [[filename, sha]]):
+                    return
+                self.page.wait_for_timeout(100)
+        raise WorkspaceStateError(self.wire_issue or "The Greenhouse attachment could not be verified.")
+
+    def _upload_attachments(self) -> None:
+        assert self.hosted is not None
+        rows, _fee = self._rows()
+        for key, field in self.fields.items():
+            if field["kind"] != "file":
+                continue
+            assignment = self._expected_files(field)
+            if assignment and rows[key]["name"] not in self.hosted.uploaded:
+                ((filename, sha),) = assignment
+                self._upload_hosted(field, rows[key], filename, sha)
+
     def recheck(self) -> dict[str, Any]:
+        if self.manual_observed is not None:
+            return dict(self.state)
         self.gate.allowed = None
         if self.gate.release_started or self.state["state"] == "submitted":
             return self.tick()
@@ -575,64 +725,92 @@ class ApplicationForm:
             return self._status(
                 "handoff", "Complete the listed fields in the application browser, then recheck.", differences
             )
+        if greenhouse.posting(self.url) is None:
+            self.manual_observed = observed
+            self.selection = None
+            return self._status(
+                "manual_submit", "The live form matches. Click Submit yourself in the application browser."
+            )
         try:
             self._submit_plan(rows, observed)
         except WorkspaceStateError as exc:
             return self._status("blocked", str(exc))
-        if greenhouse.posting(self.url) is not None:
-            self.gate.rejected = False
-            return self._status("ready", "The live form matches this confirmed package.")
-        self._arm("student")
-        return self._status(
-            "manual_submit", "The live form matches. Click Submit yourself in the application browser."
-        )
+        self.gate.rejected = False
+        return self._status("ready", "The live form matches this confirmed package.")
 
     def _arm(self, method: str) -> None:
         self.click_time = 0.0
         self.armed_at = time.monotonic()
         self.gate.rejected = False
+        self.wire_issue = ""
         self.method = method
         self.gate.allowed = self._authorize
+        if self.hosted:
+            self.gate.preflight = {self.hosted.destination}
+
+    @contextmanager
+    def _binding_locks(self) -> Iterator[None]:
+        with ExitStack() as locks:
+            for name in ("application-drafting", "applications", "personal-details"):
+                locks.enter_context(workspace_lock(self.root, name))
+            drafting.confirmed(self.root, self.identifier, self.binding)
+            if read_json(self.journal, {}).get("pending") or self._existing():
+                raise WorkspaceStateError("This package already has a pending or recorded submission.")
+            yield
 
     @contextmanager
     def _authorize(self, request: Request) -> Iterator[bool]:
+        if self.hosted and not self.hosted.is_submission(request):
+            yield False
+            return
         valid = False
         try:
             if self.plan is not None:
                 action, expected, _observed, _button = self.plan
                 clicked = self.click_time >= self.armed_at and time.monotonic() - self.click_time <= 5
-                valid = (
-                    clicked
-                    and form_scan._same_page(request.url, action)
-                    and request.frame == self.page.main_frame
-                    and self._page_matches()
-                    and request_payload(request) == expected
-                )
+                if clicked and request.frame == self.page.main_frame and self._page_matches():
+                    if self.hosted:
+                        self.hosted.check_submission(request, cast("dict[str, Any]", expected))
+                        valid = True
+                    else:
+                        valid = (
+                            form_scan._same_page(request.url, action) and request_payload(request) == expected
+                        )
+        except WorkspaceStateError as exc:
+            self.wire_issue = str(exc)
         except Error, OSError, ValueError:
-            pass
+            if self.hosted:
+                self.wire_issue = "The Greenhouse JSON request could not be verified."
         if not valid:
+            self.gate.allowed = None
+            self.gate.preflight.clear()
+            self.gate.rejected = True
             yield False
             return
         with ExitStack() as locks:
-            valid = False
             try:
-                for name in ("application-drafting", "applications", "personal-details"):
-                    locks.enter_context(workspace_lock(self.root, name))
-                drafting.confirmed(self.root, self.identifier, self.binding)
-                if not read_json(self.journal, {}).get("pending") and not self._existing():
-                    atomic_json(
-                        self.journal, {"pending": True, "binding": self.binding, "started_at": utc_now()}
-                    )
-                    valid = True
+                locks.enter_context(self._binding_locks())
+                atomic_json(self.journal, {"pending": True, "binding": self.binding, "started_at": utc_now()})
             except OSError, ValueError, WorkspaceStateError:
-                pass
-            yield valid
+                self.gate.allowed = None
+                self.gate.preflight.clear()
+                self.gate.rejected = True
+                yield False
+            else:
+                yield True
 
     def submit(self) -> dict[str, Any]:
         if greenhouse.posting(self.url) is None:
             raise WorkspaceStateError("Only a checked Greenhouse posting can use the app's Submit action.")
         if self.recheck()["state"] != "ready":
             return dict(self.state)
+        if self.hosted:
+            try:
+                self._upload_attachments()
+            except WorkspaceStateError as exc:
+                return self._status("blocked", str(exc))
+            if self.recheck()["state"] != "ready":
+                return dict(self.state)
         assert self.plan is not None
         self._arm("automated")
         self.click_time = time.monotonic()
@@ -645,11 +823,14 @@ class ApplicationForm:
             return self._status("closed", "The application browser was closed.")
         if self.state["state"] == "submitted":
             return dict(self.state)
+        if self.manual_observed is not None:
+            return dict(self.state)
         if wait:
             with suppress(Error):
                 self.page.wait_for_timeout(700)
         if self.gate.release_started:
             self.gate.allowed = None
+            self.gate.preflight.clear()
             if (
                 self.gate.receipt
                 or self.gate.response_status in {302, 303}
@@ -687,8 +868,29 @@ class ApplicationForm:
             return self._status(
                 "unverified", "A request was sent. Verify receipt in the browser before trying again."
             )
-        if self.gate.rejected and self.state["state"] in {"ready", "manual_submit"}:
+        if (self.gate.rejected or self.wire_issue) and self.state["state"] == "ready":
             return self._status(
-                "blocked", "The outgoing request did not match the confirmed package or destination."
+                "blocked",
+                self.wire_issue or "The outgoing request did not match the confirmed package or destination.",
             )
         return dict(self.state)
+
+    def record_student(self) -> dict[str, Any]:
+        if self.state["state"] == "submitted":
+            return dict(self.state)
+        if not self.gate.student_control or self.manual_observed is None:
+            raise WorkspaceStateError("Submit the application yourself before confirming receipt.")
+        with workspace_lock(self.root, "application-drafting"):
+            record = drafting.record_confirmed(
+                self.root,
+                self.identifier,
+                self.package,
+                self.authorized,
+                "student",
+                observed=self.manual_observed,
+                file_contents={
+                    name: item["buffer"] for name, item in self.files.items() if name != drafting.TRANSCRIPT
+                },
+            )
+        self.state["submission"] = {"method": "student", "submission_id": record["submission_id"]}
+        return self._status("submitted", "The student confirmed receipt. The application was recorded.")

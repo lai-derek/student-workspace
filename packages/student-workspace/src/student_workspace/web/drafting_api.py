@@ -118,6 +118,10 @@ def drafting_router(root: Path) -> APIRouter:
     def submit_browser(application_id: str, body: PackageHash) -> dict[str, Any]:
         return browser_for(root).call("submit", application_id, body.binding)
 
+    @router.post("/browser/record")
+    def record_browser(application_id: str, body: PackageHash) -> dict[str, Any]:
+        return browser_for(root).call("record", application_id, body.binding)
+
     @router.post("/browser/close")
     def close_browser(application_id: str) -> dict[str, Any]:
         return browser_for(root).call("close", application_id)

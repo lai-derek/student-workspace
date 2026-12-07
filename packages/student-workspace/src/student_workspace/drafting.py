@@ -16,6 +16,7 @@ from . import (
     context,
     form_scan,
     greenhouse,
+    greenhouse_transport,
     personal_details,
     sensitive_patterns,
     submissions,
@@ -156,6 +157,10 @@ def snapshot(root: Path, identifier: str, url: str) -> dict[str, Any]:
         "uploads": {},
         "details_revision": personal_details.load(root).revision,
     }
+    hosted = greenhouse_transport.target_for(url)
+    if hosted:
+        origin, _board, _job, job_path = hosted
+        package["submit_url"] = origin + job_path
     with workspace_lock(root, "application-drafting"):
         current, path = _target(root, identifier)
         if current["link"] != url:
@@ -554,10 +559,12 @@ def record_confirmed(
         confirmed_package={
             "hash": expected,
             "url": package["url"],
+            **({"submit_url": package["submit_url"]} if "submit_url" in package else {}),
             "file_hashes": {item["path"]: item["sha256"] for item in package["files"]},
             "form": package["fields"],
             "answers": answers,
             **({"observed": observed, "uploads": package.get("uploads", {})} if observed is not None else {}),
+            **({"observation_stage": "before_handover"} if method == "student" else {}),
         },
         private_answers=private,
         method=method,

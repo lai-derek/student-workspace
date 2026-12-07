@@ -22,38 +22,54 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from . import greenhouse
 from .state import WorkspaceStateError
 
 MAX_FIELDS = 250
 MAX_FRAMES = 24
+FILE_INFO = """async el => Promise.all(Array.from(
+  (el.type === 'file' ? el : el.querySelector('input[type=file]'))?.files || [], async file => {
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return [file.name, Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')];
+}))"""
 
 CONTROLS = r"""
-() => {
+hosted => {
   const selectors = 'input, textarea, select, [role=combobox], [role=textbox], [role=checkbox], '
     + '[role=radiogroup], [role=switch], [contenteditable=true]';
+  const upload = 'form#application-form .file-upload[aria-labelledby^="upload-label-"]';
   const controls = [], roots = [document];
   const trim = (s, n = 1000) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   for (const root of roots) {
-    controls.push(...root.querySelectorAll(selectors));
+    controls.push(...root.querySelectorAll(hosted ? selectors + ',' + upload : selectors));
     for (const element of root.querySelectorAll('*'))
       if (element.shadowRoot) roots.push(element.shadowRoot);
   }
   return controls.filter(el => !['button', 'submit', 'reset', 'image'].includes(el.type))
-    .filter(el => !el.matches('[role]') ||
+    .filter(el => !(hosted && el.type === 'file' && el.closest(upload)))
+    // React Select renders an unnamed, empty native validation shim until an option is selected.
+    .filter(el => !(hosted && el.form?.id === 'application-form' &&
+      el instanceof HTMLInputElement && !el.id && !el.name && !el.value &&
+      /(?:^|\s)remix-css-[\w-]+-requiredInput(?:\s|$)/.test(el.className)))
+    .filter(el => hosted && el.matches(upload) || !el.matches('[role]') ||
       el.matches('input, textarea, select') || !el.querySelector('input, textarea, select'))
     .slice(0, 251);
 }
 """
 
 READ_FIELDS = r"""
-(withValues) => {
+(hosted) => {
   const trim = (s, n = 1000) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
-  return (CONTROLS)().map((el, slot) => {
+  return (CONTROLS)(hosted).map((el, slot) => {
       const form = el.form || el.closest('form');
       const root = el.getRootNode();
+      const upload = hosted && form?.id === 'application-form' &&
+        el.matches('.file-upload[aria-labelledby^="upload-label-"]');
+      const uploadName = upload ? el.getAttribute('aria-labelledby').slice('upload-label-'.length) : '';
       const references = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
       const label = (
-        el.getAttribute('aria-label') || references.map(id => root.getElementById(id)?.textContent).join(' ')
+        el.getAttribute('aria-label')
+        || references.map(id => root.getElementById(id)?.textContent).join(' ')
         || Array.from(el.labels || [], part => part.textContent).join(' ') || ''
       ).trim();
       const description = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
@@ -66,7 +82,8 @@ READ_FIELDS = r"""
       const offscreen = rect.right <= 0 || rect.bottom <= 0 ||
         rect.left >= innerWidth ||
         (['absolute', 'fixed'].includes(style.position) && rect.top > innerHeight * 4);
-      const role = el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
+      const role = upload ? '' :
+        el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
       let options = [];
       if (el instanceof HTMLSelectElement) {
         options = Array.from(el.options).slice(0, 251).map(option => ({
@@ -81,14 +98,15 @@ READ_FIELDS = r"""
       }
       return {
         slot,
-        dom_id: el.id,
+        dom_id: uploadName || el.id,
         submit_name: el.name || '',
         stable: el.getAttribute('data-ui') || '',
         label,
         description,
-        name: trim(el.name || el.id, 200),
+        name: trim(uploadName || el.name || el.id, 200),
         hint: trim(el.getAttribute('placeholder'), 200),
-        kind: role && !el.matches('input,textarea,select') ? 'custom' : (el.type || el.tagName.toLowerCase()),
+        kind: upload ? 'file' : role && !el.matches('input,textarea,select') ? 'custom' :
+          (el.type || el.tagName.toLowerCase()),
         role,
         required: !!el.required || el.getAttribute('aria-required') === 'true',
         disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true',
@@ -103,15 +121,15 @@ READ_FIELDS = r"""
         method: form?.method || '',
         enctype: form?.enctype || '',
         form: form ? Array.from(document.forms).indexOf(form) : -1,
-        ...(withValues ? {
-          current: el.type === 'file' ? [] :
+        current: upload ? el.querySelector('input[type=file]')?.files?.length ||
+            el.querySelector('.file-upload__filename')?.innerText || 0 :
+          el.type === 'file' ? el.files?.length || 0 :
             ['checkbox','radio'].includes(el.type) ? el.checked :
             ['checkbox','switch'].includes(role) ? el.getAttribute('aria-checked') === 'true' :
             el.type === 'select-multiple' ? Array.from(el.selectedOptions, opt => opt.value) :
             el.closest('[class*="value-container"]')?.querySelector('[class*="single-value"]')?.innerText ??
               el.value ?? el.getAttribute('aria-valuetext') ?? el.getAttribute('data-value') ??
               (el.isContentEditable ? el.innerText : ''),
-        } : {}),
       };
     });
 }
@@ -122,8 +140,8 @@ def _signature(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def element_at(frame: Frame, slot: int) -> ElementHandle:
-    handle = frame.evaluate_handle(f"({CONTROLS})()[{slot}]")
+def element_at(frame: Frame, slot: int, *, hosted: bool) -> ElementHandle:
+    handle = frame.evaluate_handle(f"(hosted) => ({CONTROLS})(hosted)[{slot}]", hosted)
     element = handle.as_element()
     if element is None:
         handle.dispose()
@@ -201,6 +219,7 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
     radio: dict[tuple[int, int, str], dict[str, Any]] = {}
     seen: dict[tuple[Any, ...], int] = {}
     fee = False
+    hosted = greenhouse.posting(saved) is not None
     for frame_index, frame in enumerate(page.frames, start=1):
         frame_hidden = frame != page.main_frame and not frame.frame_element().is_visible()
         if not fee and not frame_hidden:
@@ -208,7 +227,7 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                 r"""() => /\b(?:application|processing|submission|registration)\s+fees?\b|\bpay to apply\b/i
                        .test(document.body?.innerText.slice(0, 100_000) || '')"""
             )
-        for row in frame.evaluate(READ_FIELDS, True):
+        for row in frame.evaluate(READ_FIELDS, hosted):
             if (
                 len(fields) >= MAX_FIELDS
                 or len(row["options"]) > MAX_FIELDS
@@ -265,11 +284,13 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                 ]
             )
             if row["hidden"] or row["offscreen"] or row["disabled"]:
+                if row["kind"] == "file" and isinstance(current, int) and current:
+                    current = element_at(frame, slot, hosted=hosted).evaluate(FILE_INFO)
                 row["protected_value"] = _signature(current)
             if row["kind"] == "radio":
                 row["_current"] = current
             if live:
-                row.update(_slots=[slot], _current=current, _submit_name=name)
+                row.update(_slots=[slot], _current=current, _submit_name=name, _dom_id=dom_id)
             row["id"] = f"field-{len(fields) + 1}"
             fields.append(row)
     if not fields:
