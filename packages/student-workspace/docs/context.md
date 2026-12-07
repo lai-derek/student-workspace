@@ -12,7 +12,7 @@ $sw = ".\tools\.venv\Scripts\student-workspace.exe"
 ```
 
 To try them without your own workspace, follow
-[run from source](https://github.com/lai-derek/student-workspace#run-from-source), then set `$workspace` to
+[run from source](../../../docs/development.md#run-from-source), then set `$workspace` to
 the demo folder and `$sw` to `.\.venv\Scripts\student-workspace.exe`. Use Python
 3.15 and open the demo folder in your agent to try the chat workflow.
 

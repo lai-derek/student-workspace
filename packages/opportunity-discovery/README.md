@@ -5,8 +5,8 @@ company job boards and community lists. Opportunity Discovery collects them in
 one place, tracks what changed, ranks them against your interests, and lets you
 review leads in the Student Workspace app. It's meant for
 undergraduate students. Your own AI agent (Claude Code or Codex) builds your
-profile, looks into promising leads and helps with drafts; the app runs locally
-and never submits anything for you.
+profile and looks into promising leads; collection and ranking run on your
+computer.
 
 ## Install
 
