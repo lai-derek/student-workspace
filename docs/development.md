@@ -42,6 +42,7 @@ recorded in each package's `VALIDATION.md`
 
 ## Design notes
 
+- [Architecture](../ARCHITECTURE.md).
 - [Updates plan](app-updates-plan.md) and [decisions](decisions.md).
 - [Workspace context](../packages/student-workspace/docs/context.md): commands
   for agents and the interface for tool authors.
