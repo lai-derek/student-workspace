@@ -1,6 +1,18 @@
 # Validation
 
-## 0.5.0 Synthetic multi-page portal (2026-12-06, uncommitted)
+## 0.5.0 Release build (2026-12-07)
+
+The release was built from `main` at `3bf0edb` with `scripts/build_release.py`.
+That script now adds what's new from `docs/releases/<release>.md` to the
+release notes.
+
+| Check | Result |
+| --- | --- |
+| Install and update | On native Windows, 0.4.0 was installed from the published release with its own installer. The installed 0.4.0 `student-workspace update` then updated it to the local 0.5.0 build. It reported version 0.5.0, and the workspace check passed for all three packages. The updated app served its page and interface script through the session link. |
+| Release notes | `test_installer.py -k release` passed (7 tests). Ruff check and Ruff format check passed for the core and `scripts/`. Mypy reported only the missing `playwright` stubs in an environment without Playwright, the same result as before the change. |
+| CI on `3bf0edb` | Passed on Python 3.14 and 3.15. Each Python job took about 17 minutes. The run for the stage 1 merge took 9.5 minutes. |
+
+## 0.5.0 Synthetic multi-page portal (2026-12-06)
 
 `tests/test_hackathon_portal.py` runs a made-up student through a made-up
 hackathon portal on loopback. The test passes the portal's shape only: sign-in,

@@ -8,8 +8,8 @@ Each package in packages/ is zipped from the release tag with `git archive <tag>
 ZIP has one top-level folder <name>-<version>/ with the package's
 student-workspace-tool.json at its root. The script records each ZIP's SHA-256
 in release.json and writes Student-Tools-Setup.zip, all into --output (default
-dist/). It also writes RELEASE_NOTES.md there, the start of the release
-description with a direct setup link.
+dist/). It also writes RELEASE_NOTES.md there: the release description, with a
+direct setup link and what's new from docs/releases/<release>.md when it exists.
 
 The interface (frontend/, React) is built once here with `npm ci` and
 `npm run build`, and the result is added to the student-workspace ZIP, so
@@ -139,20 +139,20 @@ def add_built_interface(archive: Path, top: str) -> int:
     return len(files)
 
 
-def release_notes(release: str, tools: list[dict]) -> str:
-    """Release description: one obvious download link, then what it installs."""
+def release_notes(release: str, tools: list[dict], changes: str = "") -> str:
+    """Release description: one obvious download link, what's new, then what it installs."""
     base = f"https://github.com/{OWNER}/student-workspace"
     setup = f"{base}/releases/download/{release}/Student-Tools-Setup.zip"
     parts = ", ".join(
         f"[{tool['display_name']}]({base}/tree/{release}/packages/{tool['name']})" for tool in tools
     )
+    new = changes.strip() + "\n\n" if changes.strip() else ""
     return (
         f"**Install (Windows):** download **[Student-Tools-Setup.zip]({setup})**, extract it "
         "(right-click, Extract All) and double-click `Install.cmd`. Then choose a folder. "
         "You need Python 3.14 or newer; setup offers to install it with winget if it's missing.\n\n"
-        f"Setup installs {parts} together as one app.\n\n"
-        "Student Workspace now uses its own version number; the first is 0.4.0. Releases through "
-        "2026.11.1 were numbered by date, and this one is newer.\n\n"
+        f"{new}Setup installs {parts} together as one app.\n\n"
+        "Releases through 2026.11.1 were numbered by date, and this one is newer.\n\n"
         "The other files below are downloaded by setup; you don't need them.\n"
     )
 
@@ -208,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
         for name, source in SETUP_FILES.items():
             bundle.write(source, f"Student-Tools-Setup/{name}")
         bundle.writestr("Student-Tools-Setup/release.json", text)
-    (output / "RELEASE_NOTES.md").write_text(release_notes(args.release, tools), encoding="utf-8")
+    changes = ROOT / "docs" / "releases" / f"{args.release}.md"
+    new = changes.read_text(encoding="utf-8") if changes.is_file() else ""
+    (output / "RELEASE_NOTES.md").write_text(release_notes(args.release, tools, new), encoding="utf-8")
     print(f"wrote release files to {output}")
     return 0
 
