@@ -38,8 +38,10 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
    do not verify Windows behavior.
 7. **Application submission requires the student's confirmation of the exact
    package.** Only the submission feature may send that confirmed package. No
-   other sending, uploading or submitting for the student. The foundation has
-   no browser or submission tool.
+   other sending, uploading or submitting for the student. The browser
+   compares all controls and the destination before submitting. The agent's
+   Submit action takes the confirmed package ID and works only on checked
+   systems.
 8. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an

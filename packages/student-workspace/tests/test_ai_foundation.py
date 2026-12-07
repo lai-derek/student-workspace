@@ -385,7 +385,7 @@ def test_registered_modules_and_isolated_broken_declaration(root, wire, monkeypa
     assert names >= {"read_opportunity", "read_plans", "read_file", "apply_patch", "say_example"}
     assert not any(
         word in name
-        for name in names
+        for name in names - {"submit_confirmed_application"}
         for word in (
             "forget",
             "delete",

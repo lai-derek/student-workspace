@@ -233,7 +233,7 @@ export interface AppFile {
 }
 
 export interface Submission {
-  method?: "manual";
+  method?: "manual" | "student" | "automated";
   folder: string;
   path: string;
   submission_id?: string;

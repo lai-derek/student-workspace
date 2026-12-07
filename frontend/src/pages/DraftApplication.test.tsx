@@ -36,6 +36,8 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
     if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
     if (path.endsWith("/edit")) return Response.json(saved);
     if (path.endsWith("/confirm")) return Response.json({ ...saved, confirmed: true });
+    if (path.endsWith("/browser/start")) return Response.json({ state: "ready", binding: savedHash });
+    if (path.endsWith("/browser/submit")) return Response.json({ state: "submitted", message: "Receipt recorded." });
     return Response.json(initial);
   });
   vi.stubGlobal("fetch", fetch);
@@ -63,6 +65,14 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
   fireEvent.click(confirm);
   await screen.findByRole("button", { name: "Open copy sheet" });
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/confirm"))![1].body as string)).toEqual({
+    binding: savedHash,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Open and fill form" }));
+  const submit = await screen.findByRole("button", { name: "Submit confirmed package" });
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/browser/submit"))).toBe(false);
+  fireEvent.click(submit);
+  await screen.findByText("Receipt recorded.");
+  expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/browser/submit"))![1].body as string)).toEqual({
     binding: savedHash,
   });
 });

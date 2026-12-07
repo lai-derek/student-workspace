@@ -15,6 +15,7 @@ from . import (
     applications,
     context,
     form_scan,
+    greenhouse,
     personal_details,
     sensitive_patterns,
     submissions,
@@ -143,6 +144,7 @@ def snapshot(root: Path, identifier: str, url: str) -> dict[str, Any]:
     if not app["link"] or app["link"] != url or _origin(url) is None:
         raise WorkspaceStateError("Confirm the application's full saved URL before scanning.")
     rows, fee = form_scan.scan(url)
+    greenhouse.seed(url, rows)
     fields = [_purpose(row) for row in clean(rows)]
     package: dict[str, Any] = {
         "url": url,
@@ -151,6 +153,7 @@ def snapshot(root: Path, identifier: str, url: str) -> dict[str, Any]:
         "warnings": _warnings(fields, url, fee=fee),
         "answers": {},
         "files": [],
+        "uploads": {},
         "details_revision": personal_details.load(root).revision,
     }
     with workspace_lock(root, "application-drafting"):
@@ -341,7 +344,12 @@ def _files(
 
 
 def edit(
-    root: Path, identifier: str, expected: str, answers: dict[str, str], files: list[str]
+    root: Path,
+    identifier: str,
+    expected: str,
+    answers: dict[str, str],
+    files: list[str],
+    uploads: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     with workspace_lock(root, "application-drafting"):
         current, path = _read_for_update(root, identifier, expected)
@@ -354,6 +362,30 @@ def edit(
         package["answers"] = {**package["answers"], **checked}
         details = personal_details.load(root)
         package["files"] = _files(root, identifier, files, details)
+        if uploads is None:
+            uploads = {
+                key: [name for name in paths if name in files]
+                for key, paths in package.get("uploads", {}).items()
+            }
+        file_fields = {
+            key: field
+            for key, field in fields.items()
+            if field["kind"] == "file"
+            and not any(field[k] for k in ("never_held", "hidden", "offscreen", "disabled"))
+        }
+        assigned = [name for paths in uploads.values() for name in paths]
+        if (
+            uploads.keys() - file_fields.keys()
+            or set(assigned) - set(files)
+            or len(assigned) != len(set(assigned))
+            or any(len(paths) > 1 and not file_fields[key]["multiple"] for key, paths in uploads.items())
+        ):
+            raise WorkspaceStateError("Assign only confirmed files to eligible upload fields.")
+        if not assigned and len(file_fields) == 1 and files:
+            field = next(iter(file_fields.values()))
+            if field["multiple"] or len(set(files)) == 1:
+                uploads = {field["id"]: list(dict.fromkeys(files))}
+        package["uploads"] = {key: paths for key, paths in uploads.items() if paths}
         package["details_revision"] = details.revision
         atomic_json(path, {"package": package})
     return read(root, identifier)
@@ -430,39 +462,104 @@ def download_transcript(root: Path, identifier: str) -> bytes:
     return base64.b64decode(authorized["transcript"])
 
 
+def confirmed(root: Path, identifier: str, binding: str) -> tuple[dict[str, Any], dict[str, str]]:
+    package, authorized = _confirmed(root, identifier)
+    if digest(package) != binding:
+        raise WorkspaceStateError("The approved package changed. Review and confirm it again.")
+    return package, authorized
+
+
+def expand(text: str, authorized: dict[str, str]) -> str:
+    return _PLACEHOLDERS.sub(lambda match: authorized[match[1]], text)
+
+
+def refresh_after_filling(
+    root: Path,
+    identifier: str,
+    binding: str,
+    rows: list[dict[str, Any]],
+    *,
+    fee: bool,
+    revealed: set[str] | None = None,
+) -> dict[str, Any]:
+    """Keep the already reviewed item IDs and send newly revealed questions back to review."""
+    with workspace_lock(root, "application-drafting"):
+        package, _authorized = confirmed(root, identifier, binding)
+        _, path = _target(root, identifier)
+        by_key = {item["identity"]: item for item in package["fields"]}
+        additional = [row for row in rows if row["identity"] not in by_key]
+        greenhouse.seed(package["url"], additional)
+        for raw in clean(additional):
+            raw["id"] = f"new-{raw['identity'][:20]}"
+            raw["conditional"] = True
+            package["fields"].append(_purpose(raw))
+        for raw in clean(rows):
+            if raw["identity"] not in (revealed or set()):
+                continue
+            prior = by_key[raw["identity"]]
+            raw["id"] = prior["id"]
+            raw["conditional"] = True
+            raw["conditional_before"] = {
+                name: prior.get(name)
+                for name in ("descriptor", "action", "method", "enctype", "protected_value")
+            }
+            current = _purpose(raw)
+            package["fields"][package["fields"].index(prior)] = current
+            package["answers"].pop(current["id"], None)
+        package["warnings"] = _warnings(package["fields"], package["url"], fee=fee)
+        package["scanned_at"] = utc_now()
+        atomic_json(path, {"package": package})
+    return read(root, identifier)
+
+
 def record_manual(root: Path, identifier: str, expected: str) -> dict[str, Any]:
     with workspace_lock(root, "application-drafting"):
-        package, authorized = _confirmed(root, identifier)
-        if digest(package) != expected:
-            raise WorkspaceStateError("The approved package changed. Review the current copy sheet.")
-        app = applications.find_application(root, identifier)
-        existing = next(
-            (row for row in submissions.list_submissions(root, app) if row.get("package_hash") == expected),
-            None,
-        )
-        if existing is not None:
-            return existing
-        answers = package["answers"]
-        private = {key: authorized[key] for text in answers.values() for key in _PLACEHOLDERS.findall(text)}
-        paths = [item["path"] for item in package["files"]]
-        if TRANSCRIPT in paths:
-            private["transcript"] = authorized["transcript"]
-            paths.remove(TRANSCRIPT)
-        return submissions.record_submission(
-            root,
-            identifier,
-            files=paths,
-            answers=[
-                {"prompt": field["label"], "text": answers[field["id"]]}
-                for field in package["fields"]
-                if answers.get(field["id"])
-            ],
-            confirmed_package={
-                "hash": expected,
-                "url": package["url"],
-                "file_hashes": {item["path"]: item["sha256"] for item in package["files"]},
-                "form": package["fields"],
-                "answers": answers,
-            },
-            private_answers=private,
-        )
+        package, authorized = confirmed(root, identifier, expected)
+        return record_confirmed(root, identifier, package, authorized, "manual")
+
+
+def record_confirmed(
+    root: Path,
+    identifier: str,
+    package: dict[str, Any],
+    authorized: dict[str, str],
+    method: str,
+    *,
+    observed: dict[str, Any] | None = None,
+    file_contents: dict[str, bytes] | None = None,
+) -> dict[str, Any]:
+    expected = digest(package)
+    app = applications.find_application(root, identifier)
+    existing = next(
+        (row for row in submissions.list_submissions(root, app) if row.get("package_hash") == expected),
+        None,
+    )
+    if existing is not None:
+        return existing
+    answers = package["answers"]
+    private = {key: authorized[key] for text in answers.values() for key in _PLACEHOLDERS.findall(text)}
+    paths = [item["path"] for item in package["files"]]
+    if TRANSCRIPT in paths:
+        private["transcript"] = authorized["transcript"]
+        paths.remove(TRANSCRIPT)
+    return submissions.record_submission(
+        root,
+        identifier,
+        files=paths,
+        answers=[
+            {"prompt": field["label"], "text": answers[field["id"]]}
+            for field in package["fields"]
+            if answers.get(field["id"])
+        ],
+        confirmed_package={
+            "hash": expected,
+            "url": package["url"],
+            "file_hashes": {item["path"]: item["sha256"] for item in package["files"]},
+            "form": package["fields"],
+            "answers": answers,
+            **({"observed": observed, "uploads": package.get("uploads", {})} if observed is not None else {}),
+        },
+        private_answers=private,
+        method=method,
+        confirmed_files=file_contents,
+    )

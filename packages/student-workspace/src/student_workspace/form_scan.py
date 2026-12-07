@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import re
 import socket
 from contextlib import suppress
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from playwright.sync_api import Browser, Error, Page, Route, TimeoutError, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    ElementHandle,
+    Error,
+    Frame,
+    Page,
+    Route,
+    TimeoutError,
+    sync_playwright,
+)
 
 from .state import WorkspaceStateError
 
 MAX_FIELDS = 250
 MAX_FRAMES = 24
 
-READ_FIELDS = r"""
+CONTROLS = r"""
 () => {
   const selectors = 'input, textarea, select, [role=combobox], [role=textbox], [role=checkbox], '
     + '[role=radiogroup], [role=switch], [contenteditable=true]';
@@ -30,7 +41,14 @@ READ_FIELDS = r"""
   return controls.filter(el => !['button', 'submit', 'reset', 'image'].includes(el.type))
     .filter(el => !el.matches('[role]') ||
       el.matches('input, textarea, select') || !el.querySelector('input, textarea, select'))
-    .slice(0, 251).map((el) => {
+    .slice(0, 251);
+}
+"""
+
+READ_FIELDS = r"""
+(withValues) => {
+  const trim = (s, n = 1000) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  return (CONTROLS)().map((el, slot) => {
       const form = el.form || el.closest('form');
       const root = el.getRootNode();
       const references = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
@@ -62,6 +80,10 @@ READ_FIELDS = r"""
                           disabled: option.getAttribute('aria-disabled') === 'true'}));
       }
       return {
+        slot,
+        dom_id: el.id,
+        submit_name: el.name || '',
+        stable: el.getAttribute('data-ui') || '',
         label,
         description,
         name: trim(el.name || el.id, 200),
@@ -78,11 +100,35 @@ READ_FIELDS = r"""
         ...(el.type === 'radio' || el.type === 'checkbox' ? {option: trim(el.value, 1000)} : {}),
         group_label: trim(el.closest('fieldset')?.querySelector('legend')?.textContent),
         action: form?.action || location.href,
+        method: form?.method || '',
+        enctype: form?.enctype || '',
         form: form ? Array.from(document.forms).indexOf(form) : -1,
+        ...(withValues ? {
+          current: el.type === 'file' ? [] :
+            ['checkbox','radio'].includes(el.type) ? el.checked :
+            ['checkbox','switch'].includes(role) ? el.getAttribute('aria-checked') === 'true' :
+            el.type === 'select-multiple' ? Array.from(el.selectedOptions, opt => opt.value) :
+            el.closest('[class*="value-container"]')?.querySelector('[class*="single-value"]')?.innerText ??
+              el.value ?? el.getAttribute('aria-valuetext') ?? el.getAttribute('data-value') ??
+              (el.isContentEditable ? el.innerText : ''),
+        } : {}),
       };
     });
 }
-"""
+""".replace("CONTROLS", CONTROLS)
+
+
+def _signature(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def element_at(frame: Frame, slot: int) -> ElementHandle:
+    handle = frame.evaluate_handle(f"({CONTROLS})()[{slot}]")
+    element = handle.as_element()
+    if element is None:
+        handle.dispose()
+        raise WorkspaceStateError("A form control moved while it was being filled.")
+    return element
 
 
 def _address(url: str) -> tuple[str, str, int]:
@@ -146,13 +192,14 @@ def _guard(page: Page, initial: str) -> None:
     page.context.route_web_socket(re.compile(".*"), lambda ws: ws.close())
 
 
-def _extract(page: Page, saved: str) -> tuple[list[dict[str, Any]], bool]:
+def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[str, Any]], bool]:
     if not _same_page(page.url, saved):
         raise WorkspaceStateError("The page left the application's saved link.")
     if len(page.frames) > MAX_FRAMES:
         raise WorkspaceStateError("This form has more browser frames than can be reviewed together.")
     fields: list[dict[str, Any]] = []
     radio: dict[tuple[int, int, str], dict[str, Any]] = {}
+    seen: dict[tuple[Any, ...], int] = {}
     fee = False
     for frame_index, frame in enumerate(page.frames, start=1):
         frame_hidden = frame != page.main_frame and not frame.frame_element().is_visible()
@@ -161,7 +208,7 @@ def _extract(page: Page, saved: str) -> tuple[list[dict[str, Any]], bool]:
                 r"""() => /\b(?:application|processing|submission|registration)\s+fees?\b|\bpay to apply\b/i
                        .test(document.body?.innerText.slice(0, 100_000) || '')"""
             )
-        for row in frame.evaluate(READ_FIELDS):
+        for row in frame.evaluate(READ_FIELDS, True):
             if (
                 len(fields) >= MAX_FIELDS
                 or len(row["options"]) > MAX_FIELDS
@@ -172,6 +219,11 @@ def _extract(page: Page, saved: str) -> tuple[list[dict[str, Any]], bool]:
                 )
             row["frame"] = frame_index
             row["hidden"] = row["hidden"] or frame_hidden
+            slot = row.pop("slot")
+            current = row.pop("current")
+            stable = row.pop("stable")
+            name = row.pop("submit_name")
+            dom_id = row.pop("dom_id")
             if row["kind"] == "radio" and row["name"]:
                 key = (frame_index, row["form"], row["name"])
                 option = {"value": row["option"], "label": row["label"], "disabled": row["disabled"]}
@@ -181,14 +233,55 @@ def _extract(page: Page, saved: str) -> tuple[list[dict[str, Any]], bool]:
                     group["disabled"] &= row["disabled"]
                     group["hidden"] &= row["hidden"]
                     group["offscreen"] &= row["offscreen"]
+                    if live:
+                        group["_slots"].append(slot)
+                    if current:
+                        group["_current"] = row["option"]
                     continue
                 radio[key] = row
                 row["options"] = [option]
                 row["label"] = row["group_label"] or row["name"]
+                current = row["option"] if current else ""
+            identity = (
+                frame_index,
+                row["form"],
+                row["kind"],
+                row["role"],
+                name or stable or dom_id or row["label"],
+            )
+            ordinal = seen.get(identity, 0)
+            seen[identity] = ordinal + 1
+            row["identity"] = _signature([identity, ordinal])
+            row["descriptor"] = _signature(
+                [
+                    row["label"],
+                    row["description"],
+                    row["required"],
+                    row["hidden"],
+                    row["offscreen"],
+                    row["disabled"],
+                    row["multiple"],
+                    row["max_length"],
+                ]
+            )
+            if row["hidden"] or row["offscreen"] or row["disabled"]:
+                row["protected_value"] = _signature(current)
+            if row["kind"] == "radio":
+                row["_current"] = current
+            if live:
+                row.update(_slots=[slot], _current=current, _submit_name=name)
             row["id"] = f"field-{len(fields) + 1}"
             fields.append(row)
     if not fields:
         raise WorkspaceStateError("There were no application fields at the saved link.")
+    for row in fields:
+        if row["kind"] in {"radio", "checkbox", "select-one", "select-multiple"}:
+            row["descriptor"] = _signature([row["descriptor"], row["options"], row.get("option")])
+        if row["kind"] == "radio":
+            if "protected_value" in row:
+                row["protected_value"] = _signature(row["_current"])
+            if not live:
+                row.pop("_current")
     return fields, fee
 
 

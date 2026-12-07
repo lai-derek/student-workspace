@@ -39,6 +39,7 @@ interface Package {
   fields: FormField[];
   answers: Record<string, string>;
   files: Attachment[];
+  uploads?: Record<string, string[]>;
   warnings: string[];
 }
 interface DraftView {
@@ -54,6 +55,13 @@ interface CopySheet {
   hash: string;
   answers: { id: string; label: string; answer: string; attestation: boolean }[];
   files: Attachment[];
+}
+interface BrowserRun {
+  binding?: string;
+  state: string;
+  message?: string;
+  differences?: { field: string; detail: string }[];
+  draft?: DraftView;
 }
 const manual = "[fill this in yourself]";
 
@@ -76,6 +84,8 @@ export default function DraftApplication() {
   const [notice, setNotice] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<string[]>([]);
+  const [fileFields, setFileFields] = useState<Record<string, string>>({});
+  const [browser, setBrowser] = useState<BrowserRun>();
   const [sheet, setSheet] = useState<CopySheet>();
   const [sent, setSent] = useState(false);
   const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
@@ -87,6 +97,9 @@ export default function DraftApplication() {
     setView(value);
     setEdits({});
     setFiles(value.package?.files.map((item) => item.path) ?? []);
+    setFileFields(Object.fromEntries(Object.entries(value.package?.uploads ?? {}).flatMap(
+      ([id, paths]) => paths.map((path) => [path, id]),
+    )));
     setSheet(undefined);
     setSent(false);
   }
@@ -125,10 +138,37 @@ export default function DraftApplication() {
   }
 
   const current = view?.package;
+  const uploadFields = current?.fields.filter((field) => field.kind === "file" &&
+    !field.hidden && !field.disabled && !field.offscreen && !field.never_held) ?? [];
+  const uploads: Record<string, string[]> = {};
+  for (const path of files) {
+    const id = fileFields[path];
+    if (id) (uploads[id] ??= []).push(path);
+  }
   const formActions = [...new Set(current?.fields.map((field) => field.action) ?? [])]
     .filter((action) => action && action !== current?.url);
-  const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []);
+  const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
+    JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {});
   const busy = !!pending;
+  const approved = !!view?.confirmed && !dirty && view.valid !== false;
+
+  useEffect(() => {
+    if (browser?.state !== "manual_submit" && browser?.state !== "unverified") return;
+    const timer = window.setInterval(() => {
+      request<BrowserRun>("GET", base + "/browser").then(setBrowser, () => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [base, browser?.state]);
+
+  async function browserAction(action: string) {
+    const selection = action === "start" && connected && model ? { source, model } : {};
+    const result = await request<BrowserRun>("POST", base + "/browser/" + action, {
+      binding: view?.hash, ...selection,
+    });
+    if (result.draft) show(result.draft);
+    setBrowser(result);
+    if (result.state === "submitted") setSheet(undefined);
+  }
 
   return (
     <>
@@ -198,8 +238,11 @@ export default function DraftApplication() {
                           <option value={manual}>Fill this in myself</option>
                         </select>
                       ) : options.length ? (
-                        <select value={value} onChange={(event) => update(event.target.value)}>
-                          <option value="">Leave empty</option>
+                        <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
+                          onChange={(event) => update(field.multiple
+                            ? Array.from(event.target.selectedOptions, (option) => option.value).join("\n")
+                            : event.target.value)}>
+                          {!field.multiple && <option value="">Leave empty</option>}
                           {options.filter((item) => item.value).map((item, index) => (
                             <option key={index} value={item.value}>{item.label || item.value}</option>
                           ))}
@@ -229,6 +272,17 @@ export default function DraftApplication() {
                   setFiles(event.target.checked ? [...files, path] : files.filter((item) => item !== path));
                   setSheet(undefined);
                 }} /> {path === "{{transcript}}" ? "Authorized transcript" : path}</label>
+                {files.includes(path) && uploadFields.length > 0 && (
+                  <Field label={"Upload field for " + (path === "{{transcript}}" ? "transcript" : path)}>
+                    <select value={fileFields[path] ?? ""} onChange={(event) => {
+                      setFileFields({ ...fileFields, [path]: event.target.value });
+                      setSheet(undefined);
+                    }}>
+                      <option value="">Choose a field</option>
+                      {uploadFields.map((field) => <option key={field.id} value={field.id}>{field.label}</option>)}
+                    </select>
+                  </Field>
+                )}
                 {current.files.find((item) => item.path === path)?.sha256 && (
                   <div className="small"><code>{current.files.find((item) => item.path === path)?.sha256}</code></div>
                 )}
@@ -241,7 +295,11 @@ export default function DraftApplication() {
             {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
             <Button disabled={busy || !view?.hash} onClick={() => void perform("Saving package…", async () => {
-              show(await request<DraftView>("POST", base + "/edit", { binding: view!.hash, answers: edits, files }));
+              const assignment = Object.keys(uploads).length || Object.keys(current.uploads ?? {}).length
+                ? { uploads } : {};
+              show(await request<DraftView>("POST", base + "/edit", {
+                binding: view!.hash, answers: edits, files, ...assignment,
+              }));
             })}>Save package</Button>
             <Button disabled={busy || dirty || !view?.hash || view.valid === false || view.confirmed}
               onClick={() => void perform("Confirming package…", async () => {
@@ -252,6 +310,34 @@ export default function DraftApplication() {
                 setSheet(await request<CopySheet>("GET", base + "/copy-sheet"));
               })}>Open copy sheet</Button>}
           </Card>
+          {(approved || browser?.message) && <Card title="Application browser">
+            {browser?.message && <p role="status">{browser.message}</p>}
+            {!!browser?.differences?.length && <ul>{browser.differences.map((item, index) => (
+              <li key={index}><strong>{item.field}</strong> {item.detail}</li>
+            ))}</ul>}
+            {approved && !current.fields.some((field) => field.never_held) && (
+              <Button disabled={busy || browser?.state === "submitted"}
+                onClick={() => void perform("Opening the application browser…", () => browserAction("start"))}>
+                Open and fill form
+              </Button>
+            )}
+            {approved && browser?.binding === view.hash &&
+              ["blocked", "handoff", "cookies", "captcha"].includes(browser.state) && (
+                <Button disabled={busy} onClick={() => void perform("Comparing the form…", () => browserAction("recheck"))}>
+                  Recheck the live form
+                </Button>
+              )}
+            {approved && browser?.binding === view.hash && browser.state === "ready" && (
+              <Button disabled={busy} variant="primary"
+                onClick={() => void perform("Submitting the confirmed package…", () => browserAction("submit"))}>
+                Submit confirmed package
+              </Button>
+            )}
+            {browser && browser.state !== "closed" && <Button disabled={busy}
+              onClick={() => void perform("Closing the application browser…", () => browserAction("close"))}>
+              Close application browser
+            </Button>}
+          </Card>}
         </>
       )}
       {sheet && (

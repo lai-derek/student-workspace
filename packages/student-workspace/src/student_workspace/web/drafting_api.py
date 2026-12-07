@@ -12,6 +12,7 @@ from .. import application_drafts, drafting
 from ..agent.provider import OpenAI
 from ..agent.runner import Source
 from ..agent.runs import Run
+from ..application_browser import browser_for
 from ..state import WorkspaceStateError
 from ..studio import tailoring
 
@@ -32,6 +33,12 @@ class DraftBody(PackageHash):
 class EditBody(PackageHash):
     answers: dict[str, str] = Field(default_factory=dict, max_length=250)
     files: list[str] = Field(default_factory=list, max_length=30)
+    uploads: dict[str, list[str]] | None = Field(default=None, max_length=30)
+
+
+class BrowserStart(PackageHash):
+    source: Source | None = None
+    model: str | None = Field(default=None, max_length=128)
 
 
 class ManualBody(PackageHash):
@@ -88,11 +95,32 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/edit")
     def edit(application_id: str, body: EditBody) -> dict[str, Any]:
-        return drafting.edit(root, application_id, body.binding, body.answers, body.files)
+        return drafting.edit(root, application_id, body.binding, body.answers, body.files, body.uploads)
 
     @router.post("/confirm")
     def confirm(application_id: str, body: PackageHash) -> dict[str, Any]:
         return drafting.confirm(root, application_id, body.binding)
+
+    @router.post("/browser/start")
+    def start_browser(application_id: str, body: BrowserStart) -> dict[str, Any]:
+        selection = (body.source, body.model) if body.source and body.model else None
+        return browser_for(root).call("start", application_id, body.binding, selection)
+
+    @router.get("/browser")
+    def browser_status(application_id: str) -> dict[str, Any]:
+        return browser_for(root).call("status", application_id)
+
+    @router.post("/browser/recheck")
+    def recheck_browser(application_id: str, body: PackageHash) -> dict[str, Any]:
+        return browser_for(root).call("recheck", application_id, body.binding)
+
+    @router.post("/browser/submit")
+    def submit_browser(application_id: str, body: PackageHash) -> dict[str, Any]:
+        return browser_for(root).call("submit", application_id, body.binding)
+
+    @router.post("/browser/close")
+    def close_browser(application_id: str) -> dict[str, Any]:
+        return browser_for(root).call("close", application_id)
 
     @router.get("/copy-sheet")
     def copy_sheet(application_id: str) -> dict[str, Any]:

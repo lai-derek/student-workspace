@@ -15,8 +15,9 @@ from ..context import autosave_enabled
 from ..state import WorkspaceStateError, require_workspace, workspace_lock
 
 NOTICE = (
-    "A run may send your request, posting text or image, extracted application questions, résumé content, "
-    "relevant knowledge, and drafts to OpenAI. Model calls use store=false. This disables saved Responses "
+    "A run may send your request, posting text or image, extracted application questions, a cropped form "
+    "control, résumé content, relevant knowledge, and drafts to OpenAI. Model calls use store=false. "
+    "This disables saved Responses "
     "state. OpenAI’s public "
     "documentation does not establish whether the ChatGPT training preference applies to Sign in with "
     "ChatGPT requests from this app. API-key traffic follows OpenAI’s API data controls. Only select "

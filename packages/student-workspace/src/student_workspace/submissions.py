@@ -133,6 +133,8 @@ def record_submission(
     corrects: str | None = None,
     confirmed_package: dict[str, Any] | None = None,
     private_answers: dict[str, str] | None = None,
+    method: str = "manual",
+    confirmed_files: dict[str, bytes] | None = None,
 ) -> dict[str, Any]:
     """Record what was sent. Files are optional: without them the page says "No copy saved"."""
     root, _metadata = require_workspace(root)
@@ -142,7 +144,16 @@ def record_submission(
         raise ApplicationError("corrects must name an earlier submission")
     if note is not None and len(note) > 2000:
         raise ApplicationError("the note is longer than 2000 characters")
-    chosen = [application_file(root, application_id, path) for path in dict.fromkeys(files)]
+    if method not in {"manual", "student", "automated"} or method != "manual" and confirmed_package is None:
+        raise ApplicationError("Choose a valid submission method.")
+    if confirmed_files is not None and (confirmed_package is None or set(confirmed_files) != set(files)):
+        raise ApplicationError("The recorded attachments do not match the confirmed package.")
+    chosen = [
+        (path, PurePosixPath(path).name, confirmed_files[path])
+        if confirmed_files is not None
+        else (path, "", b"")
+        for path in dict.fromkeys(files)
+    ]
     if resume_file is not None and resume_file not in files:
         raise ApplicationError("the resume file must be one of the files sent")
     written: list[tuple[str, bytes, str]] = []  # name, content, where it came from
@@ -168,10 +179,12 @@ def record_submission(
             "file": pdf_name,
             "structure": structure_name,
         }
-    for path in chosen:
-        relative = path.relative_to(root).as_posix()
-        name = _file_name(path.name, taken)
-        data = path.read_bytes()
+    for relative, filename, data in chosen:
+        if confirmed_files is None:
+            path = application_file(root, application_id, relative)
+            relative = path.relative_to(root).as_posix()
+            data, filename = path.read_bytes(), path.name
+        name = _file_name(filename, taken)
         if confirmed_package is not None and confirmed_package["file_hashes"].get(relative) != _sha256(data):
             raise ApplicationError("A confirmed attachment changed before the submission was recorded.")
         written.append((name, data, relative))
@@ -179,8 +192,8 @@ def record_submission(
             lines = (
                 resume_lines
                 if resume_lines is not None
-                else pdf_lines(path)
-                if path.suffix.lower() == ".pdf"
+                else pdf_lines(application_file(root, application_id, relative))
+                if PurePosixPath(relative).suffix.lower() == ".pdf"
                 else []
             )
             structure_name = _file_name("resume-structure.json", taken)
@@ -235,7 +248,7 @@ def record_submission(
     }
     if confirmed_package is not None:
         record.update(
-            method="manual", package_hash=confirmed_package["hash"], destination=confirmed_package["url"]
+            method=method, package_hash=confirmed_package["hash"], destination=confirmed_package["url"]
         )
     record_bytes = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
     with workspace_lock(root, FOLDER):

@@ -1,5 +1,46 @@
 # Validation
 
+## 0.5.0 Automated filling and Submit (2026-12-06)
+
+All application submissions in this validation went to a loopback mock site.
+Fixtures used synthetic answers and files. The workflow used the application's
+session, Origin, and confirmation checks. The mock system classification was
+set in the browser tests. The app ships no test mode or automatic confirmation.
+The resolved Playwright dependency and its installed size were recorded in
+Drafting.
+
+| Install and package checks | Result |
+| --- | --- |
+| Core pytest | The full native Windows suites passed on Python 3.14.6 (492 tests) and 3.15.2 (492 tests). Six Chrome and Edge cases passed on each version after the final click guard and crop changes. |
+| Static and frontend | Native Windows Ruff, mypy, and release-script lint passed on Python 3.14 and 3.15. Frontend typecheck, all 20 tests, and the production build passed. |
+| Fresh install | Both native Python 3.14 and 3.15 installed the local release archives, passed the workspace check with exit 0, and served the built frontend and Stage 3 routes with AI off. |
+| Upgrade | The installer replaced Stage 2 on a synthetic workspace on Python 3.15 and passed the workspace check with exit 0. The synthetic note and outside-agent instructions were retained and the new app started. Upgrade on a real-workspace copy was not verified. The copy already failed the Stage 2 audit with a source hash mismatch, and the Stage 3 installer refused the final check and used its rollback path. The original workspace was read only, and the disposable copies were removed. |
+
+| Stage 3 requirement | Verification |
+| --- | --- |
+| Second spike | Completed before development on three public Greenhouse forms and one Workable form. The scoped accessibility helper and Codex each passed six exact read-backs. The cropped screenshot helper passed five. |
+| Greenhouse question data | A fixture verified requests for the selected board and job with `?questions=true` and seeded an API-only menu choice. Earlier public tests matched one live dropdown per Greenhouse form. |
+| File assignment | The package binds each attachment to an upload field. Playwright populated the local file input without a helper call. The browser and the submitted body both matched the confirmed SHA-256. |
+| Bounded helper and cookies | Exact read-back succeeded with accessibility references and with a cropped screenshot. Navigation, address bar, and Submit actions were rejected, including an implicit Submit button masquerading as an option. The helper handed the field to the student after the attempt limit. The browser declined optional cookies when it recognized a safe button and handed off an unfamiliar banner. |
+| Standard and custom controls | The mock covered text, textarea, date, URL, numeric, radio, checkbox, native single and multiple selects, file upload, and a custom combobox. Each was compared after filling. |
+| Student fields and conditional questions | A failed custom field went to the student and was compared again. A newly revealed question reopened drafting and invalidated the prior confirmation. |
+| Destination and hidden data | Separate browser cases rejected an injected hidden value, a destination URL change, a form action change, and an edited package. The mock received no submission in any of those cases. |
+| Checked and unchecked submission | The checked mock was submitted through both the application route and the agent's package-ID tool. The unchecked mock refused the app's Submit route and required a trusted browser click. A page-originated request without that click was blocked. |
+| CAPTCHA | A visible synthetic challenge halted filling and handed control to the student. The provider received no calls. Completing a real vendor challenge in the app browser was not verified. |
+| Receipt and record | Only an explicit receipt created the submission record. It identified who clicked, kept the reviewed placeholders, captured the values checked in the browser, and retained an attachment with the submitted SHA-256. |
+| Browser isolation | Chrome and Edge used an application-only profile outside the workspace. A forced Chrome-unavailable trial opened installed Edge, and a cookie in a separate synthetic profile was absent. No existing browser profile or credentials were imported. |
+| Live workflow | A previously connected ChatGPT account running `gpt-6.2-sol` drafted answers and used the helper on the synthetic mock. The app compared the package, submitted to loopback, received a receipt, and recorded the résumé with the same SHA-256. |
+
+A read-only inspection of the hosted Headlands Greenhouse application found a
+JavaScript-managed JSON submission and separate attachment upload. The current
+browser gate supports native POST forms. The inspected hosted form therefore
+requires the copy sheet. Release support for that transport needs a verified
+way to compare the exact JSON and upload requests with the confirmed package.
+The same native-form limitation applies to unchecked systems that submit through
+JavaScript. No real submission was attempted.
+[Public form](https://job-boards.greenhouse.io/headlandstechnologiesllc/jobs/4227795009)
+[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+
 ## 0.5.0 Drafting (2026-12-06)
 
 Validation used native Windows, Python 3.14.6 and 3.15.2, and Node 24.18.0.

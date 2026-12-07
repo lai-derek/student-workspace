@@ -72,6 +72,14 @@ def _deadline(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _submit(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    from ..application_browser import browser_for
+
+    binding = _text(args, "package_id", 64)
+    result = browser_for(ctx.root).submit_by_id(binding)
+    return {"state": result["state"], "message": result.get("message", "")}
+
+
 def declare() -> Module:
     from .workspace_tools import declare as workspace_tools
 
@@ -120,6 +128,13 @@ def declare() -> Module:
                 schema({"application_id": STRING, "date": STRING, "timezone": STRING}),
                 "review",
                 _deadline,
+            ),
+            Tool(
+                "submit_confirmed_application",
+                "Submit the currently open, student-confirmed package on a checked system by its package ID.",
+                schema({"package_id": STRING}),
+                "review",
+                _submit,
             ),
         ),
         workspace.instructions,
