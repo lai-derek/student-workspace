@@ -186,9 +186,12 @@ def _replace_file(temporary: Path, path: Path) -> None:
 
 
 def atomic_json(path: Path, document: dict[str, Any]) -> None:
+    atomic_bytes(path, (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def atomic_bytes(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    payload = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
         with open(temporary, "wb") as handle:
             handle.write(payload)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import threading
 import time
@@ -16,17 +18,22 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 import pytest
+import typst
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
 from student_workspace import applications, changes
 from student_workspace.agent import Module, Tool, provider, runner
-from student_workspace.recovery import backup_workspace
+from student_workspace.drafting import digest
+from student_workspace.recovery import backup_workspace, restore_workspace_backup
 from student_workspace.state import STATE_DIR, atomic_json, read_json
+from student_workspace.studio.store import Studio
 from student_workspace.tools import register_tool
 from student_workspace.web.app import create_app
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH
+from student_workspace.windows_protection import dpapi
 from student_workspace.workspace import initialize_workspace
 
 BASE = "http://127.0.0.1:8767"
@@ -378,7 +385,7 @@ def test_registered_modules_and_isolated_broken_declaration(root, wire, monkeypa
     assert names >= {"read_opportunity", "read_plans", "read_file", "apply_patch", "say_example"}
     assert not any(
         word in name
-        for name in names
+        for name in names - {"submit_confirmed_application"}
         for word in (
             "forget",
             "delete",
@@ -628,3 +635,343 @@ def test_wording_and_comments_use_existing_reviews(root, wire):
     assert (root / revision).is_file()
     undo = post(api, f"{APP}/runs/{run['id']}/undo")
     assert not undo["skipped"] and not (root / revision).exists() and (root / essay).read_bytes() == original
+
+
+def test_saved_details_are_placeholder_only_in_ai_payloads_and_run_log(root, wire):
+    api = client(root)
+    connect(api)
+    address = "47 Synthetic Needle Place\nFictional Borough"
+    citizenship = "Test Archipelago"
+    path = "/api/personal-details/"
+    data = post(api, path + "home_address", {"revision": None, "value": address, "may_include": True})
+    post(
+        api, path + "citizenship", {"revision": data["revision"], "value": citizenship, "may_include": False}
+    )
+    fixture = root / "knowledge" / "test-details.md"
+    fixture.write_text(f"{address}\n{citizenship}\n", encoding="utf-8")
+    wire.output.extend(
+        [
+            [call("read_file", {"path": "knowledge/test-details.md", "offset": None, "limit": None})],
+            [call("save_note", {"text": citizenship})],
+            message(f"Saved the draft for {citizenship}."),
+        ]
+    )
+    run = post(api, APP + "/runs", {**MODEL, "prompt": f"Review {address} and {citizenship}"})
+    assert run["status"] == "completed"
+    payloads = json.dumps(wire.calls)
+    log = next((root / STATE_DIR / "student-workspace" / "ai-runs").glob("*.json")).read_text(
+        encoding="utf-8"
+    )
+    for value in (*address.splitlines(), citizenship):
+        assert value not in payloads and value not in log
+    tool_reply = next(
+        item for item in wire.calls[-1][1]["input"] if item.get("type") == "function_call_output"
+    )
+    assert "{{home_address}}" in tool_reply["output"] and "{{citizenship}}" in tool_reply["output"]
+    assert "{{citizenship}}" in run["output"]
+
+
+def test_application_copy_sheet_through_a_real_browser_and_fake_model(root, wire, tmp_path):
+    api = client(root)
+    connect(api)
+    attempted = []
+    main = b"""<!doctype html><form action="https://different.example/submit" method="post">
+      <label>Phone <input name="phone" required maxlength="20"></label>
+      <label>Project description <textarea name="project" maxlength="40"></textarea></label>
+      <label>Application fee <input name="fee"></label>
+      <label>Social Security number <input name="ssn"></label>
+      <label>Voluntary gender <select name="gender"><option>Leave empty</option></select></label>
+      <label>I certify that these answers are accurate.
+        <input type="checkbox" name="certify" aria-describedby="terms"></label>
+      <p id="terms">This includes the attached documents.</p>
+      <input type="hidden" name="internal" value="HIDDEN_CONTROL_VALUE">
+      <label style="position:absolute;left:-10000px">Off-screen <input name="offscreen"></label>
+      <label>Resume <input type="file" name="resume"></label>
+      <div role="combobox" id="custom" aria-controls="choices"><div id="choices" role="listbox">
+        <div role="option">Option A</div></div></div>
+      <fieldset><legend>Availability</legend>
+        <label>Morning<input type="radio" name="time" value="morning"></label>
+        <label>Afternoon<input type="radio" name="time" value="afternoon"></label>
+      </fieldset>
+      <iframe src="/frame" title="Extra fields"></iframe>
+      </form><script>fetch("/never-send", {method:"POST", body:"synthetic"}).catch(() => {})</script>"""
+
+    class FormEndpoint(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            data = (
+                b'<label>Portfolio <input name="portfolio" type="url"></label>'
+                if self.path == "/frame"
+                else main
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):  # noqa: N802
+            attempted.append(self.path)
+            self.send_error(400)
+
+        def log_message(self, *args):
+            pass
+
+    phone = "+1 555-010-0100"
+    with ThreadingHTTPServer(("127.0.0.1", 0), FormEndpoint) as endpoint:
+        thread = threading.Thread(target=endpoint.serve_forever)
+        thread.start()
+        url = f"http://127.0.0.1:{endpoint.server_port}/apply"
+        try:
+            application = post(api, "/api/applications", {"title": "Synthetic Lab", "link": url})
+            aid = application["application_id"]
+            base = f"/api/applications/{aid}/drafting"
+            saved_phone = post(
+                api, "/api/personal-details/phone", {"revision": None, "value": phone, "may_include": True}
+            )
+            transcript = typst.compile(b"Synthetic academic transcript for a made-up student.")
+            post(
+                api,
+                "/api/personal-details/transcript",
+                {
+                    "revision": saved_phone["revision"],
+                    "value": base64.b64encode(transcript).decode(),
+                    "may_include": True,
+                },
+            )
+            refused = api.post(base + "/scan", json={"url": url})
+            assert refused.status_code == 403
+            scanned = post(api, base + "/scan", {"url": url})
+        finally:
+            endpoint.shutdown()
+            thread.join()
+    assert not attempted
+    package = scanned["package"]
+    fields = {row["name"]: row for row in package["fields"]}
+    assert len(fields) == 12
+    assert fields["internal"]["hidden"] and fields["offscreen"]["offscreen"]
+    assert fields["portfolio"]["frame"] != fields["phone"]["frame"]
+    assert fields["resume"]["kind"] == "file" and fields["custom"]["kind"] == "custom"
+    assert [option["label"] for option in fields["time"]["options"]] == ["Morning", "Afternoon"]
+    assert fields["ssn"]["never_held"] and fields["gender"]["voluntary"] and fields["certify"]["attestation"]
+    assert len(package["warnings"]) == 4
+    assert "HIDDEN_CONTROL_VALUE" not in json.dumps(scanned)
+
+    project, custom = fields["project"]["id"], fields["custom"]["id"]
+    (root / "knowledge" / "example.md").write_text(
+        "Project evidence: the student built a synthetic logger.", encoding="utf-8"
+    )
+    wire.output.extend(
+        [
+            message({"labels": [{"id": custom, "label": "Preferred option"}]}),
+            [call("read_file", {"path": "knowledge/example.md", "offset": None, "limit": None})],
+            message({"answers": [{"id": project, "text": "Built a synthetic logger."}]}),
+        ]
+    )
+    drafted = post(api, base + "/draft", {**MODEL, "binding": scanned["hash"]})
+    assert drafted["package"]["answers"][fields["phone"]["id"]] == "{{phone}}"
+    package_text = json.dumps(drafted)
+    assert phone not in package_text and phone not in json.dumps(wire.calls)
+    label_request, draft_request, answer_request = (body for _authorization, body in wire.calls[-3:])
+    assert "tools" not in label_request and "Synthetic Lab" not in json.dumps(label_request)
+    names = {tool["name"] for group in draft_request["tools"] for tool in group["tools"]}
+    assert {"read_file", "search_resume_evidence", "read_submitted_answers"} <= names
+    assert "propose_posting_link" not in names and "new_draft" not in names
+    assert answer_request["input"][-1]["type"] == "function_call_output"
+    assert "the student built a synthetic logger" in answer_request["input"][-1]["output"]
+    assert "HIDDEN_CONTROL_VALUE" not in json.dumps(answer_request) and url not in json.dumps(answer_request)
+    assert api.get(base + "/copy-sheet").status_code == 400
+
+    file = application["path"] + "/attachment.txt"
+    (root / file).write_text("Synthetic attachment.", encoding="utf-8")
+    checked = post(
+        api,
+        base + "/edit",
+        {
+            "binding": drafted["hash"],
+            "answers": {project: "Built and tested a synthetic logger."},
+            "files": [file, "{{transcript}}"],
+        },
+    )
+    post(api, base + "/confirm", {"binding": checked["hash"]})
+    sheet = api.get(base + "/copy-sheet").json()
+    assert api.get(base + "/transcript").content == transcript
+    assert sheet["files"][-1]["sha256"] == hashlib.sha256(transcript).hexdigest()
+    assert next(row for row in sheet["answers"] if row["id"] == fields["phone"]["id"])["answer"] == phone
+    assert (
+        next(row for row in sheet["answers"] if row["id"] == fields["ssn"]["id"])["answer"]
+        == "[fill this in yourself]"
+    )
+    assert next(row for row in sheet["answers"] if row["id"] == fields["gender"]["id"])["answer"] == ""
+    assert next(row for row in sheet["answers"] if row["id"] == fields["certify"]["id"])["label"] == (
+        "I certify that these answers are accurate.\nThis includes the attached documents."
+    )
+    edited = post(
+        api,
+        base + "/edit",
+        {"binding": checked["hash"], "answers": {project: "Tested it."}, "files": [file, "{{transcript}}"]},
+    )
+    assert edited["hash"] != checked["hash"] and not edited["confirmed"]
+    assert api.get(base + "/copy-sheet").status_code == 400
+    post(api, base + "/confirm", {"binding": edited["hash"]})
+    (root / file).write_text("Changed attachment.", encoding="utf-8")
+    assert api.get(base + "/copy-sheet").status_code == 400
+    edited = post(api, base + "/edit", {"binding": edited["hash"], "files": [file, "{{transcript}}"]})
+    post(api, base + "/confirm", {"binding": edited["hash"]})
+    post(api, base + "/record", {"binding": edited["hash"], "sent": False}, status=400)
+    saved = post(api, base + "/record", {"binding": edited["hash"], "sent": True})
+    assert saved["method"] == "manual" and saved["package_hash"] == edited["hash"]
+    record_dir = root / saved["path"]
+    assert "{{phone}}" in (record_dir / "answers.md").read_text(encoding="utf-8")
+    assert all(phone.encode() not in path.read_bytes() for path in record_dir.iterdir())
+    assert (record_dir / "private-answers.bin").is_file()
+    for item in saved["files"]:
+        assert hashlib.sha256((record_dir / item["name"]).read_bytes()).hexdigest() == item["sha256"]
+    archive = tmp_path / "package-backup.zip"
+    backup_workspace(root, archive, kind="full")
+    for path in record_dir.iterdir():
+        path.unlink()
+    restore_workspace_backup(root, archive)
+    for item in saved["files"]:
+        assert hashlib.sha256((record_dir / item["name"]).read_bytes()).hexdigest() == item["sha256"]
+    restored = json.loads(dpapi((record_dir / "private-answers.bin").read_bytes(), protect=False))
+    assert restored["phone"] == phone and base64.b64decode(restored["transcript"]) == transcript
+
+
+def test_application_document_saves_new_revisions_and_renders_the_latest(root, wire):
+    api = client(root)
+    connect(api)
+    app = post(api, "/api/applications", {"title": "Synthetic applicant"})
+    base = f"/api/applications/{app['application_id']}/drafting/document"
+    original = app["path"] + "/letter.md"
+    (root / original).write_text("Original letter", encoding="utf-8")
+    wire.output.append(message({"title": "Cover letter", "text": "# Cover letter\nEarly draft."}))
+    draft = post(api, base + "/draft", {**MODEL, "instruction": "Draft a cover letter."})["document"]
+    assert draft["origin"] == "ai"
+    first = post(api, base + "/save", {"title": draft["title"], "text": draft["text"], "source": original})
+    revision = first["document"]["source"]
+    second = post(
+        api,
+        base + "/save",
+        {"title": "Cover letter", "text": "# Cover letter\nLast revision.", "source": revision},
+    )["document"]
+    post(api, base + "/pdf", {"source": revision}, status=400)
+    path = post(api, base + "/pdf", {"source": second["source"]})["path"]
+    assert "Last revision." in PdfReader(root / path).pages[0].extract_text()
+    assert "Early draft." in (root / revision).read_text(encoding="utf-8")
+    assert (root / original).read_text(encoding="utf-8") == "Original letter"
+    assert set([path, revision, second["source"]]).issubset(
+        item["path"] for item in api.get(base.removesuffix("/document")).json()["selectable_files"]
+    )
+
+
+@pytest.fixture
+def resume_link():
+    requests = []
+
+    class LinkEndpoint(BaseHTTPRequestHandler):
+        def do_HEAD(self):  # noqa: N802
+            requests.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), LinkEndpoint) as endpoint:
+        thread = threading.Thread(target=endpoint.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{endpoint.server_port}/portfolio", requests
+        finally:
+            endpoint.shutdown()
+            thread.join()
+
+
+def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, resume_link):
+    api = client(root)
+    connect(api)
+    app = post(api, "/api/applications", {"title": "Synthetic sensor software role"})
+    endpoint = f"/api/applications/{app['application_id']}/drafting/tailoring"
+    tex = (Path(__file__).parent / "fixtures" / "studio" / "jake-resume.tex").read_text(encoding="utf-8")
+    url, checked_links = resume_link
+    tex = tex.replace("https://github.com/example-alex", url)
+    imported = post(api, "/api/studio/resumes", {"resume_name": "Starting point", "name": "", "tex": tex})
+    section = imported["sections"][1]
+    entry = section["entries"][0]
+    bullet, unsupported = entry["bullets"][:2]
+    with Studio(root) as studio:
+        studio.set_pinned(imported["id"], True)
+        evidence = studio.add_evidence("Sensor logger lab notes", "Built and bench tested a sensor logger.")
+        studio.link_evidence(evidence, "bullet", bullet["id"])
+        original = studio.version(imported["id"])
+
+    def plan(words, addresses):
+        return message(
+            {
+                "sections": [
+                    {
+                        "id": section["id"],
+                        "entries": [
+                            {
+                                "id": entry["id"],
+                                "bullets": [
+                                    {
+                                        "id": bullet["id"],
+                                        "text": words,
+                                        "evidence": [evidence],
+                                        "addresses": addresses,
+                                    },
+                                    {
+                                        "id": unsupported["id"],
+                                        "text": "Invented a result",
+                                        "evidence": ["missing"],
+                                        "addresses": [],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "questions": [],
+            }
+        )
+
+    finding = {"kind": "scope", "quote": "Built a sensor logger", "comment": "What hardware was tested?"}
+    key = digest(["scope", "built a sensor logger"])[:12]
+    evidence_text = (
+        "Built a sensor logger to capture readings from a benchtop development board. "
+        "Wrote the parser for raw sensor packets and recorded readings to a CSV file."
+    )
+    wire.output.extend(
+        [
+            plan(evidence_text, []),
+            message({"findings": [finding]}),
+            message({"findings": []}),
+            plan(evidence_text + " Then tested it on the bench.", [key]),
+            message({"findings": []}),
+            message({"findings": [finding]}),
+        ]
+    )
+    result = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})
+    proposal = result["proposal"]
+    assert proposal["checks"]["errors"] == []
+    assert proposal["checks"]["pages"] == 1 and proposal["reader_rounds"] == 2
+    assert set(checked_links) == {"/portfolio", "/portfolio/notes"}
+    assert proposal["stop"] == "A finding repeated on the same passage"
+    assert any("What evidence supports" in question for question in proposal["plan"]["questions"])
+    chosen = proposal["plan"]["sections"][0]["entries"][0]["bullets"]
+    assert chosen[0]["evidence"] == [evidence] and len(chosen) == 1
+    preview = api.get(endpoint + "/preview")
+    assert preview.status_code == 200, preview.text
+    assert "tested it on the bench." in PdfReader(io.BytesIO(preview.content)).pages[0].extract_text()
+    readers = [body for _, body in wire.calls if body["text"]["format"]["name"].endswith("_reader")]
+    assert len(readers) == 4
+    for request in readers:
+        assert "tools" not in request
+        material = json.loads(request["input"][0]["content"][0]["text"])
+        assert set(material) == {"resume", "posting"} and evidence not in json.dumps(material)
+    with Studio(root) as studio:
+        assert len(studio.resumes()[0]["versions"]) == 1
+    saved = post(api, endpoint + "/save", {"binding": result["binding"]})
+    assert saved["version"] != imported["id"] and len(saved["wording_reviews"]) == 1
+    with Studio(root) as studio:
+        assert studio.version(imported["id"]) == original

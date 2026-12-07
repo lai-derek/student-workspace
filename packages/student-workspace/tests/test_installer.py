@@ -352,6 +352,39 @@ def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, release
     assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
 
 
+def test_update_reports_a_preexisting_error_and_rolls_back_for_an_additional_error(tmp_path, releases):
+    root = tmp_path / "workspace"
+    installer.install(root, releases["r1"])
+    source = root / "sources/markdown/synthetic.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("A synthetic edited source.", encoding="utf-8")
+    _write(
+        root / ".student-workspace/source-manifest.json",
+        {
+            "imports": [{"stored_path": "sources/markdown/synthetic.md", "sha256": "0" * 64}],
+        },
+    )
+    assert cli(root, "check", str(root)).returncode == 1
+
+    release_path = _write(tmp_path / "check-error.json", releases["check-error"])
+    failed = cli(root, "update", str(root), "--release", str(release_path))
+    assert failed.returncode == 1 and "synthetic final check result" in failed.stderr
+    assert "source-hash-mismatch" not in failed.stderr
+    assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.0"
+
+    release_path = _write(tmp_path / "check-stale.json", releases["check-stale"])
+    completed = cli(root, "--json", "update", str(root), "--release", str(release_path))
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["check_exit_code"] == 1
+    assert result["preexisting_problems"] == [
+        "workspace: [error] source-hash-mismatch: "
+        "sources/markdown/synthetic.md preserved source content changed"
+    ]
+    assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
+    assert source.read_text("utf-8") == "A synthetic edited source."
+
+
 def test_plan_and_release_validation(tmp_path, releases):
     # Every tool in the release is installed; nothing is chosen.
     assert [row["action"] for row in installer.plan(tmp_path, releases["r1"])] == ["install", "install"]

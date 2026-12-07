@@ -95,11 +95,16 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
     <li className="submission">
       <div className="row">
         <b className="grow">
-          Sent {submission.submitted_on ?? submission.folder.slice(0, 10)}
+          {submission.method === "manual" ? "Submitted manually" : submission.method === "student"
+            ? "Submitted by you in the browser" : submission.method === "automated" ? "Submitted by the app" : "Sent"}{" "}
+          {submission.submitted_on ?? submission.folder.slice(0, 10)}
           {submission.corrects && <span className="muted"> · corrects {submission.corrects}</span>}
         </b>
         {submission.problems.length === 0 && files.length > 0 && <Badge tone="ok">copies unchanged</Badge>}
       </div>
+      {submission.confirmation_source === "student" && (
+        <div className="muted">Receipt confirmed by you. Saved values were checked before handover.</div>
+      )}
       {submission.note && <div>{submission.note}</div>}
       {submission.resume?.kind === "studio" && <div className="muted">Resume: {submission.resume.label}, frozen when recorded</div>}
       {submission.problems.map((problem) => (

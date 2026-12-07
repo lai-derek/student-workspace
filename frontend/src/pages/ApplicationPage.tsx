@@ -69,6 +69,7 @@ export default function ApplicationPage() {
       <StatusCard key={`status-${application.updated_at}`} application={application} run={run} />
       <NextActionCard key={`next-${application.updated_at}`} application={application} run={run} />
       <PostingCard key={`posting-${application.updated_at}`} application={application} run={run} />
+      <p><Link to={`/applications/${application.application_id}/drafting`}>Prepare application</Link></p>
       <ResumeCard application={application} run={run} />
       <FilesCard application={application} />
       <RequestsCard application={application} run={run} reload={load} />

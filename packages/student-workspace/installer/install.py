@@ -309,13 +309,17 @@ class Wizard(ttk.Frame):
             if has_app_launcher
             else "Open the folder in your AI agent to get started."
         )
-        check = {0: "current", 2: "stale (see the log)"}
+        check = {0: "current", 1: "existing problems (see the log)", 2: "stale (see the log)"}
         self.text(
             f"Student Workspace is ready in {self.result['workspace']}.\n"
             f"Workspace check: {check.get(self.result['check_exit_code'], 'unknown')}.\n"
             f"{next_step}",
             0,
         )
+        if self.result.get("preexisting_problems"):
+            self.text(
+                "The workspace already had problems before updating. See .student-workspace/install.log.", 2
+            )
         buttons = ttk.Frame(self.body)
         buttons.grid(row=1, column=0, sticky="w", pady=(8, 0))
         ttk.Button(buttons, text="Open folder", command=self.open_folder).grid(row=0, column=0, padx=(0, 6))

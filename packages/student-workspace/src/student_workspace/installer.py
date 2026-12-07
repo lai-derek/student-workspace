@@ -19,6 +19,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -260,7 +261,9 @@ class _Log:
         if self.progress:
             self.progress(fraction, message)
 
-    def run(self, command: list[str], *, cwd: Path | None = None, allowed: tuple[int, ...] = (0,)) -> int:
+    def capture(
+        self, command: list[str], *, cwd: Path | None = None, allowed: tuple[int, ...] = (0,)
+    ) -> subprocess.CompletedProcess[str]:
         self.write("$ " + " ".join(command))
         completed = subprocess.run(
             command, cwd=cwd, capture_output=True, text=True, check=False, encoding="utf-8", errors="replace"
@@ -273,7 +276,33 @@ class _Log:
                 + "\n".join(tail)
                 + f"\nFull log: {self.path}"
             )
-        return completed.returncode
+        return completed
+
+    def run(self, command: list[str], *, cwd: Path | None = None, allowed: tuple[int, ...] = (0,)) -> int:
+        return self.capture(command, cwd=cwd, allowed=allowed).returncode
+
+
+def _workspace_check(log: _Log, cli: Path, workspace: Path) -> tuple[int, Counter[tuple[str, str]]]:
+    completed = log.capture([str(cli), "--json", "check", str(workspace)], allowed=(0, 1, 2))
+    try:
+        report = json.loads(completed.stdout)
+        if report["schema_version"] != "1.0" or report["exit_code"] != completed.returncode:
+            raise ValueError("check status did not match the process result")
+        errors: Counter[tuple[str, str]] = Counter()
+        for entry in report["results"]:
+            if entry["status"] != 1:
+                continue
+            detail = entry["detail"]
+            if entry["name"] == "workspace":
+                detail = [line for line in detail if line.startswith("[error] ")]
+            errors.update((entry["name"], line) for line in detail or ["check returned an error"])
+        if bool(errors) != (completed.returncode == 1):
+            raise ValueError("check errors did not match the process result")
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        raise InstallError(
+            f"The workspace check did not return a valid report. Full log: {log.path}"
+        ) from exc
+    return completed.returncode, errors
 
 
 def install(
@@ -306,6 +335,7 @@ def install(
     interpreter = python or str(getattr(sys, "_base_executable", sys.executable))
 
     backup: Path | None = None
+    baseline: Counter[tuple[str, str]] = Counter()
     staging.mkdir()
     fetched: dict[str, Path] = {}
     try:
@@ -329,6 +359,8 @@ def install(
                     ]
                 )
                 backup_cli = _venv_bin(backup_venv, CORE)
+            log.step(0.4, "Checking the workspace before updating")
+            _code, baseline = _workspace_check(log, backup_cli, workspace)
             log.step(0.41, "Backing up the workspace")
             backup = workspace / STATE_DIR / "backups" / f"pre-update-{stamp}.zip"
             log.run([str(backup_cli), "backup", str(workspace), str(backup), "--kind", "full"])
@@ -380,7 +412,11 @@ def install(
                 command += ["--option", option]
             log.run(command)
         log.step(0.92, "Checking the workspace")
-        check_code = log.run([cli, "check", str(workspace)], allowed=(0, 2))
+        check_code, final_errors = _workspace_check(log, Path(cli), workspace)
+        new_errors = final_errors - baseline
+        if new_errors:
+            details = "\n".join(f"{name}: {detail}" for name, detail in new_errors.elements())
+            raise InstallError(f"Workspace check found new problems:\n{details}\nFull log: {log.path}")
     except BaseException as exc:
         log.write(f"!! {exc}; restoring the previous tools")
         _rollback(workspace, venv if venv_replaced else None, placed, moved, saved_files)
@@ -405,6 +441,7 @@ def install(
         "tools": [{"name": row["name"], "version": row["version"], "action": row["action"]} for row in rows],
         "backup": str(backup) if backup else None,
         "check_exit_code": check_code,
+        "preexisting_problems": [f"{name}: {detail}" for name, detail in baseline.elements()],
         "log": str(log.path),
     }
 

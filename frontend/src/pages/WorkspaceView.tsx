@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router";
 import { api, type WorkspaceStatus } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
 
@@ -23,6 +24,7 @@ export default function WorkspaceView() {
   return (
     <>
       <h1>Workspace</h1>
+      <p><Link to="/workspace/personal-details">Personal details</Link></p>
       <ErrorNote error={error} />
       <Card
         title={

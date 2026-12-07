@@ -9,7 +9,8 @@ TypeScript types live in frontend/src/api.ts.
 from __future__ import annotations
 
 import mimetypes
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -17,13 +18,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
+from ..application_browser import browser_for
 from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
 from ..state import WorkspaceStateError
 from ..tools import registered_tools
 from .agent_api import agent_router
 from .applications_api import applications_router
+from .drafting_api import drafting_router
+from .personal_details_api import personal_details_router
 from .security import LocalGuard
 from .studio_api import studio_router
 from .tool_routes import mount_tools
@@ -80,9 +85,23 @@ class WorkspaceStatus(BaseModel):
 
 def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] = ()) -> FastAPI:
     """The app for one workspace. `token` is the secret in the launch URL."""
+
     # No /docs page: FastAPI's docs page loads scripts from a CDN, which the
     # content security policy blocks. The schema itself is served locally.
-    app = FastAPI(title="Student Workspace", docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await run_in_threadpool(browser_for(root).shutdown)
+
+    app = FastAPI(
+        title="Student Workspace",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
     app.add_middleware(LocalGuard, token=token, port=port, dev_origins=tuple(dev_origins))
 
     @app.exception_handler(WorkspaceStateError)
@@ -98,6 +117,8 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(applications_router(root))
     app.include_router(studio_router(root))
     app.include_router(agent_router(root))
+    app.include_router(personal_details_router(root))
+    app.include_router(drafting_router(root))
     tools = mount_tools(app, root)
 
     def section_error(tool: str | None) -> str | None:

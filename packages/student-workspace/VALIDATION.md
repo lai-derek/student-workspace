@@ -1,5 +1,121 @@
 # Validation
 
+## 0.5.0 Synthetic multi-page portal (2026-12-06, uncommitted)
+
+`tests/test_hackathon_portal.py` runs a made-up student through a made-up
+hackathon portal on loopback. The test passes the portal's shape only: sign-in,
+three JavaScript pages hidden in one form, autosave, a reload that restores an
+earlier draft without the upload, and a Submit sent by script. All answers and
+files are synthetic. It used the app's routes, session and Origin checks with
+fake model responses. No real site was contacted.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Native Windows, Python 3.14.6 and 3.15.2: 512 passed on each, none skipped. The new file passed again on both after its final formatting. Chrome 158.0.8127.36 and Edge 158.0.4370.61 each run the portal test. |
+| Static and frontend | Ruff check, Ruff format check and mypy (68 files) passed on 3.14 and 3.15. Node 24.18.0: frontend typecheck, 21 tests and the production build passed. |
+
+| Step | Verification |
+| --- | --- |
+| Sign-in | The student opened the saved link in the app browser and signed in there. The scan read the signed-in page. No agent tool took part. |
+| Scan | All fields on the three pages were found with their page number, required flags, 200- and 100-word limits, the 4 MB PDF limit and accepted types. Live word counters did not change field descriptors. |
+| Student-only fields | T-shirt, travel, referral email, demographics and the Code of Conduct box were marked for the student. Model answers for them and an agreement value in an edit were refused, as was a 201-word answer. |
+| Fill | The app moved between pages with Next and Back and never treated Next or Review as Submit. The portal's reload restored an earlier draft without the upload. The app detected it, filled the lost upload and the stale answer again, reported both, then compared again. The portal received no autosave and no submission. |
+| Comparison and Submit | The app's Submit route was refused. A changed essay blocked the handoff until it was restored. With an exact match, a Review click kept the handoff and the student's Submit click reached the portal. |
+| Record | The record shows the student submitted it, keeps the compared values, marks the fields the student entered, and keeps the confirmed résumé with its SHA-256. |
+| Sources | Agent tools could not read, patch or add files under `sources/`. Saving new information created a new note, and the audit found no source hash mismatch. |
+
+## 0.5.0 Automated filling and Submit (2026-12-06)
+
+All application submissions in this validation went to a loopback mock site.
+Fixtures used synthetic answers and files. The workflow used the application's
+session, Origin, and confirmation checks. The mock system classification was
+set in the browser tests. The app ships no test mode or automatic confirmation.
+The resolved Playwright dependency and its installed size were recorded in
+Drafting.
+
+| Install and package checks | Result |
+| --- | --- |
+| Core pytest | After the follow-up, the full native Windows suites passed on Python 3.14.6 and 3.15.2, 509 tests each, with none skipped. The suites include the Chrome and Edge cases in `test_form_submission.py`. |
+| Static and frontend | Native Windows Ruff check, Ruff format check, mypy (68 files), and release-script lint passed on Python 3.14 and 3.15. Frontend typecheck, all 20 tests, and the production build passed. |
+| Fresh install | Native Python 3.14 and 3.15 installed the final follow-up release archives in 56.5 s and 51.8 s. Both passed the workspace check with exit 0 and served the built frontend and Stage 3 routes with AI off. |
+| Upgrade | The installer replaced Stage 2 on a synthetic workspace on Python 3.15 and passed the workspace check with exit 0. The synthetic note and outside-agent instructions were retained and the new app started. Before the follow-up, the Stage 3 installer rolled back a copy that already had an audit error. The follow-up result is below. |
+
+| Stage 3 requirement | Verification |
+| --- | --- |
+| Second spike | Completed before development on three public Greenhouse forms and one Workable form. The scoped accessibility helper and Codex each passed six exact read-backs. The cropped screenshot helper passed five. |
+| Greenhouse question data | A fixture verified requests for the selected board and job with `?questions=true` and seeded an API-only menu choice. Earlier public tests matched one live dropdown per Greenhouse form. |
+| File assignment | The package binds each attachment to an upload field. Playwright populated the local file input without a helper call. The browser and the submitted body both matched the confirmed SHA-256. |
+| Bounded helper and cookies | Exact read-back succeeded with accessibility references and with a cropped screenshot. Navigation, address bar, and Submit actions were rejected, including an implicit Submit button masquerading as an option. The helper handed the field to the student after the attempt limit. The browser declined optional cookies when it recognized a safe button and handed off an unfamiliar banner. |
+| Standard and custom controls | The mock covered text, textarea, date, URL, numeric, radio, checkbox, native single and multiple selects, file upload, and a custom combobox. Each was compared after filling. |
+| Student fields and conditional questions | A failed custom field went to the student and was compared again. A newly revealed question reopened drafting and invalidated the prior confirmation. |
+| Destination and hidden data | Separate browser cases rejected an injected hidden value, a destination URL change, a form action change, and an edited package. The mock received no submission in any of those cases. |
+| Checked and unchecked submission | The checked mock was submitted through both the application route and the agent's package-ID tool. The unchecked mock refused the app's Submit route and required a trusted browser click. A page-originated request without that click was blocked. |
+| CAPTCHA | A visible synthetic challenge halted filling and handed control to the student. The provider received no calls. Completing a real vendor challenge in the app browser was not verified. |
+| Receipt and record | Only an explicit receipt created the submission record. It identified who clicked, kept the reviewed placeholders, captured the values checked in the browser, and retained an attachment with the submitted SHA-256. |
+| Browser isolation | Chrome and Edge used an application-only profile outside the workspace. A forced Chrome-unavailable trial opened installed Edge, and a cookie in a separate synthetic profile was absent. No existing browser profile or credentials were imported. |
+| Live workflow | A previously connected ChatGPT account running `gpt-6.2-sol` drafted answers and used the helper on the synthetic mock. The app compared the package, submitted to loopback, received a receipt, and recorded the résumé with the same SHA-256. |
+
+### Stage 3 follow-up
+
+- On native Chrome and Edge, a synthetic unchecked JavaScript form reached
+  handover only after an exact comparison. A changed hidden value blocked it.
+  A scripted POST and an app Submit call could not submit it. A trusted student
+  click reached the mock, and the student's own confirmation recorded the
+  comparison taken before handover.
+- The hosted Greenhouse mock uses the public form's two-request structure.
+  The posting, application endpoint, and storage endpoint use separate origins.
+  Tests allowed the exact file and JSON and reached the confirmation page.
+  They rejected different file bytes, an altered answer, an unknown attachment
+  reference, a different submission destination, and an injected hidden value.
+  Read-only Chrome checks on three public postings identified the configured
+  job endpoints, inspected signed upload metadata, and recognized the wrapped
+  file inputs with mutating requests blocked. Real end-to-end submission is not
+  verified (requires a real application). Payload shapes the adapter cannot
+  derive from the reviewed controls remain blocked.
+  [Public form](https://job-boards.greenhouse.io/headlandstechnologiesllc/jobs/4227795009)
+  [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+- Workspace setup tests cover reporting pre-existing errors and rolling back
+  when the new tool introduces a different error. Fresh installs on native
+  Python 3.14 and 3.15 passed and started with AI off. A Stage 2 upgrade on a
+  disposable real-workspace copy, using the final follow-up archives, completed
+  on Python 3.15.2. The installer took 199.2 seconds, including the
+  pre-update check and backup. The full run took 291.8 seconds, including
+  copying and baseline preparation. The backup was 583,199,342 bytes. Setup
+  reported the existing error without rolling back, preserved outside-agent
+  instructions, and served the updated app. The copy was removed. The existing
+  error reproduces with the 0.4.0 check on the same snapshot, so stages 1–3
+  did not cause it.
+
+## 0.5.0 Drafting (2026-12-06)
+
+Validation used native Windows, Python 3.14.6 and 3.15.2, and Node 24.18.0.
+The fixtures use synthetic student details. The mock site's confirmation
+requests went through the application's session and Origin/header checks.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Initial full suites passed on 3.14.6 (468 passed, one wizard test skipped) and 3.15.2 (469 passed). The full repeat on 3.14.6 passed 469 tests. The repeat on 3.15.2 passed 468 with one WinError 5 while renaming an installer test's tools environment. That test passed by itself. The final non-installer suites passed on 3.14.6 (449 passed, two wizard tests skipped) and 3.15.2 (451 passed). |
+| Static checks | Ruff lint and formatting, mypy, and Ruff for the release scripts passed on both versions. |
+| Frontend | TypeScript, Vitest (20 tests), and the Vite production build passed. The package screen test checked the complete destination, form action, attestation, attachment SHA-256, answer length limit, and confirmation binding after an edit. |
+| Fresh install | The local Stage 2 archives installed on Python 3.14 and 3.15. Both workspace checks exited 0. The installed app served its built frontend and Personal details route. |
+| Upgrade | The local Stage 2 archives replaced the Foundation build on a disposable copy of a real workspace using Python 3.15.2. The installer made a 583,113,095-byte backup, preserved outside-agent instructions byte for byte, and served the frontend and Personal details route. The workspace check reported stale data (exit 2) both before and after. The copy was removed. |
+
+| Stage 2 requirement | Verification |
+| --- | --- |
+| Personal details | Native DPAPI protected the records and transcript. Per-field opt-in, stale edits, and the student-only API were checked. Requests and tool outputs captured at the fake provider, the run log, search index, and context were checked for private values. Synthetic SSN, card, and routing numbers triggered the import warnings. The unreadable-ciphertext test verified the re-entry message and recovery. A second Windows account was unavailable for a direct cross-account test. |
+| Résumé | The fake provider produced a proposal from a pinned synthetic résumé. The PDF fit one page, passed the existing PDF checks, used embedded template fonts, and its links responded to a local server. Each citation referred to linked evidence. Both readers had separate requests with only the résumé and posting and no tools. A repeated finding stopped after two rounds. The code caps the loop at three reader rounds. The unsupported change became a question, and Studio preserved the starting version through review. |
+| Form scan | Chrome scanned labels, native choices, a custom widget, hidden and off-screen fields, an iframe, and uploads. The scan blocked a scripted POST. An isolated check forced the Chrome fallback and scanned a mock in installed Microsoft Edge. The labeling call had neither workspace data nor tools. The form's fee and unusual action destination were flagged. The SSN field went to manual entry. |
+| Draft and confirmation | The fake request capture showed the extracted questions and workspace evidence. The answer stage offered read tools and received neither the source page nor hidden control values. Any voluntary demographic question stayed blank. The package held private placeholders and the confirmation bound the final answers and attachment hashes. Changes to the package or an attached file invalidated confirmation. |
+| Document | An AI-drafted cover letter was edited and saved as separate revisions. The original bytes stayed intact. The PDF text matched the latest saved revision, and the older revision could not be rendered as the current document. |
+| Copy sheet and manual record | The sheet resolved the authorized phone locally and downloaded only the confirmed transcript. The record was marked manual and kept placeholders beside the DPAPI-encrypted answers and transcript. The same-user backup and restore retained matching hashes and decrypted values. |
+| Live mock | The connected ChatGPT account ran the scan, drafted an answer from a synthetic project in the profile, and reached the copy sheet after confirmation. The sheet expanded the phone locally, left the SSN for manual entry, and sent no form submission. |
+
+Playwright is installed in Stage 2 because reading custom controls, visibility,
+and frames requires a browser. Playwright 1.65.3 and greenlet occupy approximately
+118 MB of installed files on Python 3.15. The scanner opens an isolated Chrome
+or Edge context for a student-selected URL. Tests cover single-page mock forms.
+Authenticated, multi-step, and redirected sites were not validated.
+
 ## 0.5.0 Foundation (2026-12-06)
 
 Tests ran on native Windows. The test environments used Python 3.14.6 and
@@ -21,16 +137,17 @@ Origin and header checks. The app has no test mode or auto-confirm setting.
 | Foundation requirement | Verification |
 | --- | --- |
 | Existing app without AI | The local application routes worked with AI disconnected. The test fails if the app calls the OpenAI transport in that state. |
-| ChatGPT sign-in and restart | The fake authorization exercised PKCE, the loopback callback, a signed synthetic ID token, scope checks and credential reload by a new app. Live sign-in and restart: **not verified (needs owner sign-in)**. |
+| ChatGPT sign-in and restart | The fake authorization exercised PKCE, the loopback callback, a signed synthetic ID token, scope checks and credential reload by a new app. On December 6, 2026, the owner signed in live, and a second app process loaded the saved connection. The live model checks used `gpt-6.2-sol` and synthetic data. |
 | DPAPI and backups | Native DPAPI protected the fake tokens in Local AppData. The test inspected the full backup and workspace and checked that the token material stayed out. |
-| Refresh, sign-out and usage limits | Two refresh callers produced one exchange and read the rotated token. Sign-out called revocation with that token and deleted the connection. A scripted provider limit returned a readable error. Live refresh, revocation and exhaustion: **not verified (needs owner sign-in)**. |
+| Refresh, sign-out and usage limits | Two refresh callers produced one exchange and read the rotated token. Sign-out called revocation with that token and deleted the connection. A scripted provider limit returned a readable error. Live refresh, revocation and exhaustion: **not verified**. |
 | OpenAI API key and connection notice | The fake API-key flow ran the same task path. The UI and route presented what is sent and the storage and training distinction. Live key-funded tasks: **not verified (needs an authorized API key)**. |
 | Three modules and extensibility | Installed declarations loaded for Core, Opportunity Discovery and Academic Planning. A synthetic fourth module ran a tool without adding routes. A broken declaration surfaced independently. |
 | Tiers and proposed revisions | Verified default review, explicit opt-in, the separate legacy preference, post-reading restrictions and the full tool inventory. Codex-format patches produced diffs, wrote new revisions after confirmation and preserved originals. |
 | Untrusted posting data and link confirmation | The posting step had no tools. After untrusted tool input, a labeled note autosaved and the next action waited for review. A model-suggested link made no fetch before an authenticated same-origin confirmation that displayed the full URL. |
 | Run review and undo | Eleven proposals appeared in the API and screen. Undo restored the application-record hash, removed untouched new files and listed the student-edited file with its hash preserved. Existing wording and document decisions were exercised through their review and undo routes. |
-| Text, image and link posting reads | Tested each input against the fake model. Hidden fixture text was flagged and withheld. Independent rule warnings covered fees, Telegram, an SSN request and a differing employer domain, and survived a model reply with no warnings. Live hidden-text run: **not verified (needs owner sign-in)**. |
-| Wording and document comments | Scripted results appeared in the existing review screens. The original résumé wording and document bytes were unchanged before review. Live ChatGPT first-use runs: **not verified (needs owner sign-in)**. |
+| Text, image and link posting reads | Tested each input against the fake model. Hidden fixture text was flagged and withheld. Independent rule warnings covered fees, Telegram, an SSN request and a differing employer domain, and survived a model reply with no warnings. The live posting extraction flagged the hidden instruction and excluded it from the extracted content. |
+| Workspace tool | The live assistant read a synthetic workspace file through its read tool. |
+| Wording and document comments | Scripted and live results reached the existing review screens. The original résumé wording and document bytes stayed intact. |
 | Docs | Updated `AGENTS.md`, the public updates plan and the decisions log. The training-setting finding cites the provider documentation. |
 
 

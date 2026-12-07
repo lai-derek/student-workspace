@@ -11,7 +11,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..state import WorkspaceStateError
-from .privacy import clean, clean_text
 from .provider import OpenAI
 from .runner import discover, schema, structured
 from .runs import ARTIFACTS, Run
@@ -193,7 +192,7 @@ def read_posting(
     )
     if text:
         # Detected injection lines contribute to warnings but do not enter the model's request.
-        content.append({"type": "input_text", "text": clean_text(_INJECTION.sub("", text))[:50_000]})
+        content.append({"type": "input_text", "text": run.privacy.text(_INJECTION.sub("", text))[:50_000]})
     result = structured(
         provider,
         run,
@@ -207,11 +206,9 @@ def read_posting(
             "for missing facts. Preserve the stated deadline without guessing a date."
         ),
     )
-    fields = {
-        key: clean_text(value)[:4000] for key in POSTING_FIELDS if isinstance(value := result.get(key), str)
-    }
+    fields = {key: value[:4000] for key in POSTING_FIELDS if isinstance(value := result.get(key), str)}
     lists = {
-        key: [clean_text(item)[:1500] for item in value[:30] if isinstance(item, str)]
+        key: [item[:1500] for item in value[:30] if isinstance(item, str)]
         for key in ("requirements", "applicant_instructions", "ai_instructions", "warnings")
         if isinstance(value := result.get(key), list)
     }
@@ -219,8 +216,8 @@ def read_posting(
         "label": "Read by AI",
         "fields": fields,
         **lists,
-        "rule_warnings": deterministic,
-        "source": clean(observed_url) if observed_url else None,
+        "rule_warnings": run.privacy.data(deterministic),
+        "source": run.privacy.text(observed_url) if observed_url else None,
     }
     run.put_file(
         f"{ARTIFACTS}/{run.data['id']}-posting.json",

@@ -25,7 +25,7 @@ from ..state import (
     workspace_lock,
 )
 from ..studio import review
-from .privacy import clean_text, decode_document
+from .privacy import Redactor, decode_document
 
 RUN_ID = re.compile(r"airun_[0-9a-f]{16}")
 ARTIFACTS = "artifacts/student-workspace/ai"
@@ -107,6 +107,7 @@ def _file_apply(root: Path, proposal: dict[str, Any]) -> None:
 class Run:
     def __init__(self, root: Path, kind: str, source: str, model: str):
         self.root, metadata = require_workspace(root)
+        self.privacy = Redactor(self.root)
         self.autosave = autosave_enabled(metadata, assistant=True)
         self.data: dict[str, Any] = {
             "id": "airun_" + secrets.token_hex(8),
@@ -159,7 +160,7 @@ class Run:
         if before is not None:
             name = target.stem + ".ai-" + secrets.token_hex(6) + target.suffix
             output = target.with_name(name).relative_to(self.root).as_posix()
-        old_text = clean_text(decode_document(before)) if before is not None else ""
+        old_text = self.privacy.text(decode_document(before)) if before is not None else ""
         new_text = decode_document(content)
         diff = "\n".join(
             difflib.unified_diff(
@@ -233,7 +234,7 @@ class Run:
     def finish(self, *, output: Any = None, error: str = "") -> dict[str, Any]:
         self.data["status"] = "error" if error else "completed"
         self.data["output"] = output
-        self.data["error"] = error
+        self.data["error"] = self.privacy.text(error)
         self.save()
         return view(self.root, self.data)
 
