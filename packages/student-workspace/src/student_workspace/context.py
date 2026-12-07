@@ -355,9 +355,10 @@ def match_records(records: list[dict[str, Any]], query: str, *, limit: int = 8) 
     return [item[3] for item in ranked[:limit]]
 
 
-def autosave_enabled(metadata: dict[str, Any]) -> bool:
+def autosave_enabled(metadata: dict[str, Any], *, assistant: bool = False) -> bool:
     setting = metadata.get("custom", {}).get("context", {})
-    return isinstance(setting, dict) and setting.get("autosave_tentative_plans") is True
+    key = "autosave_assistant" if assistant else "autosave_tentative_plans"
+    return isinstance(setting, dict) and setting.get(key) is True
 
 
 def _profile_excerpt(root: Path) -> str:

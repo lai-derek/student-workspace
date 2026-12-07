@@ -1,5 +1,17 @@
 # Validation
 
+## 0.3.2 in Student Workspace 0.5.0 Foundation (2026-12-06)
+
+Native Windows Python 3.14.6 and 3.15.2 both passed Ruff format and lint, mypy,
+and the deterministic pytest suite (628 passed, 88% coverage on each).
+`opdisc audit .` reported zero errors and zero warnings on both interpreters.
+The synthetic single-posting fixture checked that the assistant reader separates
+hidden text and preserves the employer domain. The shared core tests exercised
+the installed entry point and confirmed-link flow. A public source probe
+(`opdisc validate-sources --source-id prog-nasa-internships`) passed against a
+fresh disposable install. The probe was limited to that source.
+
+
 ## 0.3.1 in Student Workspace 0.4.0 (checked 2026-12-01, native Windows 11, Python 3.14.10 and 3.15.2)
 
 Only the dependency on student-workspace 0.4 changed. `pytest -m "not live"`

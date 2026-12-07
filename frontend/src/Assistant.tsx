@@ -1,0 +1,364 @@
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { request } from "./api";
+import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
+
+type Source = "chatgpt" | "api_key";
+interface Settings {
+  chatgpt: boolean;
+  chatgpt_signed_in: boolean;
+  api_key: boolean;
+  pending: boolean;
+  autosave: boolean;
+  notice: string;
+  error?: string;
+}
+interface Proposal {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+  output?: string;
+  diff?: string;
+  before?: unknown;
+  after?: unknown;
+  url?: string;
+  related_run?: string;
+  review_url?: string;
+}
+interface Run {
+  id: string;
+  kind: string;
+  status: string;
+  created_at: string;
+  output?: unknown;
+  error?: string;
+  proposals: Proposal[];
+}
+interface Tools {
+  errors: Record<string, string>;
+}
+interface Posting {
+  fields: Record<string, string>;
+  requirements?: string[];
+  applicant_instructions?: string[];
+  ai_instructions?: string[];
+  warnings?: string[];
+  rule_warnings?: string[];
+}
+
+const path = "/api/ai";
+const get = <T,>(endpoint: string) => request<T>("GET", path + endpoint);
+const post = <T,>(endpoint: string, body: unknown = {}) => request<T>("POST", path + endpoint, body);
+
+export function AssistantLink() {
+  const { pathname, search } = useLocation();
+  const query = new URLSearchParams({ focus: pathname + search });
+  return <Link to={ "/assistant?" + query }>Assistant</Link>;
+}
+
+export default function Assistant() {
+  const [settings, setSettings] = useState<Settings>();
+  const [source, setSource] = useState<Source>("chatgpt");
+  const [models, setModels] = useState<string[]>([]);
+  const [model, setModel] = useState("");
+  const [key, setKey] = useState("");
+  const [signInUrl, setSignInUrl] = useState("");
+  const [activity, setActivity] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const [tools, setTools] = useState<Tools>();
+  const [history, setHistory] = useState<Run[]>([]);
+  const [input, setInput] = useState<"text" | "url" | "image">("text");
+  const [employerDomain, setEmployerDomain] = useState("");
+  const location = useLocation();
+  const [prompt, setPrompt] = useState<string>(location.state?.instruction ?? "");
+  const [image, setImage] = useState<File>();
+  const [query] = useSearchParams();
+  const navigate = useNavigate();
+  const task = query.get("task");
+  const kind = task === "wording" || task === "comments" || task === "posting" ? task : "chat";
+  const focus = Object.fromEntries(query.entries());
+  const connected = settings?.[source] ?? false;
+
+  useEffect(() => {
+    get<Settings>("/settings").then((value) => {
+      setSettings(value);
+      if (!value.chatgpt && value.api_key) setSource("api_key");
+    }, (reason: Error) => setError(reason.message));
+    get<Tools>("/tools").then(setTools, (reason: Error) => setError(reason.message));
+    get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
+  }, []);
+
+  useEffect(() => {
+    if (!settings?.pending) return;
+    const timer = window.setInterval(() => {
+      get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [settings?.pending]);
+
+  useEffect(() => {
+    let active = true;
+    if (!connected) {
+      setModels([]);
+      setModel("");
+      return;
+    }
+    get<{ models: string[] }>("/models/" + source).then((value) => {
+      if (active) {
+        setModels(value.models);
+        setModel(value.models.find((item) => item === "gpt-6.2-sol") ?? value.models[0] ?? "");
+      }
+    }, (reason: Error) => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [connected, source]);
+
+  async function perform(label: string, action: () => Promise<void>) {
+    setActivity(label);
+    setError(null);
+    setStatus("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The action could not be completed.");
+    } finally {
+      setActivity("");
+    }
+  }
+
+  function disconnectChatGPT() {
+    void perform("Disconnecting…", async () => {
+      const result = await post<{ message: string }>("/disconnect/chatgpt");
+      setSettings(await get<Settings>("/settings"));
+      setSignInUrl("");
+      setStatus(result.message);
+    });
+  }
+
+  function start() {
+    void perform("Running assistant…", async () => {
+      const body: Record<string, unknown> = { source, model, kind, focus };
+      if (kind === "posting") {
+        body.employer_domain = employerDomain;
+        if (input === "image") {
+          if (!image || image.size > 10_000_000) throw new Error("Choose a posting image under 10 MB.");
+          body.image = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+            reader.onerror = () => reject(new Error("The image could not be read."));
+            reader.readAsDataURL(image);
+          });
+        } else {
+          body[input] = prompt;
+        }
+      } else body.prompt = prompt;
+      const run = await post<Run>("/runs", body);
+      navigate("/assistant/runs/" + run.id);
+    });
+  }
+
+  return (
+    <>
+      <h1>Assistant</h1>
+      <ErrorNote error={error ?? settings?.error ?? null} />
+      {activity && <p role="status">{activity}</p>}
+      {status && <p role="status">{status}</p>}
+      <Card title="Connect AI">
+        <p>{settings?.notice}</p>
+        {settings?.chatgpt ? (
+          <Button disabled={!!activity} onClick={disconnectChatGPT}>Disconnect ChatGPT</Button>
+        ) : settings?.pending ? (
+          <p>Complete sign-in with OpenAI. {signInUrl && <a href={signInUrl} target="_blank" rel="noreferrer">Open sign-in</a>}</p>
+        ) : (
+          <Button disabled={!settings || !!activity} onClick={() => {
+            const tab = window.open("about:blank", "_blank");
+            if (tab) tab.opener = null;
+            void perform("Starting sign-in…", async () => {
+              try {
+                const result = await post<{ url: string }>("/sign-in");
+                setSignInUrl(result.url);
+                if (tab) tab.location.href = result.url;
+                setSettings(await get<Settings>("/settings"));
+              } catch (reason) {
+                tab?.close();
+                throw reason;
+              }
+            });
+          }}>{settings?.chatgpt_signed_in ? "Enable ChatGPT plan usage" : "Sign in with ChatGPT"}</Button>
+        )}
+        {settings?.chatgpt_signed_in && !settings.chatgpt && !settings.pending && (
+          <Button disabled={!!activity} onClick={disconnectChatGPT}>Disconnect ChatGPT</Button>
+        )}
+        {settings?.api_key ? (
+          <Button disabled={!!activity} onClick={() => void perform("Removing key…", async () => {
+            const result = await post<{ message: string }>("/disconnect/api_key");
+            setSettings(await get<Settings>("/settings"));
+            setStatus(result.message);
+          })}>Remove API key</Button>
+        ) : (
+          <div className="row">
+            <Field label="OpenAI API key">
+              <input type="password" value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
+            </Field>
+            <Button disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
+              setSettings(await post<Settings>("/connect-key", { key }));
+              setKey("");
+              setSource("api_key");
+            })}>Connect key</Button>
+          </div>
+        )}
+        {settings && (
+          <label>
+            <input type="checkbox" checked={settings.autosave} disabled={!!activity}
+              onChange={(event) => { const enabled = event.target.checked;
+                void perform("Saving preference…", async () => setSettings(await post<Settings>("/autosave", { enabled })));
+              }} />
+            Apply low-stakes changes automatically
+          </label>
+        )}
+      </Card>
+      {Object.values(tools?.errors ?? {}).map((message) => <ErrorNote key={message} error={message} />)}
+      <Card title={kind === "posting" ? "Read a posting" : kind === "wording" ? "Suggest bullet wording" : kind === "comments" ? "Review document" : "Ask the assistant"}>
+        {kind === "chat" && (
+          <p><Link to="/assistant?task=posting">Read a posting</Link>
+            {focus.focus && focus.focus !== "/assistant" && <span> · Focus {focus.focus}</span>}</p>
+        )}
+        {settings?.chatgpt && settings.api_key && (
+          <Field label="Connection">
+            <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
+              <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
+            </select>
+          </Field>
+        )}
+        {connected && (
+          <Field label="Model">
+            <select value={model} onChange={(event) => setModel(event.target.value)}>
+              <option value="">Select a model</option>
+              {models.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </Field>
+        )}
+        {kind === "posting" && (
+          <Field label="Posting source">
+            <select value={input} onChange={(event) => { setInput(event.target.value as typeof input); setPrompt(""); }}>
+              <option value="text">Pasted text</option><option value="image">Image</option><option value="url">Public link</option>
+            </select>
+          </Field>
+        )}
+        {kind === "posting" && input === "image" ? (
+          <Field label="Posting image">
+            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => setImage(event.target.files?.[0])} />
+          </Field>
+        ) : (
+          <Field label={kind === "posting" ? (input === "url" ? "Full posting URL" : "Posting text") : "Request"}>
+            <textarea value={prompt} rows={5} onChange={(event) => setPrompt(event.target.value)} />
+          </Field>
+        )}
+        {kind === "posting" && input === "url" && (
+          <Field label="Employer domain (optional)">
+            <input value={employerDomain} onChange={(event) => setEmployerDomain(event.target.value)} />
+          </Field>
+        )}
+        <Button variant="primary" onClick={start} disabled={!connected || !model || !!activity}>
+          {kind === "posting" && input === "url" ? "Fetch and read this URL" : "Start run"}
+        </Button>
+      </Card>
+      {!!history.length && (
+        <Card title="Recent runs">
+          <ul>{history.map((run) => (
+            <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{run.kind} · {run.created_at}</Link> · {run.status}</li>
+          ))}</ul>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function PostingReadout({ result }: { result: Posting }) {
+  const lists = [
+    ["Rule warnings", result.rule_warnings], ["AI warnings", result.warnings],
+    ["Applicant instructions", result.applicant_instructions], ["AI-directed text", result.ai_instructions],
+    ["Requirements", result.requirements],
+  ] as const;
+  return (
+    <>
+      <Badge tone="neutral">Read by AI</Badge>
+      <dl>{Object.entries(result.fields).filter(([, value]) => value.trim()).map(([name, value]) => (
+        <div key={name}><dt>{words(name)}</dt><dd>{value}</dd></div>
+      ))}</dl>
+      {lists.map(([label, items]) => !!items?.length && (
+        <section key={label}><h3>{label}</h3><ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul></section>
+      ))}
+    </>
+  );
+}
+
+export function RunReview() {
+  const { runId } = useParams();
+  const [run, setRun] = useState<Run>();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const endpoint = "/runs/" + runId;
+  useEffect(() => {
+    setRun(undefined);
+    get<Run>(endpoint).then(setRun, (e: Error) => setError(e.message));
+  }, [endpoint]);
+  async function perform(action: () => Promise<Run>) {
+    setError(null);
+    setBusy(true);
+    try { setRun(await action()); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "This action failed."); }
+    finally { setBusy(false); }
+  }
+  return (
+    <>
+      <h1>Run review</h1>
+      <Link to="/assistant">Assistant</Link>
+      <ErrorNote error={error ?? run?.error ?? null} />
+      {run && (
+        <>
+          <Card title={run.kind}>
+            <p>{run.status}</p>
+            {typeof run.output === "string" ? <p>{run.output}</p> :
+              run.kind === "posting" && run.output != null && <PostingReadout result={run.output as Posting} />}
+          </Card>
+          <Card title={"Proposals (" + run.proposals.length + ")"}>
+            {run.proposals.map((proposal) => (
+              <section key={proposal.id} className="card">
+                <h3>{proposal.label}</h3>
+                <p>{proposal.status}</p>
+                {proposal.output && <p><code>{proposal.output}</code></p>}
+                {proposal.diff && <pre style={{ whiteSpace: "pre-wrap" }}>{proposal.diff}</pre>}
+                {proposal.after != null && (
+                  <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify({ before: proposal.before, after: proposal.after }, null, 2)}</pre>
+                )}
+                {proposal.url && <p style={{ overflowWrap: "anywhere" }}>{proposal.url}</p>}
+                {proposal.related_run && <Link to={"/assistant/runs/" + proposal.related_run}>Posting result</Link>}
+                {proposal.review_url && <Link to={proposal.review_url}>Open review</Link>}
+                {proposal.status === "proposed" && !proposal.review_url && (
+                  <>
+                    <Button disabled={busy} onClick={() => void perform(() => post<Run>(
+                      endpoint + "/proposals/" + proposal.id, { choice: "confirm" }
+                    ))}>{proposal.kind === "link" ? "Fetch this URL" : "Confirm"}</Button>
+                    <Button disabled={busy} onClick={() => void perform(() => post<Run>(
+                      endpoint + "/proposals/" + proposal.id, { choice: "cancel" }
+                    ))}>Dismiss</Button>
+                  </>
+                )}
+              </section>
+            ))}
+            <Button disabled={busy || !run.proposals.some((p) => p.status === "applied")}
+              onClick={() => void perform(async () => {
+                const result = await post<{ run: Run; skipped: string[] }>(endpoint + "/undo");
+                setSkipped(result.skipped);
+                return result.run;
+              })}>Undo run</Button>
+            {!!skipped.length && <div role="status"><p>Changed since this run</p><ul>{skipped.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+          </Card>
+        </>
+      )}
+    </>
+  );
+}

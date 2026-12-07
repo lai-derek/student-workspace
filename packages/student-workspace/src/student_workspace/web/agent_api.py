@@ -1,0 +1,165 @@
+"""AI settings, explicit runs and student review behind the local app guard."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field, SecretStr
+
+from .. import changes
+from ..agent import posting, runner, runs
+from ..agent.provider import OpenAI
+from ..context import autosave_enabled
+from ..state import WorkspaceStateError, require_workspace, workspace_lock
+
+NOTICE = (
+    "A run sends your request and the relevant posting text or image, résumé content, knowledge and drafts "
+    "to OpenAI. Model calls use store=false. This disables saved Responses state. OpenAI’s public "
+    "documentation does not establish whether the ChatGPT training preference applies to Sign in with "
+    "ChatGPT requests from this app. API-key traffic follows OpenAI’s API data controls. Only select "
+    "posting images and documents appropriate for the run. Recognizable sensitive values in text are "
+    "replaced with placeholders. The app cannot detect private values in an uploaded image."
+)
+
+
+class KeyBody(BaseModel):
+    key: SecretStr
+
+
+class OptIn(BaseModel):
+    enabled: bool
+
+
+class RunBody(BaseModel):
+    source: runner.Source
+    model: str = Field(min_length=1, max_length=128)
+    kind: Literal["chat", "posting", "wording", "comments"] = "chat"
+    prompt: str = Field(default="", max_length=10_000)
+    focus: dict[str, str] = Field(default_factory=dict, max_length=8)
+    text: str = Field(default="", max_length=80_000)
+    image: str = Field(default="", max_length=13_333_336)
+    url: str = Field(default="", max_length=4096)
+    employer_domain: str = Field(default="", max_length=320)
+
+
+class Decision(BaseModel):
+    choice: Literal["confirm", "cancel"]
+
+
+def agent_router(root: Path) -> APIRouter:
+    router = APIRouter(prefix="/api/ai")
+    provider = OpenAI(root)
+
+    @router.get("/settings")
+    def settings() -> dict[str, Any]:
+        return {
+            **provider.status(),
+            "notice": NOTICE,
+            "autosave": autosave_enabled(require_workspace(root)[1], assistant=True),
+        }
+
+    @router.post("/sign-in")
+    def sign_in() -> dict[str, str]:
+        return {"url": provider.start_sign_in()}
+
+    @router.post("/connect-key")
+    def connect_key(body: KeyBody) -> dict[str, Any]:
+        provider.set_key(body.key.get_secret_value())
+        return settings()
+
+    @router.post("/disconnect/{source}")
+    def disconnect(source: runner.Source) -> dict[str, str]:
+        return {"message": provider.disconnect(source)}
+
+    @router.get("/models/{source}")
+    def models(source: runner.Source) -> dict[str, list[str]]:
+        return {"models": provider.models(source)}
+
+    @router.post("/autosave")
+    def autosave(body: OptIn) -> dict[str, Any]:
+        changes.set_autosave(root, body.enabled, assistant=True)
+        return settings()
+
+    @router.get("/tools")
+    def tools() -> dict[str, Any]:
+        return runner.tool_list(root)
+
+    @router.get("/runs")
+    def recent() -> list[dict[str, Any]]:
+        return runs.recent(root)
+
+    @router.post("/runs")
+    def start(body: RunBody) -> dict[str, Any]:
+        status = provider.status()
+        if not status[body.source]:
+            raise WorkspaceStateError("Connect an AI provider before starting a run.")
+        if not body.model.strip():
+            raise WorkspaceStateError("Choose a model before starting a run.")
+        focus = {key: value[:320] for key, value in body.focus.items()}
+        run = runs.Run(root, body.kind, body.source, body.model)
+        try:
+            if body.kind == "posting":
+                output: Any = posting.read_posting(
+                    provider,
+                    run,
+                    text=body.text,
+                    image=body.image,
+                    url=body.url,
+                    employer_domain=body.employer_domain,
+                )
+            elif body.kind in {"wording", "comments"}:
+                from ..agent import first_uses
+
+                output = first_uses.review(provider, run, body.kind, body.prompt, focus)
+            else:
+                if not body.prompt.strip():
+                    raise WorkspaceStateError("Enter a request for the assistant.")
+                output = runner.chat(provider, run, body.prompt, focus)
+        except (WorkspaceStateError, OSError, ValueError) as exc:
+            message = (
+                str(exc) if isinstance(exc, WorkspaceStateError) else "The AI run could not use this input."
+            )
+            return run.finish(error=message)
+        return run.finish(output=output)
+
+    @router.get("/runs/{identifier}")
+    def get_run(identifier: str) -> dict[str, Any]:
+        return runs.view(root, runs.read(root, identifier))
+
+    @router.post("/runs/{identifier}/proposals/{proposal_id}")
+    def decide(identifier: str, proposal_id: str, body: Decision) -> dict[str, Any]:
+        current = runs.read(root, identifier)
+        proposal: dict[str, Any] = next((p for p in current["proposals"] if p["id"] == proposal_id), {})
+        if proposal.get("kind") != "link":
+            return runs.decide(root, identifier, proposal_id, body.choice)
+        with workspace_lock(root, "agent-review"):
+            current = runs.read(root, identifier)
+            proposal = next(p for p in current["proposals"] if p["id"] == proposal_id)
+            if current["status"] == "running" or proposal["status"] != "proposed":
+                raise WorkspaceStateError("That posting link is not awaiting review.")
+            if body.choice == "cancel":
+                proposal["status"] = "cancelled"
+                runs.save_review(root, current)
+                return runs.view(root, current)
+            else:
+                if not provider.status()[current["source"]]:
+                    raise WorkspaceStateError("Reconnect the AI provider before reading the posting.")
+                child = runs.Run(root, "posting", current["source"], current["model"])
+                proposal.update(status="reviewed", related_run=child.data["id"])
+                runs.save_review(root, current)
+        try:
+            result = posting.read_posting(provider, child, url=proposal["url"])
+            child.finish(output=result)
+        except (WorkspaceStateError, ValueError, OSError) as exc:
+            child.finish(
+                error=str(exc) if isinstance(exc, WorkspaceStateError) else "Could not read the posting."
+            )
+        return runs.view(root, runs.read(root, identifier))
+
+    @router.post("/runs/{identifier}/undo")
+    def undo(identifier: str) -> dict[str, Any]:
+        return runs.undo(root, identifier)
+
+    return router

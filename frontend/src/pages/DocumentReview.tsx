@@ -202,6 +202,8 @@ export default function DocumentReview() {
             <Button size="small" variant="primary" disabled={busy || !instruction.trim()} onClick={ask}>
               Save request
             </Button>
+            <Link to={"/assistant?" + new URLSearchParams({ task: "comments", application: applicationId, document })}
+              state={{ instruction }}>Use the in-app assistant</Link>
             {message && <p className="small" role="status" style={{ overflowWrap: "anywhere" }}>{message}</p>}
             {review.revision && (
               <p className="small" role="status">

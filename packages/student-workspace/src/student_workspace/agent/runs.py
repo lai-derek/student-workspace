@@ -1,0 +1,371 @@
+"""Persisted AI run review and undo using workspace-owned proposal records."""
+
+from __future__ import annotations
+
+import base64
+import difflib
+import hashlib
+import os
+import re
+import secrets
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from .. import applications, changes, document_review
+from ..context import autosave_enabled
+from ..state import (
+    WorkspaceStateError,
+    atomic_json,
+    read_json,
+    require_workspace,
+    secure_workspace_path,
+    state_file,
+    state_path,
+    utc_now,
+    workspace_lock,
+)
+from ..studio import review
+from .privacy import clean_text, decode_document
+
+RUN_ID = re.compile(r"airun_[0-9a-f]{16}")
+ARTIFACTS = "artifacts/student-workspace/ai"
+
+
+def _run_path(root: Path, identifier: str) -> Path:
+    if not RUN_ID.fullmatch(identifier):
+        raise WorkspaceStateError("Invalid AI run ID.")
+    return state_file(root, "student-workspace/ai-runs", identifier + ".json")
+
+
+def read(root: Path, identifier: str) -> dict[str, Any]:
+    run = read_json(_run_path(root, identifier), {})
+    if not run:
+        raise WorkspaceStateError("This AI run could not be found.")
+    return run
+
+
+def recent(root: Path) -> list[dict[str, Any]]:
+    folder = state_path(root, "student-workspace", "ai-runs")
+    runs = [read(root, path.stem) for path in folder.glob("airun_*.json") if RUN_ID.fullmatch(path.stem)]
+    runs.sort(key=lambda run: run["created_at"], reverse=True)
+    return [{key: run[key] for key in ("id", "kind", "created_at", "status")} for run in runs[:50]]
+
+
+def _path(root: Path, relative: str) -> Path:
+    parts = PurePosixPath(relative)
+    if (
+        not parts.parts
+        or parts.parts[0] not in {"artifacts", "applications", "knowledge"}
+        or any(part.casefold() in {"..", "submissions", "tools", "requests"} for part in parts.parts)
+        or any(part.startswith(".") or ":" in part or "\\" in part for part in parts.parts)
+        or parts.suffix.casefold() not in {".md", ".txt", ".json"}
+        or (parts.suffix.casefold() == ".json" and not parts.is_relative_to(ARTIFACTS))
+    ):
+        raise WorkspaceStateError("That workspace file cannot be changed by the assistant.")
+    return secure_workspace_path(root, root / parts.parts[0], root.joinpath(*parts.parts), "AI proposal file")
+
+
+def _contents(path: Path) -> bytes | None:
+    try:
+        if path.stat().st_nlink != 1:
+            raise WorkspaceStateError("The proposal file has more than one filesystem link.")
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _hash(data: bytes | None) -> str | None:
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def _file_apply(root: Path, proposal: dict[str, Any]) -> None:
+    path = _path(root, proposal["output"])
+    replacement = base64.b64decode(proposal["content"])
+    if _hash(replacement) != proposal["sha256"]:
+        raise WorkspaceStateError("The proposed content changed after it was prepared.")
+    existing = _contents(path)
+    if proposal["status"] == "applying" and _hash(existing) == _hash(replacement):
+        return
+    if existing is not None:
+        raise WorkspaceStateError("The proposed output already exists. Nothing was overwritten.")
+    original = proposal.get("original")
+    if original and _hash(_contents(_path(root, original))) != proposal.get("before_hash"):
+        raise WorkspaceStateError("The original changed after this revision was proposed.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(".ai-" + secrets.token_hex(8) + ".tmp")
+    try:
+        with temporary.open("xb") as handle:
+            handle.write(replacement)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Publishing with a new link refuses a concurrent destination creation.
+        os.link(temporary, _path(root, proposal["output"]))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class Run:
+    def __init__(self, root: Path, kind: str, source: str, model: str):
+        self.root, metadata = require_workspace(root)
+        self.autosave = autosave_enabled(metadata, assistant=True)
+        self.data: dict[str, Any] = {
+            "id": "airun_" + secrets.token_hex(8),
+            "kind": kind,
+            "created_at": utc_now(),
+            "source": source,
+            "model": model,
+            "untrusted": False,
+            "status": "running",
+            "proposals": [],
+        }
+        self.save()
+
+    def save(self) -> None:
+        path = _run_path(self.root, self.data["id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, self.data)
+
+    def mark_untrusted(self) -> None:
+        self.data["untrusted"] = True
+
+    def add(self, kind: str, label: str, **fields: Any) -> dict[str, Any]:
+        proposal = {
+            "id": "proposal-" + secrets.token_hex(8),
+            "kind": kind,
+            "label": label,
+            "status": "proposed",
+            **fields,
+        }
+        self.data["proposals"].append(proposal)
+        self.save()
+        return proposal
+
+    def put_file(
+        self,
+        relative: str,
+        before: bytes | None,
+        content: bytes,
+        *,
+        tier: str = "review",
+        inert: bool = False,
+        label: str = "Proposed file revision",
+    ) -> dict[str, Any]:
+        if len(content) > 500_000 or (before is not None and len(before) > 500_000):
+            raise WorkspaceStateError("The proposed document is too large.")
+        target = _path(self.root, relative)
+        if _contents(target) != before:
+            raise WorkspaceStateError("The original changed while the revision was being prepared.")
+        output = relative
+        if before is not None:
+            name = target.stem + ".ai-" + secrets.token_hex(6) + target.suffix
+            output = target.with_name(name).relative_to(self.root).as_posix()
+        old_text = clean_text(decode_document(before)) if before is not None else ""
+        new_text = decode_document(content)
+        diff = "\n".join(
+            difflib.unified_diff(
+                old_text.splitlines(),
+                new_text.splitlines(),
+                fromfile=relative,
+                tofile=output,
+                lineterm="",
+            )
+        )
+        with workspace_lock(self.root, "agent-review"):
+            proposal = self.add(
+                "file",
+                label,
+                output=output,
+                original=relative if before is not None else None,
+                before_hash=_hash(before),
+                diff=diff,
+                content=base64.b64encode(content).decode(),
+                sha256=_hash(content),
+            )
+            if not changes.needs_review(
+                tier,
+                opted_in=self.autosave,
+                untrusted=self.data["untrusted"],
+                inert=inert,
+            ):
+                _apply_file_proposal(self.root, self.data, proposal)
+                proposal["status"] = "applied"
+                self.save()
+        return {"id": proposal["id"], "status": proposal["status"], "path": output}
+
+    def record(self, tool: str, kind: str, payload: dict[str, Any], tier: str) -> dict[str, Any]:
+        with workspace_lock(self.root, "agent-review"):
+            result = changes.propose(
+                self.root,
+                tool,
+                kind,
+                payload,
+                exact_undo=True,
+                force_review=changes.needs_review(
+                    tier, opted_in=self.autosave, untrusted=self.data["untrusted"]
+                ),
+            )
+            if result.get("change_id"):
+                self.add(
+                    "record",
+                    result["summary"],
+                    change_id=result["change_id"],
+                    status=result["status"],
+                    before=result["before"],
+                    after=result["after"],
+                )
+        return {"status": result["status"], "summary": result["summary"]}
+
+    def application(self, identifier: str, fields: dict[str, Any], tier: str) -> dict[str, Any]:
+        with workspace_lock(self.root, "agent-review"):
+            prepared = applications.prepare_agent_details(self.root, identifier, fields)
+            proposal = self.add(
+                "application",
+                "Application details",
+                snapshot=prepared,
+                output=prepared["relative"],
+                after=prepared["values"],
+            )
+            if not changes.needs_review(tier, opted_in=self.autosave, untrusted=self.data["untrusted"]):
+                _apply_application(self.root, self.data, proposal)
+                self.save()
+        return {"id": proposal["id"], "status": proposal["status"]}
+
+    def finish(self, *, output: Any = None, error: str = "") -> dict[str, Any]:
+        self.data["status"] = "error" if error else "completed"
+        self.data["output"] = output
+        self.data["error"] = error
+        self.save()
+        return view(self.root, self.data)
+
+
+def _review_decision(root: Path, item: dict[str, Any]) -> dict[str, Any]:
+    if item["status"] == "undone" or not item.get("review_key"):
+        return {}
+    try:
+        decision = review.read_decisions(root, item["request_path"]).get(item["review_key"])
+    except WorkspaceStateError:
+        return {}
+    return decision if isinstance(decision, dict) else {}
+
+
+def view(root: Path, run: dict[str, Any]) -> dict[str, Any]:
+    visible = []
+    for item in run["proposals"]:
+        shown = {key: value for key, value in item.items() if key not in {"content", "snapshot"}}
+        decision = _review_decision(root, item)
+        if decision:
+            shown["status"] = "applied" if decision.get("choice") in {"use", "keep", "accept"} else "reviewed"
+        visible.append(shown)
+    return {**run, "proposals": visible}
+
+
+def save_review(root: Path, run: dict[str, Any]) -> None:
+    atomic_json(_run_path(root, run["id"]), run)
+
+
+def _apply_file_proposal(root: Path, run: dict[str, Any], proposal: dict[str, Any]) -> None:
+    if proposal["status"] != "applying":
+        if _contents(_path(root, proposal["output"])) is not None:
+            raise WorkspaceStateError("The proposed output already exists. Nothing was overwritten.")
+        proposal["status"] = "applying"
+        save_review(root, run)
+    try:
+        _file_apply(root, proposal)
+    except WorkspaceStateError, OSError:
+        proposal["status"] = "proposed"
+        save_review(root, run)
+        raise
+
+
+def _apply_application(root: Path, run: dict[str, Any], proposal: dict[str, Any]) -> None:
+    prior = proposal["status"]
+    proposal["status"] = "applying"
+    save_review(root, run)
+    snapshot = proposal["snapshot"]
+    try:
+        applications.write_agent_details(
+            root, snapshot["relative"], snapshot["before"], snapshot["after"], resume=prior == "applying"
+        )
+    except WorkspaceStateError, OSError:
+        proposal["status"] = "proposed"
+        save_review(root, run)
+        raise
+    proposal["status"] = "applied"
+
+
+def decide(root: Path, identifier: str, proposal_id: str, choice: str) -> dict[str, Any]:
+    with workspace_lock(root, "agent-review"):
+        run = read(root, identifier)
+        proposal = next((p for p in run["proposals"] if p["id"] == proposal_id), None)
+        if (
+            run["status"] == "running"
+            or proposal is None
+            or proposal["status"] not in {"proposed", "applying"}
+        ):
+            raise WorkspaceStateError("That AI proposal is not awaiting review.")
+        if proposal["kind"] == "file":
+            if choice == "confirm":
+                _apply_file_proposal(root, run, proposal)
+            elif proposal["status"] == "applying":
+                raise WorkspaceStateError("Resolve the interrupted file write by confirming first.")
+            proposal["status"] = "applied" if choice == "confirm" else "cancelled"
+        elif proposal["kind"] == "record":
+            result = (
+                changes.confirm(root, proposal["change_id"], reply="Confirm")
+                if choice == "confirm"
+                else changes.cancel(root, proposal["change_id"])
+            )
+            proposal["status"] = result["status"]
+        elif proposal["kind"] == "application":
+            if choice == "confirm":
+                _apply_application(root, run, proposal)
+            elif proposal["status"] != "applying":
+                proposal["status"] = "cancelled"
+            else:
+                raise WorkspaceStateError("Resolve the interrupted application write by confirming first.")
+        else:
+            raise WorkspaceStateError("Open the proposal's review screen to make this choice.")
+        save_review(root, run)
+        return view(root, run)
+
+
+def undo(root: Path, identifier: str) -> dict[str, Any]:
+    with workspace_lock(root, "agent-review"):
+        run = read(root, identifier)
+        if run["status"] == "running":
+            raise WorkspaceStateError("Wait for the run to finish before undoing it.")
+        skipped = []
+        reviewed = [(item, _review_decision(root, item)) for item in reversed(run["proposals"])]
+        reviewed.sort(key=lambda pair: pair[1].get("decided_at", ""), reverse=True)
+        for proposal, decision in reviewed:
+            saved_review = decision.get("choice") in {"use", "keep", "accept"}
+            if proposal["status"] != "applied" and not saved_review:
+                continue
+            try:
+                if saved_review and decision.get("revision"):
+                    document_review.undo_run_revision(
+                        root, proposal["request_path"], proposal["review_key"], decision
+                    )
+                elif saved_review:
+                    review.undo_run_choice(root, proposal["request_path"], proposal["review_key"], decision)
+                elif proposal["kind"] == "record":
+                    changes.undo(root, proposal["change_id"])
+                elif proposal["kind"] == "application":
+                    snapshot = proposal["snapshot"]
+                    applications.write_agent_details(
+                        root, snapshot["relative"], snapshot["after"], snapshot["before"], resume=True
+                    )
+                elif proposal["kind"] == "file":
+                    path = _path(root, proposal["output"])
+                    current = _hash(_contents(path))
+                    if current != proposal["sha256"]:
+                        raise WorkspaceStateError("Output changed after it was saved.")
+                    path.unlink()
+                else:
+                    continue
+            except OSError, WorkspaceStateError:
+                skipped.append(proposal.get("output", proposal["label"]))
+                continue
+            proposal["status"] = "undone"
+            save_review(root, run)
+        return {"run": view(root, run), "skipped": skipped}

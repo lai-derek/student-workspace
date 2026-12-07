@@ -173,6 +173,9 @@ export function AskAiPanel({ version }: { version: Version; run?: Run }) {
       <Button variant="primary" size="small" disabled={creating || !text.trim() || !section} onClick={ask}>
         {creating ? "Saving…" : "Save request"}
       </Button>
+      {section && <Link to={"/assistant?" + new URLSearchParams({
+        task: "wording", version: version.id, section, application,
+      })} state={{ instruction: text }}>Use the in-app assistant</Link>}
       {message && <p className="small" style={{ overflowWrap: "anywhere" }} role="status">{message}</p>}
       <h3 style={{ marginTop: 16 }}>Requests</h3>
       {requests?.length === 0 && <p className="muted small">No requests yet.</p>}

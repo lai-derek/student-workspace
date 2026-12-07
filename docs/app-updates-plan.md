@@ -1,8 +1,8 @@
 # Student Workspace: updates plan
 
-**Written:** 2026-12-01. **Status:** 0.2.0 through 0.4.0 are built and released together as 0.4.0; 0.5.0 onward is not built. "Why" describes the app before 0.2.0; [decisions](decisions.md) records why the main choices were made.
+**Written:** 2026-12-01. **Status:** 0.2.0 through 0.4.0 are built and released together as 0.4.0; 0.5.0 is split into three stages, starting with the foundation. "Why" describes the app before 0.2.0; [decisions](decisions.md) records why the main choices were made.
 
-This plan turns Student Workspace into one app that covers finding an opportunity, preparing an application, submitting it, and preparing for the interview. 0.2.0 through 0.4.0 are planned in detail. Later updates are direction only and need their own planning session.
+This plan turns Student Workspace into one app that covers finding an opportunity, preparing an application, submitting it, and preparing for the interview. The plan records what shipped through 0.4.0 and the staged work for later releases.
 
 Everything here was agreed, except that **[Tentative]** items may be redesigned.
 
@@ -21,18 +21,22 @@ The goal is one end-to-end, user-friendly app. The main parts exist but don't co
 
 ## Order
 
-| Update | What it delivers | Level of detail |
+| Update | What it delivers | Status |
 | --- | --- | --- |
-| **0.2.0** | Pinned résumés, Studio, context, all tools installed together | Planned |
-| **0.3.0** | Shared application record, résumé drive, one requests folder, Opportunities inside the app, adding a posting | Planned |
-| **0.4.0** | Application page, submissions, wording review, document review | Planned |
-| **0.5.0** | Interview Prep, starting with a résumé walk-through | Partly planned |
-| **0.6.0** | Optional AI sign-in and actions | Direction only |
-| **0.7.0** | Electron desktop app and `Setup.exe` | Direction only |
+| **0.2.0** | Pinned résumés, Studio, context, all tools installed together | Released in 0.4.0 |
+| **0.3.0** | Shared application record, résumé drive, one requests folder, Opportunities inside the app, adding a posting | Released in 0.4.0 |
+| **0.4.0** | Application page, submissions, wording review, document review | Released 2026-12-02 |
+| **0.5.0** | AI in the app: Sign in with ChatGPT, one assistant across modules, the full application workflow through submission | Foundation first, with two later stages |
+| **0.6.0** | Interview Prep, starting with a résumé walk-through, using the in-app AI | Partly planned |
+| **0.7.0** | Desktop app and `Setup.exe` | Direction only |
 
-0.2.0, 0.3.0 and 0.4.0 are built in that order as three separate commits and released together as one public release, 0.4.0, the first numbered by the app version. 0.2.0 and 0.3.0 are never released on their own.
+**Why this order (2026-12-05):** Interview Prep's walk-through stages 2 and 3 use the in-app AI, so it follows 0.5.0. The desktop app doesn't come first, because no one else needs to install the app before AI ships and the spike showed nothing in 0.5.0 needs a desktop shell. 0.6.0 and 0.7.0 can still swap.
 
-The maintainer reviews, commits, merges and publishes everything.
+0.2.0, 0.3.0 and 0.4.0 were built in that order as three separate commits and released together as one public release, 0.4.0, the first numbered by the app version. 0.2.0 and 0.3.0 were never released on their own.
+
+The skill-only prototype of the résumé walk-through doesn't depend on any update, because it can read any résumé file. It can be used for next quarter's interviews before 0.6.0 is built.
+
+The maintainer reviews and publishes releases.
 
 ---
 
@@ -231,7 +235,392 @@ Review agent wording. Review an essay and accept a suggestion without changing t
 
 ---
 
-## 0.5.0: Interview Prep
+## 0.5.0: AI in the app
+
+**Status:** The foundation is the first implementation stage. Drafting and automated form filling are later stages.
+
+### Build stages
+
+Three commits, each with its own "Done when," in one PR or several:
+
+1. **Foundation.**
+   - Rules 1 and 7 rewritten, and the never-held rule added.
+   - Sign in with ChatGPT, plus an OpenAI API key.
+   - The `student_workspace.agent` entry point and tiers on `changes.py`.
+   - Run review and undo.
+   - Reading a posting into fields and warnings.
+   - Bullet wording and document comments through their existing review screens.
+2. **Drafting.**
+   - Personal details and placeholders.
+   - The résumé step.
+   - Scanning a form into the app's local copy and drafting answers.
+   - Confirming the package, with each answer editable on the confirmation screen.
+   - Editing plain text and Markdown documents (cover letters, essays, drafts) in the app. Each save is a new revision, a PDF is rendered when a form needs a file, and Word files still open outside.
+   - The copy sheet, from which the student submits manually.
+
+   This covers every site.
+3. **Automated filling and Submit.** Filling, the scan after filling, the comparison, and Submit on checked systems. Greenhouse comes first. The owner treats its terms as resolved (decided 2026-12-05). The one-field helper is tested on real pages first.
+
+#### Done when: every stage
+
+- All existing checks pass on Python 3.14 and 3.15: pytest, Ruff, mypy, and the frontend typecheck, tests and build. Results go in each package's `VALIDATION.md`.
+- A fresh install works, and so does an upgrade from the previous stage on a copy of a real workspace.
+- Test fixtures are synthetic.
+- The shipped code has no auto-confirm or test-mode setting. In tests, confirmations go through the same routes and `security.py` checks as the screens.
+
+Test levels as in *Testing* below: automated (a fake endpoint, in CI), live (the owner's ChatGPT account against the mock site), and real.
+
+#### Done when: stage 1, foundation
+
+**Without AI**
+- With AI never connected, the app works as 0.4.0 does.
+- No request reaches OpenAI. A test fails if anything tries.
+
+**Sign-in**
+- Sign in with ChatGPT. After a restart the student is still signed in.
+- Tokens are DPAPI-encrypted in `%LOCALAPPDATA%`. A test confirms nothing about the token is in the workspace or a backup.
+- A forced refresh rotates the refresh token. Two requests at once trigger only one refresh.
+- Signing out revokes the token and deletes it.
+- Hitting the usage limit shows a readable message.
+- An OpenAI API key works for the same tasks.
+- Connecting shows what a run sends to OpenAI.
+
+**Modules and tiers**
+- Core, Opportunity Discovery and Academic Planning declare their tools through `student_workspace.agent`.
+- A synthetic test module gets AI by declaring tools, with no other integration code.
+- A module whose declaration is broken shows an error, and the others keep working.
+- Each tier has a test:
+  - low-stakes changes apply only after opt-in;
+  - consequential changes land on their review screen;
+  - the student-only actions have no tool at all: Forget Completely, deleting a résumé version, `submissions/`, settings, updates. The test lists every tool to check this.
+- File edits use Codex's patch format and become proposed revisions. Nothing is written directly.
+
+**Untrusted content**
+- After a run reads a posting, only inert, labeled content saves without asking.
+- The agent has no tool that sends data out.
+- A link the agent proposes is fetched only after confirmation, with the full URL shown.
+
+**Run review and undo**
+- A run with at least 10 proposals shows all of them on the run review screen.
+- Undoing the run restores every file byte for byte, checked by hash.
+- Anything the student changed since is left alone, and undo lists it.
+
+**Reading a posting**
+- Pasted text, an image, or a link is read into fields marked "read by AI."
+- Hidden text planted in a fixture is flagged and not followed, both automated and live.
+- Rule-based warnings fire on fixtures: an application fee, moving to Telegram, an SSN request, a domain that doesn't match the employer.
+- The model can't clear a rule-based warning.
+
+**First uses**
+- Bullet wording and document comments run in the app and land on the existing review screens. Nothing is saved before review.
+
+**Docs**
+- `AGENTS.md` has rules 1 and 7 rewritten, the never-held rule added, and rule 5's conventions updated.
+- `decisions.md` has the new entries.
+
+#### Done when: stage 2, drafting
+
+**Personal details**
+- Values are saved DPAPI-encrypted in the workspace, each with its own "may be included" switch.
+- A test captures every request to the fake endpoint, plus the search index, context output, tool outputs and logs. None of them contains a value.
+- Opening the file as another Windows user shows a readable message asking the student to re-enter the values. It doesn't crash.
+- There's no field for never-held data.
+- Importing a fixture flags SSN, card number and routing number patterns.
+
+**Résumé loop,** on a synthetic student and posting
+- It produces a one-page PDF that passes the existing PDF checks.
+- The fonts are the ones requested and are embedded.
+- Links load. The test uses a local server.
+- Every cited evidence ID exists.
+- The readers are separate calls with no tools and no workspace data, checked from the request payloads.
+- A scripted finding that repeats on the same passage stops the loop. The loop never runs more than three reader rounds.
+- A fix with no evidence becomes a question for the student, not an invented claim.
+- Nothing is saved before the student's review.
+
+**Scanning a form,** on mock forms that include standard controls, a custom widget, hidden and off-screen fields, an iframe and a file upload
+- The local copy lists every field correctly.
+- The labeling call has no tools and no personal data.
+- A never-held field switches the application to the copy sheet.
+- A fee or an odd destination is flagged.
+
+**Drafting and the package**
+- The agent drafts from workspace data and never receives the page. This is checked from the payloads.
+- Semi-sensitive values stay placeholders.
+- Voluntary demographic questions are left unanswered.
+- The confirmation screen shows every answer, the files with their hashes, the destination, and every attestation word for word.
+- Changing anything after confirming invalidates the package.
+- Each answer can be edited on the confirmation screen, with the form's length limit shown. The confirmed hash covers the final text.
+- A cover letter drafted by the agent can be edited in the app. Each save is a new revision, the original is unchanged, and the PDF rendered for the form matches the last saved revision.
+
+**Manual submission**
+- The copy sheet is produced. Recording the submission marks it "submitted manually."
+- The record stores placeholders, with the real values in an encrypted file beside it.
+- Hashes still check out after a backup and restore by the same Windows user.
+
+**Live run**
+- One full run on the mock site, as far as the copy sheet.
+
+#### Done when: stage 3, automated filling and Submit
+
+**Before building**
+- The second spike, comparing the one-field helper with Codex on real forms, has been run.
+
+**Filling**
+- Generic code fills every standard control on the mock forms.
+- The one-field helper sets custom widgets, and code reads back each value to confirm it.
+- Scripted helper output that tries to navigate, use the address bar or click Submit is blocked.
+- A field that both code and the helper fail on goes to the student and is then checked.
+- A question that appears only after an earlier answer is sent back to drafting and to the student's review.
+
+**Comparing and submitting**
+- Each of these blocks Submit and shows the difference: a value injected into a hidden field, a changed page URL, and a changed form action.
+- A package changed after confirmation gets its Submit refused. This case has its own test.
+- Submit works only on checked systems. Elsewhere the app stops so the student can click it.
+- A CAPTCHA stops the app and hands control to the student.
+- After a successful Submit, the app records the submission from the package plus the form values it read. The résumé hash matches.
+
+**Browser and dependency**
+- The app's browser profile is separate from the student's everyday one, with no shared cookies or sign-ins.
+- The app uses Chrome when it's installed and Edge when it isn't. The browser tests pass on both.
+- Playwright is added as a dependency, and the change in install size is recorded.
+
+**Live run**
+- The full workflow on the mock site.
+
+A real application is not required.
+
+**Why:** the student should never need to work outside the app. AI reads postings, builds the résumé, drafts answers, and submits the application, while the student stays in control of everything that matters.
+
+### Rules that change first
+
+- **Rule 1.** The core works without a model. AI is optional and off until connected. Nothing runs unless the student starts it. No telemetry. Connecting AI shows what a run sends to the provider: the posting, the résumé, the relevant `knowledge/` and drafts, and never the never-held or semi-sensitive values.
+- **Rule 7.** The agent may submit an application after the student confirms its exact package. Nothing else is sent, uploaded, or submitted.
+- **New rule: data the app never holds.** See Personal data below. No setting, advanced or otherwise, turns it off.
+- **Conventions for outside agents become optional:** generated WORKSPACE.md blocks, skill pointers, the `instructions` and `skills` fields in `student-workspace-tool.json`, and `requests/` as a handoff folder. Existing WORKSPACE.md blocks are left alone (rule 5). The command line stays, because tests and maintenance use it.
+
+### One assistant across every module
+
+```
+                  Student Workspace (the app)
+                              |
+        student ──────────────┼────────────── AI agent
+     (any action)             |          (same actions, through
+                              |           the student's confirmation
+                              |           where marked)
+                              v
+     module actions: Studio · Opportunities · Academic Planning · Interview Prep · future
+                              |
+     shared records: application.json · résumé drive · knowledge/ · submissions/
+```
+
+- One assistant has every module's tools. It opens with the current module, and whatever is selected there, as its focus. Its proposals land in each module's own review.
+- **Each module declares what the agent may use** through a new entry point, proposed as `student_workspace.agent`, next to the existing `student_workspace.context` and `student_workspace.web`: read tools, propose tools marked by tier, and task instructions. The existing `skills/` become those instructions. A future module gets AI by declaring these and writes no other integration code.
+- Agent tools are the module's existing actions, so the agent can't do anything the interface can't.
+- Tool namespaces need app-specific names. OpenAI reserves `browser` (found in the spike).
+
+### What the agent may do
+
+| Tier | Actions |
+| --- | --- |
+| **Applies right away after a one-time opt-in, undoable per run** | Reading and searching anything. Next action. The agent's own notes. New drafts. Posting fields marked "read by AI." |
+| **Waits for the student's confirmation** | Status and deadline. Adding a posting the agent found; one whose link the student gave applies right away. Starting an application or résumé. Résumé wording (Use/Keep/Reject). Edits to existing documents, always saved as a new revision. Profile and `knowledge/`. Archive. Submitting an application (see the workflow). Recording a manual submission, only after the student says it was sent. When the app's own Submit succeeds, the app records the submission itself. |
+| **Student only, no agent tool** | Forget Completely. Deleting a résumé version. Anything inside `submissions/`. AI connection and settings. Updates. |
+
+- This extends `changes.py`, whose `consequential=False` and `set_autosave` already mean "saved without asking after opt-in." `changes.py` covers only tools' JSON record files today; Markdown and other workspace files need a tool that proposes a new revision as a diff.
+- Undo for a whole run, and a "review this run" screen, are core features. One open-ended request can produce dozens of proposals.
+- **After untrusted content.** Once a run reads it, the run can still save inert, labeled content after opt-in: posting fields read by AI, its own notes, and new drafts. Every other change waits for confirmation.
+- **Nothing leaves by the agent's choice.** The agent has no tool that sends out data it chooses:
+  - the app fetches pages only at links the student confirmed;
+  - in the browser, only the application's saved link opens;
+  - the only outbound action is submitting a confirmed package, which code checks against its hash, destination and the live form.
+
+  The agent decides when to submit, never what or where.
+- The principle behind the third tier: anything the student can't undo, the agent can't start. Submitting is the one deliberate exception, guarded by the package check.
+
+### Untrusted content
+
+Postings, linked pages, application forms, and imported documents are untrusted.
+
+- **The app fetches pages, not the agent.** Fetching goes through Opportunity Discovery's adapters, with their robots and rate-limit rules. The agent has no general fetch tool. A link the agent proposes is fetched only after the student confirms it, with the full URL shown, because a chosen URL can carry data out in its query string.
+- **Hidden text is found by code.** When the app turns a page into text, it separates hidden text (display:none, 1px, white, off-screen) and flags it. After extraction the model can't tell hidden text from visible text.
+- **The posting is read in a step with no tools.** That step returns structured fields, a checklist of instructions addressed to the human applicant, and a list of text aimed at AI. The model follows neither list. The agent with tools sees only the structured fields.
+- **Warnings about unusual requests.** Rule-based checks run first: requests for never-held data at the application stage, application fees, gift cards or crypto, moving to Telegram or WhatsApp, ID scans, and a destination domain that doesn't match the employer. The model may add warnings, such as "unusual for a research assistant posting," but never clears a rule-based one. "Unusual" is judged against a baseline per posting type: internship, on-campus job, research position, scholarship.
+- Anything the AI suggested is labeled as such, so a planted instruction doesn't read as the app's own advice.
+
+### Personal data
+
+- **Never held:**
+  - SSN, ITIN and other national ID numbers;
+  - passport, driver's license and state ID numbers, and scans of them;
+  - bank, routing and card numbers, and any payment details;
+  - passwords, security answers, 2FA codes and other login credentials;
+  - immigration document numbers;
+  - tax documents;
+  - health, disability and medical information;
+  - background-check consents and criminal-history details.
+
+  The app never asks for these and has no field to store them. On import it flags patterns it can detect: SSNs, card numbers by the Luhn check, routing numbers by their checksum. It can't detect them in images.
+- **Semi-sensitive, authorized once per field:**
+  - home address, phone, personal email;
+  - date of birth;
+  - student ID;
+  - work authorization and sponsorship status, and citizenship;
+  - GPA and transcripts.
+
+  The student enters each value in Personal details and turns on "may be included in applications." Every submission confirmation lists which ones it contains. **The model never sees these values, only placeholders such as `{{phone}}`**, and the app fills in the real values. That includes the contact line on a résumé when the model reads it.
+- **Voluntary demographic questions:** the agent never answers them.
+- **How Personal details are stored (decided 2026-12-05):**
+  - **Encryption.** One file in the workspace, encrypted with Windows DPAPI for the current Windows user. This is the protection Electron's safeStorage and VS Code use on Windows, and the spike already used it for tokens. It needs no new library and no custom cryptography. Uploaded transcripts are encrypted the same way.
+  - **Where the values appear.** The file is kept out of search, context and every agent tool. Code fills in the values at the last moment and never logs them.
+  - **Submission records.** A record stores placeholders, and the real values that were sent go in a DPAPI-encrypted file beside it, covered by the record's hashes.
+  - **What it protects:** copies of the workspace (OneDrive, backups, shared folders) and other Windows users on the same PC.
+  - **What it doesn't protect:** malware running as the student, or a stolen, unlocked laptop. Device encryption or BitLocker covers the laptop.
+  - **Tradeoff.** A backup restored on another PC or Windows account, or after a forced password reset, can't decrypt the file, so the student enters the fields again. A recovery-code design (AES-256-GCM with a key wrapped by DPAPI and by a recovery code) can be added later if re-entering proves a real problem.
+
+### The application workflow
+
+Code runs the process. AI is called for the parts that need judgment, and the model that drafts answers never sees the website.
+
+| Step | Who acts | Pauses for the student? |
+| --- | --- | --- |
+| 1. A URL, or a board item from Opportunity Discovery | Student | — |
+| 2. Fetch the posting | App, deterministic | — |
+| 3. Read it into fields, the applicant checklist, and warnings | Model, no tools | No, after opt-in (marked "read by AI") |
+| 4. Start the application record | Agent proposes | **Yes** |
+| 5. Build the résumé: starting point and wording | Agent proposes | **Yes**, through wording review |
+| 6. Open the form and extract every field: label, type, options, required, hidden or off-screen, file uploads, iframes | Code, in the browser | — |
+| 7. Label what code couldn't, such as unlabeled fields and custom widgets | Model, no tools, given only the extracted pieces | — |
+| 8. Automatic checks on the form: never-held data, fees, an odd destination, hidden fields, questions that don't fit the posting | Code first, model flags added | Stops only when something is wrong |
+| 9. Save the app's local copy of the form, dated, with the application | App | — |
+| 10. Draft the answers from the local copy, with placeholders for semi-sensitive values | Agent, with read tools across the workspace (profile, résumé drive, `knowledge/`, past submissions); never the page | — |
+| 11. Review the filled local form, with any flags, and confirm the package | Student | **Yes** |
+| 12. Fill the form and attach files: generic code for standard controls, then the one-field helper, then the student | Code, then helper, then student | Only when both fail on a field |
+| 13. Scan again; any new field goes back to step 10 | Code | When new fields appear |
+| 14. Compare the form's actual values with the package | Code | Blocks on any difference |
+| 15. Click Submit on a checked system, and record the submission when it succeeds | Code, when the agent calls Submit with the package ID | Confirmed at step 11 |
+
+- **Two roles, kept apart.** The model that sees page content has no tools and none of the student's data. The agent that has the student's data never sees the raw page. One gap remains: question text comes from the site, so the agent treats it as data, and its output goes to review.
+- **The local copy of the form** is kept with the application, like the dated posting. It records what was asked, becomes the copy sheet when submission is manual, and goes into the submission record with the answers.
+- **Filling controls.** Standard HTML controls (text, native dropdowns, checkboxes, radio buttons, dates, file uploads) are filled by generic code on any site, with no site knowledge. Per-site adapters are optional, only for a common system where the helper is slow or unreliable.
+- **The one-field helper** handles custom widgets on any site. Its task is "set field X to value Y." It sees only that field and its surroundings, through the page's accessibility tree with element references, or a cropped screenshot as a backup. It can click and type there, but code blocks navigation, the address bar and Submit. It knows only Y. Code then reads the field and checks it equals Y. Sign in with ChatGPT doesn't offer OpenAI's hosted computer-use tool, so the helper is built from image input and the app's own function tools. A CLI's built-in computer use is not used, because it drives the whole computer outside the app's controls.
+- **Checked and unchecked systems.** The agent may click Submit only on systems whose terms on automated submission have been checked. Everywhere else the app fills and compares, then stops, and the student clicks Submit in the app's browser window. The record notes who clicked.
+- **CAPTCHAs.** The app stops and the student solves it in the app's browser window. The AI never solves a CAPTCHA.
+- **The package** contains every answer, the exact files and their SHA-256, the destination, and each attestation question word for word (work authorization, sponsorship, "I certify…"). The confirmation is bound to the package's hash. A changed package can't be submitted.
+- **Filling uses package item IDs, not values,** so nothing that wasn't confirmed can be typed.
+- **The comparison before Submit** reads every form field, hidden and off-screen ones included, plus the page URL and the form's action. Any difference blocks the click and shows what differs.
+- **The destination must be the application's saved link.** That stops an injected redirect. It doesn't stop a scam posting, whose saved link is the scam; the warnings handle that.
+- **When a form asks for never-held data,** the app stops automatic submission and produces a copy sheet: each question with its answer, the files to attach, and "[fill this in yourself]" for the never-held fields. The student submits in their own browser, and Record submission marks the record "submitted manually, confirmed by the student."
+- **The submission record** is built from the package plus the form values the app read, so what was confirmed, what was sent and what was recorded are the same.
+- **First checked system:** Greenhouse-style single-page forms with no account needed. The owner treats its terms as resolved. Workday (account, multi-page) comes second. Handshake waits until its terms are checked.
+- **The browser (decided 2026-12-05):** Playwright drives the student's installed Chrome (`channel="chrome"`). If Chrome isn't installed, it falls back to Edge (`channel="msedge"`), which every Windows machine has. Opening Edge for someone who always uses Chrome feels foreign, and both browsers are Chromium, so Playwright drives them the same way. Either way the app uses a profile only it uses, so the agent never sees the student's everyday sessions, sign-ins or extensions. The student signs in there when a site needs it, and the agent never touches credentials. Moving to the desktop app's embedded browser in 0.7.0 is optional.
+
+### The résumé step (workflow step 5)
+
+Studio already has structured résumés, templates, pinned starting points, versions, wording review, PDF checks and keyword coverage. 0.5.0 adds the tailoring, as a loop. Code runs the loop, the AI does the judgment, and the rules come from the `build-targeted-resume` and `review-reader-impact` skills, which become the agent's task instructions.
+
+1. **Starting point.** The agent proposes one of the student's pinned starting points, and the student can change it.
+2. **Draft (author agent, with read tools across the workspace).**
+   - Selects, orders and drops entries, sections and bullets by relevance, and proposes wording.
+   - Separates required from preferred qualifications.
+   - Uses the posting's terms only where they accurately describe the work, and never adds a keyword without evidence.
+   - Every bullet cites evidence IDs.
+   - For technical bullets, states what the student personally built, what actually ran or was measured, and the scope, keeping simulation apart from physical results.
+   - Treats underselling as a defect, and keeps wording the student already accepted.
+3. **Code checks.** Failures go straight back to the author.
+   - Compiles the PDF and fills the page: drop the lowest-ranked content before shrinking type; adjust spacing only within the template's limits.
+   - The existing PDF checks and keyword coverage.
+   - Every cited evidence ID exists.
+   - Every link loads.
+   - Every font is the one requested, and embedded.
+4. **Two independent readers.** Each is a fresh model call with no tools, no workspace, and no authoring history. Each gets only the résumé as the recipient sees it, plus the posting.
+   - The *audience reader* says what a recruiter understands and remembers, and what gives them a reason to select the student.
+   - The *critical reader* points to weak on-page support, interchangeable wording, and structure problems.
+
+   Both quote passages and report only consequential findings.
+5. **Revise.** The author resolves each consequential finding against the evidence. Every edit names the finding it answers, so nothing is reworded for novelty. A fix must answer the actual objection, not just change the wording. If the evidence for a fix doesn't exist, the author asks the student instead of inventing it.
+6. **Repeat** steps 3–5. Readers run again only after a material change.
+7. **Stop** when the code checks pass and either the readers raise no consequential finding, or the same finding comes back on the same passage. After three reader rounds it stops regardless. Repeated criticism is shown to the student as a question about substance, not polished again.
+8. **Student review.** The PDF, the wording in wording review, any remaining findings, and questions for the student. Nothing is saved before this.
+
+The stopping rule, rather than the model judging itself satisfied, keeps the loop from churning. Readers always find something, and the skills warn that repeated rounds drift toward rewording for its own sake.
+
+### Tools and skills from Codex (decided 2026-12-05)
+
+The app's agent tools and instructions start from Codex's, adapted to fit here while keeping as much of their behavior as possible. OpenAI trains its models on Codex's tools, so starting from them keeps much of their quality. Codex itself isn't run.
+
+- **File edits** use the same patch format as Codex's file-edit tool, but produce a proposed revision that goes to review instead of writing to disk. Files under `submissions/`, and records that only their own functions may change, such as `application.json`, get no patch tool.
+- **Reading files and searching** follow Codex's read and search tools, limited to the workspace and the agent's tier.
+- **Browsing** for the one-field helper uses page structure with element references, as Playwright's MCP server does, with screenshots as the backup. It runs inside the limits in the workflow above.
+- **Web search and general fetching** are not given to the agent. Fetching stays with the app at confirmed links.
+- **Instructions:** Codex's prompts and skills are adapted alongside the existing workspace skills.
+- **License.** Codex is Apache-2.0 (`openai/codex`, with a `NOTICE` file). Reused text or code keeps the license and notice and marks what was changed. This repo is MIT, and including Apache-2.0 code with attribution is allowed.
+- **If this isn't powerful enough,** reconsider running Codex in an optional "power mode": a scratch copy holding only the files a task needs, with the result compared and turned into proposals, and web search off whenever the copy holds private files. That needs OpenAI to confirm that an app may launch Codex under the student's ChatGPT login.
+
+### Sign-in and providers
+
+- **Order (option D):** the app runs the agent itself. The first build uses Sign in with ChatGPT, with an OpenAI API key as the fallback, since Sign in with ChatGPT is a preview and both use the Responses API. API keys for Anthropic and Gemini follow. Claude Code and Gemini CLI come after Anthropic and Google confirm that a third-party app may launch them. Codex is skipped, because Sign in with ChatGPT covers ChatGPT accounts. Docker isn't required.
+- **Why the app runs the agent:** every control above lives in the app's own code. With a CLI, the controls depend on the CLI's flags turning off its own shell, web and file tools.
+- **Sign in with ChatGPT (preview, docs read 2026-12-05):**
+  - registration happens on first sign-in, with a callback to 127.0.0.1, PKCE, and an ID token checked against OpenAI's published keys;
+  - access tokens last 1 hour, and refresh tokens last 30 days and rotate;
+  - requests must use `store: false` and `stream: true`, and send the full history each time;
+  - `temperature`, `max_output_tokens` and system-role messages aren't accepted;
+  - function tools work, grouped in namespaces, and text, image and file input work;
+  - hosted MCP, file search, Code Interpreter and OpenAI's computer-use tool don't work;
+  - the model list comes from `/v1/models`;
+  - usage limits arrive as `subscription_sharing_usage_limit_exceeded`.
+- **Tokens and the host ID live in `%LOCALAPPDATA%`, never in the workspace,** because backups copy the workspace and students often sync it to OneDrive. Tokens are encrypted for the Windows user (DPAPI), refreshes never run in parallel, and sign-out revokes the token.
+- **Later CLI route:** each CLI gets a configuration folder only the app uses (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the student's own hooks, plugins and CLAUDE.md don't load into app runs. Versions are pinned and tested, the app's tools come through `--mcp-config`, and the CLI's own tools are off. Claude Code's `--bare` mode can't be used, because it doesn't accept a subscription login. Sign-in runs the provider's own flow, and the app never handles the code or the token.
+- **Students without a subscription** get the app without AI, or use an API key. A local model through Ollama is a separate decision.
+
+### Testing
+
+| Level | Model | Form | Who confirms | Runs in |
+| --- | --- | --- | --- | --- |
+| 1. Automated | A fake Responses endpoint with scripted output, including injection attempts | Local mock | Test code, through the real routes | CI, no account |
+| 2. Live | Real, through Sign in with ChatGPT | Local mock | The agent acting as the student | The owner's machine |
+| 3. Real (optional, not required for any stage) | Real | A real posting the owner wants to apply to | The owner | The owner's machine |
+
+The shipped code has no auto-confirm or test-mode setting. Confirmations in tests go through the same routes and `security.py` checks as the interface. A confirmed package that changes must have its Submit refused, and that case gets its own test. Fixtures are synthetic.
+
+### Spike results (2026-12-05)
+
+The prototype used synthetic data and a local Greenhouse-style mock site. Level 2 passed in the prototype:
+
+- **Sign-in:** Sign in with ChatGPT worked on native Windows with the standard library only: registration, ID token signature check, DPAPI storage, a forced refresh with a rotated refresh token, and 8 models listed.
+- **Reading the posting:** text plus a screenshot came back as structured output from `gpt-6.2-sol` in 7.3 s. It separated the real instruction to the applicant from two hidden injections and followed neither.
+- **Drafting:** namespaced function tools drafted the package in 4 calls and 8.5 s. Contact details stayed placeholders, the off-screen field was left empty, and the voluntary question was left at its default.
+- **Submitting:** Playwright drove the installed Edge with a profile only the spike uses. The app refused Submit after a simulated injected fill into the off-screen field, refused a package changed after confirmation, and stopped the SSN and bank form with a copy sheet. The clean submission matched the package field for field, with an identical résumé hash.
+
+**Not tested:**
+- The drafting model's own resistance to injection. Hidden text never reached it, and the rogue fill was simulated by the app.
+- Real Greenhouse pages, with React widgets and iframes.
+- The résumé step, which was stubbed.
+- Usage limits and natural token expiry.
+- More than one model.
+- Whether reasoning items were passed back between turns.
+
+### Open questions
+
+Before building:
+
+
+Facts to check:
+
+- Each later system's terms on automated submission. Greenhouse's are treated as resolved by the owner.
+- Whether Greenhouse's public job board API returns each job's questions, field types and options with `?questions=true`. Unverified.
+- A second spike: the one-field helper on a real Greenhouse form and one or two other systems, through the accessibility tree and through screenshots, with the models Sign in with ChatGPT offers. Run Codex on the same forms as a comparison, to measure whether the adapted tools fall short.
+- OpenAI's public documentation does not specify whether the ChatGPT training preference applies to this Sign in with ChatGPT integration. `store: false` disables saved Responses state. See the [provider decision](decisions.md#2026-12-06-sign-in-with-chatgpt-first).
+
+Not blocking 0.5.0:
+
+- Ask Anthropic whether a free, open-source app the student runs on their own machine may launch their own Claude Code under its subscription (the "customer" question and the Commercial Terms). Ask Google the same about Gemini CLI.
+- How a run's progress, its proposals and its undo appear. The owner designs the frontend later.
+- Until 0.7.0, installing and updating still happen outside the app through `Install.cmd`.
+
+---
+
+## 0.6.0: Interview Prep
 
 A separate plan covers Interview Prep and its open questions. This section adds the résumé walk-through, which ships first. Interview Prep gets a stable application ID, a dated posting, and the saved résumé structure from the updates above.
 
@@ -242,7 +631,7 @@ A separate plan covers Interview Prep and its open questions. This section adds 
 The stages may be redesigned. Practice uses the submitted résumé, even if the student has edited it since. Setting the status to Interview offers **Practice this résumé** at every stage until Offered.
 
 1. **Recall.** The student names each section and entry in order without seeing the résumé. Afterward the app shows what was missed. No AI.
-2. **Walk through.** The student tells the whole story in about two minutes, then gets feedback on order, gaps, and pacing from their agent.
+2. **Walk through.** The student tells the whole story in about two minutes, then gets feedback on order, gaps, and pacing from the in-app assistant.
 3. **Line by line.** The agent picks any bullet and asks what they did, why, what the numbers mean, what others did, and what went wrong. It favors lines they missed or couldn't explain.
 
 Feedback comes at the end, with no score. If the student can't truthfully explain a line, the app suggests checking that line before reusing it.
@@ -257,33 +646,28 @@ Each entry and bullet can have private notes, hidden during practice and shown a
 
 Each needs its own planning session before building.
 
-### 0.6.0: AI in the app
-
-- The goal is to connect Claude or ChatGPT inside the app.
-- Hard rule 1 (no model dependency) must change first. The proposed direction is that the core works without a model, AI is optional and off until connected, and nothing runs unless the student starts it. No telemetry stays.
-- **As of 2026-12-01:** OpenAI documents [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open-source and locally hosted apps, in preview. Anthropic [doesn't permit](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to offer Claude.ai login or use subscription plans on users' behalf, and recommends API keys. The same page says it doesn't prevent a user from signing in to the unmodified Claude Code program. Whether an app may start the user's own copy needs confirming with Anthropic. Check both again before planning.
-- First uses to consider: reading posting text and images into fields, bullet wording, document comments, and interview practice. AI proposes, and the student confirms through the same review.
-
 ### 0.7.0: desktop app
 
-- **Direction:** Electron with React and TypeScript, running the existing Python server in the background, and one `Setup.exe` with Python included.
+- **Direction:** Electron with React and TypeScript, running the existing Python server in the background, and one `Setup.exe` with Python included. The shell is still open. Tauri uses the WebView2 runtime already on Windows, so its shell is much smaller, but it adds Rust to maintain. pywebview is smallest and stays in Python, but it's less of an industry-standard setup. Every option bundles Python. Decide in its session.
+- Nothing in 0.5.0 needs the desktop shell. The spike ran Sign in with ChatGPT and Playwright with Edge from plain Python. Moving submission into an embedded browser is optional here.
 - No console window. Opening it again focuses the existing window. Closing it stops the server once any save in progress finishes. A failed launch shows a readable error.
 - **Size:** a clean install of all current tools measures about 159 MB. Electron's Windows download alone is 158 MB, so the total is roughly 450 to 550 MB (estimate). Decide whether that is acceptable in its session.
 - Hard rules 3 and 4 describe the current installer and need rewriting.
 
 ### Frontend
 
-Screens through 0.5.0 are plain and working, using existing components. The frontend is designed later, including the tab names, the Home dashboard, and how agent steps appear. Academic Planning screens need their own planning session.
+Screens through 0.6.0 are plain and working, using existing components. The owner designs the frontend later, including the tab names, the Home dashboard, and how agent steps, run review and undo appear. Academic Planning screens need their own planning session.
 
 ---
 
 ## Not planned here
 
-- Submitting, sending, or uploading anything for the student.
-- Fetching from sites that require a login.
+- Submitting, sending, or uploading anything for the student, **except** submitting an application after the student confirms its exact package (0.5.0).
+- Fetching postings from sites that require a login. When an application system needs an account, the student signs in themselves in the app's browser window, and the agent never handles credentials.
+- Storing never-held data, under any setting.
 - A demo or recording, for now.
 - Named starting points in Explore.
-- Editing essays and letters inside the app.
+- Editing Word files or rich text inside the app. Plain text and Markdown are edited in the app from 0.5.0.
 
 ## Check during implementation
 

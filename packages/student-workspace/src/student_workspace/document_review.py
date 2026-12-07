@@ -324,11 +324,18 @@ def _studio_checks(root: Path, version_id: str) -> list[dict[str, str]]:
 
 
 def request_review(
-    root: Path, application_id: str, ref: str, instruction: str, *, references: tuple[str, ...] = ()
+    root: Path,
+    application_id: str,
+    ref: str,
+    instruction: str,
+    *,
+    references: tuple[str, ...] = (),
+    document: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """An agent request to comment on a document. The agent reads the copy saved in target.json."""
     application = find_application(root, application_id)
-    document = read_document(root, application_id, ref)
+    if document is None:
+        document = read_document(root, application_id, ref)
     if not document["readable"]:
         raise ApplicationError("no text can be read from this document; it may be scanned")
     instruction = instruction.strip()
@@ -401,7 +408,7 @@ def _comments(root: Path, request_path: str) -> tuple[dict[str, Any], list[dict[
         comments.append(
             {
                 "index": index,
-                "key": f"comment:{index}:{hashlib.sha256(quote.encode('utf-8')).hexdigest()[:16]}",
+                "key": comment_key(index, quote),
                 "quote": quote[:2000],
                 "kind": kind if kind in COMMENT_KINDS else "other",
                 "comment": comment.strip()[:4000],
@@ -411,6 +418,10 @@ def _comments(root: Path, request_path: str) -> tuple[dict[str, Any], list[dict[
     if len(rows) > MAX_COMMENTS:
         problems.append(f"only the first {MAX_COMMENTS} comments are shown")
     return target, comments, problems
+
+
+def comment_key(index: int, quote: str) -> str:
+    return f"comment:{index}:{hashlib.sha256(quote.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _latest_revision(root: Path, decisions: dict[str, Any]) -> str | None:
@@ -553,13 +564,17 @@ def decide(
                 ref[len(STUDIO) :],
             )
     elif choice == "accept" and row.get("accept") == "revision":
+        revision = _write_revision(root, application_id, ref, request_path, current, row)
         save_decision(
             root,
             request_path,
             key,
             {
                 "choice": "accept",
-                "revision": _write_revision(root, application_id, ref, request_path, current, row),
+                "revision": revision,
+                "sha256": hashlib.sha256(
+                    _revision_path(root, request_path, revision).read_bytes()
+                ).hexdigest(),
             },
         )
     elif choice == "accept" and row.get("accept") == "copy":
@@ -618,3 +633,18 @@ def _revision_path(root: Path, request_path: str, relative: str) -> Path:
     folder = request_folder(root, request_path)
     path = root.joinpath(*relative.split("/"))
     return secure_workspace_path(root, folder / "revisions", path, "revision")
+
+
+def undo_run_revision(root: Path, request_path: str, key: str, decision: dict[str, Any]) -> None:
+    from .studio.review import read_decisions, save_decision
+
+    revision = decision["revision"]
+    path = _revision_path(root, request_path, revision)
+    if (
+        _latest_revision(root, read_decisions(root, request_path)) != revision
+        or path.stat().st_nlink != 1
+        or hashlib.sha256(path.read_bytes()).hexdigest() != decision.get("sha256")
+    ):
+        raise ApplicationError("The accepted revision changed or has a later revision.")
+    path.unlink()
+    save_decision(root, request_path, key, None)

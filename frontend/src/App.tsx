@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes } from "react-router";
 import { api, type Section } from "./api";
+import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { ErrorNote } from "./kit";
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
@@ -33,6 +34,7 @@ export default function App() {
             {s.label}
           </NavLink>
         ))}
+        <AssistantLink />
       </nav>
       <main className="main">
         <ErrorNote error={error} />
@@ -46,6 +48,8 @@ export default function App() {
           <Route path="/resumes" element={<Resumes />} />
           <Route path="/resumes/:versionId" element={<Studio />} />
           <Route path="/workspace" element={<WorkspaceView />} />
+          <Route path="/assistant" element={<Assistant />} />
+          <Route path="/assistant/runs/:runId" element={<RunReview />} />
           {has("opportunities") && (
             <Route
               path="/opportunities"

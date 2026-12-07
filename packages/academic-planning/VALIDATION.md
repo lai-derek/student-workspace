@@ -1,5 +1,14 @@
 # Validation
 
+## 0.3.5 in Student Workspace 0.5.0 Foundation (2026-12-06)
+
+Native Windows Python 3.14.6 and 3.15.2 both passed
+`python -m unittest discover -s tests -v` (108 tests each). The shared core suite
+loaded the Academic Planning entry point in the same app as the other modules.
+The fresh installer smoke checks verified the registration on both Python
+versions. Live AI use through the installed module is unverified.
+
+
 ## 0.3.4 in Student Workspace 0.4.0 (checked 2026-12-01)
 
 Only the dependency on student-workspace 0.4 changed. The unittest suite passed

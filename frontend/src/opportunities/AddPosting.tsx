@@ -1,5 +1,6 @@
 // Adding a posting by link, text or image. Text and images are saved before anything else is asked.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router";
 import { Button, Card, ErrorNote, Field, words } from "../kit";
 import { discovery, type AddResult, type Draft, type Options } from "./client";
 
@@ -60,6 +61,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
 
   return (
     <Card title="Add a posting">
+      <p><Link to="/assistant?task=posting">Read a posting with the assistant</Link></p>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {notice && (
         <p className="small" role="status">

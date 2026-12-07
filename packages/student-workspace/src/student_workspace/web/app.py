@@ -22,6 +22,7 @@ from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
 from ..state import WorkspaceStateError
 from ..tools import registered_tools
+from .agent_api import agent_router
 from .applications_api import applications_router
 from .security import LocalGuard
 from .studio_api import studio_router
@@ -96,6 +97,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
 
     app.include_router(applications_router(root))
     app.include_router(studio_router(root))
+    app.include_router(agent_router(root))
     tools = mount_tools(app, root)
 
     def section_error(tool: str | None) -> str | None:

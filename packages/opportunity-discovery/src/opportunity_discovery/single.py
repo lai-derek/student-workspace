@@ -48,6 +48,10 @@ class FetchedPosting:
     raw: RawOpportunity | None
     reason: str  # why there is no posting, for the student; empty when there is one
     login: bool = False
+    visible: str | None = None
+    hidden: str = ""
+    final_url: str | None = None
+    employer_domain: str = ""
 
 
 def parse_link(url: str) -> PostingLink:
@@ -247,11 +251,48 @@ def read_page(html: str, url: str, link: PostingLink) -> RawOpportunity | None:
     return raw
 
 
-def fetch_posting(fetcher: Fetcher, url: str) -> FetchedPosting:
+def _ai_page(fetcher: Fetcher, url: str, link: PostingLink) -> FetchedPosting | None:
+    from student_workspace.agent.posting import split_html
+
+    out = fetcher.fetch(url, use_cache_fallback=False)
+    if not out.ok or not out.text or "html" not in (out.content_type or "html"):
+        return None
+    final = out.final_url or url
+    if login_only(final):
+        return FetchedPosting(None, "this site needs a sign-in", login=True)
+    raw = read_page(out.text, final, link)
+    if raw is None:
+        return None
+    soup = BeautifulSoup(out.text, "html.parser")
+    data = _select_jsonld(soup, "JobPosting") or {}
+    employer = data.get("hiringOrganization")
+    employer_url = employer.get("sameAs") if isinstance(employer, dict) else None
+    try:
+        employer_host = (urlsplit(employer_url).hostname or "") if isinstance(employer_url, str) else ""
+    except ValueError:
+        employer_host = ""
+    visible, hidden = split_html(str(soup))
+    description, hidden_description = split_html(str(data.get("description") or ""))
+    facts = [raw.title, raw.organization, raw.location_text, raw.deadline, description, visible]
+    return FetchedPosting(
+        raw,
+        "",
+        visible="\n\n".join(str(value) for value in facts if value),
+        hidden=hidden + hidden_description,
+        final_url=final,
+        employer_domain=employer_host,
+    )
+
+
+def fetch_posting(fetcher: Fetcher, url: str, *, for_ai: bool = False) -> FetchedPosting:
     """One posting from its link, or the reason there isn't one."""
     if login_only(url):
         return FetchedPosting(None, "this site needs a sign-in, so its postings are not read", login=True)
     link = parse_link(url)
+    if for_ai:
+        page = _ai_page(fetcher, url, link)
+        if page is not None:
+            return page
     reason = ""
     if link.provider == "workday":
         raw, reason = _workday(fetcher, url, link)
@@ -261,6 +302,10 @@ def fetch_posting(fetcher: Fetcher, url: str) -> FetchedPosting:
         raw, reason = _supported(fetcher, link)
         if raw is not None:
             return FetchedPosting(raw, "")
+    if for_ai:
+        return FetchedPosting(
+            None, reason or "the public posting could not be read; paste its text or use an image"
+        )
     out = fetcher.fetch(url, use_cache_fallback=False)
     if not out.ok or not out.text:
         return FetchedPosting(None, reason or _failure(out), login=out.status in (401, 403))

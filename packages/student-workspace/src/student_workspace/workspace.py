@@ -150,7 +150,7 @@ def _existing_metadata(path: Path) -> dict[str, Any]:
     return document
 
 
-def initialize_workspace(root: Path) -> WorkspaceInitResult:
+def initialize_workspace(root: Path, *, agent_instructions: bool = True) -> WorkspaceInitResult:
     """Create private folders and starter files, preserving existing files."""
     root = Path(root).expanduser().resolve()
     if root.exists() and not root.is_dir():
@@ -187,7 +187,11 @@ def initialize_workspace(root: Path) -> WorkspaceInitResult:
     preserved: list[str] = []
     for relative, content in starters.items():
         path = root / relative
-        if initialized_before and relative in INSTRUCTION_FILES and not path.exists():
+        if (
+            relative in INSTRUCTION_FILES
+            and not path.exists()
+            and (initialized_before or not agent_instructions)
+        ):
             # A missing instruction file after initialization is a user choice.
             continue
         if create_file(path, content):
@@ -212,8 +216,9 @@ def initialize_workspace(root: Path) -> WorkspaceInitResult:
 
     from .tools import refresh_workspace
 
-    refresh = refresh_workspace(root, create_instructions=not initialized_before)
-    created.extend(refresh["created"])
-    updated.extend(refresh["updated"])
-    warnings.extend(refresh["warnings"])
+    if agent_instructions:
+        refresh = refresh_workspace(root, create_instructions=not initialized_before)
+        created.extend(refresh["created"])
+        updated.extend(refresh["updated"])
+        warnings.extend(refresh["warnings"])
     return WorkspaceInitResult(root, tuple(created), tuple(updated), tuple(preserved), tuple(warnings))

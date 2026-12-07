@@ -46,7 +46,7 @@ def _warnings(warnings: list[str]) -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    result = initialize_workspace(Path(args.workspace))
+    result = initialize_workspace(Path(args.workspace), agent_instructions=not args.preserve_instructions)
     _emit(
         args,
         result.to_dict(),
@@ -62,7 +62,11 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_register(args: argparse.Namespace) -> int:
     result = register_tool(
-        Path(args.workspace), Path(args.tool), options=tuple(args.option), run_setup=not args.no_setup
+        Path(args.workspace),
+        Path(args.tool),
+        options=tuple(args.option),
+        run_setup=not args.no_setup,
+        agent_instructions=not args.preserve_instructions,
     )
     tool = result["tool"]
     _emit(args, result, [f"registered {tool['name']} {tool['version']} from {tool['path']}"])
@@ -662,11 +666,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("workspace", help="private workspace root")
         return command
 
-    add("init", cmd_init, "create or repair the workspace folders and starter files")
+    p = add("init", cmd_init, "create or repair the workspace folders and starter files")
+    p.add_argument("--preserve-instructions", action="store_true", help="leave outside-agent files alone")
     p = add("register", cmd_register, "register an installed tool folder and run its setup")
     p.add_argument("tool", help="tool folder containing student-workspace-tool.json")
     p.add_argument("--option", action="append", default=[], help="setup option named by the tool manifest")
     p.add_argument("--no-setup", action="store_true", help="record the tool without running its setup")
+    p.add_argument("--preserve-instructions", action="store_true", help="leave outside-agent files alone")
     p = add("unregister", cmd_unregister, "remove a tool from the workspace registry")
     p.add_argument("name")
     add("refresh", cmd_refresh, "regenerate WORKSPACE.md blocks and skill pointers")
