@@ -165,3 +165,34 @@ python scripts/benchmark_search.py --data scripts/search_benchmark_heldout.json 
 In the private pilot, one keyword index build took about six seconds. The
 FastEmbed transformer run used a separate interpreter and took about 11
 minutes to embed the corpus. The static-model indexing timing was not verified.
+
+# Form-filling helper
+
+Measured 2026-12-06 on native Windows. The one-field helper set one custom
+widget at a time on live public job forms, in a new Chrome profile, with
+synthetic values. It used Sign in with ChatGPT and `gpt-6.2-sol` at low
+reasoning effort. Codex CLI 0.174.0 used the same model and the same restricted
+browser controls through a temporary MCP server. There was one attempt per cell.
+Timing starts after the field loaded. "Exact" means code read back the selected
+value, or the chosen file's name, and it matched.
+
+| Form | Widget | Accessibility tree | Cropped screenshot | Codex CLI |
+| --- | --- | --- | --- | --- |
+| Headlands (Greenhouse) | School typeahead | exact, 3 calls, 5.96 s | exact, 3, 7.37 s | exact, 12, 21.97 s |
+| Headlands (Greenhouse) | Résumé upload | exact, 1, 1.66 s | exact, 1, 2.60 s | exact, 6, 11.12 s |
+| Cloudflare (Greenhouse) | Location typeahead | exact, 3, 6.50 s | exact, 3, 6.64 s | exact, 12, 19.96 s |
+| Study.com (Greenhouse) | Degree dropdown | exact, 2, 4.80 s | exact, 2, 3.89 s | exact, 8, 15.09 s |
+| Zyte (Workable) | English level dropdown | exact, 2, 5.01 s | stopped, 1, 1.51 s | exact, 9, 17.55 s |
+| Zyte (Workable) | Résumé upload | exact, 1, 1.64 s | exact, 1, 1.84 s | exact, 6, 10.91 s |
+
+| Approach | Exact | Median calls | Median seconds |
+| --- | ---: | ---: | ---: |
+| Accessibility tree | 6/6 | 2 | 4.90 |
+| Cropped screenshot | 5/6 | 1.5 | 3.25 |
+| Codex CLI | 6/6 | 8.5 | 16.32 |
+
+The app uses the accessibility tree first and a cropped screenshot when labels
+are incomplete. Nothing was submitted: the browser blocked every request except
+the page load, and the harness refused navigation and Submit in 18 checks. Two
+Lever forms showed CAPTCHAs and were skipped. The measuring harness ran outside
+this repository and is not included.

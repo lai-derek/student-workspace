@@ -1,41 +1,143 @@
-# Applications and agent requests
+# Applications
 
-## Applications
+Each application is a folder in `applications/` with a record of its status,
+deadline, posting, next action and resume. Everything else in the folder is
+yours. Open **Applications** in the app to see them.
 
-One folder below `applications/` is one application. Its `application.json`
-records the title, an optional link to an opportunity, the posting copy, the
-status and every change to it, the deadline, the next action, and which resume
-version it uses. Everything else in the folder is yours. In the app, open
-**Applications**; an agent uses the commands below, which call the same
-functions. Nothing is submitted for you.
+## Start an application
 
-- **Start application** on an opportunity creates the folder, the record and a
-  copy of the posting, and sets the status to In progress. It doesn't create a
-  resume. If the suggested folder exists, you choose to use it or a numbered one.
-- **I already applied** records the application as submitted on the date you give.
-- **New application** is for something that isn't on the board.
-- **Add existing folder** adds only `application.json` to a folder you already
-  have. Folders are never added automatically.
-- An opportunity has at most one open application. After one is archived,
-  withdrawn or rejected, another can be started; the old one stays in history.
-- Any status can follow any other: Not started, In progress, Submitted, Interview
-  (with an optional date), Offered, Rejected, Withdrawn.
+- **Start application** on an opportunity creates the folder and a copy of the
+  posting, and sets the status to In progress. If the suggested folder already
+  exists, you choose to use it or a numbered one.
+- **New application** is for something that isn't in Opportunities.
+- **I already applied** records an application you sent before, on the date
+  you give.
+- **Add existing folder** turns a folder you already have into an application.
+
+An opportunity has one open application at a time. After one is archived,
+withdrawn or rejected, you can start another; the old one stays in the history.
+Changes in Opportunities never change an application: if the posting changes or
+the opportunity closes, the application shows a note, and your own deadline stays.
+
+## The application page
+
+The page shows the status and deadline, the next action, the posting, the
+resume, drafts and files, agent requests and submissions.
+
+- **Status** can be Not started, In progress, Submitted, Interview (with an
+  optional date), Offered, Rejected or Withdrawn, in any order.
+- **Next action** is suggested, such as "Paste the posting" or "Record
+  submission". Your own text and date replace it until you clear them.
+- **Resume** links the application to one version of a resume: new, a copy, or
+  one you already have. Later edits to the resume make new versions and don't
+  change what the application links to.
+- **Drafts and files** previews PDF, text and Markdown files. **Open folder**
+  opens the folder for anything else.
 - **Archive** hides an application and can be undone. **Forget Completely**
-  names the folder, its submissions and the requests only it uses, and removes
-  them after you type `FORGET`. It never removes a resume or wording you saved.
-- If `application.json` is damaged, the app shows the error and never overwrites
-  it. If two folders have the same ID, both are shown until you choose which one
-  keeps it; the other gets a new ID and is archived.
-- Changes on the board never change an application. If the opportunity is marked
-  Done, dismissed, closed or a duplicate, or its posting changes, the application
-  shows a note. Your own deadline stays, and the app shows when the board's differs.
+  deletes the folder, its submissions and the agent requests only it uses after
+  you type `FORGET`. It never deletes a resume.
 
-Open PowerShell in your workspace folder and set two variables:
+If the record file is damaged, the app shows the error and leaves the file
+alone.
+
+## Prepare and submit with AI
+
+Connect AI in **Assistant** first. Then select **Prepare application** on the
+application's page.
+
+1. **Scan the form.** **Scan this URL** reads the form at the application's saved
+   link. If the site needs an account, select **Open to sign in**, sign in in the
+   window that opens, then select **Scan the open form**. The AI never sees
+   your sign-in.
+2. **Tailor your resume.** Choose a pinned starting point and select **Build
+   résumé proposal**. The AI picks and rewords content for the posting, and two
+   separate AI readers critique it. Review the findings and the proposed PDF,
+   then save it as a new version.
+3. **Draft the answers.** Select **Draft answers**, then edit any answer. Use
+   **Draft document** for a cover letter or essay; each save is a new revision.
+4. **Confirm.** Add attachments, select **Save package**, then **Confirm this
+   package**. Saving checks word limits and file sizes. If you change anything
+   after confirming, confirm again.
+5. **Fill the form.** **Open and fill form** fills the form and compares every
+   field with what you confirmed. Any difference is listed and blocks
+   submitting. Fix it in the window, then select **Recheck the live form**.
+6. **Submit.** On Greenhouse job forms, select **Submit confirmed package**. On
+   other sites, click Submit yourself in the window, then select **Confirm that
+   the site accepted my application**.
+
+You give some answers yourself in the form window: agreement boxes such as a
+code of conduct, T-shirt size, travel, demographic questions and other people's
+contact details. If a CAPTCHA appears, solve it in the window. If a site
+reloads and brings back older answers, the app fills them in again and tells
+you which.
+
+When a form asks for a Social Security number or similar, the app doesn't fill
+it. Select **Open copy sheet**, which lists each question with your answer and
+the files to attach. Submit in your own browser, then select **Record manual
+submission**.
+
+The AI's work waits for your confirmation. In **Assistant** you can let
+low-stakes changes, such as notes and new drafts, save automatically. Each run
+has a review page with **Undo run**.
+
+## Record a submission
+
+Submitting through the app records the submission for you. For one you sent
+some other way, select **Record submission**. It saves a copy of what you sent
+in the application's `submissions/` folder and sets the status to Submitted:
+
+- the resume PDF from the linked version, so you don't need to export it first;
+- for a resume made elsewhere, its PDF and text, which you check before saving;
+- any files from the application folder, and answers you paste.
+
+A recorded submission never changes. To correct it or add a second one, record
+another. The page warns if a recorded file later changes or goes missing.
+
+## Reviews
+
+### Resume wording
+
+In a resume, **Agent handoff** asks your own AI agent for alternative bullets.
+**Review wording** shows each suggestion beside the original, with the evidence
+the agent cited and whether it would make the resume longer than one page.
+**Use** saves the wording in this version, **Keep** saves it for later, and
+**Reject** discards it. Nothing is saved until you choose.
+
+### Documents
+
+**Review** on a file or on the linked resume shows:
+
+1. **Changes** compared with another file, revision or resume version.
+2. **Automatic checks:** length limits you enter, headings with nothing under
+   them, placeholder text such as TODO or `[Your Name]`, and broken links. For a
+   resume, it also runs the PDF checks.
+3. **Agent comments** on unclear claims, weak evidence, generic writing, or
+   answers that miss the prompt. A comment on a passage you've since edited is
+   marked outdated.
+
+Accepting a suggestion saves a new revision; the original never changes. For
+Word and PDF files, the app copies the suggested text for you to paste.
+Scanned PDFs can't be reviewed.
+
+## Agent requests
+
+An agent request is a folder in `requests/` with instructions for your own AI
+agent, in a file called `HANDOFF.md`. Opportunities, the application page,
+**Agent handoff** and **Review** create them. Ask your agent to follow
+`HANDOFF.md`. It saves drafts in the request's `drafts/` folder, and the result
+appears in the app.
+
+## Command line
+
+These commands are mostly for your AI agent. Run them in PowerShell from your
+workspace folder after setting two variables:
 
 ```powershell
 $workspace = (Get-Location).Path
 $sw = ".\tools\.venv\Scripts\student-workspace.exe"
 ```
+
+Applications and submissions:
 
 ```powershell
 & $sw application list $workspace
@@ -43,153 +145,35 @@ $sw = ".\tools\.venv\Scripts\student-workspace.exe"
 & $sw application status $workspace APPLICATION_ID submitted --student-said "I submitted it today"
 & $sw application next-action $workspace APPLICATION_ID "Email the coordinator" --date 2027-01-09
 & $sw application resume $workspace APPLICATION_ID VERSION_ID
-```
-
-The [record's format](../schemas/application.schema.json) is published for
-reading. Change it only through these commands.
-
-### The application page
-
-The page shows, in order: title, status and deadline; the next action; the
-posting; the resume; drafts and files; agent requests; submissions.
-
-- **Next action** is suggested from facts, such as "Paste the posting", "Review
-  agent wording" or "Record submission". Your own text and date replace it until
-  you clear them.
-- **Resume** offers New, Copy, Reuse or none; each links to an independent resume.
-- **Drafts and files** lists the application folder and your agent's drafts and
-  revisions. PDF, text and Markdown show in the app; **Open folder** opens the
-  folder for anything else. Edit files in your own editor or with your agent.
-
-## Submissions
-
-**Record submission** copies what you sent into
-`submissions/<date>-<id>/` inside the application folder and sets the status to
-Submitted (a later status, such as Interview, is left as it is):
-
-- the resume PDF, frozen from the version linked to the application at that
-  moment, so nothing needs exporting first, with its structure: each visible
-  section, entry and bullet and the IDs of their evidence;
-- for a resume made elsewhere, the PDF and its text, one line per line, which
-  you correct before recording;
-- any files from the application folder or its requests, and answers you paste.
-
-Each record keeps the date, each file's SHA-256 and an optional note, and is
-never edited: a correction or a second submission is a new record. You can
-record a submission without files; the page then shows "No copy saved" with
-**Add a copy**. Changing the status later never removes a submission. Backups
-include submissions byte for byte, and the page reports a file that changed or
-went missing since it was recorded. [Format](../schemas/submission.schema.json).
-
-```powershell
 & $sw application submit $workspace APPLICATION_ID --student-said "I sent it today" --resume-version VERSION_ID --file applications/example/essay.md
 & $sw application submissions $workspace APPLICATION_ID
+& $sw resume export $workspace VERSION_ID PATH
 ```
 
-## Reviews
+Wording review:
 
-### Agent wording (Studio bullets)
+```powershell
+& $sw resume review $workspace REQUEST_PATH
+& $sw resume choose $workspace REQUEST_PATH KEY use
+```
 
-A Studio **Agent handoff** request includes the evidence linked to each entry and
-bullet, with IDs. When the agent has answered, **Review wording** (in Studio or on
-the application page) shows each suggestion with the original and proposed
-wording, the changed words highlighted, the evidence the agent cited (checked
-against the IDs it was given; missing citations are flagged), and whether
-choosing it makes the resume longer than one page. If the bullet changed after
-the request, both wordings are shown and the conflict is flagged.
-
-Nothing is saved before you choose. **Use** saves the wording and selects it in
-this version; **Keep** saves it for later; **Reject** adds nothing. Choices are
-kept in the request's `review.json` and can be changed; the agent's response
-stays in the request folder. Whether the evidence supports a claim is your call.
-From PowerShell: `& $sw resume review $workspace REQUEST_PATH` and
-`& $sw resume choose $workspace REQUEST_PATH KEY use`.
-
-### Documents (resumes, essays, letters, answers)
-
-**Review** on a file or on the linked resume opens one screen with three parts:
-
-1. **Changes** from another version: another file of the application, a revision,
-   or another version of the same Studio resume.
-2. **Automatic checks**, without AI: length limits you enter, headings with no
-   answer under them (Markdown), placeholder text such as TODO or `[Your Name]`,
-   broken links (malformed, or to a local file that doesn't exist; web pages
-   aren't visited), and, for a Studio resume, the PDF checks from Screening checks.
-3. **Agent comments.** Saving a review request asks your agent to comment on
-   passages, quoting each one: unclear claims, weak evidence, generic writing, or
-   not answering the prompt. The agent writes `drafts/comments.json`
-   ([format](../schemas/document-comments.schema.json)). A comment whose passage
-   was edited since is marked outdated; one quoting a passage that was never
-   there is flagged.
-
-| Document | Changes | Checks | Comments | Accepting a suggestion |
-| --- | --- | --- | --- | --- |
-| Studio resume | Yes | Yes | Yes | Use, Keep or Reject, as above |
-| Markdown, text | Yes | Yes | Yes | Saves a new revision in the request's `revisions/`; the original never changes |
-| Word, PDF | Text only | Where they apply | Yes | Copies the suggested text for you to paste |
-| Scanned PDF | No | No | No | Marked unreadable |
-
-## Resumes
-
-A resume in **Resumes** has its own name and versions and exists whether or not
-anything uses it. An application links to one exact version; later versions don't
-change what it points to, and one version can serve several applications. The
-editor warns when a version is used. **Download** saves a PDF or `.typ` wherever
-you choose, and the studio doesn't track the file afterwards. An agent uses
-`& $sw resume export $workspace VERSION_ID PATH`.
-
-## Agent requests
-
-A request is a folder in `requests/` with instructions for your AI agent, called
-a handoff. It records what it's for (an application, a resume, an opportunity) and
-appears wherever that is shown. The agent drafts the material from your saved
-documents and notes, and a check confirms that the result is complete.
-
-Opportunity Discovery and the application page create requests, Application
-Studio's **Agent handoff** creates one for a resume section, and **Review**
-creates one for comments on a document. From PowerShell:
+Agent requests. The kind is `resume`, `cover-letter`, `essay`, `short-answer`,
+`application-notes`, `interview-prep` or `other`. Use `--url` instead of
+`--application` for a request about a link, which is saved but not opened.
 
 ```powershell
 & $sw apply request $workspace short-answer "Draft answers using my supplied prompts and evidence." --application APPLICATION_ID
-```
-
-- `--url https://example.org/apply` makes a request about a link instead. The
-  link is saved for reference only. It is not opened and nothing is checked
-  against it.
-- The kind of material is one of `resume`, `cover-letter`, `essay`,
-  `short-answer`, `application-notes`, `interview-prep` or `other`.
-
-The command prints the path of a new `requests/req_...` folder. Ask your agent to
-follow the `HANDOFF.md` inside it. The agent saves drafts in that folder's
-`drafts/` (later versions in `revisions/`) and writes `response.json` when it's
-done. Requests made by 2026.11.1 and earlier stay inside their application folders; they can
-still be checked, but the app doesn't list them.
-
-## Check the result
-
-Use the request path the command printed:
-
-```powershell
 & $sw apply check $workspace requests/REQUEST_ID
 ```
 
-The check makes no changes. It confirms that:
-- the response is complete and its drafts exist;
-- its evidence points to files below `sources/` or `knowledge/`, or to web
-  pages (which aren't opened);
-- links between your Markdown files work;
-- the drafts fit any length limits.
+`apply check` changes nothing. It confirms that the response is complete, its
+drafts exist, its evidence points to files in `sources/` or `knowledge/` or to
+web pages, Markdown links work, and drafts fit any length limits. It exits 0
+when everything passes and 1 on errors. A cited file that changed since the
+request gives a warning. It checks structure only; review the content yourself.
 
-It exits 0 when everything passes and 1 on errors. If a cited file changed after
-the request, you get a warning rather than an error, since your notes can change
-over time. The check confirms structure only; you still review the content
-yourself.
-
-### Length limits (optional)
-
-To check word or character limits, have each answer saved as its own UTF-8
-text file and add `checks.json` to the request folder. Paths are relative to
-that folder:
+To check length limits, save each answer as its own UTF-8 text file and add
+`checks.json` to the request folder, with paths relative to that folder:
 
 ```json
 {
@@ -201,7 +185,12 @@ that folder:
 }
 ```
 
-Words are counted between spaces, and characters include line breaks.
-Application portals sometimes count differently, so confirm with the portal's
-own counter. Formats: [field checks](../schemas/application-checks.schema.json),
-[check report](../schemas/application-check-report.schema.json).
+Words are counted between spaces, and characters include line breaks. Portals
+sometimes count differently, so confirm with the portal's own counter.
+
+Record formats: [application](../schemas/application.schema.json),
+[submission](../schemas/submission.schema.json),
+[document comments](../schemas/document-comments.schema.json),
+[field checks](../schemas/application-checks.schema.json),
+[check report](../schemas/application-check-report.schema.json). Change records
+only through these commands.

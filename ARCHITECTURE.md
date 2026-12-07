@@ -1,0 +1,88 @@
+# Architecture
+
+Student Workspace is a local web app for Windows. A Python server runs on the
+student's computer, and the interface opens in their browser. All personal
+files stay in one workspace folder that the student chooses.
+
+## Local app
+
+A FastAPI server listens only on 127.0.0.1 and serves a React and TypeScript
+interface. Every request needs the session cookie from the launch link. Changes
+also need a matching origin and a custom header, so other websites open in the
+same browser can't use the app.
+
+Resumes are stored as structured data and typeset with Typst. An edit and its
+new preview take about 20 ms, and the downloaded `.typ` file compiles to the
+same PDF, byte for byte ([benchmarks](docs/benchmarks.md)).
+
+## One app, three packages
+
+The core, Opportunity Discovery and Academic Planning are separate Python
+packages with their own tests. Each one adds its section of the app, its AI
+tools and its part of the workspace check through entry points. Every package
+reads and changes an application through the same shared record.
+
+## Collecting opportunities
+
+Adapters for Greenhouse, Lever, Ashby, Workday and generic list and feed formats
+collect from about 250 public sources. Postings keep stable IDs across runs, so
+a dismissed one stays dismissed. A posting is marked closed only after repeated
+successful checks, so a failed fetch never looks like a closed role. See
+[Opportunity Discovery's architecture](packages/opportunity-discovery/docs/ARCHITECTURE.md).
+
+## AI with limited reach
+
+The model that reads a posting or web page gets no tools and none of the
+student's data. The agent that drafts answers works from the app's copy of the
+form and never sees the page.
+
+Agent tools come in tiers:
+
+- reading and new drafts can apply automatically after the student opts in;
+- status changes, profile edits and edits to existing documents wait for the
+  student;
+- deleting and settings have no agent tool at all.
+
+Every run can be reviewed and undone. Personal details such as a phone number
+are encrypted with Windows DPAPI. The model sees placeholders such as
+`{{phone}}`, and code fills in the real values at the last step.
+
+## Verified form filling
+
+The student confirms a package: every answer, each file's SHA-256 and the
+destination, bound together by a hash. Playwright fills the form in the
+student's installed Chrome or Edge by package item, so nothing unconfirmed can
+be typed.
+
+Before Submit, the app rereads every control, including hidden and off-screen
+ones, plus the page URL and the form's action. Any difference blocks
+submitting. Until then, a network lock blocks the site's own requests, such as
+autosave.
+
+On Greenhouse, the app also checks the outgoing JSON and each signed file
+upload against the package. Other sites leave Submit to the student, because
+their terms on automated submission haven't been checked.
+
+## Custom widgets
+
+For typeaheads and custom dropdowns, a one-field helper sees only that field
+through the page's accessibility tree. It can't navigate or press Submit, and
+code reads the value back.
+
+On six widgets on live public job forms, it set every value exactly with a
+median of 2 model calls and 4.9 seconds. Codex CLI with the same browser
+controls took 8.5 calls and 16.3 seconds
+([measurements](docs/benchmarks.md#form-filling-helper)).
+
+## Updates
+
+The installer uses only Python's standard library, so the setup wizard runs
+before anything else is installed. It checks each package against the SHA-256
+in the release manifest, backs up the workspace, and runs the workspace check
+before and after. It rolls back only for problems the update introduced.
+
+## Tests
+
+About 1,250 Python tests plus frontend tests run in CI on Windows with Python
+3.14 and 3.15, along with Ruff and mypy. Each package records its results in
+its `VALIDATION.md`.

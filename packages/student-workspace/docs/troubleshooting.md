@@ -1,61 +1,79 @@
 # Troubleshooting
 
+Commands on this page run in PowerShell from your workspace folder.
+
+## Setup
+
 **"The other setup files are not next to Install.cmd".** `Install.cmd` was
 opened from inside the ZIP. Right-click `Student-Tools-Setup.zip`, choose
-Extract All, and run `Install.cmd` from the extracted folder.
+**Extract All**, and run `Install.cmd` from the extracted folder.
 
-**Setup says Python 3.14 or newer is needed.** Install Python 3.15 from
-python.org (or answer yes to the winget offer), then run `Install.cmd` again.
+**Windows warns about an unverified publisher.** Downloaded files show this
+once. Choose **Run** if you downloaded the ZIP from this project's Releases page.
+
+**Setup says Python 3.14 or newer is needed.** Answer yes to the offer to
+install it, or install Python 3.15 from python.org. Then run `Install.cmd` again.
 
 **Setup says this Python has no tkinter.** Run the Python installer again,
-choose Modify, and enable "tcl/tk and IDLE".
+choose **Modify**, and turn on "tcl/tk and IDLE".
 
-**Windows warns about an unverified publisher.** Files downloaded from the
-internet show this once; choose Run if you downloaded the ZIP from the
-student-workspace Releases page.
+**Setup stopped.** Read the message on the wizard's last page and the log in
+`.student-workspace\install.log`. If the update caused a problem, setup has
+already put the previous version back. Close the app's window and any running
+opportunity collection, then run `Install.cmd` again.
 
-**Setup stopped.** Read the message on the last page and
-`.student-workspace/install.log`. Setup puts the
-previous tools back if the final workspace check reports an error. A stale check after a
-successful install means a tool needs a refresh. Close the app's window (Open
-Student Workspace) and any running collection before retrying setup.
+If setup was interrupted, keep any `tools\.previous-*` folders until the
+workspace works again: they hold the previous installation.
 
-If the process was interrupted, any `tools/.previous-*` folders contain files
-from the previous installation. Keep them while recovering the workspace.
+**The folder is inside a Git folder.** Setup warns because your private files
+could be committed by accident. Choose a folder outside Git unless you mean it.
 
-**A tool's files are damaged and `tools\.venv` still works.** Run `Install.cmd`
-again on the same folder, or run
-`.\tools\.venv\Scripts\student-workspace.exe update . --reinstall` in PowerShell
-from your workspace.
+**"tools/NAME is a Git checkout".** That tool was installed for development.
+Update it with Git and pip instead of setup.
 
-**The tools environment or its launcher is missing.** Run `Install.cmd` again on
-the same folder. Setup creates a temporary backup command, saves a full backup,
-then rebuilds the tools environment.
+## Opening the app
 
-**The app shows "This page needs that link to sign in".** The browser tab was
-opened without the launch link, for example from a bookmark or after the app
-stopped. If the launcher window is still open, open the `Open:` link it shows.
-Otherwise double-click `Open Student Workspace.cmd` again.
+**The app shows "This page needs that link to sign in".** The tab was opened
+without the launch link, for example from a bookmark or after the app stopped.
+Double-click `Open Student Workspace.cmd` again, or open the `Open:` link shown
+in its window if that window is still open.
 
-**The launcher says "Student Workspace is not installed in this folder".** The
-app in `tools\.venv` is missing. Run `Install.cmd` again on the same folder.
+**The launcher says "Student Workspace is not installed in this folder".** Run
+`Install.cmd` again on the same folder.
 
-**"tools/NAME is a Git checkout".** That tool was installed for development;
-update it with Git and pip instead of setup.
+## Checking the workspace
 
-**The folder is inside a Git folder.** Setup and `student-workspace audit` warn
-about this because private files could be committed by accident. Choose a folder
-outside Git unless you intend it; an audit error means private files are
-actually tracked.
+Open **Workspace** in the app, or run:
 
-**`student-workspace check` says `stale`.** A tool needs a refresh, for
-example collection hasn't run recently or generated files need rebuilding; the
-output names the tool and what to run. `error` is a problem to fix first. (For
-scripts: exit code 0 is current, 2 stale, 1 error.)
+```powershell
+.\tools\.venv\Scripts\student-workspace.exe check .
+```
 
-**Updating from PowerShell instead of the wizard.** From the workspace folder,
-`.\tools\.venv\Scripts\student-workspace.exe update .` installs the latest
-version, or says you're already current. From 2026.11.1 the older updater adds only
-the parts you already had; run the same command once more to add the rest. Like the wizard, it backs up first;
-setup keeps the three most recent of these backups in
-`.student-workspace\backups\`.
+- **current:** everything is fine.
+- **stale:** a tool needs a refresh, for example opportunities haven't been
+  collected recently. The output names the tool and what to run.
+- **error:** something needs fixing. The output says what.
+
+Scripts can use the exit code: 0 current, 2 stale, 1 error.
+
+**A tool's files are damaged.** Run `Install.cmd` again on the same folder, or:
+
+```powershell
+.\tools\.venv\Scripts\student-workspace.exe update . --reinstall
+```
+
+If `tools\.venv` itself is missing, use `Install.cmd`. Setup saves a full
+backup before rebuilding it.
+
+## Updating from PowerShell
+
+```powershell
+.\tools\.venv\Scripts\student-workspace.exe update .
+```
+
+This installs the latest version, or says you're already up to date. It backs
+up your workspace first; the three most recent of these backups are kept in
+`.student-workspace\backups\`. If you're updating from 2026.11.1, run it twice:
+the first run updates only the parts you already had.
+
+Versions numbered by date, such as 2026.11.1, are older than 0.4.0.
