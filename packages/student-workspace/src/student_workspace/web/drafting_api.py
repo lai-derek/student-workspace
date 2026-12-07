@@ -19,6 +19,8 @@ from ..studio import tailoring
 
 class ScanBody(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
+    # Read the page the student opened, and perhaps signed in to, in the application browser.
+    browser: bool = False
 
 
 class PackageHash(BaseModel):
@@ -77,7 +79,8 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/scan")
     def scan(application_id: str, body: ScanBody) -> dict[str, Any]:
-        return drafting.snapshot(root, application_id, body.url)
+        scanned = (lambda: browser_for(root).scan(application_id)) if body.browser else None
+        return drafting.snapshot(root, application_id, body.url, scanned)
 
     @router.post("/draft")
     def draft(application_id: str, body: DraftBody) -> dict[str, Any]:
@@ -100,6 +103,10 @@ def drafting_router(root: Path) -> APIRouter:
     @router.post("/confirm")
     def confirm(application_id: str, body: PackageHash) -> dict[str, Any]:
         return drafting.confirm(root, application_id, body.binding)
+
+    @router.post("/browser/open")
+    def open_browser(application_id: str) -> dict[str, Any]:
+        return browser_for(root).call("open", application_id)
 
     @router.post("/browser/start")
     def start_browser(application_id: str, body: BrowserStart) -> dict[str, Any]:

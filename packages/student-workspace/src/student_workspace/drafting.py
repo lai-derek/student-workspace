@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import mimetypes
 import re
-from pathlib import Path
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -54,6 +56,16 @@ _VOLUNTARY = re.compile(
     r"\b(?:gender|sex|race|ethnicity|veteran|disabilit\w*|demographic|self.identif\w*)\b", re.I
 )
 _ATTEST = re.compile(r"\b(?:i certify|attest\w*|acknowledge|i confirm|consent|true and complete)\b", re.I)
+# A box that agrees to rules or terms is checked by the student in the browser, never by the app.
+_AGREEMENT = re.compile(
+    r"\b(?:i agree|agree to|agreement|code of conduct|terms (?:of|and) \w+|privacy policy|"
+    r"rules and regulations)\b",
+    re.I,
+)
+# Choices only the student can make: the AI does not draft them and the app does not fill them.
+_STUDENT_ONLY = re.compile(r"\b(?:t ?shirt|shirt size|travel\w*|reimburs\w*)\b", re.I)
+# Contact details of someone else, such as a referrer, are not the student's own details.
+_OTHER_PERSON = re.compile(r"\b(?:referr\w*|referred by|referral|friend|recommender|reference)\b", re.I)
 _WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _PLACEHOLDERS = re.compile(r"\{\{([a-z_]+)\}\}")
 
@@ -113,9 +125,14 @@ def _purpose(row: dict[str, Any]) -> dict[str, Any]:
     text = " ".join(" ".join([label, description, row["name"], row["hint"]]).split())
     words = _WORD.sub(" ", text).replace("_", " ").replace("-", " ")
     private = next((key for pattern, key in _PRIVATE if re.search(pattern, words, re.I)), None)
+    other_person = private in {"email", "phone", "home_address"} and bool(_OTHER_PERSON.search(words))
+    if other_person:
+        private = None
     never_held = bool(_NEVER_HELD.search(words)) or row["kind"] == "password"
     voluntary = bool(_VOLUNTARY.search(words)) and not never_held
-    attestation = bool(_ATTEST.search(words)) or private in {"work_authorization", "sponsorship"}
+    box = row["kind"] == "checkbox" or row["role"] in {"checkbox", "switch"}
+    agreement = box and bool(_AGREEMENT.search(words))
+    attestation = bool(_ATTEST.search(words)) or agreement or private in {"work_authorization", "sponsorship"}
     return {
         **row,
         "label": label + "\n" + description if attestation and description else label,
@@ -123,8 +140,19 @@ def _purpose(row: dict[str, Any]) -> dict[str, Any]:
         "never_held": never_held,
         "voluntary": voluntary,
         "attestation": attestation,
+        "agreement": agreement,
+        "student_only": not never_held and (other_person or bool(_STUDENT_ONLY.search(words))),
         "needs_label": not row["label"] and not attestation and (not row["name"] or row["kind"] == "custom"),
     }
+
+
+# Hashes that identify a control and its reviewed state. Text cleaning must not rewrite them: a
+# digit run inside a hash can look like a phone number.
+_HASHES = ("identity", "descriptor", "protected_value")
+
+
+def _clean_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**clean(row), **{key: row[key] for key in _HASHES if key in row}} for row in rows]
 
 
 def _warnings(fields: list[dict[str, Any]], url: str, *, fee: bool = False) -> list[str]:
@@ -140,13 +168,19 @@ def _warnings(fields: list[dict[str, Any]], url: str, *, fee: bool = False) -> l
     return warnings
 
 
-def snapshot(root: Path, identifier: str, url: str) -> dict[str, Any]:
+def snapshot(
+    root: Path,
+    identifier: str,
+    url: str,
+    scanned: Callable[[], tuple[list[dict[str, Any]], bool]] | None = None,
+) -> dict[str, Any]:
+    """Read the form in a clean browser, or on the page the student signed in to in the app's browser."""
     app, _path = _target(root, identifier)
     if not app["link"] or app["link"] != url or _origin(url) is None:
         raise WorkspaceStateError("Confirm the application's full saved URL before scanning.")
-    rows, fee = form_scan.scan(url)
+    rows, fee = scanned() if scanned else form_scan.scan(url)
     greenhouse.seed(url, rows)
-    fields = [_purpose(row) for row in clean(rows)]
+    fields = [_purpose(row) for row in _clean_rows(rows)]
     package: dict[str, Any] = {
         "url": url,
         "scanned_at": utc_now(),
@@ -171,8 +205,18 @@ def snapshot(root: Path, identifier: str, url: str) -> dict[str, Any]:
 
 def _plain_field(field: dict[str, Any]) -> dict[str, Any]:
     return {
-        key: field[key]
-        for key in ("id", "label", "kind", "role", "required", "max_length", "multiple", "options")
+        key: field.get(key)
+        for key in (
+            "id",
+            "label",
+            "kind",
+            "role",
+            "required",
+            "max_length",
+            "max_words",
+            "multiple",
+            "options",
+        )
     }
 
 
@@ -181,8 +225,19 @@ def _available(field: dict[str, Any]) -> bool:
     return not any(field[key] for key in forbidden) and field["kind"] not in {"password", "file"}
 
 
+def student_entry(field: dict[str, Any]) -> bool:
+    """The student answers this in the application browser; the app neither drafts nor fills it."""
+    return bool(field.get("student_only") or field.get("agreement"))
+
+
 def _draftable(field: dict[str, Any]) -> bool:
-    return _available(field) and not field["private"] and not field["attestation"]
+    return (
+        _available(field) and not field["private"] and not field["attestation"] and not student_entry(field)
+    )
+
+
+def _words(text: str) -> int:
+    return len(text.split())
 
 
 def _read_for_update(root: Path, identifier: str, expected: str) -> tuple[dict[str, Any], Path]:
@@ -280,7 +335,9 @@ def draft(provider: OpenAI, run: Run, identifier: str, expected: str) -> dict[st
             except WorkspaceStateError:
                 continue
     for field in package["fields"]:
-        if _available(field) and field["private"]:
+        if _available(field) and student_entry(field):
+            answers[field["id"]] = STUDENT
+        elif _available(field) and field["private"]:
             key = field["private"]
             answers[field["id"]] = "{{" + key + "}}" if key in authorized else STUDENT
     package["answers"] = {**answers, **package["answers"]}
@@ -298,6 +355,8 @@ def _answer(field: dict[str, Any], value: Any, redactor: Redactor) -> str:
     if not _available(field):
         raise WorkspaceStateError("This field stays empty in the application package.")
     value = redactor.text(value.strip())
+    if field.get("agreement") and value not in {"", STUDENT}:
+        raise WorkspaceStateError("Check this agreement yourself in the application browser.")
     if field["private"] and value not in {"", STUDENT, "{{" + field["private"] + "}}"}:
         raise WorkspaceStateError("Use the field's authorized placeholder or fill it in yourself.")
     if (
@@ -306,6 +365,8 @@ def _answer(field: dict[str, Any], value: Any, redactor: Redactor) -> str:
         and not _PLACEHOLDERS.fullmatch(value)
     ):
         raise WorkspaceStateError(f"Keep the answer within {field['max_length']} characters.")
+    if field.get("max_words") and value != STUDENT and _words(value) > field["max_words"]:
+        raise WorkspaceStateError(f"Keep the answer within {field['max_words']} words.")
     if field["options"] and value and value != STUDENT and not _PLACEHOLDERS.fullmatch(value):
         allowed = {
             item[key] for item in field["options"] if not item["disabled"] for key in ("value", "label")
@@ -391,6 +452,10 @@ def edit(
             if field["multiple"] or len(set(files)) == 1:
                 uploads = {field["id"]: list(dict.fromkeys(files))}
         package["uploads"] = {key: paths for key, paths in uploads.items() if paths}
+        rows = {item["path"]: item for item in package["files"]}
+        for key, paths in package["uploads"].items():
+            for name in paths:
+                _fits(file_fields[key], rows[name])
         package["details_revision"] = details.revision
         atomic_json(path, {"package": package})
     return read(root, identifier)
@@ -416,7 +481,27 @@ def _checked(root: Path, identifier: str, package: dict[str, Any]) -> dict[str, 
         maximum = field["max_length"]
         if value != STUDENT and maximum is not None and len(expanded) > maximum:
             raise WorkspaceStateError(f"The answer for {field['label']} exceeds {maximum} characters.")
+        if value != STUDENT and field.get("max_words") and _words(expanded) > field["max_words"]:
+            raise WorkspaceStateError(f"The answer for {field['label']} exceeds {field['max_words']} words.")
+    files = {item["path"]: item for item in package["files"]}
+    for field in package["fields"]:
+        for name in package.get("uploads", {}).get(field["id"], []):
+            _fits(field, files[name])
     return authorized
+
+
+def _fits(field: dict[str, Any], item: dict[str, Any]) -> None:
+    """Keep an attachment within the upload field's stated size and file types."""
+    if field.get("max_bytes") and item["bytes"] > field["max_bytes"]:
+        raise WorkspaceStateError(f"{item['name']} is larger than {field['label']} accepts.")
+    accepted = [kind.strip().casefold() for kind in (field.get("accept") or "").split(",") if kind.strip()]
+    name = "transcript.pdf" if item["path"] == TRANSCRIPT else item["name"].casefold()
+    suffix = PurePosixPath(name).suffix
+    media = mimetypes.guess_type(name)[0] or ""
+    if accepted and not any(
+        kind in {suffix, media} or kind.endswith("/*") and media.startswith(kind[:-1]) for kind in accepted
+    ):
+        raise WorkspaceStateError(f"{item['name']} is not a file type that {field['label']} accepts.")
 
 
 def confirm(root: Path, identifier: str, expected: str) -> dict[str, Any]:
@@ -494,11 +579,11 @@ def refresh_after_filling(
         by_key = {item["identity"]: item for item in package["fields"]}
         additional = [row for row in rows if row["identity"] not in by_key]
         greenhouse.seed(package["url"], additional)
-        for raw in clean(additional):
+        for raw in _clean_rows(additional):
             raw["id"] = f"new-{raw['identity'][:20]}"
             raw["conditional"] = True
             package["fields"].append(_purpose(raw))
-        for raw in clean(rows):
+        for raw in _clean_rows(rows):
             if raw["identity"] not in (revealed or set()):
                 continue
             prior = by_key[raw["identity"]]

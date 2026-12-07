@@ -30,6 +30,25 @@ from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace
 _PROTECTED = ("hidden", "offscreen", "disabled")
 _CHECKED = {"check", "true", "yes", "on", "1"}
 _UNCHECKED = {"", "leave unchecked", "false", "no", "off", "0"}
+_BUTTON_LABEL = "(el => (el.getAttribute('aria-label') || el.value || el.innerText || '').trim())"
+_STEP_INFO = (
+    "el => { const info = (STEPS)(el); return info && {current: info.current + 1, count: info.count}; }"
+).replace("STEPS", form_scan.STEPS)
+# Only a button labelled exactly Next/Continue or Back/Previous moves between pages. The app never
+# presses Review, Save or Submit.
+_STEP_BUTTON = (
+    "(el, back) => { const info = (STEPS)(el); if (!info) return null; const label = LABEL;"
+    " const pattern = back ? BACK : NEXT;"
+    " const buttons = 'button, input[type=submit], input[type=button], [role=button]';"
+    " return Array.from(info.root.querySelectorAll(buttons))"
+    "   .find(button => button.checkVisibility() && pattern.test(label(button))) || null; }"
+)
+_STEP_BUTTON = (
+    _STEP_BUTTON.replace("STEPS", form_scan.STEPS)
+    .replace("LABEL", _BUTTON_LABEL)
+    .replace("BACK", form_scan.BACK_LABEL)
+    .replace("NEXT", form_scan.NEXT_LABEL)
+)
 
 
 def _challenge(page: Page) -> bool:
@@ -137,7 +156,12 @@ class ApplicationForm:
             for field in self.fields.values()
         }
         self.page = context.pages[0] if context.pages else context.new_page()
-        context.on("page", lambda page: page.close() if page != self.page else None)
+        context.on("page", self._other_page)
+        self.loads = 0
+        self.filled_loads = -1
+        self.notes: list[str] = []
+        self.set_by_app: set[str] = set()
+        self.page.on("load", self._loaded)
         self.gate = Gate(self.page, self.url)
         self.gate.actions = {field["action"] for field in self.fields.values()} | {self.url}
         self.hosted = Hosted.for_page(self.url)
@@ -191,21 +215,33 @@ class ApplicationForm:
             }
         return result
 
+    def _other_page(self, page: Page) -> None:
+        if page != self.page:
+            page.close()
+
+    def _loaded(self, _page: Page) -> None:
+        self.loads += 1
+
+    def close(self, *, keep_page: bool = False) -> None:
+        self.page.context.remove_listener("page", self._other_page)
+        with suppress(Error):
+            self.page.remove_listener("load", self._loaded)
+        self.gate.close(keep_page=keep_page)
+        with suppress(Error):
+            self.cdp.detach()
+
     def _install_click_listener(self) -> None:
-        frame = self.cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
-        world = self.cdp.send(
-            "Page.createIsolatedWorld",
-            {"frameId": frame, "worldName": "Student Workspace " + secrets.token_hex(12)},
-        )
-        context_id = world["executionContextId"]
+        # The listener lives in an isolated world the page cannot reach, and it is installed again
+        # in every new document, so it survives the page reloading itself.
+        world = "Student Workspace " + secrets.token_hex(12)
         name = "sw_click_" + secrets.token_hex(12)
         self.cdp.send("Runtime.enable")
-        self.cdp.send("Runtime.addBinding", {"name": name, "executionContextId": context_id})
+        self.cdp.send("Page.enable")
+        self.cdp.send("Runtime.addBinding", {"name": name, "executionContextName": world})
 
         def click(event: dict[str, Any]) -> None:
             if (
                 self.state["state"] == "manual_submit"
-                and event.get("executionContextId") == context_id
                 and event.get("name") == name
                 and event.get("payload") == "student"
                 and self._page_matches()
@@ -216,26 +252,28 @@ class ApplicationForm:
                 )
 
         self.cdp.on("Runtime.bindingCalled", click)
-        self.cdp.send(
-            "Runtime.evaluate",
-            {
-                "contextId": context_id,
-                "expression": f"""
+        source = f"""
             (() => {{
               const grant = globalThis.{name};
+              // Moving between pages or reviewing answers is not submitting the application.
+              const moving = new RegExp('^(?:[\\\\u2039\\\\u00ab\\\\u2190<]\\\\s*)?'
+                + '(?:next|continue|back|previous|review|preview|save|edit)\\\\b', 'i');
               document.addEventListener('click', event => {{
                 const target = event.target.closest?.('button,input[type=submit],[role=button]');
                 if (!event.isTrusted || !target) return;
                 const label = (target.getAttribute('aria-label') ||
                                target.value || target.innerText || '').trim();
+                if (moving.test(label)) return;
                 if (target.form && target.type === 'submit' ||
                     /^(submit|send|complete)( my| your)? application$|^submit$|^apply now$/i.test(label))
                   grant('student');
               }}, true);
             }})();
-        """,
-            },
-        )
+        """
+        self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source, "worldName": world})
+        frame = self.cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        current = self.cdp.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": world})
+        self.cdp.send("Runtime.evaluate", {"contextId": current["executionContextId"], "expression": source})
 
     def _status(
         self, name: str, message: str, differences: list[dict[str, str]] | None = None
@@ -404,15 +442,64 @@ class ApplicationForm:
         elif kind not in {"custom", "password", "hidden"} and not row["role"]:
             target.fill(desired, timeout=1700)
 
-    def _fill(self) -> None:
-        # Complete the helper work before inserting local private values or files.
+    def _settle(self, loads: int) -> None:
+        if self.loads != loads:
+            with suppress(Error):
+                self.page.wait_for_load_state("load", timeout=4000)
+
+    def _show_step(self, identity: str) -> bool:
+        """Move to the form page holding this control with the form's own Next and Back buttons."""
+        for _ in range(8):
+            rows, _fee = self._rows()
+            row = rows.get(identity)
+            if row is None or not self._page_matches():
+                return False
+            if not row.get("step"):
+                return True
+            control = self._controls(row)[0]
+            info = control.evaluate(_STEP_INFO)
+            if info is None or info["current"] == row["step"]:
+                return True
+            button = control.evaluate_handle(_STEP_BUTTON, info["current"] > row["step"]).as_element()
+            if button is None:
+                return False
+            loads = self.loads
+            with suppress(Error):
+                button.click(timeout=2000)
+            moved = False
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and not moved:
+                self.page.wait_for_timeout(100)
+                self._settle(loads)
+                with suppress(Error, WorkspaceStateError):
+                    latest = self._rows()[0].get(identity)
+                    moved = self.loads != loads or (
+                        latest is not None
+                        and self._controls(latest)[0].evaluate(_STEP_INFO)["current"] != info["current"]
+                    )
+            if not moved:
+                # The site kept the page, for example because a required field on it is empty.
+                return False
+        return False
+
+    def _fill_pass(self) -> list[str]:
+        """Fill what differs and return the IDs of the fields this pass set."""
+        filled = []
+        unreachable: set[int] = set()
+        # Fill page by page. On each page, complete the helper work before local private values or files.
         ordered = sorted(
-            self.fields.items(), key=lambda item: bool(item[1]["private"]) or item[1]["kind"] == "file"
+            self.fields.items(),
+            key=lambda item: (
+                item[1].get("step") or 0,
+                bool(item[1]["private"]) or item[1]["kind"] == "file",
+            ),
         )
         for identity, field in ordered:
             if _challenge(self.page):
                 break
             if any(field[name] for name in (*_PROTECTED, "voluntary", "never_held")):
+                continue
+            if (field.get("step") or 0) in unreachable:
                 continue
             current, _fee = self._rows()
             row = current.get(identity)
@@ -425,8 +512,15 @@ class ApplicationForm:
                 continue
             if _equivalent(desired, self._value(row)):
                 continue
+            loads = self.loads
             with suppress(Error, WorkspaceStateError):
+                if not self._show_step(identity):
+                    unreachable.add(field.get("step") or 0)
+                    continue
+                row = self._rows()[0][identity]
                 self._fill_native(field, row, desired)
+                filled.append(field["id"])
+            self._settle(loads)
             if (
                 not field["private"]
                 and isinstance(desired, str)
@@ -436,7 +530,28 @@ class ApplicationForm:
                 and row["kind"] != "file"
             ):
                 self._helper(identity, row, field, desired)
-        self.filled = True
+        return filled
+
+    def _fill(self) -> None:
+        # A reload can restore the site's saved draft: lost files, old values. Fill again and say so.
+        self.notes = []
+        for _ in range(3):
+            loads = self.loads
+            filled = self._fill_pass()
+            again = [key for key in dict.fromkeys(filled) if key in self.set_by_app]
+            if again:
+                labels = {field["id"]: field["label"] for field in self.fields.values()}
+                self.notes.append(
+                    "The page reloaded and restored an earlier draft. The app filled these again: "
+                    + ", ".join(self.redact.text(labels[key]) for key in again)
+                    + "."
+                )
+            self.set_by_app.update(filled)
+            self.filled = True
+            if self.loads == loads:
+                break
+        self.filled_loads = self.loads
+        self.state["notes"] = self.notes
 
     def _helper(self, identity: str, row: dict[str, Any], field: dict[str, Any], desired: str) -> None:
         current, _fee = self._rows()
@@ -476,6 +591,19 @@ class ApplicationForm:
             row = rows[key]
             if any(field[name] for name in _PROTECTED):
                 observed[field["id"]] = {"protected_value": row.get("protected_value")}
+                continue
+            if (
+                field["voluntary"]
+                or field.get("agreement")
+                or self.package["answers"].get(field["id"]) == drafting.STUDENT
+            ):
+                # The student answers these in the browser. The record notes that, not the value.
+                if field["required"] and self._value(row) in ("", None, [], False):
+                    differences.append(
+                        self._diff(field["label"], "Complete this yourself in the application browser.")
+                    )
+                else:
+                    observed[field["id"]] = {"entered_by": "student"}
                 continue
             desired, actual = self._geared(field, row), self._value(row)
             if (
@@ -693,7 +821,7 @@ class ApplicationForm:
         differences = self._structure(rows)
         if differences:
             return self._status("blocked", "The live form differs from the reviewed package.", differences)
-        if not self.filled:
+        if not self.filled or self.loads != self.filled_loads:
             self._fill()
         if _challenge(self.page):
             return self._status(

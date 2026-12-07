@@ -76,3 +76,49 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
     binding: savedHash,
   });
 });
+
+it("opens the form for the student to sign in, then scans that page", async () => {
+  const url = "https://portal.example/apply";
+  const field = {
+    kind: "select-one", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const empty = { saved_url: url, hash: null, confirmed: false, package: null, selectable_files: [] };
+  const scanned = {
+    ...empty, hash: "3".repeat(64), valid: true,
+    package: {
+      url, files: [], warnings: [], answers: {},
+      fields: [
+        { ...field, id: "shirt", label: "T-shirt size", step: 3, student_only: true },
+        { ...field, id: "rules", kind: "checkbox", label: "I agree to the Code of Conduct", step: 3,
+          attestation: true, agreement: true },
+        { ...field, id: "essay", kind: "textarea", label: "Why this event?", step: 1, max_words: 200 },
+      ],
+    },
+  };
+  const fetch = vi.fn(async (path: string, _init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/browser/open")) return Response.json({ state: "sign_in", message: "Sign in yourself." });
+    if (path.endsWith("/scan")) return Response.json(scanned);
+    return Response.json(empty);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Open to sign in" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Scan the open form" }));
+  await screen.findByText("You answer this");
+  expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/scan"))![1].body as string)).toEqual({
+    url, browser: true,
+  });
+  expect(screen.getAllByText("Page 3")).toHaveLength(2);
+  expect(screen.getByText("Limit 200 words")).toBeTruthy();
+  expect(screen.getByText(/Check this yourself in the application browser/)).toBeTruthy();
+});

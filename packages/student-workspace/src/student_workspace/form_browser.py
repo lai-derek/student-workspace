@@ -177,7 +177,9 @@ class Gate:
                 if method == "POST" and any(_matches(url, action) for action in self.actions):
                     self.rejected = True
             elif request.is_navigation_request() and request.frame == self.page.main_frame:
-                if self.initial_open and _matches(url, self.initial):
+                # The first load and later reloads of the reviewed link itself. Only the document
+                # loads while the gate is locked, so a reload cannot send anything else.
+                if (self.initial_open or not self.release_started) and _matches(url, self.initial):
                     self.initial_open = False
                     self._get(route)
                     return
@@ -235,9 +237,9 @@ class Gate:
             route.fulfill(response=reply)
         return reply.status
 
-    def close(self) -> None:
+    def close(self, *, keep_page: bool = False) -> None:
         self.allowed = None
-        if not self.page.is_closed():
+        if not keep_page and not self.page.is_closed():
             self.page.close()
         self.page.context.unroute("**/*", self._route)
 

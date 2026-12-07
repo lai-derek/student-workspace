@@ -1,5 +1,29 @@
 # Validation
 
+## 0.5.0 Synthetic multi-page portal (2026-12-06, uncommitted)
+
+`tests/test_hackathon_portal.py` runs a made-up student through a made-up
+hackathon portal on loopback. The test passes the portal's shape only: sign-in,
+three JavaScript pages hidden in one form, autosave, a reload that restores an
+earlier draft without the upload, and a Submit sent by script. All answers and
+files are synthetic. It used the app's routes, session and Origin checks with
+fake model responses. No real site was contacted.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Native Windows, Python 3.14.6 and 3.15.2: 512 passed on each, none skipped. The new file passed again on both after its final formatting. Chrome 158.0.8127.36 and Edge 158.0.4370.61 each run the portal test. |
+| Static and frontend | Ruff check, Ruff format check and mypy (68 files) passed on 3.14 and 3.15. Node 24.18.0: frontend typecheck, 21 tests and the production build passed. |
+
+| Step | Verification |
+| --- | --- |
+| Sign-in | The student opened the saved link in the app browser and signed in there. The scan read the signed-in page. No agent tool took part. |
+| Scan | All fields on the three pages were found with their page number, required flags, 200- and 100-word limits, the 4 MB PDF limit and accepted types. Live word counters did not change field descriptors. |
+| Student-only fields | T-shirt, travel, referral email, demographics and the Code of Conduct box were marked for the student. Model answers for them and an agreement value in an edit were refused, as was a 201-word answer. |
+| Fill | The app moved between pages with Next and Back and never treated Next or Review as Submit. The portal's reload restored an earlier draft without the upload. The app detected it, filled the lost upload and the stale answer again, reported both, then compared again. The portal received no autosave and no submission. |
+| Comparison and Submit | The app's Submit route was refused. A changed essay blocked the handoff until it was restored. With an exact match, a Review click kept the handoff and the student's Submit click reached the portal. |
+| Record | The record shows the student submitted it, keeps the compared values, marks the fields the student entered, and keeps the confirmed résumé with its SHA-256. |
+| Sources | Agent tools could not read, patch or add files under `sources/`. Saving new information created a new note, and the audit found no source hash mismatch. |
+
 ## 0.5.0 Automated filling and Submit (2026-12-06)
 
 All application submissions in this validation went to a loopback mock site.

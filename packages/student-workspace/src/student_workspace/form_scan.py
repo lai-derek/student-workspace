@@ -57,9 +57,61 @@ hosted => {
 }
 """
 
+NEXT_LABEL = r"/^(?:next|continue)(?:\s+(?:page|step))?\s*[›»→>]?$/i"
+BACK_LABEL = r"/^[‹«←<]?\s*(?:back|previous)(?:\s+(?:page|step))?$/i"
+
+STEPS = r"""
+(() => {
+  // A multi-page form keeps later pages in the DOM: sibling sections with at least two controls each,
+  // exactly one shown, the others hidden as a whole, and a Next button somewhere in the form.
+  const inputs = 'input:not([type=hidden]), textarea, select, [role=combobox], [role=textbox], '
+    + '[role=checkbox], [role=radiogroup]';
+  const label = el => (el.getAttribute('aria-label') || el.value || el.innerText || '').trim();
+  const stepsOf = root => {
+    const buttons = root.querySelectorAll('button, input[type=submit], input[type=button], [role=button]');
+    if (!Array.from(buttons).some(button => NEXT_LABEL.test(label(button)))) return [];
+    const queue = [root];
+    while (queue.length) {
+      const parent = queue.shift();
+      const holders = Array.from(parent.children).filter(kid => kid.querySelector(inputs));
+      const sections = holders.filter(kid => kid.querySelectorAll(inputs).length >= 2);
+      const shown = sections.filter(kid => kid.checkVisibility());
+      if (sections.length >= 2 && shown.length === 1 && sections.every(kid => kid.checkVisibility()
+          || kid.hidden || getComputedStyle(kid).display === 'none')) return sections;
+      queue.push(...holders);
+    }
+    return [];
+  };
+  const cache = new Map();
+  return el => {
+    const root = el.form || el.closest('form') || document.body;
+    if (!cache.has(root)) cache.set(root, stepsOf(root));
+    const steps = cache.get(root);
+    const index = steps.findIndex(step => step.contains(el));
+    return index < 0 ? null : {index, step: steps[index], shown: steps[index].checkVisibility(), root,
+                               current: steps.findIndex(step => step.checkVisibility()), count: steps.length};
+  };
+})()
+""".replace("NEXT_LABEL", NEXT_LABEL)
+
 READ_FIELDS = r"""
 (hosted) => {
   const trim = (s, n = 1000) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const stepOf = (STEPS);
+  const live = '[aria-live],[role=status],[role=log],[role=timer]';
+  const words = new RegExp('(?:(?:max(?:imum)?|limit(?:ed)?(?: to)?|up to|no more than|at most)\\D{0,20}?'
+    + '(\\d{1,5})\\s*words?)|(?:(\\d{1,5})\\s*words?\\s*(?:max(?:imum)?|limit|or (?:fewer|less)))'
+    + '|(?:\\/\\s*(\\d{1,5})\\s*words?)', 'i');
+  const size = /(\d+(?:\.\d+)?)\s*(KB|MB|GB)\b/i;
+  const hiddenWithin = (el, stop) => {
+    if (el.type === 'hidden') return true;
+    for (let node = el; node && node !== stop; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.hidden || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
+          || node.matches('[aria-hidden=true],[inert]')) return true;
+    }
+    return false;
+  };
   return (CONTROLS)(hosted).map((el, slot) => {
       const form = el.form || el.closest('form');
       const root = el.getRootNode();
@@ -72,16 +124,29 @@ READ_FIELDS = r"""
         || references.map(id => root.getElementById(id)?.textContent).join(' ')
         || Array.from(el.labels || [], part => part.textContent).join(' ') || ''
       ).trim();
-      const description = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
-        .map(id => root.getElementById(id)?.textContent?.trim()).filter(Boolean).join('\n');
+      // A live word or character counter changes while the field is filled; it is read only for limits.
+      const described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+        .map(id => root.getElementById(id)).filter(Boolean);
+      const description = described.filter(node => !node.matches(live))
+        .map(node => node.textContent?.trim()).filter(Boolean).join('\n');
+      const counters = described.filter(node => node.matches(live)).map(node => node.textContent).join(' ');
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
-      const hidden = el.type === 'hidden'
+      const step = stepOf(el);
+      // A control on another page of the form is judged inside its page, so moving between pages
+      // does not change what was reviewed.
+      const later = !!step && !step.shown;
+      const hidden = later ? hiddenWithin(el, step.step) : el.type === 'hidden'
         || !el.checkVisibility({opacityProperty: true, visibilityProperty: true})
         || !!el.closest('[hidden],[aria-hidden=true],[inert]');
-      const offscreen = rect.right <= 0 || rect.bottom <= 0 ||
+      const offscreen = !later && (rect.right <= 0 || rect.bottom <= 0 ||
         rect.left >= innerWidth ||
-        (['absolute', 'fixed'].includes(style.position) && rect.top > innerHeight * 4);
+        (['absolute', 'fixed'].includes(style.position) && rect.top > innerHeight * 4));
+      const limit = (label + ' ' + description + ' ' + counters).match(words);
+      const file = upload || el.type === 'file';
+      const bytes = file ? (label + ' ' + description).match(size) : null;
+      const accept = upload ? el.querySelector('input[type=file]')?.accept
+        : el.type === 'file' ? el.accept : '';
       const role = upload ? '' :
         el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
       let options = [];
@@ -114,6 +179,11 @@ READ_FIELDS = r"""
         offscreen: !hidden && offscreen,
         multiple: !!el.multiple,
         max_length: Number.isInteger(el.maxLength) && el.maxLength >= 0 ? el.maxLength : null,
+        max_words: limit ? Number(limit[1] || limit[2] || limit[3]) : null,
+        max_bytes: bytes ? Math.round(Number(bytes[1]) * {kb: 1e3, mb: 1e6, gb: 1e9}[bytes[2].toLowerCase()])
+          : null,
+        accept: trim(accept, 200),
+        step: step ? step.index + 1 : null,
         options,
         ...(el.type === 'radio' || el.type === 'checkbox' ? {option: trim(el.value, 1000)} : {}),
         group_label: trim(el.closest('fieldset')?.querySelector('legend')?.textContent),
@@ -133,7 +203,7 @@ READ_FIELDS = r"""
       };
     });
 }
-""".replace("CONTROLS", CONTROLS)
+""".replace("CONTROLS", CONTROLS).replace("STEPS", STEPS)
 
 
 def _signature(value: Any) -> str:
@@ -243,6 +313,9 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
             stable = row.pop("stable")
             name = row.pop("submit_name")
             dom_id = row.pop("dom_id")
+            if row["kind"] == "checkbox" and row["group_label"] and row["group_label"] != row["label"]:
+                # One box of a multi-choice question reads "Question: option".
+                row["label"] = f"{row['group_label']}: {row['label']}"
             if row["kind"] == "radio" and row["name"]:
                 key = (frame_index, row["form"], row["name"])
                 option = {"value": row["option"], "label": row["label"], "disabled": row["disabled"]}
@@ -281,6 +354,10 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                     row["disabled"],
                     row["multiple"],
                     row["max_length"],
+                    row["max_words"],
+                    row["max_bytes"],
+                    row["accept"],
+                    row["step"],
                 ]
             )
             if row["hidden"] or row["offscreen"] or row["disabled"]:

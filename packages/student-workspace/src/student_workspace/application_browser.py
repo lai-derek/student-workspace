@@ -11,9 +11,9 @@ from queue import Empty, Queue
 from threading import Lock, Thread
 from typing import Any
 
-from playwright.sync_api import BrowserContext, Error, sync_playwright
+from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
 
-from . import drafting, form_browser
+from . import applications, drafting, form_browser, form_scan
 from .agent.provider import OpenAI
 from .agent.runner import Source
 from .form_fill import ApplicationForm
@@ -46,7 +46,7 @@ class ApplicationBrowser:
     ) -> dict[str, Any]:
         with self.lock:
             if self.worker is None or not self.worker.is_alive():
-                if operation != "start":
+                if operation not in {"start", "open"}:
                     if operation in {"status", "close", "shutdown"}:
                         return {"state": "closed"}
                     raise WorkspaceStateError("Open this confirmed package in the application browser first.")
@@ -65,6 +65,11 @@ class ApplicationBrowser:
             raise WorkspaceStateError("Open a confirmed application package in the browser first.")
         return self.call("submit", identifier, binding)
 
+    def scan(self, identifier: str) -> tuple[list[dict[str, Any]], bool]:
+        """Read the form on the page the student opened, and perhaps signed in to, in the app's browser."""
+        result = self.call("scan", identifier)
+        return result["fields"], result["fee"]
+
     def shutdown(self) -> None:
         with suppress(WorkspaceStateError):
             self.call("shutdown", "")
@@ -72,7 +77,10 @@ class ApplicationBrowser:
     def _run(self) -> None:
         with sync_playwright() as playwright:
             context: BrowserContext | None = None
+            channel = ""
             session: ApplicationForm | None = None
+            # A page the student opened to sign in. The app only reads it when the student asks for a scan.
+            opened: tuple[str, Page] | None = None
             try:
                 while True:
                     if session:
@@ -84,16 +92,49 @@ class ApplicationBrowser:
                         cmd = self.commands.get(timeout=0.16)
                     except Empty:
                         continue
+                    response: dict[str, Any]
                     try:
-                        if cmd.operation == "start":
+                        if cmd.operation in {"start", "open"} and context is not None:
+                            # The student may have closed the browser window since it was opened.
+                            try:
+                                if not context.pages:
+                                    context.new_page()
+                            except Error:
+                                context = None
+                        if cmd.operation == "open":
+                            link = applications.find_application(self.root, cmd.identifier)["link"]
+                            if not link or drafting._origin(link) is None:
+                                raise WorkspaceStateError("Save the application's full form URL first.")
+                            if session:
+                                session.close(keep_page=True)
+                                session = None
+                                self.identifier = None
+                            if context is None:
+                                context, channel = form_browser.launch(playwright, self.root)
+                            page = context.pages[0] if context.pages else context.new_page()
+                            page.goto(link, wait_until="domcontentloaded", timeout=15_000)
+                            opened = (cmd.identifier, page)
+                            response = {
+                                "state": "sign_in",
+                                "browser": channel,
+                                "message": "Sign in yourself in the application browser if the site asks. "
+                                "Then scan the form there.",
+                            }
+                        elif cmd.operation == "scan":
+                            if opened is None or opened[0] != cmd.identifier or opened[1].is_closed():
+                                raise WorkspaceStateError("Open the form in the application browser first.")
+                            link = applications.find_application(self.root, cmd.identifier)["link"]
+                            fields, fee = form_scan._extract(opened[1], link)
+                            response = {"fields": fields, "fee": fee}
+                        elif cmd.operation == "start":
                             drafting.confirmed(self.root, cmd.identifier, cmd.binding)
                             if session:
-                                session.gate.close()
+                                session.close(keep_page=True)
                                 session = None
-                            if context is not None:
-                                with suppress(Error):
-                                    context.close()
-                            context, channel = form_browser.launch(playwright, self.root)
+                            opened = None
+                            # Keep the open browser, so a sign-in made there still applies.
+                            if context is None:
+                                context, channel = form_browser.launch(playwright, self.root)
                             selection = cmd.selection
                             if selection and not OpenAI(self.root).status()[selection[0]]:
                                 selection = None
@@ -103,17 +144,20 @@ class ApplicationBrowser:
                             self.identifier = cmd.identifier
                             response = session.open()
                         elif cmd.operation in {"close", "shutdown"}:
-                            if session and (
-                                cmd.operation == "shutdown" or session.identifier == cmd.identifier
-                            ):
-                                session.gate.close()
+                            owner = session.identifier if session else opened[0] if opened else None
+                            if owner and (cmd.operation == "shutdown" or owner == cmd.identifier):
+                                if session:
+                                    session.close()
                                 session = None
+                                opened = None
                                 self.identifier = None
                                 if context:
                                     with suppress(Error):
                                         context.close()
                                     context = None
                             response = {"state": "closed"}
+                        elif opened and opened[0] == cmd.identifier and cmd.operation == "status":
+                            response = {"state": "sign_in", "browser": channel}
                         elif session is None or session.identifier != cmd.identifier:
                             if cmd.operation != "status":
                                 raise WorkspaceStateError(

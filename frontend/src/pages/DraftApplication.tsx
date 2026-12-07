@@ -26,6 +26,10 @@ interface FormField {
   never_held: boolean;
   attestation: boolean;
   max_length: number | null;
+  max_words?: number | null;
+  step?: number | null;
+  student_only?: boolean;
+  agreement?: boolean;
   private: string | null;
   labelled_by_ai?: boolean;
 }
@@ -62,12 +66,14 @@ interface BrowserRun {
   state: string;
   message?: string;
   differences?: { field: string; detail: string }[];
+  notes?: string[];
   draft?: DraftView;
 }
 const manual = "[fill this in yourself]";
 
 function unavailable(field: FormField) {
   if (field.never_held) return "Fill this in yourself";
+  if (field.agreement) return "Check this yourself in the application browser";
   if (field.voluntary) return "Voluntary question";
   if (field.hidden) return "Hidden field";
   if (field.offscreen) return "Off-screen field";
@@ -184,6 +190,15 @@ export default function DraftApplication() {
         <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Scanning form…", async () => {
           show(await request<DraftView>("POST", base + "/scan", { url: view!.saved_url }));
         })}>Scan this URL</Button>
+        <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async () => {
+          setBrowser(await request<BrowserRun>("POST", base + "/browser/open"));
+        })}>Open to sign in</Button>
+        {browser?.state === "sign_in" && <>
+          <p role="status">{browser.message ?? "Sign in yourself in the application browser if the site asks."}</p>
+          <Button disabled={busy} onClick={() => void perform("Scanning the open form…", async () => {
+            show(await request<DraftView>("POST", base + "/scan", { url: view!.saved_url, browser: true }));
+          })}>Scan the open form</Button>
+        </>}
       </Card>
       {settings?.chatgpt && settings.api_key && (
         <Field label="AI connection">
@@ -226,9 +241,12 @@ export default function DraftApplication() {
                     {field.attestation && <Badge tone="warning">Attestation</Badge>}
                     {field.required && <Badge tone="neutral">Required</Badge>}
                     {field.labelled_by_ai && <Badge tone="neutral">Label suggested by AI</Badge>}
+                    {!!field.step && <Badge tone="neutral">{"Page " + field.step}</Badge>}
+                    {field.student_only && <Badge tone="warning">You answer this</Badge>}
                   </div>
                   {blocked ? <p>{field.label} · {blocked}</p> : (
-                    <Field label={field.label} hint={field.max_length == null ? words(field.kind) : "Limit " + field.max_length + " characters"}>
+                    <Field label={field.label} hint={field.max_words ? "Limit " + field.max_words + " words"
+                      : field.max_length == null ? words(field.kind) : "Limit " + field.max_length + " characters"}>
                       {field.private ? (
                         <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
                           onChange={(event) => update(field.multiple
@@ -316,6 +334,7 @@ export default function DraftApplication() {
           </Card>
           {(approved || browser?.message) && <Card title="Application browser">
             {browser?.message && <p role="status">{browser.message}</p>}
+            {browser?.notes?.map((note) => <p key={note}>{note}</p>)}
             {!!browser?.differences?.length && <ul>{browser.differences.map((item, index) => (
               <li key={index}><strong>{item.field}</strong> {item.detail}</li>
             ))}</ul>}
