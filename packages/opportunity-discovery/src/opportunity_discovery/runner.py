@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from . import db as dbm
@@ -68,6 +69,7 @@ def run_collect(
     *,
     force: bool = False,
     fetcher: Fetcher | None = None,
+    progress: Callable[[RunSummary], None] | None = None,
 ) -> RunSummary:
     """Fetch due sources and ingest. Isolated per source."""
     sources, errors = load_sources(cfg.sources_file)
@@ -78,6 +80,8 @@ def run_collect(
     # Collectable sources that are not due succeeded within their cadence window.
     summary.detail["current_sources"] = sum(map(collectable, sources)) - len(targets)
 
+    if progress is not None:
+        progress(summary)
     own_fetcher = fetcher is None
     fetcher = fetcher or Fetcher(cfg, conn=conn)
     try:
@@ -98,6 +102,8 @@ def run_collect(
             ).fetchone()
             if row and row["state"] in ("healthy", "valid-empty") and not int(row["truncated"] or 0):
                 successful.add(spec.source_id)
+            if progress is not None:
+                progress(summary)
         pipeline.detect_closures(successful, expected)
     finally:
         if own_fetcher:
@@ -180,6 +186,7 @@ def run_full_workflow(
     force: bool = False,
     fetcher: Fetcher | None = None,
     do_export: bool = True,
+    progress: Callable[[RunSummary], None] | None = None,
 ) -> tuple[int, RunSummary]:
     """The normal deterministic workflow behind `opdisc run` / Task Scheduler."""
     run_id = new_run_id()
@@ -192,7 +199,7 @@ def run_full_workflow(
             summary.exit_code = 2
             summary.detail["fatal"] = fatal_errors
             return 2, summary
-        run_collect(conn, cfg, run_id, summary, force=force, fetcher=fetcher)
+        run_collect(conn, cfg, run_id, summary, force=force, fetcher=fetcher, progress=progress)
         exit_code = workflow_exit_code(summary)
         summary.exit_code = exit_code
         if do_export:

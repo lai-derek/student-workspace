@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from collections import Counter
@@ -183,6 +184,17 @@ def _venv_bin(venv: Path, command: str) -> Path:
     if os.name == "nt":
         return venv / "Scripts" / f"{command}.exe"
     return venv / "bin" / command
+
+
+def _replace(source: Path, target: Path) -> None:
+    """os.replace, retried briefly: on Windows, antivirus and indexing can hold new files."""
+    for delay in (0.2, 0.5, 1.0, 2.0):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, target)
 
 
 def _remove_tree(path: Path) -> None:
@@ -378,12 +390,12 @@ def install(
         for name, folder in fetched.items():
             target = tools / name
             if target.exists():
-                os.replace(target, previous / name)
+                _replace(target, previous / name)
                 moved.append((previous / name, target))
-            os.replace(folder, target)
+            _replace(folder, target)
             placed.append(target)
         if venv.exists():
-            os.replace(venv, previous / ".venv")
+            _replace(venv, previous / ".venv")
             moved.append((previous / ".venv", venv))
         venv_replaced = True
 
@@ -486,7 +498,7 @@ def _rollback(
         _remove_tree(venv)
     for saved, original in moved:
         if saved.exists():
-            os.replace(saved, original)
+            _replace(saved, original)
     for relative in GENERATED_FOLDERS:
         folder = workspace / relative
         if folder.is_dir():

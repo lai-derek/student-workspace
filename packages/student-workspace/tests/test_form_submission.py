@@ -8,12 +8,14 @@ import time
 from types import SimpleNamespace
 
 import pytest
+import typst
 
 import test_ai_foundation as foundation
 from conftest import mock_form
-from student_workspace import form_browser, greenhouse, greenhouse_transport
+from student_workspace import applications, form_browser, greenhouse, greenhouse_transport
 from student_workspace.application_browser import browser_for
 from student_workspace.form_fill import ApplicationForm
+from student_workspace.studio.store import Studio
 from test_ai_foundation import MODEL, call, client, connect, message, post
 
 root = foundation.root
@@ -79,6 +81,7 @@ HTML = b"""<!doctype html>
 </script>
 </body>"""
 SEND_METHODS = [("checked", "automated"), ("unchecked", "student"), ("scripted", "student")]
+RESUME_TEXT = "Sample Applicant, synthetic sensor rig"
 
 
 @pytest.fixture
@@ -131,15 +134,35 @@ def browser(request, root, monkeypatch):
         browser_for(root).shutdown()
 
 
-def prepared(root, api, site, *, path="/apply"):
+def studio_resume(root, application_id):
+    """A one-bullet Studio version linked to the application; returns its version ID."""
+    with Studio(root) as studio:
+        _resume_id, version_id = studio.create_resume(
+            "Lab", header={"name": "Sample Applicant", "contact": []}
+        )
+        section = studio.add_section(version_id, "Projects", "project")
+        entry = studio.create_entry("project", "Synthetic Sensor Rig")
+        studio.add_entry_to_section(section, entry)
+        studio.add_bullet(version_id, entry, "Logged 40 readings a second.")
+    applications.link_resume(root, application_id, version_id, "Lab · Version 1")
+    return version_id
+
+
+def prepared(root, api, site, *, path="/apply", studio=False):
     url = site.url + path
     app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
     base = f"/api/applications/{app['application_id']}/drafting"
     scan = post(api, base + "/scan", {"url": url})
     fields = {row["name"]: row["id"] for row in scan["package"]["fields"]}
-    attachment = app["path"] + "/resume.pdf"
-    data = b"%PDF-1.4\nSynthetic resume fixture"
-    (root / attachment).write_bytes(data)
+    assert [row["name"] for row in scan["package"]["fields"] if row["resume_upload"]] == ["resume"]
+    if studio:
+        version_id = studio_resume(root, app["application_id"])
+        attachment = post(api, base + "/resume-pdf", {"version_id": version_id})["attached"]
+        data = (root / attachment).read_bytes()
+    else:
+        attachment = app["path"] + "/resume.pdf"
+        data = typst.compile(RESUME_TEXT.encode())
+        (root / attachment).write_bytes(data)
     values = {
         "first": "Sample Applicant",
         "project": "Tested a sensor.",
@@ -169,7 +192,26 @@ def helper_call(name, args):
     return [call(name, args)]
 
 
+def assert_resume_recorded(root, record, data, *, studio):
+    """The record names the sent résumé and keeps its structure, as a manual record does."""
+    record_dir = root / record["path"]
+    resume = record["resume"]
+    assert (record_dir / resume["file"]).read_bytes() == data
+    structure = json.loads((record_dir / resume["structure"]).read_text("utf-8"))
+    if studio:
+        assert resume["kind"] == "studio" and resume["label"].startswith("Lab · ")
+        assert structure["kind"] == "studio" and structure["version_id"] == resume["version_id"]
+        bullet = structure["sections"][0]["entries"][0]["bullets"][0]
+        assert bullet["text"] == "Logged 40 readings a second."
+    else:
+        assert resume == {"kind": "file", "file": "resume.pdf", "structure": "resume-structure.json"}
+        assert structure["kind"] == "text" and structure["lines"] == [RESUME_TEXT]
+
+
 @pytest.mark.parametrize(("system", "method"), SEND_METHODS)
+@pytest.mark.parametrize(
+    ("browser", "studio"), [("chrome", False), ("msedge", False), ("chrome", True)], indirect=["browser"]
+)
 def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt(
     root,
     wire,
@@ -178,6 +220,7 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     monkeypatch,
     system,
     method,
+    studio,
 ):
     switch, channel, profiles = browser
     if system == "checked":
@@ -186,8 +229,10 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     api = client(root)
     connect(api)
     app, base, approved, data = prepared(
-        root, api, forms, path="/scripted" if system == "scripted" else "/apply"
+        root, api, forms, path="/scripted" if system == "scripted" else "/apply", studio=studio
     )
+    assert approved["package"]["resume"]["marked"] is False
+    assert ("version_id" in approved["package"]["resume"]) is studio
     binding = approved["hash"]
     image_fallback = system == "checked" and channel == "msedge"
     wire.output.append(helper_call("click_reference", {"ref": "field"}))
@@ -244,7 +289,7 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     submissions = api.get(f"/api/applications/{app['application_id']}").json()["submissions"]
     assert len(submissions) == 1 and submissions[0]["method"] == method
     record_dir = root / submissions[0]["path"]
-    assert (record_dir / "resume.pdf").read_bytes() == data
+    assert_resume_recorded(root, submissions[0], data, studio=studio)
     assert hashlib.sha256(data).hexdigest() in (record_dir / "confirmed-package.json").read_text("utf-8")
     snapshot = json.loads((record_dir / "confirmed-package.json").read_text("utf-8"))
     assert "observed" in snapshot
@@ -264,6 +309,7 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
         ("() => history.pushState({}, '', '/changed')", "URL changed"),
         ("() => document.querySelector('form').action = '/different'", "action"),
         (None, "package"),
+        ("resume", "package"),
     ],
 )
 def test_checked_submit_refuses_an_altered_page_or_package(
@@ -287,12 +333,76 @@ def test_checked_submit_refuses_an_altered_page_or_package(
         field = next(row["id"] for row in approved["package"]["fields"] if row["name"] == "project")
         post(api, base + "/edit", {"binding": binding, "answers": {field: "The wording changed."}})
         outcome = post(api, base + "/browser/submit", {"binding": binding}, status=400)
+    elif change == "resume":
+        # Unmarking the résumé changes what was confirmed, so Submit waits for a new confirmation.
+        files = [item["path"] for item in approved["package"]["files"]]
+        edited = post(api, base + "/edit", {"binding": binding, "files": files, "resume": ""})
+        assert edited["hash"] != binding and not edited["confirmed"]
+        outcome = post(api, base + "/browser/submit", {"binding": binding}, status=400)
+        post(api, base + "/browser/submit", {"binding": edited["hash"]}, status=400)
     else:
         switch.change = change
         outcome = post(api, base + "/browser/submit", {"binding": binding})
         assert outcome["state"] == "blocked", outcome
     assert expected in json.dumps(outcome)
     assert not forms.posts
+
+
+@pytest.mark.parametrize("studio", [False, True])
+def test_copy_sheet_record_keeps_the_resume_and_refuses_one_outside_the_package(root, forms, studio):
+    api = client(root)
+    app, base, approved, data = prepared(root, api, forms, studio=studio)
+    files = [item["path"] for item in approved["package"]["files"]]
+    outside = app["path"] + "/other.pdf"
+    (root / outside).write_bytes(typst.compile(b"Synthetic other file"))
+    refused = api.post(
+        base + "/edit",
+        json={"binding": approved["hash"], "files": files, "resume": outside},
+        headers=foundation.HEADERS,
+    )
+    assert refused.status_code == 400 and "attachments as the résumé" in refused.json()["detail"]
+    # Only the application's linked résumé or the tailored one can be frozen into its folder.
+    post(api, base + "/resume-pdf", {"version_id": "ver_unlinked"}, status=400)
+    if studio:
+        linked = approved["package"]["resume"]["version_id"]
+        # Attaching the unchanged version again reuses its PDF instead of adding a copy.
+        assert post(api, base + "/resume-pdf", {"version_id": linked})["attached"] == files[0]
+        with Studio(root) as store:
+            tailored = store.new_version(linked)
+        (root / app["path"] / ".drafting" / "tailored-resume.json").write_text(
+            json.dumps({"saved": {"version": tailored, "wording_reviews": []}}), encoding="utf-8"
+        )
+        offered = api.get(base).json()["resume_versions"]
+        assert [row["version_id"] for row in offered] == [linked, tailored]
+    assert api.get(base + "/copy-sheet").status_code == 200
+    saved = post(api, base + "/record", {"binding": approved["hash"], "sent": True})
+    assert saved["method"] == "manual"
+    assert_resume_recorded(root, saved, data, studio=studio)
+    package = json.loads((root / saved["path"] / "confirmed-package.json").read_text("utf-8"))
+    assert package["resume"]["path"] == files[0]
+
+
+def test_the_student_marks_the_resume_and_a_new_mark_needs_confirming_again(root, forms):
+    api = client(root)
+    app, base, approved, _data = prepared(root, api, forms)
+    cover = app["path"] + "/cover.pdf"
+    (root / cover).write_bytes(typst.compile(b"Synthetic cover letter"))
+    files = [item["path"] for item in approved["package"]["files"]] + [cover]
+    marked = post(api, base + "/edit", {"binding": approved["hash"], "files": files, "resume": cover})
+    assert marked["package"]["resume"] == {"path": cover, "name": "cover.pdf", "marked": True}
+    assert marked["hash"] != approved["hash"] and not marked["confirmed"]
+    post(api, base + "/record", {"binding": approved["hash"], "sent": True}, status=400)
+    # The mark stays when the package is saved again without one.
+    assert post(api, base + "/edit", {"binding": marked["hash"], "files": files})["hash"] == marked["hash"]
+    post(api, base + "/confirm", {"binding": marked["hash"]})
+    saved = post(api, base + "/record", {"binding": marked["hash"], "sent": True})
+    assert saved["resume"]["file"] == "cover.pdf"
+    unmarked = post(api, base + "/edit", {"binding": marked["hash"], "files": files, "resume": ""})
+    assert unmarked["package"]["resume"] == {"path": None, "marked": True}
+    post(api, base + "/confirm", {"binding": unmarked["hash"]})
+    saved = post(api, base + "/record", {"binding": unmarked["hash"], "sent": True})
+    assert saved["resume"] is None and {"resume.pdf", "cover.pdf"} <= {row["name"] for row in saved["files"]}
+    assert not any(row["name"] == "resume-structure.json" for row in saved["files"])
 
 
 def test_unsafe_helper_calls_are_rejected_and_failed_field_goes_to_student(root, wire, browser, forms):

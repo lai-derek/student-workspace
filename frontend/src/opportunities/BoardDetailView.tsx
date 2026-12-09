@@ -45,12 +45,16 @@ export default function BoardDetailView({
   if (!item) return error ? <ErrorNote error={error} /> : <p className="muted">Loading opportunity…</p>;
 
   const evidence = item.review.official_evidence ?? {};
+  const aiRun = item.review.custom?.assistant_run;
   const open = item.application?.open ? item.application : null;
 
   return (
     <section aria-label="Opportunity detail">
       <div className="row">
         <h2 className="grow">{item.title ?? "Untitled opportunity"}</h2>
+        {aiRun && <Link to={`/assistant/runs/${aiRun}`}>
+          {item.board_state === "active" ? "AI pick" : "AI deferral"} · View run
+        </Link>}
         {item.added && <Badge tone="neutral">added by you</Badge>}
         <Badge tone="neutral">{item.lane}</Badge>
       </div>

@@ -16,6 +16,7 @@ jobs:
   test:
     name: windows-latest / py${{ matrix.python-version }}
     runs-on: windows-latest
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

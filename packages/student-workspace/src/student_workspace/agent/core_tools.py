@@ -82,10 +82,12 @@ def _submit(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
 
 def declare() -> Module:
     from .workspace_tools import declare as workspace_tools
+    from .workspace_tools import profile_tools
 
     workspace = workspace_tools()
     return Module(
         workspace.tools
+        + profile_tools()
         + (
             Tool(
                 "read_applications",

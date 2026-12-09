@@ -16,6 +16,7 @@ from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.state import WorkspaceStateError
 
 from . import adding
+from . import collection as collection_job
 from .actions import (
     change_workspace_opportunity,
     list_workspace_history,
@@ -146,6 +147,15 @@ def router(root: Path) -> APIRouter:
         page, _error = explore(limit=1)
         result["explore"] = page["queue_count"] if page else None
         return result
+
+    @api.post("/collection")
+    def start_collection() -> dict[str, Any]:
+        collection_job.start(root, force=True)
+        return collection_job.status(root)
+
+    @api.get("/collection")
+    def collection_progress() -> dict[str, Any]:
+        return collection_job.status(root)
 
     @api.get("/summary")
     def collection() -> dict[str, Any]:

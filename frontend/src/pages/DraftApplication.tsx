@@ -38,12 +38,20 @@ interface Attachment {
   name: string;
   sha256: string;
 }
+interface ResumeMark {
+  path: string | null;
+  name?: string;
+  version_id?: string;
+  label?: string;
+  marked: boolean;
+}
 interface Package {
   url: string;
   fields: FormField[];
   answers: Record<string, string>;
   files: Attachment[];
   uploads?: Record<string, string[]>;
+  resume?: ResumeMark | null;
   submit_url?: string;
   warnings: string[];
 }
@@ -54,6 +62,7 @@ interface DraftView {
   valid?: boolean;
   package: Package | null;
   selectable_files: { path: string }[];
+  resume_versions?: { version_id: string; label: string }[];
 }
 interface CopySheet {
   url: string;
@@ -92,6 +101,8 @@ export default function DraftApplication() {
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<string[]>([]);
   const [fileFields, setFileFields] = useState<Record<string, string>>({});
+  // The attachment the student marks as the résumé ("" for none); undefined keeps the saved choice.
+  const [resumeMark, setResumeMark] = useState<string>();
   const [browser, setBrowser] = useState<BrowserRun>();
   const [sheet, setSheet] = useState<CopySheet>();
   const [sent, setSent] = useState(false);
@@ -107,6 +118,7 @@ export default function DraftApplication() {
     setFileFields(Object.fromEntries(Object.entries(value.package?.uploads ?? {}).flatMap(
       ([id, paths]) => paths.map((path) => [path, id]),
     )));
+    setResumeMark(undefined);
     setSheet(undefined);
     setSent(false);
   }
@@ -154,8 +166,11 @@ export default function DraftApplication() {
   }
   const formActions = [...new Set(current?.fields.map((field) => field.action) ?? [])]
     .filter((action) => action && action !== current?.url);
+  const savedResume = current?.resume?.path ?? "";
+  const shownResume = resumeMark ?? (files.includes(savedResume) ? savedResume : "");
   const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
-    JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {});
+    JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {}) ||
+    (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
   const approved = !!view?.confirmed && !dirty && view.valid !== false;
 
@@ -308,6 +323,33 @@ export default function DraftApplication() {
               </div>
             ))}
             {view?.selectable_files.length === 0 && <p>No application files available to attach.</p>}
+            {view?.resume_versions?.map((version) => (
+              <Button key={version.version_id} disabled={busy}
+                onClick={() => void perform("Saving the résumé PDF…", async () => {
+                  const result = await request<DraftView & { attached: string }>("POST", base + "/resume-pdf", {
+                    version_id: version.version_id,
+                  });
+                  setView((previous) => previous && ({
+                    ...previous, selectable_files: result.selectable_files, resume_versions: result.resume_versions,
+                  }));
+                  if (!files.includes(result.attached)) setFiles([...files, result.attached]);
+                  setSheet(undefined);
+                })}>Attach PDF of {version.label}</Button>
+            ))}
+            {files.some((path) => path !== "{{transcript}}") && (
+              <Field label="Résumé in this package"
+                hint={current.resume && !current.resume.marked && resumeMark === undefined ? "Chosen by the app" : undefined}>
+                <select value={shownResume} onChange={(event) => {
+                  setResumeMark(event.target.value);
+                  setSheet(undefined);
+                }}>
+                  <option value="">No résumé</option>
+                  {files.filter((path) => path !== "{{transcript}}").map((path) => (
+                    <option key={path} value={path}>{path}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </Card>
           <Card title="Confirm package">
             <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
@@ -315,12 +357,15 @@ export default function DraftApplication() {
             {current.submit_url && (
               <p style={{ overflowWrap: "anywhere" }}>Greenhouse submission destination {current.submit_url}</p>
             )}
+            <p>{"Résumé: " + (current.resume?.name ?? "none") +
+              (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
             <Button disabled={busy || !view?.hash} onClick={() => void perform("Saving package…", async () => {
               const assignment = Object.keys(uploads).length || Object.keys(current.uploads ?? {}).length
                 ? { uploads } : {};
               show(await request<DraftView>("POST", base + "/edit", {
                 binding: view!.hash, answers: edits, files, ...assignment,
+                ...(resumeMark === undefined ? {} : { resume: resumeMark }),
               }));
             })}>Save package</Button>
             <Button disabled={busy || dirty || !view?.hash || view.valid === false || view.confirmed}

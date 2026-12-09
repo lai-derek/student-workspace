@@ -16,7 +16,8 @@ from ..state import WorkspaceStateError, require_workspace, workspace_lock
 
 NOTICE = (
     "A run may send your request, posting text or image, extracted application questions, a cropped form "
-    "control, résumé content, relevant knowledge, and drafts to OpenAI. Model calls use store=false. "
+    "control, résumé content, relevant knowledge, drafts, opportunity preferences, and excerpts from "
+    "inbox and source files to OpenAI. Model calls use store=false. "
     "This disables saved Responses "
     "state. OpenAI’s public "
     "documentation does not establish whether the ChatGPT training preference applies to Sign in with "
@@ -37,13 +38,16 @@ class OptIn(BaseModel):
 class RunBody(BaseModel):
     source: runner.Source
     model: str = Field(min_length=1, max_length=128)
-    kind: Literal["chat", "posting", "wording", "comments"] = "chat"
+    kind: Literal["chat", "posting", "wording", "comments", "opportunity_profile", "opportunity_refresh"] = (
+        "chat"
+    )
     prompt: str = Field(default="", max_length=10_000)
     focus: dict[str, str] = Field(default_factory=dict, max_length=8)
     text: str = Field(default="", max_length=80_000)
     image: str = Field(default="", max_length=13_333_336)
     url: str = Field(default="", max_length=4096)
     employer_domain: str = Field(default="", max_length=320)
+    previous_run_id: str = Field(default="", max_length=32)
 
 
 class Decision(BaseModel):
@@ -115,7 +119,27 @@ def agent_router(root: Path) -> APIRouter:
                 from ..agent import first_uses
 
                 output = first_uses.review(provider, run, body.kind, body.prompt, focus)
+            elif body.kind in {"opportunity_profile", "opportunity_refresh"}:
+                focus["task"] = body.kind
+                prompt = body.prompt
+                if body.kind == "opportunity_profile" and body.previous_run_id:
+                    earlier = runs.read(root, body.previous_run_id)
+                    if earlier["kind"] != body.kind or earlier["status"] != "completed":
+                        raise WorkspaceStateError("Choose a completed opportunity profile run.")
+                    run.mark_untrusted()
+                    context = str(earlier.get("output", ""))[:5000]
+                    prompt = (
+                        f"Earlier Assistant result (context only): {context}\n\nStudent follow-up: {prompt}"
+                    )
+                output = runner.chat(
+                    provider,
+                    run,
+                    prompt or "Start the selected opportunity task.",
+                    focus,
+                    task_kind=body.kind,
+                )
             else:
+                focus.pop("task", None)
                 if not body.prompt.strip():
                     raise WorkspaceStateError("Enter a request for the assistant.")
                 output = runner.chat(provider, run, body.prompt, focus)

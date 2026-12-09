@@ -29,17 +29,15 @@ Microsoft Edge if Chrome isn't installed.
 Double-click **Open Student Workspace.cmd** in your workspace folder. The app
 opens in your browser.
 
-- **Opportunities:** internships, research positions, programs and events,
-  with the ones your AI agent recommends first (see
-  [Use your own agent](#use-your-own-agent)). Use **Add a posting** for one you
-  found yourself, and **Start application** to begin applying.
+- **Opportunities:** internships, research positions, programs and events, with AI picks in **Consider first**.
+  Use **Collect now** for fresh leads, **Add a posting** for one you found, and **Start application** to begin applying.
 - **Applications:** each application's status, deadline, posting, resume,
   drafts and a copy of what you sent.
 - **Resumes:** start a resume from scratch, from a Jake-style LaTeX file or
   from a copy, edit it in the preview and download a PDF. **Pin as a starting
   point** marks the versions the AI tailors from.
-- **Assistant:** connect AI and ask it to read a posting, suggest resume
-  wording or review a document.
+- **Assistant:** connect AI to set up your opportunity profile, refresh recommendations, read a posting,
+  suggest resume wording or review a document.
 - **Workspace:** your personal details for applications, and a check that
   everything is installed correctly.
 
@@ -60,15 +58,13 @@ also leaves personal questions such as T-shirt size, travel and demographics to
 you. If a form asks for a Social Security number or similar, the app gives you a
 copy sheet and you submit on your own.
 
+### Find opportunities with AI
+
+Put a résumé or notes in `inbox/`. In **Assistant**, choose **Set up my opportunity profile** and confirm the proposed preferences. Then choose **Refresh recommendations**. The assistant screens collected leads, checks a batch on official pages and proposes picks for **Opportunities**. Each pick links to its Assistant run, where you can review it or undo the run.
+
 ### Use your own agent
 
-Opportunity recommendations and course planning use your own AI agent. The app
-collects and scores postings; your agent builds your profile, checks the
-promising ones on their official pages and picks what to recommend. Open the
-workspace folder in Claude Code or Codex and ask, for example, "find internships
-for me" or "plan winter". The workspace's `WORKSPACE.md` tells the agent how the
-folder works. To start with opportunities, follow
-[set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md).
+You can also use Claude Code, Codex or another agent for opportunity recommendations and course planning. Open your workspace folder in your agent and ask it to read `WORKSPACE.md`, then ask it to find internships or plan courses. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
 
 ## How it works
 

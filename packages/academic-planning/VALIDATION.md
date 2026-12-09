@@ -1,5 +1,12 @@
 # Validation
 
+## 0.3.5 in Student Workspace 0.5.1 (2026-12-07)
+
+Native Windows Python 3.14.10 and 3.15.2 each passed all 108 cases from
+`python -m unittest discover -s tests -v`. The workspace check loaded Academic
+Planning on both a fresh install and an upgrade from the published 0.5.0 on each
+interpreter.
+
 ## 0.3.5 in Student Workspace 0.5.0 Foundation (2026-12-06)
 
 Native Windows Python 3.14.6 and 3.15.2 both passed

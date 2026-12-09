@@ -27,7 +27,9 @@ checkout; it never belongs in public exports or fixtures.
    fixtures, and public exports. Generic provider-neutral tools may read and
    write those values only within an explicitly selected external private
    workspace. No personal data may be committed, and this engine must not add
-   a model/LLM/API dependency.
+   a model/LLM/API dependency. Its Assistant module declares tools for the core to
+   run. Personal screening, findings and recommendations stay in the private
+   workspace.
 2. **Generated live data must remain untracked.** `data/`, `output/`, `logs/`,
    SQLite files, fetched payloads, caches — never commit them. Run
    `opdisc audit` before publishing anything.

@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import zlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC
@@ -80,14 +81,21 @@ class _DomainThrottle:
             time.sleep(sleep_for)
 
 
+_shared_throttles: dict[float, _DomainThrottle] = {}
+_throttles_lock = threading.Lock()
+
+
 class Fetcher:
     """Synchronous polite fetcher; supports file:// for tests/synthetic runs."""
 
-    def __init__(self, cfg: EngineConfig, conn: sqlite3.Connection | None = None) -> None:
+    def __init__(
+        self, cfg: EngineConfig, conn: sqlite3.Connection | None = None, *, shared_throttle: bool = False
+    ) -> None:
         import sqlite3 as _sq
 
         self.cfg = cfg
         self.conn: _sq.Connection = conn or _sq.connect(":memory:", check_same_thread=False)
+        self._owns_connection = conn is None
         if conn is None:
             from .db import migrate
 
@@ -99,13 +107,19 @@ class Fetcher:
             follow_redirects=False,
             headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"},
         )
-        self.throttle = _DomainThrottle(cfg.fetch.per_domain_min_interval_seconds)
+        interval = cfg.fetch.per_domain_min_interval_seconds
+        self.throttle = _DomainThrottle(interval)
+        if shared_throttle:
+            with _throttles_lock:
+                self.throttle = _shared_throttles.setdefault(interval, self.throttle)
         self._robots: dict[str, RobotFileParser | None] = {}
         self._robots_lock = threading.Lock()
 
     # ------------------------------------------------------------------ public
     def close(self) -> None:
         self.client.close()
+        if self._owns_connection:
+            self.conn.close()
 
     def fetch(
         self,
@@ -115,6 +129,7 @@ class Fetcher:
         use_cache_fallback: bool = True,
         allowed_hosts: set[str] | None = None,
         max_response_bytes: int | None = None,
+        redirect_guard: Callable[[str], str | None] | None = None,
     ) -> FetchOutcome:
         start_ms = time.monotonic_ns() // 1_000_000
         if url.startswith("file://"):
@@ -158,7 +173,11 @@ class Fetcher:
             resp = None
             try:
                 resp, final_url = self._get_with_safe_redirects(
-                    url, headers, allowed_hosts, max_response_bytes=response_limit
+                    url,
+                    headers,
+                    allowed_hosts,
+                    max_response_bytes=response_limit,
+                    redirect_guard=redirect_guard,
                 )
             except (httpx.TimeoutException, httpx.TransportError, httpx.DecodingError) as exc:
                 error = f"{type(exc).__name__}: {exc}"
@@ -412,6 +431,7 @@ class Fetcher:
         allowed_hosts: set[str] | None,
         *,
         max_response_bytes: int | None = None,
+        redirect_guard: Callable[[str], str | None] | None = None,
     ) -> tuple[httpx.Response, str]:
         """Follow safe redirects and stream the final response within its byte budget."""
         current = url
@@ -422,6 +442,12 @@ class Fetcher:
             destination_error = self._destination_error(current, allowed_hosts)
             if destination_error:
                 raise ValueError(destination_error)
+            if redirect_count and redirect_guard is not None:
+                if error := redirect_guard(current):
+                    raise ValueError(error)
+                if self.cfg.fetch.respect_robots and not self._robots_allows(current):
+                    raise ValueError("redirect disallowed by robots.txt")
+                self.throttle.wait(urlsplit(current).hostname or "")
             with self.client.stream("GET", current, headers=headers, follow_redirects=False) as streamed:
                 if streamed.status_code in (301, 302, 303, 307, 308):
                     location = streamed.headers.get("location")

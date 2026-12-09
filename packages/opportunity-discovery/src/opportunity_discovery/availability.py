@@ -27,8 +27,12 @@ from student_workspace.state import (
     state_file,
 )
 
+from . import assistant_records
+
 INTERFACE_VERSION = 1
-CHANGE_KINDS = ("exclude-window", "remove-exclusion")
+CHANGE_KINDS = ("exclude-window", "remove-exclusion", *assistant_records.CHANGE_STORAGE)
+CHANGE_STORAGE = assistant_records.CHANGE_STORAGE
+recheck_change = assistant_records.recheck_change
 TOOL = "opportunity-discovery"
 RULES_PATH = ".student-workspace/opportunity-discovery/recommendation-rules.json"
 ROLE_TYPES = ("internship", "co-op", "contract", "research", "full-time")
@@ -178,6 +182,8 @@ def load_rules(root: Path) -> dict[str, dict[str, Any]]:
 
 def prepare_change(root: Path, kind: str, payload: dict[str, Any]) -> PreparedChange:
     """`exclude-window` and `remove-exclusion`; both always need the student's confirmation."""
+    if kind.startswith("assistant-"):
+        return assistant_records.prepare_change(root, kind, payload)
     data = dict(payload)
     identifier = data.pop("id", None)
     if not isinstance(identifier, str) or not RECORD_KEY.fullmatch(identifier):

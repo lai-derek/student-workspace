@@ -77,6 +77,7 @@ export interface BoardItem {
     reviewed_at?: string;
     reason_codes?: string[];
     verification?: { source_kind?: string };
+    custom?: { assistant_run?: string; assistant_reason?: string };
     official_evidence?: { notes_excerpt?: string };
   };
   provenance: { source_id?: string; url?: string; source_url?: string }[];
@@ -90,6 +91,15 @@ export interface BoardDetail extends BoardItem {
   screening: Screening | null;
   snapshot: Candidate | null;
   added_text: string | null;
+}
+
+export interface CollectionProgress {
+  status: "idle" | "running" | "completed" | "failed";
+  checked?: number;
+  total?: number;
+  failed?: number;
+  failures?: Record<string, string>;
+  message?: string;
 }
 
 export interface CollectionSummary {
@@ -172,6 +182,8 @@ const item = (id: string, rest = "") => `${base}/items/${encodeURIComponent(id)}
 export const discovery = {
   options: () => request<Options>("GET", `${base}/options`),
   counts: () => request<Record<string, number>>("GET", `${base}/counts`),
+  collect: () => request<CollectionProgress>("POST", `${base}/collection`, {}),
+  collectionProgress: () => request<CollectionProgress>("GET", `${base}/collection`),
   summary: () => request<CollectionSummary>("GET", `${base}/summary`),
   items: (params: URLSearchParams, signal?: AbortSignal) =>
     request<Page>("GET", `${base}/items?${params.toString()}`, undefined, signal),

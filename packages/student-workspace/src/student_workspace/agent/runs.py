@@ -8,10 +8,11 @@ import hashlib
 import os
 import re
 import secrets
+from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import applications, changes, document_review
+from .. import applications, changes, document_review, sources
 from ..context import autosave_enabled
 from ..state import (
     WorkspaceStateError,
@@ -108,6 +109,8 @@ class Run:
     def __init__(self, root: Path, kind: str, source: str, model: str):
         self.root, metadata = require_workspace(root)
         self.privacy = Redactor(self.root)
+        self.resources = ExitStack()
+        self.scratch: dict[str, Any] = {}
         self.autosave = autosave_enabled(metadata, assistant=True)
         self.data: dict[str, Any] = {
             "id": "airun_" + secrets.token_hex(8),
@@ -193,7 +196,9 @@ class Run:
                 self.save()
         return {"id": proposal["id"], "status": proposal["status"], "path": output}
 
-    def record(self, tool: str, kind: str, payload: dict[str, Any], tier: str) -> dict[str, Any]:
+    def record(
+        self, tool: str, kind: str, payload: dict[str, Any], tier: str, *, inert: bool = False
+    ) -> dict[str, Any]:
         with workspace_lock(self.root, "agent-review"):
             result = changes.propose(
                 self.root,
@@ -202,7 +207,7 @@ class Run:
                 payload,
                 exact_undo=True,
                 force_review=changes.needs_review(
-                    tier, opted_in=self.autosave, untrusted=self.data["untrusted"]
+                    tier, opted_in=self.autosave, untrusted=self.data["untrusted"], inert=inert
                 ),
             )
             if result.get("change_id"):
@@ -215,6 +220,17 @@ class Run:
                     after=result["after"],
                 )
         return {"status": result["status"], "summary": result["summary"]}
+
+    def import_source(self, path: str) -> dict[str, Any]:
+        from .workspace_tools import inbox_bytes
+
+        digest = _hash(inbox_bytes(self.root, path))
+        with workspace_lock(self.root, "agent-review"):
+            proposal = self.add("inbox-import", "Import inbox evidence", inbox_path=path, sha256=digest)
+            if self.autosave:
+                _apply_inbox(self.root, self.data, proposal)
+                self.save()
+        return {"status": proposal["status"], "id": proposal["id"], "path": proposal.get("output")}
 
     def application(self, identifier: str, fields: dict[str, Any], tier: str) -> dict[str, Any]:
         with workspace_lock(self.root, "agent-review"):
@@ -252,7 +268,9 @@ def _review_decision(root: Path, item: dict[str, Any]) -> dict[str, Any]:
 def view(root: Path, run: dict[str, Any]) -> dict[str, Any]:
     visible = []
     for item in run["proposals"]:
-        shown = {key: value for key, value in item.items() if key not in {"content", "snapshot"}}
+        shown = {
+            key: value for key, value in item.items() if key not in {"content", "snapshot", "source_entry"}
+        }
         decision = _review_decision(root, item)
         if decision:
             shown["status"] = "applied" if decision.get("choice") in {"use", "keep", "accept"} else "reviewed"
@@ -276,6 +294,19 @@ def _apply_file_proposal(root: Path, run: dict[str, Any], proposal: dict[str, An
         proposal["status"] = "proposed"
         save_review(root, run)
         raise
+
+
+def _apply_inbox(root: Path, run: dict[str, Any], proposal: dict[str, Any]) -> None:
+    from .workspace_tools import inbox_bytes
+
+    relative = proposal["inbox_path"]
+    content = inbox_bytes(root, relative)
+    if _hash(content) != proposal["sha256"]:
+        raise WorkspaceStateError("The inbox file changed after the import was proposed.")
+    proposal["status"] = "applying"
+    save_review(root, run)
+    entry, reused = sources.import_inbox_copy(root, PurePosixPath(relative).name, content, proposal["id"])
+    proposal.update(status="reused" if reused else "applied", output=entry["stored_path"], source_entry=entry)
 
 
 def _apply_application(root: Path, run: dict[str, Any], proposal: dict[str, Any]) -> None:
@@ -310,6 +341,13 @@ def decide(root: Path, identifier: str, proposal_id: str, choice: str) -> dict[s
             elif proposal["status"] == "applying":
                 raise WorkspaceStateError("Resolve the interrupted file write by confirming first.")
             proposal["status"] = "applied" if choice == "confirm" else "cancelled"
+        elif proposal["kind"] == "inbox-import":
+            if choice == "confirm":
+                _apply_inbox(root, run, proposal)
+            elif proposal["status"] == "applying":
+                raise WorkspaceStateError("Resolve the interrupted import by confirming first.")
+            else:
+                proposal["status"] = "cancelled"
         elif proposal["kind"] == "record":
             result = (
                 changes.confirm(root, proposal["change_id"], reply="Confirm")
@@ -349,6 +387,8 @@ def undo(root: Path, identifier: str) -> dict[str, Any]:
                     )
                 elif saved_review:
                     review.undo_run_choice(root, proposal["request_path"], proposal["review_key"], decision)
+                elif proposal["kind"] == "inbox-import":
+                    sources.undo_inbox_copy(root, proposal["source_entry"])
                 elif proposal["kind"] == "record":
                     changes.undo(root, proposal["change_id"])
                 elif proposal["kind"] == "application":
