@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { RunReview } from "./Assistant";
+import Assistant, { RunReview } from "./Assistant";
 
 afterEach(() => {
   cleanup();
@@ -55,4 +55,38 @@ it("shows every proposal and the complete URL before the student confirms a fetc
       headers: expect.objectContaining({ "X-Student-Workspace": "1" }),
     }),
   ));
+});
+
+
+it("starts the opportunity profile task with an optional follow-up", async () => {
+  const fetcher = vi.fn(async (url: string, _options?: RequestInit) => ({
+    ok: true,
+    json: async () => {
+      if (url.endsWith("/settings")) return { chatgpt: true, api_key: false, autosave: false };
+      if (url.endsWith("/tools")) return { tasks: [
+        { kind: "opportunity_profile", title: "Set up my opportunity profile" },
+        { kind: "opportunity_refresh", title: "Refresh recommendations" },
+      ] };
+      if (url.endsWith("/models/chatgpt")) return { models: ["synthetic-model"] };
+      if (url.endsWith("/runs")) return _options?.method === "POST" ? { id: "airun_new" } : [];
+      return {};
+    },
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <MemoryRouter initialEntries={["/assistant?task=opportunity_profile&previous=airun_old"]}>
+      <Routes>
+        <Route path="/assistant" element={<Assistant />} />
+        <Route path="/assistant/runs/:runId" element={<p>Run started</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole("heading", { name: "Set up my opportunity profile" })).toBeTruthy();
+  await waitFor(() => expect((screen.getByRole("button", { name: "Start run" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answers" }), { target: { value: "June 2030" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+  expect(await screen.findByText("Run started")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledWith("/api/ai/runs", expect.objectContaining({
+    method: "POST", body: expect.stringContaining('"previous_run_id":"airun_old"'),
+  }));
 });

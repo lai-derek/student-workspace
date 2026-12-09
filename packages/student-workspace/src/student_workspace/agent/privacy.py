@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from .. import personal_details, sensitive_patterns
 
@@ -20,6 +20,15 @@ _EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _PHONE = re.compile(r"(?<!\d)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
 _API_KEY = re.compile(r"\bsk-(?:[A-Za-z0-9_-]{12,})\b")
 _GPA = re.compile(r"(?i)\b(?:GPA\s*[:=]?\s*[0-4](?:\.\d+)?|[0-4]\.\d+\s*GPA)\b")
+
+
+class LocalIdentifier(str):
+    """An opaque identifier produced by workspace code, never by a model argument."""
+
+    def __new__(cls, value: str) -> Self:
+        if not re.fullmatch(r"(?:opp_[0-9a-f]{32}|airun_[0-9a-f]{16}|[0-9a-f]{64})", value):
+            raise ValueError("Invalid workspace identifier")
+        return super().__new__(cls, value)
 
 
 def decode_document(data: bytes) -> str:
@@ -37,6 +46,8 @@ def clean_text(value: str) -> str:
 
 
 def clean(value: Any, text: Callable[[str], str] = clean_text) -> Any:
+    if isinstance(value, LocalIdentifier):
+        return str(value)
     if isinstance(value, str):
         return text(value)
     if isinstance(value, dict):

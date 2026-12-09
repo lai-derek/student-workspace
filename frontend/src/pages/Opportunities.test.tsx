@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { discovery, type BoardDetail, type Options } from "../opportunities/client";
+import { discovery, type BoardDetail, type BoardItem, type Options } from "../opportunities/client";
 import Opportunities from "./Opportunities";
 
 afterEach(() => {
@@ -50,22 +50,23 @@ const item = {
   excluded_by: null,
 };
 
-function setup(view = "active") {
+function setup(view = "active", board: BoardItem = item) {
+  const progress = vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
   vi.spyOn(discovery, "options").mockResolvedValue(options);
   vi.spyOn(discovery, "counts").mockResolvedValue({ active: 1, home: 0 });
   vi.spyOn(discovery, "summary").mockResolvedValue({ error: null, not_collected: false, queue_count: 3 });
   vi.spyOn(discovery, "history").mockResolvedValue([]);
   vi.spyOn(discovery, "drafts").mockResolvedValue([]);
-  const items = vi.spyOn(discovery, "items").mockResolvedValue({ view, total: 1, next_offset: null, items: [item] });
+  const items = vi.spyOn(discovery, "items").mockResolvedValue({ view, total: 1, next_offset: null, items: [board] });
   const detail = vi
     .spyOn(discovery, "item")
-    .mockResolvedValue({ ...item, requests: [], screening: null, snapshot: null, added_text: null } as BoardDetail);
+    .mockResolvedValue({ ...board, requests: [], screening: null, snapshot: null, added_text: null } as BoardDetail);
   render(
     <MemoryRouter initialEntries={[`/opportunities?view=${view}`]}>
       <Opportunities />
     </MemoryRouter>,
   );
-  return { items, detail };
+  return { items, detail, progress };
 }
 
 it("lists the saved board with deadlines, overlaps and the student's actions, as text", async () => {
@@ -102,4 +103,20 @@ it("explains an empty board instead of showing nothing", async () => {
     </MemoryRouter>,
   );
   expect(await screen.findByText(/No AI review has been imported yet/)).toBeTruthy();
+});
+
+
+it("starts a background collection, refreshes the board, and links AI picks to their run", async () => {
+  const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "running", checked: 1, total: 2 });
+  const { progress, items } = setup("home", { ...item, review: { custom: { assistant_run: "airun_synthetic" } } });
+  const link = await screen.findByRole("link", { name: "AI pick · View run" });
+  expect(link.getAttribute("href")).toBe("/assistant/runs/airun_synthetic");
+  progress.mockResolvedValue({
+    status: "completed", checked: 2, total: 2, failed: 1, failures: { "example-feed": "check-failed" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Collect now" }));
+  expect(await screen.findByText(/Collection complete.*2 of 2 sources checked.*1 failed/)).toBeTruthy();
+  expect(screen.getByText("Source failures")).toBeTruthy();
+  expect(collect).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
 });

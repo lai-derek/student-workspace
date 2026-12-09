@@ -89,11 +89,11 @@ def _protected_name(name: str) -> bool:
     )
 
 
-def _parts(value: str) -> list[str]:
+def _parts(value: str, roots: tuple[str, ...] = _ROOTS) -> list[str]:
     parts = value.split("/")
     if (
         len(value) > _MAX_PATH
-        or parts[0] not in _ROOTS
+        or parts[0] not in roots
         or any(
             not part
             or part.startswith(".")
@@ -171,11 +171,11 @@ def _file_stat(path: Path) -> os.stat_result | None:
     return info
 
 
-def _read_bytes(root: Path, path: Path) -> bytes:
+def _read_bytes(root: Path, path: Path, maximum: int = _MAX_FILE_BYTES) -> bytes:
     before = _file_stat(path)
     if before is None:
         raise WorkspaceStateError("workspace text file does not exist")
-    if before.st_size > _MAX_FILE_BYTES:
+    if before.st_size > maximum:
         raise WorkspaceStateError("workspace text exceeds the file size limit")
     try:
         with path.open("rb") as handle:
@@ -183,11 +183,11 @@ def _read_bytes(root: Path, path: Path) -> bytes:
             _checked_path(root, list(path.relative_to(root.absolute()).parts))
             if not os.path.samestat(before, opened) or opened.st_nlink != 1:
                 raise WorkspaceStateError("workspace text changed while opening it")
-            data = handle.read(_MAX_FILE_BYTES + 1)
+            data = handle.read(maximum + 1)
             after = os.fstat(handle.fileno())
     except OSError as exc:
         raise WorkspaceStateError("workspace text could not be read") from exc
-    if len(data) > _MAX_FILE_BYTES:
+    if len(data) > maximum:
         raise WorkspaceStateError("workspace text exceeds the file size limit")
     if after.st_nlink != 1 or (opened.st_size, opened.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise WorkspaceStateError("workspace text changed while reading it")
@@ -319,7 +319,10 @@ def _patch(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         adding = change.addition is not None
         path = _file_path(ctx.root, change.path, adding=adding)
         relative = path.relative_to(ctx.root.absolute()).as_posix()
-        if relative.casefold() in _GENERATED_KNOWLEDGE or _GENERATED_REVISION.search(path.stem):
+        editing_catalog = relative == CATALOG and ctx.focus.get("task") == "opportunity_profile"
+        if (
+            relative.casefold() in _GENERATED_KNOWLEDGE and not editing_catalog
+        ) or _GENERATED_REVISION.search(path.stem):
             raise WorkspaceStateError("generated workspace text cannot be patched")
         if relative.casefold() in seen:
             raise WorkspaceStateError("each path may appear only once in a patch")
@@ -342,6 +345,97 @@ def _patch(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             raise WorkspaceStateError("proposed workspace text exceeds the file size limit")
         prepared.append((relative, original, proposed))
     return {"proposals": [_clean_summary(ctx, ctx.propose_file(*change)) for change in prepared]}
+
+
+_PROFILE_ROOTS = ("inbox", "sources")
+_PROFILE_TYPES = {".md", ".markdown", ".txt", ".pdf", ".docx"}
+
+
+def inbox_bytes(root: Path, relative: str) -> bytes:
+    parts = _parts(relative, ("inbox",))
+    if len(parts) < 2:
+        raise WorkspaceStateError("Choose a file below inbox/.")
+    return _read_bytes(root, _checked_path(root, parts), 10_000_000)
+
+
+def _profile_files(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    folder = args.get("folder")
+    if folder not in _PROFILE_ROOTS:
+        raise WorkspaceStateError("Choose inbox or sources.")
+    offset = args.get("offset")
+    if type(offset) is not int or not 0 <= offset < _MAX_SEARCH_ENTRIES:
+        raise WorkspaceStateError("Choose a file list offset between 0 and 3999.")
+    root = ctx.root.absolute()
+    paths = []
+    for count, path in enumerate(walk_files(_checked_path(root, [folder]), _PRIVATE_FOLDERS)):
+        if count == _MAX_SEARCH_ENTRIES:
+            break
+        relative = path.relative_to(root).as_posix()
+        try:
+            _parts(relative, _PROFILE_ROOTS)
+            _file_stat(path)
+        except WorkspaceStateError:
+            continue
+        paths.append({"path": relative, "readable": path.suffix.casefold() in _PROFILE_TYPES})
+        if len(paths) > offset + 30:
+            break
+    ctx.mark_untrusted()
+    return {
+        "files": paths[offset : offset + 30],
+        "next_offset": offset + 30 if len(paths) > offset + 30 else None,
+    }
+
+
+def _profile_file(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    from ..search import read_text
+
+    relative = require_string(args.get("path"), "path")
+    parts = _parts(relative, _PROFILE_ROOTS)
+    path = _checked_path(ctx.root, parts)
+    if len(parts) < 2 or path.suffix.casefold() not in _PROFILE_TYPES:
+        raise WorkspaceStateError("Choose a text, Markdown, Word or PDF file below inbox/ or sources/.")
+    maximum = _MAX_FILE_BYTES if path.suffix.casefold() in {".md", ".markdown", ".txt"} else 2_000_000
+    content = _read_bytes(ctx.root, path, maximum)
+    try:
+        text = read_text(path, content=content)
+    except Exception as exc:
+        raise WorkspaceStateError("The evidence file could not be read.") from exc
+    ctx.mark_untrusted()
+    return {"path": relative, "text": text[:12_000], "truncated": len(text) > 12_000}
+
+
+def _import_inbox(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    if ctx.import_source is None:
+        raise WorkspaceStateError("Inbox import is unavailable.")
+    return ctx.import_source(require_string(args.get("path"), "path"))
+
+
+def profile_tools() -> tuple[Tool, ...]:
+    path = {"type": "string", "maxLength": _MAX_PATH}
+    return (
+        Tool(
+            "list_profile_files",
+            "List workspace evidence files in inbox or sources.",
+            _schema(folder={"type": "string", "enum": list(_PROFILE_ROOTS)}, offset={"type": "integer"}),
+            "read",
+            _profile_files,
+        ),
+        Tool(
+            "read_profile_file",
+            "Read a bounded text, Markdown, Word or PDF evidence file in inbox/ or sources/.",
+            _schema(path=path),
+            "read",
+            _profile_file,
+        ),
+        Tool(
+            "import_inbox_file",
+            "Copy and register an inbox file unchanged, leaving the original in inbox/.",
+            _schema(path=path),
+            "low",
+            _import_inbox,
+            inert=True,
+        ),
+    )
 
 
 def _schema(**properties: dict[str, Any]) -> dict[str, Any]:

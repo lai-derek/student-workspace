@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import closing, suppress
 from html import unescape
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -66,7 +67,7 @@ def index_path(root: Path) -> Path:
     return state_file(root, "cache", "search.sqlite3", create=True)
 
 
-def _docx_text(path: Path) -> str:
+def _docx_text(path: Path | BytesIO) -> str:
     with zipfile.ZipFile(path) as archive:
         info = archive.getinfo("word/document.xml")
         if info.file_size > MAX_DOCUMENT_BYTES:
@@ -78,7 +79,7 @@ def _docx_text(path: Path) -> str:
     return "\n".join("".join(node.text or "" for node in p.iter(f"{_WORD_NAMESPACE}t")) for p in paragraphs)
 
 
-def _pdf_text(path: Path) -> str:
+def _pdf_text(path: Path | BytesIO) -> str:
     from pypdf import PdfReader
 
     # Its warnings about fonts and structure mean nothing to someone searching.
@@ -96,14 +97,15 @@ def _html_text(text: str) -> str:
     return unescape(re.sub(r"<[^>]*>", blank, text))
 
 
-def read_text(path: Path) -> str:
+def read_text(path: Path, *, content: bytes | None = None) -> str:
     suffix = path.suffix.casefold()
+    document = BytesIO(content) if content is not None else path
     if suffix == ".pdf":
-        text = _pdf_text(path)
+        text = _pdf_text(document)
     elif suffix == ".docx":
-        text = _docx_text(path)
+        text = _docx_text(document)
     else:
-        raw = path.read_bytes()
+        raw = content if content is not None else path.read_bytes()
         encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
         text = raw.decode(encoding, errors="replace")
         if suffix in {".html", ".htm"}:

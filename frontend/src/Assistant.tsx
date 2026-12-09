@@ -23,6 +23,7 @@ interface Proposal {
   before?: unknown;
   after?: unknown;
   url?: string;
+  inbox_path?: string;
   related_run?: string;
   review_url?: string;
 }
@@ -36,6 +37,7 @@ interface Run {
   proposals: Proposal[];
 }
 interface Tools {
+  tasks?: { kind: string; title: string }[];
   errors: Record<string, string>;
 }
 interface Posting {
@@ -47,6 +49,10 @@ interface Posting {
   rule_warnings?: string[];
 }
 
+const opportunityTasks: Record<string, string> = {
+  opportunity_profile: "Set up my opportunity profile",
+  opportunity_refresh: "Refresh recommendations",
+};
 const path = "/api/ai";
 const get = <T,>(endpoint: string) => request<T>("GET", path + endpoint);
 const post = <T,>(endpoint: string, body: unknown = {}) => request<T>("POST", path + endpoint, body);
@@ -77,7 +83,7 @@ export default function Assistant() {
   const [query] = useSearchParams();
   const navigate = useNavigate();
   const task = query.get("task");
-  const kind = task === "wording" || task === "comments" || task === "posting" ? task : "chat";
+  const kind = task === "wording" || task === "comments" || task === "posting" || task === "opportunity_profile" || task === "opportunity_refresh" ? task : "chat";
   const focus = Object.fromEntries(query.entries());
   const connected = settings?.[source] ?? false;
 
@@ -152,7 +158,10 @@ export default function Assistant() {
         } else {
           body[input] = prompt;
         }
-      } else body.prompt = prompt;
+      } else {
+        body.prompt = prompt;
+        if (kind === "opportunity_profile") body.previous_run_id = query.get("previous") ?? "";
+      }
       const run = await post<Run>("/runs", body);
       navigate("/assistant/runs/" + run.id);
     });
@@ -219,10 +228,17 @@ export default function Assistant() {
         )}
       </Card>
       {Object.values(tools?.errors ?? {}).map((message) => <ErrorNote key={message} error={message} />)}
-      <Card title={kind === "posting" ? "Read a posting" : kind === "wording" ? "Suggest bullet wording" : kind === "comments" ? "Review document" : "Ask the assistant"}>
+      <Card title={kind === "posting" ? "Read a posting" : kind === "wording" ? "Suggest bullet wording" : kind === "comments" ? "Review document" : opportunityTasks[kind] ?? "Ask the assistant"}>
         {kind === "chat" && (
-          <p><Link to="/assistant?task=posting">Read a posting</Link>
-            {focus.focus && focus.focus !== "/assistant" && <span> · Focus {focus.focus}</span>}</p>
+          <>
+            <div className="row">
+              <Link to="/assistant?task=posting">Read a posting</Link>
+              {tools?.tasks?.map((task) => (
+                <Link key={task.kind} to={"/assistant?task=" + task.kind}>{task.title}</Link>
+              ))}
+            </div>
+            {focus.focus && focus.focus !== "/assistant" && <p>Focus {focus.focus}</p>}
+          </>
         )}
         {settings?.chatgpt && settings.api_key && (
           <Field label="Connection">
@@ -246,12 +262,19 @@ export default function Assistant() {
             </select>
           </Field>
         )}
+        {kind === "opportunity_profile" && (
+          <p>Put your résumé or notes in <code>inbox/</code>, or describe what you are looking for below.</p>
+        )}
+        {kind === "opportunity_refresh" && (
+          <p>The assistant checks the collection and up to 15 official pages, then recommends or defers leads.</p>
+        )}
         {kind === "posting" && input === "image" ? (
           <Field label="Posting image">
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => setImage(event.target.files?.[0])} />
           </Field>
-        ) : (
-          <Field label={kind === "posting" ? (input === "url" ? "Full posting URL" : "Posting text") : "Request"}>
+        ) : kind !== "opportunity_refresh" && (
+          <Field label={kind === "posting" ? (input === "url" ? "Full posting URL" : "Posting text") :
+            kind === "opportunity_profile" ? (query.has("previous") ? "Your answers" : "Anything to add? (optional)") : "Request"}>
             <textarea value={prompt} rows={5} onChange={(event) => setPrompt(event.target.value)} />
           </Field>
         )}
@@ -267,7 +290,7 @@ export default function Assistant() {
       {!!history.length && (
         <Card title="Recent runs">
           <ul>{history.map((run) => (
-            <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{run.kind} · {run.created_at}</Link> · {run.status}</li>
+            <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{opportunityTasks[run.kind] ?? run.kind} · {run.created_at}</Link> · {run.status}</li>
           ))}</ul>
         </Card>
       )}
@@ -291,6 +314,29 @@ function PostingReadout({ result }: { result: Posting }) {
         <section key={label}><h3>{label}</h3><ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul></section>
       ))}
     </>
+  );
+}
+
+function ProfileFields({ before, after }: { before?: unknown; after: unknown }) {
+  type Profile = Record<string, unknown> & { custom?: { assistant_evidence?: Record<string, string> } };
+  const current = (before ?? {}) as Profile;
+  const proposed = after as Profile;
+  const evidence = proposed.custom?.assistant_evidence ?? {};
+  const format = (value: unknown) => value == null ? "Unknown" : typeof value === "string" ? words(value) :
+    JSON.stringify(value);
+  return (
+    <dl>
+      {Object.entries(proposed).filter(([key]) => key !== "custom" && key !== "schema_version").map(([key, value]) => (
+        <div key={key}>
+          <dt>{words(key)}</dt>
+          <dd>{key === "location_regions" && Array.isArray(value)
+            ? value.map((region) => region.label).join(", ") || "Unknown" : format(value)}</dd>
+          {current[key] !== undefined && JSON.stringify(current[key]) !== JSON.stringify(value) &&
+            <dd>Previously {format(current[key])}</dd>}
+          {evidence[key] && <dd className="muted">{evidence[key]}</dd>}
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -319,30 +365,37 @@ export function RunReview() {
       <ErrorNote error={error ?? run?.error ?? null} />
       {run && (
         <>
-          <Card title={run.kind}>
+          <Card title={opportunityTasks[run.kind] ?? run.kind}>
             <p>{run.status}</p>
             {typeof run.output === "string" ? <p>{run.output}</p> :
               run.kind === "posting" && run.output != null && <PostingReadout result={run.output as Posting} />}
+            {run.kind === "opportunity_profile" && run.status === "completed" && (
+              <Link to={"/assistant?task=opportunity_profile&previous=" + run.id}>Answer questions or update profile</Link>
+            )}
+            {run.kind === "opportunity_refresh" && <Link to="/opportunities">See Opportunities</Link>}
           </Card>
           <Card title={"Proposals (" + run.proposals.length + ")"}>
             {run.proposals.map((proposal) => (
               <section key={proposal.id} className="card">
                 <h3>{proposal.label}</h3>
                 <p>{proposal.status}</p>
+                {proposal.inbox_path && <p><code>{proposal.inbox_path}</code></p>}
                 {proposal.output && <p><code>{proposal.output}</code></p>}
                 {proposal.diff && <pre style={{ whiteSpace: "pre-wrap" }}>{proposal.diff}</pre>}
                 {proposal.after != null && (
-                  <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify({ before: proposal.before, after: proposal.after }, null, 2)}</pre>
+                  proposal.label === "Opportunity screening profile"
+                    ? <ProfileFields before={proposal.before} after={proposal.after} />
+                    : <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify({ before: proposal.before, after: proposal.after }, null, 2)}</pre>
                 )}
                 {proposal.url && <p style={{ overflowWrap: "anywhere" }}>{proposal.url}</p>}
                 {proposal.related_run && <Link to={"/assistant/runs/" + proposal.related_run}>Posting result</Link>}
                 {proposal.review_url && <Link to={proposal.review_url}>Open review</Link>}
-                {proposal.status === "proposed" && !proposal.review_url && (
+                {(proposal.status === "proposed" || proposal.status === "applying") && !proposal.review_url && (
                   <>
                     <Button disabled={busy} onClick={() => void perform(() => post<Run>(
                       endpoint + "/proposals/" + proposal.id, { choice: "confirm" }
                     ))}>{proposal.kind === "link" ? "Fetch this URL" : "Confirm"}</Button>
-                    <Button disabled={busy} onClick={() => void perform(() => post<Run>(
+                    <Button disabled={busy || proposal.status === "applying"} onClick={() => void perform(() => post<Run>(
                       endpoint + "/proposals/" + proposal.id, { choice: "cancel" }
                     ))}>Dismiss</Button>
                   </>

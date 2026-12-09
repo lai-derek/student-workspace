@@ -1,6 +1,6 @@
 // The opportunity board: recommendations, the student's board, and the whole collection.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
 import AddPosting from "../opportunities/AddPosting";
 import BoardDetailView from "../opportunities/BoardDetailView";
@@ -10,6 +10,7 @@ import {
   discovery,
   isExplore,
   type BoardItem,
+  type CollectionProgress,
   type CollectionSummary,
   type ExploreItem,
   type HistoryEvent,
@@ -42,6 +43,8 @@ export default function Opportunities() {
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(params.get("add") === "1");
+  const [progress, setProgress] = useState<CollectionProgress>();
+  const [startingCollection, setStartingCollection] = useState(false);
   const [generation, setGeneration] = useState(0);
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
 
@@ -71,6 +74,40 @@ export default function Opportunities() {
     if (view === "history") discovery.history().then(setHistory, () => setHistory([]));
   }, [view, generation]);
 
+  useEffect(() => {
+    let active = true;
+    let timer: number | undefined;
+    const update = () => {
+      discovery.collectionProgress().then((result) => {
+        if (!active) return;
+        setProgress(result);
+        if (result.status === "running") timer = window.setTimeout(update, 1500);
+        else if (progress?.status === "running") reload();
+      }, (e: Error) => {
+        if (active && progress?.status === "running") {
+          setError(e.message);
+          timer = window.setTimeout(update, 2500);
+        }
+      });
+    };
+    update();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [progress?.status, reload]);
+
+  async function collect() {
+    setStartingCollection(true);
+    setError(null);
+    try {
+      const result = await discovery.collect();
+      setProgress(result);
+      if (result.status !== "running") reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStartingCollection(false);
+    }
+  }
+
   const go = (changes: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(changes)) {
@@ -92,11 +129,30 @@ export default function Opportunities() {
         <h1 className="grow" style={{ margin: 0 }}>
           Opportunities
         </h1>
+        <Link to="/assistant?task=opportunity_refresh">Refresh recommendations</Link>
+        <Button disabled={startingCollection || progress?.status === "running"} onClick={() => void collect()}>
+          Collect now
+        </Button>
         <Button variant="primary" onClick={() => setAdding(!adding)}>
           {adding ? "Close" : "Add a posting"}
         </Button>
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
+      {progress && progress.status !== "idle" && (
+        <div className="small" role="status">
+          <p>{progress.status === "running" ? "Collecting opportunities…" :
+            progress.status === "completed" ? "Collection complete." : progress.message ?? "Collection finished with errors."}
+            {progress.total !== undefined && ` ${progress.checked ?? 0} of ${progress.total} sources checked.`}
+            {!!progress.failed && ` ${progress.failed} failed.`}
+          </p>
+          {!!Object.keys(progress.failures ?? {}).length && (
+            <details>
+              <summary>Source failures</summary>
+              <ul>{Object.entries(progress.failures ?? {}).map(([name, reason]) => <li key={name}>{name}: {words(reason)}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      )}
       {adding && (
         <AddPosting
           options={options}
@@ -283,6 +339,7 @@ function BoardCard({ item, home }: { item: BoardItem; home: boolean }) {
       </span>
       <span>
         <Badge tone="neutral">{words(item.availability)}</Badge> <StatusBadge status={item.application_status} />
+        {item.review.custom?.assistant_run && <Badge tone="neutral">{item.board_state === "active" ? "AI pick" : "AI deferral"}</Badge>}
         {item.added && (
           <>
             {" "}
@@ -294,7 +351,7 @@ function BoardCard({ item, home }: { item: BoardItem; home: boolean }) {
       {home && (
         <>
           <span className="small">
-            Why selected: {(item.review.reason_codes ?? []).map(words).join(", ") || "reviewer reason not recorded"}
+            Why selected: {item.review.custom?.assistant_reason ?? ((item.review.reason_codes ?? []).map(words).join(", ") || "reviewer reason not recorded")}
           </span>
           <span className="small muted">
             AI-reported official-page check: {item.verified_facts.checked_at ?? "Unknown"}; availability {item.availability};

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-Tier = Literal["read", "low", "review"]
+Tier = Literal["read", "low", "review", "immediate"]
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,11 @@ class ToolContext:
     save_draft: Callable[[str, str], dict[str, Any]] | None = None
     propose_link: Callable[[str], dict[str, Any]] | None = None
     propose_application: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
+    read_public_posting: Callable[[str, str], dict[str, Any]] | None = None
+    import_source: Callable[[str], dict[str, Any]] | None = None
+    on_close: Callable[[Callable[[], None]], None] | None = None
+    run_id: str = ""
+    scratch: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,15 @@ class Tool:
     parameters: dict[str, Any]
     tier: Tier
     invoke: Callable[[ToolContext, dict[str, Any]], Any]
+    inert: bool = False
+
+
+@dataclass(frozen=True)
+class Task:
+    kind: str
+    title: str
+    instructions: str
+    tools: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -37,3 +51,4 @@ class Module:
     tools: tuple[Tool, ...]
     instructions: str = ""
     read_posting: Callable[[Path, str], dict[str, Any]] | None = None
+    tasks: tuple[Task, ...] = ()

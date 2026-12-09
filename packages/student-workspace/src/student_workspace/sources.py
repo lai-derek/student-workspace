@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -122,36 +123,111 @@ def import_source(
         raise WorkspaceStateError(f"source must be a file: {filename}")
     if not _FOLDER.fullmatch(folder):
         raise WorkspaceStateError("folder must be one portable path segment")
-    content = filename.read_bytes()
+    entry, reused = _import_content(root, filename.name, filename.read_bytes(), folder, custom or {})
+    return {"stored_path": entry["stored_path"], "reused": reused}
+
+
+def import_inbox_copy(
+    root: Path, original_name: str, content: bytes, proposal_id: str
+) -> tuple[dict[str, Any], bool]:
+    """Import bytes already read and checked by the Assistant's inbox boundary."""
+    return _import_content(root, original_name, content, "inbox", {"assistant_import": proposal_id})
+
+
+def _import_content(
+    root: Path, original_name: str, content: bytes, folder: str, custom: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
     hashed = hashlib.sha256(content).hexdigest()
-    clean_name = re.sub(r"[^A-Za-z0-9._-]", "-", filename.name)[:100] or "source"
+    clean_name = re.sub(r"[^A-Za-z0-9._-]", "-", original_name)[:100] or "source"
     relative = f"sources/{folder}/{hashed[:16]}-{clean_name}"
     with _registry_lock(root):
         manifest = read_source_manifest(root)
         for entry in manifest["imports"]:
             stored = _stored_path(root, entry["stored_path"], "registered source")
             if entry["sha256"] == hashed and stored.is_file() and _sha256(stored) == hashed:
-                return {"stored_path": entry["stored_path"], "reused": True}
+                same_proposal = custom.get("assistant_import") and (
+                    entry.get("custom", {}).get("assistant_import") == custom["assistant_import"]
+                )
+                return entry, not same_proposal
         target = _stored_path(root, relative, "import destination")
-        if target.exists() and _sha256(target) != hashed:
+        existed = target.exists()
+        if existed and _sha256(target) != hashed:
             raise WorkspaceStateError(f"import destination already holds different content: {relative}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_suffix(target.suffix + ".tmp")
+        entry = {
+            "sha256": hashed,
+            "original_name": original_name,
+            "stored_path": relative,
+            "imported_at": utc_now(),
+            "custom": custom,
+        }
+        if existed and "assistant_import" in custom:
+            # This file existed outside the registry. Registering it must not give Undo ownership.
+            entry["custom"] = {**custom, "preserve_file": True}
+        if not existed:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                try:
+                    handle.write(content)
+                except OSError:
+                    handle.close()
+                    temporary.unlink(missing_ok=True)
+                    raise
+            try:
+                destination = _stored_path(root, relative, "import destination")
+                if "assistant_import" in custom:
+                    os.link(temporary, destination)
+                else:
+                    os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
         try:
-            temporary.write_bytes(content)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return _append(
-            root,
-            {
-                "sha256": hashed,
-                "original_name": filename.name,
-                "stored_path": relative,
-                "imported_at": utc_now(),
-                "custom": custom or {},
-            },
+            result = _append(root, entry)
+        except WorkspaceStateError, OSError:
+            if not existed:
+                target.unlink(missing_ok=True)
+            raise
+        return entry, bool(result["reused"])
+
+
+def undo_inbox_copy(root: Path, entry: dict[str, Any]) -> None:
+    """Remove only the file and registration created by the recorded inbox import."""
+    with _registry_lock(root):
+        manifest = read_source_manifest(root)
+        entries = manifest["imports"]
+        target = _stored_path(root, entry["stored_path"], "import destination")
+        current = next((row for row in entries if row["stored_path"] == entry["stored_path"]), None)
+        proposal = entry["custom"].get("assistant_import", "")
+        if not re.fullmatch(r"proposal-[0-9a-f]{16}", proposal):
+            raise WorkspaceStateError("The imported source has no matching Assistant proposal.")
+        staged = _stored_path(
+            root, target.with_name("." + proposal + ".undo").relative_to(root).as_posix(), "staged import"
         )
+        if current is None:
+            # The manifest was already updated before an interruption.
+            if staged.is_file() and _sha256(staged) == entry["sha256"]:
+                staged.unlink()
+            return
+        if current != entry:
+            raise WorkspaceStateError("The imported source changed after this run.")
+        remaining = {**manifest, "imports": [row for row in entries if row != entry]}
+        if entry["custom"].get("preserve_file"):
+            atomic_json(root / SOURCE_MANIFEST, remaining)
+            return
+        if staged.exists():
+            if target.exists() or not staged.is_file() or _sha256(staged) != entry["sha256"]:
+                raise WorkspaceStateError("The imported source changed during undo.")
+        else:
+            if not target.is_file() or _sha256(target) != entry["sha256"]:
+                raise WorkspaceStateError("The imported source changed after this run.")
+            os.replace(target, staged)
+        try:
+            atomic_json(root / SOURCE_MANIFEST, remaining)
+        except OSError:
+            if not target.exists():
+                os.replace(staged, target)
+            raise
+        staged.unlink()
 
 
 def register_source(

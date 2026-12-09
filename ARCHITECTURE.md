@@ -30,6 +30,10 @@ a dismissed one stays dismissed. A posting is marked closed only after repeated
 successful checks, so a failed fetch never looks like a closed role. See
 [Opportunity Discovery's architecture](packages/opportunity-discovery/docs/ARCHITECTURE.md).
 
+The **Collect now** job and the Assistant share the collector and its scheduled-run lock. The Assistant screens the private profile against the full collection and opens an official page by collected opportunity ID. An isolated reader extracts facts from the visible page. The board uses the same review validation and promotion rules as the outside-agent `apply-review` command. Picks and findings carry their Assistant run ID, and undo restores earlier records.
+
+Outside agents can still use `WORKSPACE.md`, the screening commands and `apply-review`. Course planning also supports the outside-agent workflow.
+
 ## AI with limited reach
 
 The model that reads a posting or web page gets no tools and none of the
@@ -38,7 +42,8 @@ form and never sees the page.
 
 Agent tools come in tiers:
 
-- reading and new drafts can apply automatically after the student opts in;
+- reading and collection run on request;
+- new drafts, inbox copies, findings and recommendations can apply automatically after the student opts in;
 - status changes, profile edits and edits to existing documents wait for the
   student;
 - deleting and settings have no agent tool at all.

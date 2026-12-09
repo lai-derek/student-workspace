@@ -26,6 +26,7 @@ from student_workspace.state import (
     require_object,
     require_workspace,
     secure_workspace_path,
+    workspace_lock,
 )
 
 from .availability import load_availability
@@ -322,11 +323,16 @@ def _path(root: Path, filename: str) -> Path:
 
 def set_screening_profile(root: Path, document: Any) -> dict[str, Any]:
     profile = validate_profile(document)
-    path = _path(root, "screening-profile.json")
-    if path.exists():
-        validate_profile(read_json(path, {}))
-    atomic_json(path, profile)
+    with workspace_lock(root, "screening-profile"):
+        path = screening_profile_path(root)
+        if path.exists():
+            validate_profile(read_json(path, {}))
+        atomic_json(path, profile)
     return {"schema_version": "1.0", "profile_path": path.relative_to(root.resolve()).as_posix()}
+
+
+def screening_profile_path(root: Path) -> Path:
+    return _path(root, "screening-profile.json")
 
 
 def load_profile(root: Path) -> dict[str, Any]:
@@ -1623,6 +1629,7 @@ def list_personal_feed(
     profile_question_counts: Counter[str] = Counter()
     selected = selected_clarification = 0
     screened = plausible = checked = awaiting = reviewed = excluded = overlapping = 0
+    evaluated_plausible = 0
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         saved = cached.get(identifier, {})
@@ -1630,6 +1637,7 @@ def list_personal_feed(
         finding = saved if current else screen_candidate(candidate, profile)
         screened += current
         plausible += current and finding["state"] == "worth-investigating"
+        evaluated_plausible += finding["state"] == "worth-investigating"
         record = board.get(identifier, {})
         research, priorities = _research(candidate, record, profile, now)
         imported = _has_imported_decision(record)
@@ -1823,6 +1831,7 @@ def list_personal_feed(
         "coverage": {
             "screened": screened,
             "plausible": plausible,
+            "evaluated_plausible": evaluated_plausible,
             "officially_checked": checked,
             "awaiting_investigation": awaiting,
             "unsaved_screening": len(candidates) - screened,

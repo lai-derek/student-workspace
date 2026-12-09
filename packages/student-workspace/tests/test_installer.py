@@ -490,3 +490,30 @@ def test_the_release_is_named_by_the_app_version_and_hides_package_versions(tmp_
     assert "What's new." in build_release.release_notes(version, tools, "What's new.\n")
     assert not [tool["version"] for tool in tools if tool["version"] != version and tool["version"] in notes]
     assert "| Version |" not in notes
+
+
+def test_a_briefly_locked_folder_is_moved_on_retry(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    real, calls = os.replace, []
+
+    def locked_once(old, new):
+        calls.append(old)
+        if len(calls) == 1:
+            raise PermissionError("in use")
+        real(old, new)
+
+    monkeypatch.setattr(installer.os, "replace", locked_once)
+    monkeypatch.setattr(installer.time, "sleep", lambda _seconds: None)
+    installer._replace(source, target)
+    assert target.is_dir() and not source.exists() and len(calls) == 2
+
+
+def test_a_folder_that_stays_locked_still_fails(tmp_path, monkeypatch):
+    def locked(_old, _new):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(installer.os, "replace", locked)
+    monkeypatch.setattr(installer.time, "sleep", lambda _seconds: None)
+    with pytest.raises(PermissionError):
+        installer._replace(tmp_path / "a", tmp_path / "b")

@@ -1,5 +1,20 @@
 # Validation
 
+## 0.3.3 in Student Workspace 0.5.1 (2026-12-07)
+
+| Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Deterministic pytest suite with coverage | 628 passed, 84% | 628 passed, 84% |
+| Ruff format, Ruff lint and mypy | Passed | Passed |
+| `opdisc audit .` | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| `opdisc validate-config` and `opdisc validate-sources` | 274 configured sources, 1 validated synthetic source | 274 configured sources, 1 validated synthetic source |
+
+The core's fake Responses tests cover collection from the app and the Assistant,
+profile confirmation, screening, ID-only official checks, robots rules,
+cross-host redirects, sign-in and CAPTCHA pages, hidden text, fetch failures,
+recommendations, undo and a provider usage limit. Source validation fetched a synthetic local feed. The live run through the owner's ChatGPT connection is
+pending.
+
 ## 0.3.2 in Student Workspace 0.5.0 Foundation (2026-12-06)
 
 Native Windows Python 3.14.6 and 3.15.2 both passed Ruff format and lint, mypy,

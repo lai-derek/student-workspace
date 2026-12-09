@@ -1,5 +1,35 @@
 # Validation
 
+## 0.5.1 Opportunity Discovery in the app (2026-12-07)
+
+| Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Full pytest suite | 516 passed, 1 installer test passed on isolated rerun | 516 passed, 1 installer test passed on isolated rerun |
+| Ruff format and lint, including the release scripts, and mypy | Passed | Passed |
+| Fake Responses profile and recommendations regressions | 5 passed | 5 passed |
+| Fresh install from locally built 0.5.1 archives | Passed | Passed |
+| Published 0.5.0 CLI upgrade to those archives | Passed | Passed on retry after Windows denied moving the old environment |
+
+The final full suites each hit a Windows access-denied error while moving a
+disposable virtual environment. On Python 3.14 the affected case was
+`test_final_check_errors_roll_back_and_staleness_is_allowed`. On Python 3.15 it
+was `test_a_tool_the_student_had_not_installed_arrives_with_its_options_off`.
+Both cases passed when rerun individually.
+
+Both upgrades created backups, passed the workspace check, preserved the exact
+bytes of a synthetic inbox file and served the built app with both Assistant
+tasks registered. The Python 3.15 upgrade rolled back to a working 0.5.0 before
+the successful retry. Frontend typecheck, 23 tests and production build passed
+on Node 24.18.0. The live check with the owner's ChatGPT sign-in is pending.
+
+Follow-up review: the installer now retries a folder move briefly when Windows
+denies it (`installer._replace`), because antivirus or indexing can hold newly
+written files. `test_installer.py` passed (21, including two new retry tests)
+on Python 3.15.2 in a clean environment. While checking it, the C: drive was
+found nearly full (1.8 GB free, `No space left on device` in pip), which can
+also cause install-test failures; the earlier access-denied errors were not
+reproduced after freeing space.
+
 ## 0.5.0 Release build (2026-12-07)
 
 The release was built from `main` at `3bf0edb` with `scripts/build_release.py`.

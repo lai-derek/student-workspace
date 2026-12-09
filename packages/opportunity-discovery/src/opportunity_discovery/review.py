@@ -31,6 +31,7 @@ from student_workspace.state import (
     require_timestamp,
     require_workspace,
     secure_workspace_path,
+    state_file,
     workspace_lock,
     write_checkpoint,
 )
@@ -256,6 +257,13 @@ def _validate_for_generation(
         document = json.loads(raw)
     except (OSError, json.JSONDecodeError) as exc:
         raise WorkspaceStateError(f"could not read workspace review: {exc}") from exc
+    normalized, candidates = _review_for_generation(root, document, manifest_path)
+    return normalized, candidates, hashlib.sha256(raw).hexdigest()
+
+
+def _review_for_generation(
+    root: Path, document: Any, manifest_path: Path
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     normalized = validate_workspace_review(document)
     try:
         generation_id, candidates = load_generation_candidates(manifest_path)
@@ -276,7 +284,7 @@ def _validate_for_generation(
             raise WorkspaceStateError(
                 f"decisions[{index}].duplicate_of is not in the current candidates artifact"
             )
-    return normalized, candidates, hashlib.sha256(raw).hexdigest()
+    return normalized, candidates
 
 
 def _promotion_threshold(decision: dict[str, Any], candidate: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -309,6 +317,101 @@ def _board_state(decision: dict[str, Any], candidate: dict[str, Any]) -> tuple[s
     if disposition == "dismiss":
         return "dismissed", []
     return "duplicate", []
+
+
+def _review_record(
+    normalized: dict[str, Any],
+    decision: dict[str, Any],
+    candidate: dict[str, Any],
+    previous: dict[str, Any],
+    input_sha256: str,
+) -> dict[str, Any]:
+    opportunity_id = decision["opportunity_id"]
+    state, threshold_failures = _board_state(decision, candidate)
+    evidence = decision["official_evidence"]
+    previous_verified = require_object(previous.get("verified_facts", {}), "verified_facts")
+    previous_eligibility = require_object(previous.get("eligibility", {}), "eligibility")
+    previous_review = require_object(previous.get("review", {}), "review")
+    previous_verification = require_object(previous_review.get("verification", {}), "review.verification")
+    record = {
+        **previous,
+        "opportunity_id": opportunity_id,
+        "collector_snapshot": candidate,
+        "board_state": state,
+        "verified_facts": {
+            **previous_verified,
+            "official_url": evidence["url"],
+            "checked_at": evidence["checked_at"],
+            "availability": evidence["availability"],
+            "exact_deadline": evidence.get("exact_deadline"),
+            "custom": merge_custom(previous_verified.get("custom", {}), {}, "verified_facts.custom"),
+        },
+        "eligibility": {
+            **previous_eligibility,
+            **decision["eligibility"],
+            "custom": merge_custom(
+                previous_eligibility.get("custom", {}),
+                decision["eligibility"].get("custom", {}),
+                "eligibility.custom",
+            ),
+        },
+        "review": {
+            **previous_review,
+            "packet_generation_id": normalized["packet_generation_id"],
+            "reviewed_at": normalized["reviewed_at"],
+            "input_sha256": input_sha256,
+            "disposition": decision["disposition"],
+            "reason_codes": decision["reason_codes"],
+            "verification": {
+                **previous_verification,
+                **decision["verification"],
+                "custom": merge_custom(
+                    previous_verification.get("custom", {}),
+                    decision["verification"].get("custom", {}),
+                    "review.verification.custom",
+                ),
+            },
+            "promotion_threshold_failures": threshold_failures,
+            "custom": merge_custom(
+                {
+                    key: value
+                    for key, value in previous_review.get("custom", {}).items()
+                    if key not in {"assistant_run", "assistant_reason"}
+                },
+                decision.get("custom", {}),
+                "review.custom",
+            ),
+        },
+        "duplicate_of": decision.get("duplicate_of"),
+        "identity_evidence": decision.get("identity_evidence"),
+        "user_state": previous.get("user_state", {"status": "unreviewed", "custom": {}}),
+        "updated_at": (
+            previous["updated_at"]
+            if previous.get("updated_at") is not None
+            and parse_timestamp(previous["updated_at"], "record.updated_at")
+            > parse_timestamp(normalized["reviewed_at"], "reviewed_at")
+            else normalized["reviewed_at"]
+        ),
+        "custom": merge_custom(previous.get("custom", {}), {}, "board record.custom"),
+    }
+    return record
+
+
+def prepare_board_review(
+    root: Path, document: dict[str, Any], manifest_path: Path
+) -> tuple[str, dict[str, Any]]:
+    """Prepare a single assistant decision through the same import validation and merge."""
+    normalized, candidates = _review_for_generation(root, document, manifest_path)
+    if len(normalized["decisions"]) != 1 or normalized["knowledge_updates"] or normalized["proposals"]:
+        raise WorkspaceStateError("This review must contain one opportunity decision.")
+    decision = normalized["decisions"][0]
+    identifier = decision["opportunity_id"]
+    board = _validated_board(state_file(root, "", "board.json"))
+    digest = hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+    _preflight_review_order(board, normalized, digest)
+    return identifier, _review_record(
+        normalized, decision, candidates[identifier], board["opportunities"].get(identifier, {}), digest
+    )
 
 
 def _default_board() -> dict[str, Any]:
@@ -557,69 +660,9 @@ def _apply_review(root: Path, response_path: Path, manifest_path: Path) -> Works
         for decision in normalized["decisions"]:
             opportunity_id = decision["opportunity_id"]
             previous = require_object(opportunities.get(opportunity_id, {}), f"board.{opportunity_id}")
-            state, threshold_failures = _board_state(decision, candidates[opportunity_id])
+            record = _review_record(normalized, decision, candidates[opportunity_id], previous, input_sha256)
+            state = record["board_state"]
             evidence = decision["official_evidence"]
-            previous_verified = require_object(previous.get("verified_facts", {}), "verified_facts")
-            previous_eligibility = require_object(previous.get("eligibility", {}), "eligibility")
-            previous_review = require_object(previous.get("review", {}), "review")
-            previous_verification = require_object(
-                previous_review.get("verification", {}), "review.verification"
-            )
-            record = {
-                **previous,
-                "opportunity_id": opportunity_id,
-                "collector_snapshot": candidates[opportunity_id],
-                "board_state": state,
-                "verified_facts": {
-                    **previous_verified,
-                    "official_url": evidence["url"],
-                    "checked_at": evidence["checked_at"],
-                    "availability": evidence["availability"],
-                    "exact_deadline": evidence.get("exact_deadline"),
-                    "custom": merge_custom(previous_verified.get("custom", {}), {}, "verified_facts.custom"),
-                },
-                "eligibility": {
-                    **previous_eligibility,
-                    **decision["eligibility"],
-                    "custom": merge_custom(
-                        previous_eligibility.get("custom", {}),
-                        decision["eligibility"].get("custom", {}),
-                        "eligibility.custom",
-                    ),
-                },
-                "review": {
-                    **previous_review,
-                    "packet_generation_id": normalized["packet_generation_id"],
-                    "reviewed_at": normalized["reviewed_at"],
-                    "input_sha256": input_sha256,
-                    "disposition": decision["disposition"],
-                    "reason_codes": decision["reason_codes"],
-                    "verification": {
-                        **previous_verification,
-                        **decision["verification"],
-                        "custom": merge_custom(
-                            previous_verification.get("custom", {}),
-                            decision["verification"].get("custom", {}),
-                            "review.verification.custom",
-                        ),
-                    },
-                    "promotion_threshold_failures": threshold_failures,
-                    "custom": merge_custom(
-                        previous_review.get("custom", {}), decision.get("custom", {}), "review.custom"
-                    ),
-                },
-                "duplicate_of": decision.get("duplicate_of"),
-                "identity_evidence": decision.get("identity_evidence"),
-                "user_state": previous.get("user_state", {"status": "unreviewed", "custom": {}}),
-                "updated_at": (
-                    previous["updated_at"]
-                    if previous.get("updated_at") is not None
-                    and parse_timestamp(previous["updated_at"], "record.updated_at")
-                    > parse_timestamp(normalized["reviewed_at"], "reviewed_at")
-                    else normalized["reviewed_at"]
-                ),
-                "custom": merge_custom(previous.get("custom", {}), {}, "board record.custom"),
-            }
             require_object(record["user_state"], f"board.{opportunity_id}.user_state")
             require_object(record["custom"], f"board.{opportunity_id}.custom")
             for field, before, after in (

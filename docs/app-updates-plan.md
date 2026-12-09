@@ -1,6 +1,6 @@
 # Student Workspace: updates plan
 
-**Written:** 2026-12-01. **Status:** 0.2.0 through 0.4.0 are built and released together as 0.4.0; 0.5.0 is split into three stages, starting with the foundation. "Why" describes the app before 0.2.0; [decisions](decisions.md) records why the main choices were made.
+**Written:** 2026-12-01. **Status:** 0.2.0 through 0.4.0 are built and released together as 0.4.0; 0.5.0 is released; 0.5.1 is planned. "Why" describes the app before 0.2.0; [decisions](decisions.md) records why the main choices were made.
 
 This plan turns Student Workspace into one app that covers finding an opportunity, preparing an application, submitting it, and preparing for the interview. The plan records what shipped through 0.4.0 and the staged work for later releases.
 
@@ -26,7 +26,8 @@ The goal is one end-to-end, user-friendly app. The main parts exist but don't co
 | **0.2.0** | Pinned résumés, Studio, context, all tools installed together | Released in 0.4.0 |
 | **0.3.0** | Shared application record, résumé drive, one requests folder, Opportunities inside the app, adding a posting | Released in 0.4.0 |
 | **0.4.0** | Application page, submissions, wording review, document review | Released 2026-12-02 |
-| **0.5.0** | AI in the app: Sign in with ChatGPT, one assistant across modules, the full application workflow through submission | Foundation first, with two later stages |
+| **0.5.0** | AI in the app: Sign in with ChatGPT, one assistant across modules, the full application workflow through submission | Released 2026-12-07 |
+| **0.5.1** | Opportunity Discovery's AI in the app: profile, collection, screening, official-page checks and recommendations | Planned 2026-12-07 |
 | **0.6.0** | Interview Prep, starting with a résumé walk-through, using the in-app AI | Partly planned |
 | **0.7.0** | Desktop app and `Setup.exe` | Direction only |
 
@@ -625,6 +626,54 @@ Not blocking 0.5.0:
 - Until 0.7.0, installing and updating still happen outside the app through `Install.cmd`.
 
 ---
+
+## 0.5.1: Opportunity Discovery in the app
+
+**Decided 2026-12-07.** Today a student's own agent (Claude Code or Codex) runs the whole Opportunity Discovery workflow from `AI_SETUP.md` and `PRIVATE_WORKSPACE_OPERATIONS.md`. In 0.5.1 the in-app assistant runs all of it: building the screening profile, collecting, screening, checking leads on their official pages, and putting recommendations on the board. The outside-agent route keeps working.
+
+### What the student does
+
+- **Opportunities** gets **Collect now**, which runs collection in the background and shows progress and source failures. Daily collection stays an optional setup choice.
+- **Assistant** gets two tasks, like **Read a posting**:
+  - **Set up my opportunity profile**: reads the student's files and `inbox/`, asks the questions `AI_SETUP.md` step 1 asks (study stage, major, graduation, interests, locations, opportunity focus, short programs elsewhere), and proposes the screening profile and `knowledge/PROFILE.md` changes.
+  - **Refresh recommendations**: collects if the collection is stale, screens, checks a bounded batch on official pages, and recommends.
+- The board labels AI picks and links each to its run. **Undo run** removes that run's recommendations and findings.
+
+### Tools (Opportunity Discovery's `student_workspace.agent` module)
+
+| Tool | Tier | Notes |
+| --- | --- | --- |
+| Read the screening profile, the screening queue, board items and saved findings | Read | Lead text is untrusted: reading it marks the run. |
+| Start collection | Applies right away | Deterministic; the same code as **Collect now**. One collection at a time. |
+| Check an opportunity's official page | Read | Takes only an opportunity ID. See below. |
+| Save a finding about an opportunity | Applies after opt-in, undoable | Inert, labeled "found by AI", with the page and date it came from. |
+| Recommend or defer opportunities | Applies after opt-in, undoable | Goes through the same import as `apply-review`, so the existing validation applies. |
+| Propose the screening profile | Waits for confirmation | Shown as fields with the evidence for each. Unknown facts stay null. |
+| Import a file from `inbox/` into `sources/` (core) | Applies after opt-in, undoable | Copies and registers the file unchanged. Clearing `inbox/` stays the student's. |
+| Edit `knowledge/PROFILE.md` and `CATALOG.md` | Waits for confirmation | Through the existing patch tool, as a new revision. |
+
+The task instructions come from `AI_SETUP.md`, `PRIVATE_WORKSPACE_OPERATIONS.md`, `INTEGRATION_CONTRACT.md` and the screening rules there, adapted as the module's instructions. The existing skills stay for outside agents.
+
+### Official-page checks (decided 2026-12-07)
+
+The agent picks an opportunity **by ID**. The app opens the official link that collection already recorded for it, through Opportunity Discovery's fetch code with its robots and rate-limit rules. The agent never supplies a URL, so it can't put data in a query string. This replaces "fetch only links the student confirmed" for this one case; a link the agent proposes still needs confirmation.
+
+- The page goes to a tool-less reader, as in **Read a posting**: hidden text is separated by code, and the reader returns structured facts (open or closed, deadline, eligibility, requirements, steps for the applicant) plus any text aimed at AI. The agent sees only those fields.
+- Redirects to another domain, sign-in pages, CAPTCHAs and failures are reported as "couldn't check" and the lead stays visible. A failed check never marks a lead closed.
+- A run checks at most a bounded batch (default 15 pages) and stops cleanly at a usage limit, keeping what it saved.
+
+### Rules that change
+
+- The core's plan rule "the app fetches pages only at links the student confirmed" gains the by-ID exception above. AGENTS.md rule 1 is unchanged.
+- Opportunity Discovery's AGENTS.md: the engine still adds no model dependency; its agent module declares tools that the core runs. Personal screening and recommendations stay in the private workspace, never in the collector database or public exports.
+
+### Done when
+
+- All existing checks pass on Python 3.14 and 3.15, with results in each package's `VALIDATION.md`.
+- Automated tests with a fake Responses endpoint and synthetic collections cover: profile proposal and confirmation; collection started from the app and from the agent; screening; page checks by ID, including an injected instruction on a page, hidden text, a cross-domain redirect, a sign-in page and a fetch failure; recommendations applied and undone; a usage limit mid-run; and that no tool accepts a URL.
+- A fresh install and an upgrade from 0.5.0 work on native Windows.
+- Live: on a synthetic workspace with the owner's ChatGPT sign-in, **Set up my opportunity profile** and **Refresh recommendations** complete against a real collection, and the board shows the picks.
+- README, `AI_SETUP.md` and `docs/releases/0.5.1.md` describe the in-app route; the outside-agent route stays documented.
 
 ## 0.6.0: Interview Prep
 

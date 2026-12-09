@@ -3,7 +3,7 @@
   "name": "opportunity-discovery",
   "display_name": "Opportunity Discovery",
   "package": "opportunity-discovery",
-  "owned_paths": [".student-workspace/opportunity-discovery/", "opportunities/"],
+  "owned_paths": [".student-workspace/opportunity-discovery/", "opportunities/", ".student-workspace/board.json", ".student-workspace/screening-profile.json"],
   "protected_paths": ["src/", "schemas/", "config/"],
   "sqlite_files": [".student-workspace/opportunity-discovery/data/opdisc.sqlite3"],
   "check_command": ["opdisc", "check", "{workspace}"],

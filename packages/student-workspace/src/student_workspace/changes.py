@@ -19,7 +19,7 @@ import re
 import secrets
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -38,6 +38,7 @@ from .state import (
     state_file,
     state_path,
     utc_now,
+    workspace_lock,
 )
 from .tools import registered_tools
 
@@ -46,6 +47,17 @@ STATUSES = ("proposed", "applying", "applied", "cancelled", "undone")
 LOCK_WAIT_SECONDS = 5.0
 _CHANGE_ID = re.compile(r"chg_[0-9a-f]{12}")
 RECORD_KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_STORAGE_KEY = re.compile(r"[a-z][a-z0-9-]*")
+
+
+@dataclass(frozen=True)
+class RecordStorage:
+    """A registered provider's existing JSON document shape and shared writer lock."""
+
+    collection: str | None = "records"  # None means the record is the whole document.
+    lock: str | None = None
+    record_undo: bool = False
+    recheck: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +124,8 @@ def _binding(change: dict[str, Any]) -> str:
     ]
     if change.get("exact_undo"):
         parts.append("exact_undo")
+    if "storage" in change:
+        parts.append(change["storage"])
     return _digest(parts)
 
 
@@ -172,28 +186,55 @@ def _record_path(root: Path, tool: str, relative: str) -> Path:
     raise WorkspaceStateError(f"tool is not registered: {tool}")
 
 
-def _current(path: Path, record_id: str) -> dict[str, Any] | None:
-    record: dict[str, Any] | None = read_record_file(path)["records"].get(record_id)
-    return record
+def _storage(change: dict[str, Any]) -> RecordStorage:
+    return RecordStorage(**change.get("storage", {}))
 
 
-def _record_document(path: Path, record_id: str, record: dict[str, Any] | None) -> dict[str, Any]:
-    document = read_record_file(path)
+def _document(path: Path, storage: RecordStorage) -> dict[str, Any]:
+    if storage.collection == "records":
+        return read_record_file(path)
+    if storage.collection is None:
+        return read_json(path, {})
+    doc = read_json(path, {"schema_version": SCHEMA_VERSION, storage.collection: {}, "custom": {}})
+    if doc.get("schema_version") != SCHEMA_VERSION:
+        raise WorkspaceStateError(f"unsupported record file version: {path.name}")
+    require_object(doc.get(storage.collection), f"{path.name} {storage.collection}")
+    return doc
+
+
+def _current(path: Path, record_id: str, storage: RecordStorage) -> dict[str, Any] | None:
+    doc = _document(path, storage)
+    if storage.collection is None:
+        return doc if path.exists() else None
+    return (
+        require_object(doc[storage.collection][record_id], "saved record")
+        if record_id in doc[storage.collection]
+        else None
+    )
+
+
+def _record_document(
+    path: Path, record_id: str, record: dict[str, Any] | None, storage: RecordStorage
+) -> dict[str, Any]:
+    if storage.collection is None:
+        return require_object(record, "proposed document")
+    document = _document(path, storage)
     if record is None:
-        document["records"].pop(record_id, None)
+        document[storage.collection].pop(record_id, None)
     else:
-        document["records"][record_id] = record
+        document[storage.collection][record_id] = record
     return document
 
 
-def _write(path: Path, record_id: str, record: dict[str, Any] | None) -> None:
-    atomic_json(path, _record_document(path, record_id, record))
+def _storage_lock(root: Path, storage: RecordStorage):
+    return workspace_lock(root, storage.lock) if storage.lock else nullcontext()
 
 
 def _apply(root: Path, change: dict[str, Any], *, origin: str) -> dict[str, Any]:
     """Write the approved record; the caller holds the lock."""
     path = _record_path(root, change["tool"], change["path"])
-    current = _current(path, change["record_id"])
+    storage = _storage(change)
+    current = _current(path, change["record_id"], storage)
     # An interrupted apply may already have written the record.
     resumed = change["status"] == "applying" and current == change["after"]
     if not resumed and current != change["before"]:
@@ -203,8 +244,8 @@ def _apply(root: Path, change: dict[str, Any], *, origin: str) -> dict[str, Any]
         )
     log = _change_path(root, change["change_id"])
     if not resumed:
-        document = _record_document(path, change["record_id"], change["after"])
-        if change.get("exact_undo"):
+        document = _record_document(path, change["record_id"], change["after"], storage)
+        if change.get("exact_undo") and not storage.record_undo:
             prior = path.read_bytes() if path.exists() else None
             after = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
             change = {
@@ -237,7 +278,13 @@ def propose(
     kinds = getattr(provider.module, "CHANGE_KINDS", ())
     if kind not in kinds:
         raise WorkspaceStateError(f"{tool} has no change {kind!r}; it has {', '.join(kinds) or 'none'}")
-    with _lock(root):
+    storage = getattr(provider.module, "CHANGE_STORAGE", {}).get(kind, RecordStorage())
+    if not isinstance(storage, RecordStorage) or any(
+        value is not None and (not isinstance(value, str) or not _STORAGE_KEY.fullmatch(value))
+        for value in (storage.collection, storage.lock)
+    ):
+        raise WorkspaceStateError(f"{tool} returned invalid record storage")
+    with _lock(root), _storage_lock(root, storage):
         try:
             prepared = provider.module.prepare_change(root, kind, require_object(payload, "change payload"))
         except WorkspaceStateError:
@@ -248,13 +295,15 @@ def propose(
             not isinstance(prepared, PreparedChange)
             or not isinstance(prepared.consequential, bool)
             or not isinstance(prepared.record_id, str)
-            or not RECORD_KEY.fullmatch(prepared.record_id)
+            or not (
+                RECORD_KEY if storage.collection == "records" else re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+            ).fullmatch(prepared.record_id)
         ):
             raise WorkspaceStateError(f"{tool} returned an invalid change")
         if prepared.record is not None:
             require_object(prepared.record, "proposed record")
         path = _record_path(root, tool, require_string(prepared.path, "proposed record path"))
-        before = _current(path, prepared.record_id)
+        before = _current(path, prepared.record_id, storage)
         if before == prepared.record:
             return {
                 "status": "unchanged",
@@ -278,6 +327,13 @@ def propose(
         }
         if exact_undo:
             change["exact_undo"] = True
+        if storage != RecordStorage():
+            change["storage"] = {
+                "collection": storage.collection,
+                "lock": storage.lock,
+                "record_undo": storage.record_undo,
+                "recheck": storage.recheck,
+            }
         change["binding"] = _binding(change)
         atomic_json(_change_path(root, change["change_id"]), change)
         if not change["consequential"] and autosave_enabled(metadata, assistant=exact_undo):
@@ -295,7 +351,16 @@ def confirm(root: Path, change_id: str, *, reply: str) -> dict[str, Any]:
         change = read_change(root, change_id)
         if change["status"] not in {"proposed", "applying"}:
             raise WorkspaceStateError(f"{change_id} is already {change['status']}")
-        return _apply(root, {**change, "reply": reply[:1000]}, origin="confirmed")
+        storage = _storage(change)
+        with _storage_lock(root, storage):
+            if storage.recheck and change["status"] == "proposed":
+                found, _ = providers(root)
+                provider = next((item for item in found if item.tool == change["tool"]), None)
+                recheck = getattr(provider.module, "recheck_change", None) if provider else None
+                if not callable(recheck):
+                    raise WorkspaceStateError("The tool that validates this proposal is unavailable.")
+                recheck(root, change["kind"], change["after"])
+            return _apply(root, {**change, "reply": reply[:1000]}, origin="confirmed")
 
 
 def cancel(root: Path, change_id: str) -> dict[str, Any]:
@@ -316,25 +381,27 @@ def undo(root: Path, change_id: str) -> dict[str, Any]:
         change = read_change(root, change_id)
         if change["status"] not in {"applied", "applying"}:
             raise WorkspaceStateError(f"{change_id} is {change['status']}; there is nothing to undo")
-        path = _record_path(root, change["tool"], change["path"])
-        current = _current(path, change["record_id"])
-        if change.get("exact_undo"):
-            before = change.get("file_before")
-            before_bytes = base64.b64decode(before) if before is not None else None
-            actual = path.read_bytes() if path.exists() else None
-            if actual != before_bytes:
-                if actual is None or hashlib.sha256(actual).hexdigest() != change.get("file_after_hash"):
-                    raise WorkspaceStateError(f"{change['path']} changed since this proposal was applied")
-                if before_bytes is None:
-                    path.unlink()
-                else:
-                    atomic_text(path, before_bytes.decode("utf-8"))
-        elif current == change["after"]:
-            _write(path, change["record_id"], change["before"])
-        elif current != change["before"]:
-            raise WorkspaceStateError(
-                f"{change['record_id']} changed again after {change_id}; undo the newer change first"
-            )
+        storage = _storage(change)
+        with _storage_lock(root, storage):
+            path = _record_path(root, change["tool"], change["path"])
+            current = _current(path, change["record_id"], storage)
+            if change.get("exact_undo") and not storage.record_undo:
+                before = change.get("file_before")
+                before_bytes = base64.b64decode(before) if before is not None else None
+                actual = path.read_bytes() if path.exists() else None
+                if actual != before_bytes:
+                    if actual is None or hashlib.sha256(actual).hexdigest() != change.get("file_after_hash"):
+                        raise WorkspaceStateError(f"{change['path']} changed since this proposal was applied")
+                    if before_bytes is None:
+                        path.unlink()
+                    else:
+                        atomic_text(path, before_bytes.decode("utf-8"))
+            elif current == change["after"]:
+                atomic_json(path, _record_document(path, change["record_id"], change["before"], storage))
+            elif current != change["before"]:
+                raise WorkspaceStateError(
+                    f"{change['record_id']} changed again after {change_id}; undo the newer change first"
+                )
         change = {**change, "status": "undone", "undone_at": utc_now()}
         atomic_json(_change_path(root, change_id), change)
         return change
