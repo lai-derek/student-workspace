@@ -36,6 +36,12 @@ class EditBody(PackageHash):
     answers: dict[str, str] = Field(default_factory=dict, max_length=250)
     files: list[str] = Field(default_factory=list, max_length=30)
     uploads: dict[str, list[str]] | None = Field(default=None, max_length=30)
+    # The attachment the student marks as the résumé, or "" for none. Left out, the app chooses.
+    resume: str | None = Field(default=None, max_length=4096)
+
+
+class ResumeBody(BaseModel):
+    version_id: str = Field(min_length=1, max_length=80)
 
 
 class BrowserStart(PackageHash):
@@ -98,7 +104,13 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/edit")
     def edit(application_id: str, body: EditBody) -> dict[str, Any]:
-        return drafting.edit(root, application_id, body.binding, body.answers, body.files, body.uploads)
+        return drafting.edit(
+            root, application_id, body.binding, body.answers, body.files, body.uploads, body.resume
+        )
+
+    @router.post("/resume-pdf")
+    def attach_resume(application_id: str, body: ResumeBody) -> dict[str, Any]:
+        return drafting.attach_resume(root, application_id, body.version_id)
 
     @router.post("/confirm")
     def confirm(application_id: str, body: PackageHash) -> dict[str, Any]:

@@ -1,6 +1,28 @@
 # Validation
 
+## Résumé in confirmed packages (2026-12-08)
+
+Confirmed-package submissions now record which attachment was the résumé,
+with its structure, the same way manual records do. All fixtures are
+synthetic, and every submission went to a loopback mock site.
+
+| Check | Result |
+| --- | --- |
+| Core pytest | Native Windows, Python 3.15.2: 520 passed. Python 3.14.10: the first full run had 519 passed and 1 failed. The failure was `test_tailoring_uses_independent_readers_and_waits_for_review`, where a rendered résumé read as "Almost no text can be extracted". That test doesn't use the changed code. It passed alone and in its own file, and a second full run passed 520. Chrome 158.0.8127.36 and Edge 158.0.4370.61. |
+| Static | Ruff check, Ruff format check and mypy (66 files) passed on 3.14 and 3.15. |
+| Frontend | Node 24.18.0: typecheck, 22 tests and the production build passed. |
+
+| Requirement | Verification |
+| --- | --- |
+| Each confirmed path records the résumé | The app's Submit, the student's Submit after handover, and the copy sheet's manual record each produced `resume` and `resume-structure.json`. A plain PDF kept its extracted text on Chrome and Edge. A PDF attached from the linked Studio version kept that version's sections and bullets on Chrome. |
+| Designation outside the package | Saving with a résumé that isn't attached was refused, and so was attaching a Studio version the application doesn't use. |
+| Changed designation | Unmarking the résumé after confirming changed the package hash. Submit was refused for both the old and the new hash until the package was confirmed again. A new mark was kept on a later save, and recording waited for confirmation. |
+| No résumé | Packages with no résumé recorded `resume: null` and no structure file. |
+| Manual recording | The existing `test_submissions.py` cases passed unchanged. |
+
 ## 0.5.1 Opportunity Discovery in the app (2026-12-07)
+
+Combined branch (2026-12-08): with the résumé fix above, rebased onto `ca9be0d`, in a clean Python 3.15.2 environment on native Windows. Core pytest 527 passed, and Ruff and mypy passed. Opportunity Discovery passed static checks and 628 tests. Academic Planning ran 108 tests, all passing. Frontend: Node 24.18.0 typecheck, 24 tests and the build passed. Python 3.14 was not rerun locally; CI covers it.
 
 | Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
 | --- | --- | --- |

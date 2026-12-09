@@ -819,6 +819,8 @@ def test_application_copy_sheet_through_a_real_browser_and_fake_model(root, wire
     post(api, base + "/record", {"binding": edited["hash"], "sent": False}, status=400)
     saved = post(api, base + "/record", {"binding": edited["hash"], "sent": True})
     assert saved["method"] == "manual" and saved["package_hash"] == edited["hash"]
+    # No attachment is in a résumé upload field or marked as the résumé.
+    assert saved["resume"] is None
     record_dir = root / saved["path"]
     assert "{{phone}}" in (record_dir / "answers.md").read_text(encoding="utf-8")
     assert all(phone.encode() not in path.read_bytes() for path in record_dir.iterdir())

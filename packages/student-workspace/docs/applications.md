@@ -56,8 +56,11 @@ application's page.
 3. **Draft the answers.** Select **Draft answers**, then edit any answer. Use
    **Draft document** for a cover letter or essay; each save is a new revision.
 4. **Confirm.** Add attachments, select **Save package**, then **Confirm this
-   package**. Saving checks word limits and file sizes. If you change anything
-   after confirming, confirm again.
+   package**. **Attach PDF of** saves the linked or tailored resume version as a
+   PDF in the application folder. **Résumé in this package** shows which
+   attachment is your resume; the app picks the Studio PDF or the file in the
+   form's resume field, and you can change it. Saving checks word limits and
+   file sizes. If you change anything after confirming, confirm again.
 5. **Fill the form.** **Open and fill form** fills the form and compares every
    field with what you confirmed. Any difference is listed and blocks
    submitting. Fix it in the window, then select **Recheck the live form**.

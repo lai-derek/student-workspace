@@ -13,6 +13,7 @@ itself, and `application.json` keeps each record's hash so a later change shows.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -107,12 +108,15 @@ def resume_structure(studio: Any, version_id: str) -> dict[str, Any]:
     }
 
 
-def pdf_lines(path: Path) -> list[str]:
-    """A PDF's text, one line per extracted line, for the student to correct."""
+def pdf_lines(path: Path, data: bytes | None = None) -> list[str]:
+    """A PDF's text, one line per extracted line, for the student to correct.
+
+    `data`, when given, is read instead of the file: the exact bytes that were sent.
+    """
     from pypdf import PdfReader
 
     try:
-        with PdfReader(path) as reader:
+        with PdfReader(io.BytesIO(data) if data is not None else path) as reader:
             text = "\n".join(page.extract_text() or "" for page in reader.pages)
     except Exception as exc:  # pypdf has many error types for damaged files
         raise ApplicationError(f"{path.name} can't be read as a PDF: {exc}") from exc
@@ -130,13 +134,19 @@ def record_submission(
     version_id: str | None = None,
     resume_file: str | None = None,
     resume_lines: list[str] | None = None,
+    resume_studio: dict[str, Any] | None = None,
     corrects: str | None = None,
     confirmed_package: dict[str, Any] | None = None,
     private_answers: dict[str, str] | None = None,
     method: str = "manual",
     confirmed_files: dict[str, bytes] | None = None,
 ) -> dict[str, Any]:
-    """Record what was sent. Files are optional: without them the page says "No copy saved"."""
+    """Record what was sent. Files are optional: without them the page says "No copy saved".
+
+    `resume_file` names the sent file that is the resume. Its structure is the PDF's
+    extracted text or, with `resume_studio` ({"version_id", "label", "structure"}), the
+    structure of the Studio version that file was frozen from.
+    """
     root, _metadata = require_workspace(root)
     day = date.fromisoformat(on).isoformat() if on else datetime.now().astimezone().date().isoformat()
     find_application(root, application_id)
@@ -188,14 +198,33 @@ def record_submission(
         if confirmed_package is not None and confirmed_package["file_hashes"].get(relative) != _sha256(data):
             raise ApplicationError("A confirmed attachment changed before the submission was recorded.")
         written.append((name, data, relative))
-        if relative == resume_file:
-            lines = (
-                resume_lines
-                if resume_lines is not None
-                else pdf_lines(application_file(root, application_id, relative))
-                if PurePosixPath(relative).suffix.lower() == ".pdf"
-                else []
+        if relative == resume_file and resume_studio is not None:
+            structure_name = _file_name("resume-structure.json", taken)
+            written.append(
+                (
+                    structure_name,
+                    (json.dumps(resume_studio["structure"], indent=2) + "\n").encode("utf-8"),
+                    "studio",
+                )
             )
+            resume_info = {
+                "kind": "studio",
+                "version_id": resume_studio["version_id"],
+                "label": resume_studio["label"],
+                "file": name,
+                "structure": structure_name,
+            }
+        elif relative == resume_file:
+            lines: list[str] = []
+            if resume_lines is not None:
+                lines = resume_lines
+            elif PurePosixPath(relative).suffix.lower() == ".pdf":
+                try:
+                    lines = pdf_lines(Path(relative), data)
+                except ApplicationError:
+                    # A confirmed package was already sent: record the file without lines.
+                    if confirmed_package is None:
+                        raise
             structure_name = _file_name("resume-structure.json", taken)
             structure = {
                 "schema_version": "1.0",

@@ -667,6 +667,10 @@ The agent picks an opportunity **by ID**. The app opens the official link that c
 - The core's plan rule "the app fetches pages only at links the student confirmed" gains the by-ID exception above. AGENTS.md rule 1 is unchanged.
 - Opportunity Discovery's AGENTS.md: the engine still adds no model dependency; its agent module declares tools that the core runs. Personal screening and recommendations stay in the private workspace, never in the collector database or public exports.
 
+### Also in 0.5.1: the résumé in confirmed packages
+
+**Added 2026-12-08.** A confirmed-package submission records which attachment was the résumé, with its structure, the same way a manual record does. The student marks the résumé as part of the package, so changing the mark changes the package hash. Practice in 0.6.0 relies on it; see **Which résumé was sent** under 0.6.0.
+
 ### Done when
 
 - All existing checks pass on Python 3.14 and 3.15, with results in each package's `VALIDATION.md`.
@@ -690,6 +694,11 @@ The stages may be redesigned. Practice uses the submitted résumé, even if the 
 3. **Line by line.** The agent picks any bullet and asks what they did, why, what the numbers mean, what others did, and what went wrong. It favors lines they missed or couldn't explain.
 
 Feedback comes at the end, with no score. If the student can't truthfully explain a line, the app suggests checking that line before reusing it.
+
+**Which résumé was sent.** Practice opens the résumé a submission record names in its `resume` field, with its `resume-structure.json`.
+- Manual records have always named it.
+- Since 2026-12-08, confirmed-package submissions (the app's Submit, the student's Submit after handover, and the copy sheet's manual record) name it too. The student confirms which attachment is the résumé as part of the package. A PDF frozen from the linked or tailored Studio version keeps that version's structure; any other file keeps its extracted text.
+- Older confirmed-package records have `resume: null`. They are never edited, so Practice asks the student to pick the résumé from that record's sent files. The choice is saved with Interview Prep's own state, keyed by the submission ID and the file's SHA-256 from `submission.json`, and the text structure is extracted from the frozen file when practice starts.
 
 ### Talking points
 

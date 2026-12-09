@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import (
+    application_drafts,
     application_files,
     applications,
     context,
@@ -66,6 +67,8 @@ _AGREEMENT = re.compile(
 _STUDENT_ONLY = re.compile(r"\b(?:t ?shirt|shirt size|travel\w*|reimburs\w*)\b", re.I)
 # Contact details of someone else, such as a referrer, are not the student's own details.
 _OTHER_PERSON = re.compile(r"\b(?:referr\w*|referred by|referral|friend|recommender|reference)\b", re.I)
+# A file field asking for the résumé: the file attached to it is the package's résumé.
+_RESUME_UPLOAD = re.compile(r"\b(?:r[eé]sum[eé]s?|cv|curriculum vitae)\b", re.I)
 _WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _PLACEHOLDERS = re.compile(r"\{\{([a-z_]+)\}\}")
 
@@ -106,7 +109,101 @@ def read(root: Path, identifier: str) -> dict[str, Any]:
     transcript = personal_details.load(root).values.get("transcript", {})
     if transcript.get("may_include"):
         files.append({"path": TRANSCRIPT, "kind": "pdf"})
-    return {"saved_url": app["link"], **result, "selectable_files": files}
+    return {
+        "saved_url": app["link"],
+        **result,
+        "selectable_files": files,
+        "resume_versions": resume_versions(root, app),
+    }
+
+
+def _studio_pdfs_path(root: Path, identifier: str) -> Path:
+    """Which application files were frozen from a Studio version, with that version's structure."""
+    _app, path = _target(root, identifier)
+    return secure_workspace_path(root, path.parent, path.with_name("studio-resumes.json"), "résumé list")
+
+
+def resume_versions(root: Path, app: dict[str, Any]) -> list[dict[str, str]]:
+    """The Studio versions this application can attach: its linked one and the tailored one."""
+    from .studio import tailoring
+    from .studio.db import DB_RELATIVE
+    from .studio.store import Studio
+    from .studio.usage import resume_label
+
+    wanted = [(app.get("resume") or {}).get("version_id")]
+    tailored = read_json(tailoring._path(root, app["application_id"]), {})
+    wanted.append((tailored.get("saved") or {}).get("version"))
+    ids = [item for item in dict.fromkeys(wanted) if isinstance(item, str)]
+    if not ids or not (root / DB_RELATIVE).is_file():
+        return []
+    rows = []
+    with Studio(root) as studio:
+        for version_id in ids:
+            try:
+                rows.append({"version_id": version_id, "label": resume_label(studio.version(version_id))})
+            except WorkspaceStateError:
+                continue  # deleted since
+    return rows
+
+
+def _new_file(folder: Path, name: str, content: bytes) -> Path:
+    """Write a new file named `name`, or `name (2)` and so on; an existing file is never replaced."""
+    stem, suffix = Path(name).stem, Path(name).suffix
+    for number in range(1, 100):
+        try:
+            return application_drafts._publish(
+                folder, name if number == 1 else f"{stem} ({number}){suffix}", content
+            )
+        except FileExistsError:
+            continue
+    raise WorkspaceStateError("Too many résumé files share this name. Rename or remove some first.")
+
+
+def attach_resume(root: Path, identifier: str, version_id: str) -> dict[str, Any]:
+    """Freeze a Studio version as a PDF in the application folder, remembering its structure."""
+    from .studio import export
+    from .studio.store import Studio
+    from .studio.usage import resume_label
+
+    with workspace_lock(root, "application-drafting"):
+        app = applications.find_application(root, identifier)
+        if version_id not in {row["version_id"] for row in resume_versions(root, app)}:
+            raise WorkspaceStateError("Attach the application's résumé or the tailored one.")
+        with Studio(root) as studio:
+            pdf = export.build(studio, version_id, "pdf")
+            structure = submissions.resume_structure(studio, version_id)
+            name = export.file_name(studio, version_id, "pdf")
+            label = resume_label(studio.version(version_id))
+        sha = hashlib.sha256(pdf).hexdigest()
+        listed_path = _studio_pdfs_path(root, identifier)
+        listed = read_json(listed_path, {})
+        present = {row["path"] for row in application_files.list_files(root, app)}
+        # The same PDF attached before is reused, while it is still unchanged.
+        relative = next(
+            (
+                path
+                for path, row in listed.items()
+                if row["sha256"] == sha
+                and row["version_id"] == version_id
+                and path in present
+                and hashlib.sha256(
+                    application_files.application_file(root, identifier, path).read_bytes()
+                ).hexdigest()
+                == sha
+            ),
+            None,
+        )
+        if relative is None:
+            folder = applications.application_folder(root, app["path"])
+            relative = _new_file(folder, name, pdf).relative_to(root).as_posix()
+            listed[relative] = {
+                "sha256": sha,
+                "version_id": version_id,
+                "label": label,
+                "structure": structure,
+            }
+            atomic_json(listed_path, listed)
+    return {**read(root, identifier), "attached": relative}
 
 
 def _origin(url: str) -> tuple[str, str, int] | None:
@@ -143,6 +240,7 @@ def _purpose(row: dict[str, Any]) -> dict[str, Any]:
         "agreement": agreement,
         "student_only": not never_held and (other_person or bool(_STUDENT_ONLY.search(words))),
         "needs_label": not row["label"] and not attestation and (not row["name"] or row["kind"] == "custom"),
+        "resume_upload": row["kind"] == "file" and bool(_RESUME_UPLOAD.search(words)),
     }
 
 
@@ -416,7 +514,9 @@ def edit(
     answers: dict[str, str],
     files: list[str],
     uploads: dict[str, list[str]] | None = None,
+    resume: str | None = None,
 ) -> dict[str, Any]:
+    """Save answers and attachments. `resume` marks the résumé ("" for none); None chooses it."""
     with workspace_lock(root, "application-drafting"):
         current, path = _read_for_update(root, identifier, expected)
         package = current["package"]
@@ -456,9 +556,66 @@ def edit(
         for key, paths in package["uploads"].items():
             for name in paths:
                 _fits(file_fields[key], rows[name])
+        package["resume"] = _designate(root, identifier, package, resume)
         package["details_revision"] = details.revision
         atomic_json(path, {"package": package})
     return read(root, identifier)
+
+
+def _designate(
+    root: Path, identifier: str, package: dict[str, Any], choice: str | None
+) -> dict[str, Any] | None:
+    """Which attachment is the résumé, as the student confirms it.
+
+    The student's mark wins and is kept while that file stays attached. Otherwise the
+    app chooses: a PDF frozen from a Studio version, then a file in a résumé upload field.
+    """
+    paths = [item["path"] for item in package["files"] if item["path"] != TRANSCRIPT]
+    hashes = {item["path"]: item["sha256"] for item in package["files"]}
+    frozen = read_json(_studio_pdfs_path(root, identifier), {})
+
+    def studio(path: str) -> bool:
+        return bool((frozen.get(path) or {}).get("sha256") == hashes[path])
+
+    def entry(path: str, marked: bool) -> dict[str, Any]:
+        row = frozen.get(path) or {}
+        return {
+            "path": path,
+            "name": PurePosixPath(path).name,
+            **({"version_id": row["version_id"], "label": row["label"]} if studio(path) else {}),
+            "marked": marked,
+        }
+
+    if choice == "":
+        return {"path": None, "marked": True}
+    if choice is not None:
+        if choice not in paths:
+            raise WorkspaceStateError("Mark one of the package's attachments as the résumé.")
+        return entry(choice, True)
+    previous = package.get("resume") or {}
+    if previous.get("marked") and (previous["path"] is None or previous["path"] in paths):
+        return entry(previous["path"], True) if previous["path"] else previous
+    for path in paths:
+        if studio(path):
+            return entry(path, False)
+    for field in package["fields"]:
+        if field.get("resume_upload"):
+            for path in package.get("uploads", {}).get(field["id"], []):
+                if path in paths:
+                    return entry(path, False)
+    return None
+
+
+def _resume_studio(root: Path, identifier: str, package: dict[str, Any]) -> dict[str, Any] | None:
+    """The Studio version and structure the designated résumé PDF was frozen from."""
+    designated = package.get("resume") or {}
+    if not designated.get("version_id"):
+        return None
+    row = read_json(_studio_pdfs_path(root, identifier), {}).get(designated["path"])
+    sent = next(item["sha256"] for item in package["files"] if item["path"] == designated["path"])
+    if not row or row["sha256"] != sent or row["version_id"] != designated["version_id"]:
+        return None
+    return {"version_id": row["version_id"], "label": row["label"], "structure": row["structure"]}
 
 
 def _checked(root: Path, identifier: str, package: dict[str, Any]) -> dict[str, str]:
@@ -487,6 +644,11 @@ def _checked(root: Path, identifier: str, package: dict[str, Any]) -> dict[str, 
     for field in package["fields"]:
         for name in package.get("uploads", {}).get(field["id"], []):
             _fits(field, files[name])
+    designated = package.get("resume") or {}
+    if designated.get("path") is not None and designated["path"] not in files.keys() - {TRANSCRIPT}:
+        raise WorkspaceStateError("The marked résumé is not one of the package's attachments.")
+    if designated.get("version_id") and _resume_studio(root, identifier, package) is None:
+        raise WorkspaceStateError("The résumé PDF no longer matches its Studio version. Attach it again.")
     return authorized
 
 
@@ -632,10 +794,13 @@ def record_confirmed(
     if TRANSCRIPT in paths:
         private["transcript"] = authorized["transcript"]
         paths.remove(TRANSCRIPT)
+    designated = (package.get("resume") or {}).get("path")
     return submissions.record_submission(
         root,
         identifier,
         files=paths,
+        resume_file=designated,
+        resume_studio=_resume_studio(root, identifier, package) if designated else None,
         answers=[
             {"prompt": field["label"], "text": answers[field["id"]]}
             for field in package["fields"]
@@ -646,6 +811,7 @@ def record_confirmed(
             "url": package["url"],
             **({"submit_url": package["submit_url"]} if "submit_url" in package else {}),
             "file_hashes": {item["path"]: item["sha256"] for item in package["files"]},
+            **({"resume": package["resume"]} if package.get("resume") else {}),
             "form": package["fields"],
             "answers": answers,
             **({"observed": observed, "uploads": package.get("uploads", {})} if observed is not None else {}),
