@@ -148,6 +148,10 @@ def agent_router(root: Path) -> APIRouter:
                 str(exc) if isinstance(exc, WorkspaceStateError) else "The AI run could not use this input."
             )
             return run.finish(error=message)
+        except Exception:
+            # An unexpected error still ends the run, so it can be reviewed and undone.
+            run.finish(error="The AI run stopped because of an unexpected error.")
+            raise
         return run.finish(output=output)
 
     @router.get("/runs/{identifier}")

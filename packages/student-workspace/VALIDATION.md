@@ -1,5 +1,29 @@
 # Validation
 
+## 0.5.1 official-page fallback: core changes (2026-12-09)
+
+The Opportunity Discovery official-page fix (see that package's VALIDATION.md)
+touched the core in three places. `web/agent_api.py` now ends a run that hits an
+unexpected error, so it can still be reviewed and undone instead of staying
+`running`. `changes.py` undo deletes a whole-document record that the change
+created (previously it failed with "proposed document must be an object" unless
+the change used `exact_undo`); `test_context.py` covers it. `test_ai_foundation.py`
+fake pages now show each lead's own title, and the cross-site redirect points to
+`example.org`.
+
+| Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Ruff format and lint, including the release scripts, and mypy (66 files) | Passed | Passed |
+| Full pytest suite | 528 passed | 528 passed |
+
+After the Opportunity Discovery pick label (same day), the refresh test in
+`test_ai_foundation.py` also checks the change labels. The same checks passed
+again on both versions, with 528 passed each when each suite ran on its own. In
+one run with both versions' core and Opportunity Discovery suites running at
+once, `test_tailoring_uses_independent_readers_and_waits_for_review` failed on
+3.15; it passed alone and in the full 3.15 suite afterwards, so it looks
+load-sensitive.
+
 ## Résumé in confirmed packages (2026-12-08)
 
 Confirmed-package submissions now record which attachment was the résumé,

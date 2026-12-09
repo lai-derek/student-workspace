@@ -551,3 +551,25 @@ def test_record_writes_do_not_follow_a_junction(root, tmp_path):
     with pytest.raises(WorkspaceStateError):
         ask(root, plan())
     assert list(Path(outside).iterdir()) == []
+
+
+def test_undo_removes_a_whole_document_the_change_created(root, monkeypatch):
+    profile = "knowledge/demo/profile.json"
+
+    def prepare_profile(root, kind, payload):
+        return PreparedChange(profile, "profile", payload, "Save the profile.", "The profile.", False)
+
+    install(
+        monkeypatch,
+        demo=provider(
+            CHANGE_KINDS=("save-profile",),
+            CHANGE_STORAGE={"save-profile": changes.RecordStorage(collection=None)},
+            prepare_change=prepare_profile,
+        ),
+    )
+    change = propose(root, "demo", "save-profile", {"roles": ["research"]})
+    confirm(root, change["change_id"], reply="yes")
+    assert json.loads((root / profile).read_text(encoding="utf-8")) == {"roles": ["research"]}
+
+    assert undo(root, change["change_id"])["status"] == "undone"
+    assert not (root / profile).exists()

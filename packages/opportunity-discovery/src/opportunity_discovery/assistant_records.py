@@ -102,6 +102,13 @@ def _official_source(root: Path, identifier: str, check: dict[str, Any]) -> tupl
     return manifest["generation_id"], url
 
 
+def pick_label(disposition: str, board_state: str) -> str:
+    """Name the change by the Assistant's decision. A pick the board can't yet promote needs research."""
+    if disposition != "promote":
+        return "AI opportunity deferral"
+    return "AI opportunity pick" if board_state == "active" else "AI opportunity pick, needs research"
+
+
 def recheck_change(root: Path, kind: str, record: dict[str, Any]) -> None:
     from .discovery import default_manifest_path, load_current_queue
 
@@ -171,7 +178,7 @@ def prepare_change(root: Path, kind: str, payload: dict[str, Any]) -> PreparedCh
             ".student-workspace/board.json",
             identifier,
             record,
-            "AI opportunity pick" if record["board_state"] == "active" else "AI opportunity deferral",
+            pick_label(payload["disposition"], record["board_state"]),
             "Saves the review to Opportunities.",
             consequential=False,
         )

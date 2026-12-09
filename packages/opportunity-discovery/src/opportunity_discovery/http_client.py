@@ -439,12 +439,13 @@ class Fetcher:
             max_response_bytes if max_response_bytes is not None else self.cfg.fetch.max_response_bytes
         )
         for redirect_count in range(self.cfg.fetch.max_redirects + 1):
+            # The caller's guard sees each redirect before its host is even resolved.
+            if redirect_count and redirect_guard is not None and (error := redirect_guard(current)):
+                raise ValueError(error)
             destination_error = self._destination_error(current, allowed_hosts)
             if destination_error:
                 raise ValueError(destination_error)
             if redirect_count and redirect_guard is not None:
-                if error := redirect_guard(current):
-                    raise ValueError(error)
                 if self.cfg.fetch.respect_robots and not self._robots_allows(current):
                     raise ValueError("redirect disallowed by robots.txt")
                 self.throttle.wait(urlsplit(current).hostname or "")
