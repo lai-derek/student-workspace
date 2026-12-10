@@ -397,7 +397,10 @@ def undo(root: Path, change_id: str) -> dict[str, Any]:
                     else:
                         atomic_text(path, before_bytes.decode("utf-8"))
             elif current == change["after"]:
-                atomic_json(path, _record_document(path, change["record_id"], change["before"], storage))
+                if storage.collection is None and change["before"] is None:
+                    path.unlink(missing_ok=True)  # the change created this file
+                else:
+                    atomic_json(path, _record_document(path, change["record_id"], change["before"], storage))
             elif current != change["before"]:
                 raise WorkspaceStateError(
                     f"{change['record_id']} changed again after {change_id}; undo the newer change first"

@@ -9,6 +9,7 @@ Nothing here signs in, and sites known to need a login are not contacted.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from dataclasses import dataclass
@@ -111,14 +112,24 @@ def login_only(url: str) -> bool:
     return any(host == name or host.endswith("." + name) for name in LOGIN_ONLY)
 
 
-def _fetched_json(fetcher: Fetcher, url: str) -> tuple[Any, str]:
-    out = fetcher.fetch(url, use_cache_fallback=False)
+@dataclass(frozen=True)
+class JobAnswer:
+    """A job site's own answer for one posting, or why there isn't one."""
+
+    job: dict[str, Any] | None
+    reason: str = ""
+    gone: bool = False  # the job site says the posting doesn't exist any more
+
+
+def _fetched_json(fetcher: Fetcher, url: str) -> tuple[Any, JobAnswer]:
+    # Job-site endpoints never need to leave their own host.
+    out = fetcher.fetch(url, use_cache_fallback=False, allowed_hosts={urlsplit(url).hostname or ""})
     if not out.ok or not out.text:
-        return None, _failure(out)
+        return None, JobAnswer(None, _failure(out), gone=out.status in (404, 410))
     try:
-        return json.loads(out.text), ""
+        return json.loads(out.text), JobAnswer(None)
     except ValueError:
-        return None, "the job site's answer could not be read"
+        return None, JobAnswer(None, "the job site's answer could not be read")
 
 
 def _failure(out: FetchOutcome) -> str:
@@ -131,45 +142,115 @@ def _failure(out: FetchOutcome) -> str:
     return f"the page could not be read ({out.error or out.status})"
 
 
-def _supported(fetcher: Fetcher, link: PostingLink) -> tuple[RawOpportunity | None, str]:
-    limit = DEFAULT_EXCERPT_CHARS
+def job_answer(fetcher: Fetcher, link: PostingLink, url: str = "") -> JobAnswer:
+    """One posting from the public endpoint the collector reads for its job site.
+
+    `url` is the posting's own link, needed only for Workday, whose endpoint is on that host.
+    """
     org, req = link.org or "", link.req_id or ""
     if link.provider == "greenhouse":
-        job, error = _fetched_json(fetcher, f"https://boards-api.greenhouse.io/v1/boards/{org}/jobs/{req}")
+        job, failed = _fetched_json(fetcher, f"https://boards-api.greenhouse.io/v1/boards/{org}/jobs/{req}")
         if isinstance(job, dict) and str(job.get("id")) == req:
-            return GreenhouseAdapter()._record(job, org, limit), ""
+            return JobAnswer(job)
     elif link.provider == "lever":
         host = "api.eu.lever.co" if link.site == "eu" else "api.lever.co"
-        job, error = _fetched_json(fetcher, f"https://{host}/v0/postings/{org}/{req}?mode=json")
+        job, failed = _fetched_json(fetcher, f"https://{host}/v0/postings/{org}/{req}?mode=json")
         if isinstance(job, dict) and job.get("id") == req and isinstance(job.get("hostedUrl"), str):
-            return LeverAdapter()._record(job, org, limit), ""
+            return JobAnswer(job)
     elif link.provider == "ashby":
         # Ashby has no public endpoint for one posting; this is the board the collector reads.
-        board, error = _fetched_json(fetcher, f"https://api.ashbyhq.com/posting-api/job-board/{org}")
+        board, failed = _fetched_json(fetcher, f"https://api.ashbyhq.com/posting-api/job-board/{org}")
         jobs = board.get("jobs") if isinstance(board, dict) else None
         for job in jobs if isinstance(jobs, list) else []:
             if isinstance(job, dict) and str(job.get("id")).lower() == req:
-                return AshbyAdapter()._record(job, org, limit), ""
+                return JobAnswer(job)
         if isinstance(jobs, list):
-            error = "the job board doesn't list this posting any more"
+            failed = JobAnswer(None, "the job board doesn't list this posting any more", gone=True)
     elif link.provider == "smartrecruiters":
-        job, error = _fetched_json(
+        job, failed = _fetched_json(
             fetcher, f"https://api.smartrecruiters.com/v1/companies/{org}/postings/{req}"
         )
         if isinstance(job, dict) and str(job.get("id")) == req:
-            return SmartRecruitersAdapter()._record(job, org, limit), ""
+            return JobAnswer(job)
+    elif link.provider == "workday":
+        host = urlsplit(url).hostname or ""
+        site, _, rest = (link.site or "").partition("/job/")
+        page, failed = _fetched_json(fetcher, f"https://{host}/wday/cxs/{org}/{site}/job/{rest}")
+        job = page.get("jobPostingInfo") if isinstance(page, dict) else None
+        if isinstance(job, dict) and job.get("title"):
+            return JobAnswer(job)
     else:
-        error = "the job site is not supported"
-    return None, error or "the job site's answer did not contain this posting"
+        return JobAnswer(None, "the job site is not supported")
+    return JobAnswer(None, failed.reason or "the job site's answer did not contain this posting", failed.gone)
+
+
+def _obj(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def posting_html(provider: str, job: dict[str, Any]) -> str:
+    """A job site's answer as HTML, to be read like the posting page.
+
+    Job-site JSON is untrusted, so a field of an unexpected type is skipped, never an error.
+    """
+    title: Any
+    place: Any
+    if provider == "greenhouse":
+        title, place = job.get("title"), _obj(job.get("location")).get("name")
+        body = html.unescape(str(job.get("content") or ""))  # Greenhouse escapes its HTML once
+    elif provider == "lever":
+        title, place = job.get("text"), _obj(job.get("categories")).get("location")
+        lists = "".join(
+            f"<h3>{html.escape(str(item.get('text') or ''))}</h3><ul>{item.get('content') or ''}</ul>"
+            for item in _dicts(job.get("lists"))
+        )
+        body = "\n".join((str(job.get("description") or ""), lists, str(job.get("additional") or "")))
+    elif provider == "ashby":
+        title, place = job.get("title"), job.get("location")
+        body = str(job.get("descriptionHtml") or "") or html.escape(str(job.get("descriptionPlain") or ""))
+    elif provider == "smartrecruiters":
+        title, place = job.get("name"), _obj(job.get("location")).get("fullLocation")
+        body = "".join(
+            f"<h3>{html.escape(str(item.get('title') or ''))}</h3>{item.get('text') or ''}"
+            for item in _dicts(_obj(job.get("jobAd")).get("sections"))
+        )
+    elif provider == "workday":
+        title, place = job.get("title"), job.get("location")
+        body = str(job.get("jobDescription") or "")
+    else:
+        return ""
+    head = "".join(
+        f"<{tag}>{html.escape(value)}</{tag}>"
+        for tag, value in (("h1", title), ("p", place))
+        if isinstance(value, str) and value.strip()
+    )
+    return f"{head}\n{body}"
+
+
+def _supported(fetcher: Fetcher, link: PostingLink) -> tuple[RawOpportunity | None, str]:
+    answer = job_answer(fetcher, link)
+    if answer.job is None:
+        return None, answer.reason
+    org, limit = link.org or "", DEFAULT_EXCERPT_CHARS
+    if link.provider == "greenhouse":
+        return GreenhouseAdapter()._record(answer.job, org, limit), ""
+    if link.provider == "lever":
+        return LeverAdapter()._record(answer.job, org, limit), ""
+    if link.provider == "ashby":
+        return AshbyAdapter()._record(answer.job, org, limit), ""
+    return SmartRecruitersAdapter()._record(answer.job, org, limit), ""
 
 
 def _workday(fetcher: Fetcher, url: str, link: PostingLink) -> tuple[RawOpportunity | None, str]:
-    host = urlsplit(url).hostname or ""
-    site, _, rest = (link.site or "").partition("/job/")
-    page, error = _fetched_json(fetcher, f"https://{host}/wday/cxs/{link.org}/{site}/job/{rest}")
-    job = page.get("jobPostingInfo") if isinstance(page, dict) else None
-    if not isinstance(job, dict) or not job.get("title"):
-        return None, error or "the job site's answer did not contain this posting"
+    answer = job_answer(fetcher, link, url)
+    job = answer.job
+    if job is None:
+        return None, answer.reason
     content = str(job.get("jobDescription") or "")
     facts = extract_description(content)
     title, location = str(job["title"]), str(job.get("location") or "") or description_location(content)

@@ -1,5 +1,121 @@
 # Validation
 
+## 0.3.3 in Student Workspace 0.5.1: official-page fallback chain (2026-12-08)
+
+Official-page checks now read supported job sites (Greenhouse, Lever, Ashby,
+SmartRecruiters, Workday) through the collector's public endpoints first. For a
+company page with `gh_jid` or `ashby_jid`, the board comes from the source that
+collected the lead. Redirects may stay on the recorded link's registrable domain
+by the Public Suffix List (`publicsuffixlist`, a new dependency). Whether a page
+shows the posting is left to the tool-less reader (see the review follow-up
+below). Failed checks return the collected
+excerpt, marked as unconfirmed. The redirect guard now runs before a redirect's
+host is resolved. Collection, identity, scoring and adapters are unchanged.
+
+| Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Deterministic pytest suite with coverage | 644 passed, 86% | 644 passed, 86% |
+| Ruff format, Ruff lint and mypy | Passed | Passed |
+| `opdisc audit .` | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| Core checks (one core test fixture changed) | Not run | Ruff, mypy, 527 passed |
+
+`tests/test_official.py` (synthetic fixtures in `tests/fixtures/official/`)
+covers these cases:
+
+- a `boards.greenhouse.io` 301 to `job-boards`;
+- a subdomain move on one company domain;
+- a cross-site redirect blocked before it is requested, with the domain in the message;
+- `acme.github.io` to `other.github.io` blocked;
+- a same-site redirect to sign-in blocked;
+- a redirect to another page on the same site read for the reader to judge;
+- an Ashby script-only page read through Ashby's endpoint;
+- a company `gh_jid` shell read through the collected source's board, and not read that way without it;
+- a job-site failure falling back to the page;
+- failed checks giving the excerpt, the link and the paste option;
+- a link that redaction would change being left out;
+- job-site answers with fields of unexpected types read without an error.
+
+Live, in a disposable workspace outside the repository (2026-12-08, Python 3.15.2):
+
+- `opdisc run --force`: 240 of 249 sources succeeded and 22,020 leads were
+  collected; 19,479 have a description excerpt.
+- `opdisc validate-sources`: 234 validated, 6 valid-empty, 25 quarantined and
+  9 failed. All 9 failures are HTTP 404s for whole boards (4 Ashby, 3 Greenhouse,
+  2 Lever). The same sources failed in collection; their registry entries need
+  review separately.
+- Sample of two random active leads for each of the eight largest hosts (89.4%
+  of leads), checked with the previous `fetch_page` and then with `check_lead`:
+
+| Host (share) | Before | After |
+| --- | --- | --- |
+| boards.greenhouse.io (39.2%) | 2 failed: redirects to another domain | 2 passed through the job site |
+| job-boards.greenhouse.io (26.4%) | 2 passed | 2 passed through the job site |
+| jobs.ashbyhq.com (11.7%) | 2 failed: no visible text | 2 passed through the job site |
+| jobs.lever.co (8.0%) | 2 passed | 2 passed through the job site |
+| careers.datadoghq.com, www.coinbase.com, careers.airbnb.com (3.8%) | 6 passed | 6 passed through the job site, using the collected source's board |
+| www.jumptrading.com (0.3%) | 2 passed with an 887-character shell that did not show the title | 2 passed through the job site, using the collected source's board |
+
+On the same leads, the page route alone (no job-site read) passed 12 of 16.
+Both `boards.greenhouse.io` leads followed the redirect to `job-boards`. Both
+Jump leads were reported as "couldn't confirm" because the shell did not show
+the title. Both Ashby leads still failed with no visible text. The sample is
+small and was taken on one day.
+
+Review follow-up (2026-12-09): a code review found the title match rejected
+leads whose collected titles never appear verbatim on the page (sitemap titles
+built from URL slugs, shortened list titles, RSS titles with an employer
+prefix), and the redirect test reported "may be closed" when a site moved the
+posting ID into the query string. Both heuristics were removed: the reader's
+`supports_current_opportunity` and `availability` already make those calls.
+The Jump shell above would now go to the reader instead of failing; it is read
+through the job site first in any case. `posting_html` now skips job-site fields
+of unexpected types instead of raising, and the app ends a run that hits an
+unexpected error (core `web/agent_api.py`), so it can still be undone.
+
+| Check after the follow-up | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Deterministic pytest suite with coverage | 646 passed, 86% | 646 passed, 86% |
+| Ruff format, Ruff lint and mypy | Passed | Passed |
+| `opdisc audit .` | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| Core checks (see the core VALIDATION.md) | Ruff, mypy, 528 passed | Ruff, mypy, 528 passed |
+
+The live sample was not repeated after the follow-up; every lead in it was read
+through the job site, which the follow-up did not change.
+
+Live run of the 0.5.1 Assistant tasks (2026-12-09, Windows Python 3.14.10). The
+owner's ChatGPT usage was exhausted, so the run went through a personal
+development connection that sends the app's model calls to the installed Claude
+Code CLI (model `sonnet`). That connection is not part of this change and is
+unmerged; it needed one fix during the run (the model called the app's functions
+as Claude Code tools instead of returning them). Everything else was this
+branch's code, on a disposable synthetic workspace with the 2026-12-08
+collection (22,021 leads):
+
+- **Set up my opportunity profile** (66 s) imported the inbox résumé and proposed
+  the screening profile with evidence, plus two knowledge-file edits for review.
+  It left citizenship, GPA and opportunity type blank. Confirming the profile
+  worked.
+- **Refresh recommendations** (3 min 51 s) checked 10 leads on official pages:
+  8 were read through the job site, and 2 failed with no visible text and
+  returned the collected excerpt marked unconfirmed, with the paste option. It
+  saved 2 picks and 6 deferrals with eligibility conclusions.
+- **Undo run** removed all 16 changes; the board and findings were empty again.
+
+The run review labelled both picks "AI opportunity deferral": their pages did not
+state whether the posting was open, so the board held them for research, and the
+label followed the board state. `pick_label` now names the change by the
+Assistant's decision ("AI opportunity pick, needs research" in that case);
+`tests/test_assistant_records.py` covers the three cases, and the core's
+refresh test checks the labels. The Sign in with ChatGPT connection was not run
+live; this change does not touch it.
+
+| Check after the pick label | Windows Python 3.14.10 | Windows Python 3.15.2 |
+| --- | --- | --- |
+| Deterministic pytest suite with coverage | 649 passed, 86% | 649 passed, 86% |
+| Ruff format, Ruff lint and mypy | Passed | Passed |
+| `opdisc audit .` | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| Core checks (see the core VALIDATION.md) | Ruff, mypy, 528 passed | Ruff, mypy, 528 passed |
+
 ## 0.3.3 in Student Workspace 0.5.1 (2026-12-07)
 
 | Check | Windows Python 3.14.10 | Windows Python 3.15.2 |
