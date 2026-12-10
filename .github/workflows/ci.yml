@@ -3,7 +3,30 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - "**"
+      - ".github/**"
+      # Docs nothing reads at build or test time. Release notes are read by
+      # build_release.py and an installer test, so they still run CI.
+      - "!README.md"
+      - "!ARCHITECTURE.md"
+      - "!docs/**"
+      - "docs/releases/**"
+      - "!packages/student-workspace/docs/**"
   pull_request:
+    paths:
+      - "**"
+      - ".github/**"
+      - "!README.md"
+      - "!ARCHITECTURE.md"
+      - "!docs/**"
+      - "docs/releases/**"
+      - "!packages/student-workspace/docs/**"
+
+# A new push to a pull request cancels its older run. Runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,6 +44,13 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.14", "3.15"]
+        # Installer tests that build real virtual environments take about two
+        # thirds of the core suite's time, so only one Python version runs them.
+        include:
+          - python-version: "3.14"
+            pytest-args: -m "not venv_install"
+          - python-version: "3.15"
+            pytest-args: ""
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -40,7 +70,7 @@ jobs:
           mypy
           ruff format --check --config pyproject.toml ../../scripts
           ruff check --config pyproject.toml ../../scripts
-          python -m pytest
+          python -m pytest ${{ matrix.pytest-args }}
 
       - name: opportunity-discovery
         working-directory: packages/opportunity-discovery

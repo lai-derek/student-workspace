@@ -76,5 +76,5 @@ actually gone from a *successful* live fetch of its source. For
 1. Measure with the queries above; write findings into an audit note.
 2. Propose diffs (code, routing, registry) — small and reviewable.
 3. Update fixtures; run `ruff`, `mypy`, full pytest, `opdisc validate-sources`.
-4. Record commands + results in `docs/VALIDATION.md`.
+4. Record commands + results in the maintainer's private notes, not in this repository.
 5. Only after review do changes enter production configuration.

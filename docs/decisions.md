@@ -279,7 +279,7 @@ record and moves Opportunities into the app. 0.4.0 adds the application page,
 submissions and review. Interview Prep (0.5.0) follows because
 it needs a stable application, a dated posting and the résumé that was sent. AI
 inside the app (0.6.0) and a desktop app (0.7.0) come after and need their own
-planning. See the [updates plan](app-updates-plan.md).
+planning. See the updates plan.
 
 **How we'll know.** Each update works without the next one.
 

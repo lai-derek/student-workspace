@@ -147,4 +147,4 @@ evidence, not synthetic adapter fixtures or production validation. Before enabli
 sources, implement the original proposal's program-page prerequisites, fixtures,
 health/failure handling and stable family/cycle identities; run the full suite,
 isolated live source validation and publication audit, and record the results in
-`docs/VALIDATION.md`.
+the maintainer's private notes, not in this repository.

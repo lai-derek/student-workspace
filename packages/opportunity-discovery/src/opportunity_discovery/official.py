@@ -22,7 +22,7 @@ from publicsuffixlist import PublicSuffixList
 from student_workspace.agent.posting import split_html
 from student_workspace.state import WorkspaceStateError, valid_url
 
-from .http_client import Fetcher
+from .http_client import NOT_WEB_REDIRECT, Fetcher
 from .models import SourceSpec
 from .single import PostingLink, job_answer, login_only, parse_link, posting_html
 
@@ -31,6 +31,7 @@ _GATE_PATH = re.compile(r"(?:^|/)(?:login|signin|sign-in|log-in|oauth2?|captcha|
 _BOARD = re.compile(r"[A-Za-z0-9][\w.-]*")
 
 _OTHER_SITE = "redirects to another site: "
+_NOT_WEB = NOT_WEB_REDIRECT
 UNCONFIRMED = "Collected with the lead; not confirmed on the official page."
 
 
@@ -88,7 +89,10 @@ def _same_site(recorded: str) -> Callable[[str], str | None]:
     """
 
     def guard(url: str) -> str | None:
-        destination = site(urlsplit(url).hostname or "")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return _NOT_WEB
+        destination = site(parts.hostname)
         return _OTHER_SITE + destination if destination != recorded else _gate(url)
 
     return guard
@@ -121,7 +125,7 @@ def fetch_page(fetcher: Fetcher, url: str) -> tuple[str, str, str]:
     if response.status in {404, 410}:
         raise MaybeClosed("The official page no longer exists, so the posting may be closed.")
     if not response.ok or not response.text:
-        if response.error and response.error.startswith(_OTHER_SITE):
+        if response.error and response.error.startswith((_OTHER_SITE, _NOT_WEB)):
             raise WorkspaceStateError(f"The page {response.error}.")
         if response.error and "requires sign-in" in response.error:
             raise WorkspaceStateError("The site requires sign-in or verification.")

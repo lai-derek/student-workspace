@@ -42,7 +42,7 @@ checkout; it never belongs in public exports or fixtures.
    Adapters must distinguish a valid empty result from a failure.
 5. **Architectural or scoring changes require validation.** Update fixtures,
    run the full suite, run `opdisc validate-sources`, and record results in
-   `docs/VALIDATION.md`. Do not silently change identity, reconciliation, or
+   the maintainer's private notes, not in this repository. Do not silently change identity, reconciliation, or
    scoring semantics — stable IDs must survive so downstream dismissals
    persist across runs.
 6. **Automatic scheduled runs must not rewrite source rules, code, weights,

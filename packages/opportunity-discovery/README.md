@@ -39,6 +39,6 @@ an opportunity; the application opens in **Applications**.
 - [Troubleshooting](docs/TROUBLESHOOTING.md).
 - [Review commands](docs/PRIVATE_WORKSPACE_OPERATIONS.md) and [integration contract](docs/INTEGRATION_CONTRACT.md), mostly for your AI agent.
 - [Architecture](docs/ARCHITECTURE.md), [data model](docs/DATA_MODEL.md), [adapters](docs/ADAPTERS.md).
-- Contributors: read `AGENTS.md`; current checks are in [docs/VALIDATION.md](docs/VALIDATION.md).
+- Contributors: read `AGENTS.md`; checks are in the repository's `.github/workflows/ci.yml`.
 
 MIT license; see [LICENSE](LICENSE).

@@ -195,6 +195,7 @@ def test_release_documents_validate_against_the_schema(releases):
     jsonschema.validate(json.loads((REPO / "student-workspace-tool.json").read_text()), registry_schema)
 
 
+@pytest.mark.venv_install
 def test_fresh_install_with_a_tool_and_option(tmp_path, releases):
     root = tmp_path / "Student Workspace"
     result = installer.install(root, releases["r1"], options={"fake-tool": ["flag"]})
@@ -217,6 +218,7 @@ def test_fresh_install_with_a_tool_and_option(tmp_path, releases):
     assert cli(root, "check", str(root)).returncode == 0
 
 
+@pytest.mark.venv_install
 def test_a_tool_the_student_had_not_installed_arrives_with_its_options_off(tmp_path, releases):
     root = tmp_path / "workspace"
     installer.install(root, releases["core-only"])
@@ -229,6 +231,7 @@ def test_a_tool_the_student_had_not_installed_arrives_with_its_options_off(tmp_p
     assert (root / "fake-tool-data" / "setup.txt").read_text() == "0.1.0 "
 
 
+@pytest.mark.venv_install
 def test_add_tool_then_update_keeps_personal_files_and_rolls_back_a_failure(tmp_path, releases):
     root = tmp_path / "workspace"
     installer.install(root, releases["core-only"])
@@ -313,6 +316,7 @@ def test_same_version_git_checkout_is_protected_during_reinstall(tmp_path, relea
     assert (root / "tools/student-workspace/.git").is_dir()
 
 
+@pytest.mark.venv_install
 def test_repair_with_a_missing_environment_backs_up_before_replacing_tools(tmp_path, releases):
     root = tmp_path / "workspace"
     installer.install(root, releases["core-only"])
@@ -330,6 +334,7 @@ def test_repair_with_a_missing_environment_backs_up_before_replacing_tools(tmp_p
     assert not list((root / "tools").glob(".staging-*"))
 
 
+@pytest.mark.venv_install
 def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, releases):
     root = tmp_path / "workspace"
     installer.install(root, releases["r1"])
@@ -352,6 +357,7 @@ def test_final_check_errors_roll_back_and_staleness_is_allowed(tmp_path, release
     assert cli(root, "--version").stdout.strip() == "student-workspace 0.1.1"
 
 
+@pytest.mark.venv_install
 def test_update_reports_a_preexisting_error_and_rolls_back_for_an_additional_error(tmp_path, releases):
     root = tmp_path / "workspace"
     installer.install(root, releases["r1"])

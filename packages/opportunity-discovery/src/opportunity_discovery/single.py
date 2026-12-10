@@ -293,6 +293,22 @@ def _address(value: Any) -> str | None:
     return ", ".join(str(part) for part in parts if isinstance(part, str) and part) or None
 
 
+SCRIPT_ONLY = "the page shows its posting only through script; paste its text or use an image"
+
+
+def script_only(html: str) -> bool:
+    """A page whose posting loads by script: it runs scripts, has no posting data and almost no text."""
+    soup = BeautifulSoup(html, "html.parser")
+    if not any(tag.get("type", "").lower() != "application/ld+json" for tag in soup.find_all("script")):
+        return False
+    if _text((_select_jsonld(soup, "JobPosting") or {}).get("description")):
+        return False
+    for tag in soup(["script", "style", "nav", "header", "footer", "noscript", "title"]):
+        tag.decompose()
+    main = soup.select_one("main, article") or soup.body or soup
+    return len(main.get_text(" ", strip=True)) < 200
+
+
 def read_page(html: str, url: str, link: PostingLink) -> RawOpportunity | None:
     """What a public page says about itself. Fields it doesn't state stay unknown."""
     soup = BeautifulSoup(html, "html.parser")
@@ -341,6 +357,8 @@ def _ai_page(fetcher: Fetcher, url: str, link: PostingLink) -> FetchedPosting | 
     final = out.final_url or url
     if login_only(final):
         return FetchedPosting(None, "this site needs a sign-in", login=True)
+    if script_only(out.text):
+        return None  # a job site's own listing may still answer; otherwise the student pastes it
     raw = read_page(out.text, final, link)
     if raw is None:
         return None
@@ -392,6 +410,8 @@ def fetch_posting(fetcher: Fetcher, url: str, *, for_ai: bool = False) -> Fetche
         return FetchedPosting(None, reason or _failure(out), login=out.status in (401, 403))
     if "html" not in (out.content_type or "html"):
         return FetchedPosting(None, "the link is a file, not a page")
+    if script_only(out.text):
+        return FetchedPosting(None, SCRIPT_ONLY)
     raw = read_page(out.text, url, link)
     if raw is None:
         return FetchedPosting(None, "the page asks for a sign-in or has no posting to read", login=True)

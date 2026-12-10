@@ -718,12 +718,14 @@ adapter = "ashby"
 landing_url = "https://jobs.ashbyhq.com/cursor"
 endpoint_config = { board = "cursor" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 113 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "greenhouse-generalmatter"
@@ -913,12 +915,14 @@ adapter = "greenhouse"
 landing_url = "https://boards.greenhouse.io/abnormalsecurity"
 endpoint_config = { board = "abnormalsecurity" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 80 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "ashby-allen-control-systems"
@@ -958,12 +962,14 @@ adapter = "lever"
 landing_url = "https://jobs.lever.co/aircall"
 endpoint_config = { board = "aircall" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 77 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "greenhouse-thenuclearcompany"
@@ -1198,12 +1204,14 @@ adapter = "ashby"
 landing_url = "https://jobs.ashbyhq.com/beaconsoftware"
 endpoint_config = { board = "beaconsoftware" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 51 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "lever-allegiantair"
@@ -1318,12 +1326,14 @@ adapter = "greenhouse"
 landing_url = "https://boards.greenhouse.io/apolloio"
 endpoint_config = { board = "apolloio" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 44 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; the company now posts on Ashby, see ashby-apollo"
 
 [[sources]]
 source_id = "ashby-ridealso"
@@ -2998,12 +3008,14 @@ adapter = "greenhouse"
 landing_url = "https://boards.greenhouse.io/aperaaiinc"
 endpoint_config = { board = "aperaaiinc" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 8 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "greenhouse-xantium"
@@ -3073,12 +3085,14 @@ adapter = "ashby"
 landing_url = "https://jobs.ashbyhq.com/aditude"
 endpoint_config = { board = "aditude" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 7 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "ashby-alljoined"
@@ -3418,12 +3432,14 @@ adapter = "ashby"
 landing_url = "https://jobs.ashbyhq.com/anything"
 endpoint_config = { board = "anything" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 4 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; no public Greenhouse, Lever or Ashby board found under related names"
 
 [[sources]]
 source_id = "ashby-anterior"
@@ -3748,12 +3764,14 @@ adapter = "lever"
 landing_url = "https://jobs.lever.co/anyscale"
 endpoint_config = { board = "anyscale" }
 categories = ["internship", "early-career"]
-tags = ["ats", "official-board"]
+tags = ["ats", "official-board", "quarantine-record"]
 cadence_hours = 24
 official_source = true
-validation_status = "validated"
-last_validated = "2026-08-22"
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-09"
 provenance_note = "discovered via public aggregate feeds; live probe returned 1 postings (2026-08-22)"
+quarantine_reason = "board returned HTTP 404 on 2026-12-09; the company now posts on Ashby, see ashby-anyscale"
 
 [[sources]]
 source_id = "workday-nvidia-unresolved"
@@ -4114,3 +4132,33 @@ validation_status = "quarantined"
 last_validated = "2026-08-22"
 provenance_note = "returns HTTP 202 challenge at validation time; quarantined"
 quarantine_reason = "returns HTTP 202 challenge at validation time; quarantined"
+
+[[sources]]
+source_id = "ashby-apollo"
+display_name = "Apollo.io"
+organization = "Apollo.io"
+adapter = "ashby"
+landing_url = "https://jobs.ashbyhq.com/apollo"
+endpoint_config = { board = "apollo" }
+categories = ["internship", "early-career"]
+tags = ["ats", "official-board"]
+cadence_hours = 24
+official_source = true
+validation_status = "validated"
+last_validated = "2026-12-09"
+provenance_note = "replaces a board that returned HTTP 404; live probe returned 28 postings (2026-12-09)"
+
+[[sources]]
+source_id = "ashby-anyscale"
+display_name = "Anyscale"
+organization = "Anyscale"
+adapter = "ashby"
+landing_url = "https://jobs.ashbyhq.com/anyscale"
+endpoint_config = { board = "anyscale" }
+categories = ["internship", "early-career"]
+tags = ["ats", "official-board"]
+cadence_hours = 24
+official_source = true
+validation_status = "validated"
+last_validated = "2026-12-09"
+provenance_note = "replaces a board that returned HTTP 404; live probe returned 24 postings (2026-12-09)"
