@@ -24,6 +24,16 @@ export interface WorkspaceStatus {
   tools: ToolStatus[];
 }
 
+export interface WorkspaceSettings {
+  agent_files: boolean;
+}
+
+/** The one daily collection task: on for this workspace, or the other workspace it runs for. */
+export interface DailyCollection {
+  enabled: boolean;
+  other_workspace: string | null;
+}
+
 export interface Evidence {
   id: string;
   title: string;
@@ -411,6 +421,11 @@ const v = (id: string, rest = "") => studio(`/versions/${encodeURIComponent(id)}
 export const api = {
   sections: () => request<Section[]>("GET", "/api/sections"),
   workspace: () => request<WorkspaceStatus>("GET", "/api/workspace"),
+  workspaceSettings: () => request<WorkspaceSettings>("GET", "/api/workspace/settings"),
+  setUpAgentFiles: () => request<WorkspaceSettings>("POST", "/api/workspace/agent-files", {}),
+  dailyCollection: () => request<DailyCollection>("GET", "/api/tools/opportunity-discovery/daily-collection"),
+  setDailyCollection: (enabled: boolean) =>
+    request<DailyCollection>("POST", "/api/tools/opportunity-discovery/daily-collection", { enabled }),
 
   applications: () => request<ApplicationList>("GET", "/api/applications"),
   application: (id: string) => request<FullApplication>("GET", app(id)),

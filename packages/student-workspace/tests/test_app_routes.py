@@ -257,4 +257,4 @@ def test_an_older_tool_without_routes_says_so(root: Path, monkeypatch: pytest.Mo
     register(root, "opportunity-discovery", "academic-planning")
     install(monkeypatch)
     sections = {row["id"]: row["error"] for row in client(root).get("/api/sections").json()}
-    assert "run setup again" in sections["opportunities"] and sections["courses"] is None
+    assert "run Setup again" in sections["opportunities"] and sections["courses"] is None

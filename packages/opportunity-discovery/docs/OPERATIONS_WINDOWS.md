@@ -1,12 +1,11 @@
 # Collection on Windows
 
-Opportunity Discovery is installed with Student Workspace: download
-[Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip),
-extract it and run `Install.cmd`; Opportunity Discovery installs with every
-part. Running setup again updates them; it backs up the workspace first and
-changes only `tools/`.
+Opportunity Discovery is part of the Student Workspace app: install it with
+`Student-Workspace_<version>_x64-setup.exe` from the
+[latest release](https://github.com/lai-derek/student-workspace/releases/latest).
+The app updates itself and never changes your workspace while doing so.
 
-Collector data lives in your workspace, not in the tool folder:
+Collector data lives in your workspace, not in the app's folder:
 
 | Path | Contents |
 | --- | --- |
@@ -15,16 +14,19 @@ Collector data lives in your workspace, not in the tool folder:
 | `.student-workspace/opportunity-discovery/logs/` | scheduled-run logs |
 
 The collector configuration (`config/default.toml`) and source registry
-(`config/sources.toml`) belong to the release in `tools/opportunity-discovery/`
-and are replaced on update. Propose source changes to the repository instead of
-editing the installed copy.
+(`config/sources.toml`) belong to the app, in
+`packages\opportunity-discovery\` in its install folder, and are replaced on
+update. Propose source changes to the repository instead of editing the
+installed copy.
 
 ## Run collection
 
-From the workspace folder in PowerShell:
+Use **Collect now** in **Opportunities**. From PowerShell in the workspace
+folder, with the app in its default place:
 
 ```powershell
-.\tools\.venv\Scripts\opdisc.exe --workspace . run
+$py = "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe"
+& $py -m opportunity_discovery.cli --workspace . run
 ```
 
 The first run checks every source and takes about 10 minutes; later runs reuse
@@ -35,19 +37,18 @@ that failed last time.
 
 ## Daily collection
 
-Setup offers a daily 7:30 a.m. Task Scheduler task (off unless you check it). It runs only
-`scripts\run.ps1` for that workspace: collection, not AI review, and it never
-changes code, source rules or configuration. To add it later or remove it:
+Turn on **Collect new opportunities daily at 7:30** in **Workspace** in the app
+(it's off until you do). It adds a Task Scheduler task that runs only
+`scripts\run.ps1` for that workspace, with the app's own Python: collection, not
+AI review, and it never changes code, source rules or configuration. Turning it
+off removes the task, and uninstalling the app removes it too.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\opportunity-discovery\scripts\register-task.ps1 -WorkspacePath .
-powershell -ExecutionPolicy Bypass -File .\tools\opportunity-discovery\scripts\unregister-task.ps1
-```
+The task is named `Student Workspace - Opportunity Discovery`; turning it on for
+another workspace replaces it, so one computer collects for one workspace at a
+time. If the app moves to another folder, it updates the task the next time it
+opens that workspace.
 
-The task is named `Student Workspace - Opportunity Discovery`; registering again
-replaces it, so one computer collects for one workspace at a time.
-
-`.\tools\.venv\Scripts\opdisc.exe check .` (also part of
+`& $py -m opportunity_discovery.cli check .` (also part of
 `student-workspace check`) reports collection as stale after three days without
 a new export. For failed runs, check the newest `logs\run-YYYYMMDD.log` and
 `output\source_health.json` under `.student-workspace\opportunity-discovery\`. Some sources can

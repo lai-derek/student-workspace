@@ -20,11 +20,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from ..agent import runs
 from ..application_browser import browser_for
 from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
 from ..state import WorkspaceStateError
 from ..tools import registered_tools
+from ..workspace import agent_files_enabled, set_up_agent_files
 from .agent_api import agent_router
 from .applications_api import applications_router
 from .drafting_api import drafting_router
@@ -42,7 +44,7 @@ for _type, _suffix in (("text/javascript", ".js"), ("text/javascript", ".mjs"), 
 NOT_BUILT = """<!doctype html><meta charset="utf-8"><title>Student Workspace</title>
 <p>The Student Workspace interface is missing. If you installed from source,
 build the frontend with <code>npm run build</code> in <code>frontend/</code> and
-restart Student Workspace. For a release install, run setup again.</p>
+restart Student Workspace. For an installed app, run its Setup again to repair it.</p>
 """
 
 Status = Literal["ok", "stale", "error"]
@@ -73,6 +75,16 @@ class ToolStatus(BaseModel):
     name: str
     status: Status
     detail: list[str]
+
+
+class AppBusy(BaseModel):
+    busy: bool
+    ai_run: bool
+    form_filling: bool
+
+
+class WorkspaceSettings(BaseModel):
+    agent_files: bool
 
 
 class WorkspaceStatus(BaseModel):
@@ -124,7 +136,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     def section_error(tool: str | None) -> str | None:
         if tool not in _ROUTED_TOOLS:
             return tools.get(tool) if tool else None
-        return tools.get(tool, "this version of the tool has no section in the app; run setup again")
+        return tools.get(tool, "this version of the tool has no section in the app; run Setup again")
 
     @app.get("/api/sections")
     def sections() -> list[Section]:
@@ -134,6 +146,22 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
             for key, label, tool in _SECTIONS
             if tool is None or tool in installed
         ]
+
+    @app.get("/api/app/busy")
+    def busy() -> AppBusy:
+        # Asked by the desktop app before it closes the window.
+        ai_run = bool(runs.ACTIVE)
+        form_filling = browser_for(root).is_open()
+        return AppBusy(busy=ai_run or form_filling, ai_run=ai_run, form_filling=form_filling)
+
+    @app.get("/api/workspace/settings")
+    def settings() -> WorkspaceSettings:
+        return WorkspaceSettings(agent_files=agent_files_enabled(root))
+
+    @app.post("/api/workspace/agent-files")
+    def agent_files() -> WorkspaceSettings:
+        set_up_agent_files(root)
+        return WorkspaceSettings(agent_files=agent_files_enabled(root))
 
     @app.get("/api/workspace")
     def workspace() -> WorkspaceStatus:

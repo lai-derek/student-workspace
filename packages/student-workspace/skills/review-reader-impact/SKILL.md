@@ -40,7 +40,8 @@ Return the requested writing, briefly explaining consequential changes when usef
 When a request's target is a `document-review`, critique only: the student
 decides in the app. Read the document from `target.json` (`text`), write
 `drafts/comments.json` following `schemas/document-comments.schema.json` in
-`tools/student-workspace/`, and never edit the document. Quote each passage
+`PACKAGES/student-workspace/` (named in WORKSPACE.md's Commands section), and
+never edit the document. Quote each passage
 exactly and long enough to be unique. Give a `kind` (unclear-claim,
 weak-evidence, generic, not-answering-prompt, other), a short reason, and, where
 it helps, a `suggestion` that replaces the quoted passage without inventing

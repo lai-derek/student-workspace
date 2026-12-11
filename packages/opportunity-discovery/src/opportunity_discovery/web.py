@@ -34,6 +34,7 @@ from .discovery import (
 )
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
 from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
+from .tool_setup import daily_collection_status, set_daily_collection
 
 INTERFACE_VERSION = 1
 PAGE_SIZE = 25
@@ -52,6 +53,10 @@ class RequestBody(BaseModel):
     artifact_type: str
     request_text: str
     references: list[str] = []
+
+
+class DailyBody(BaseModel):
+    enabled: bool
 
 
 class ConfirmBody(BaseModel):
@@ -156,6 +161,15 @@ def router(root: Path) -> APIRouter:
     @api.get("/collection")
     def collection_progress() -> dict[str, Any]:
         return collection_job.status(root)
+
+    @api.get("/daily-collection")
+    def daily() -> dict[str, Any]:
+        return daily_collection_status(root)
+
+    @api.post("/daily-collection")
+    def set_daily(body: DailyBody) -> dict[str, Any]:
+        set_daily_collection(root, body.enabled)
+        return daily_collection_status(root)
 
     @api.get("/summary")
     def collection() -> dict[str, Any]:

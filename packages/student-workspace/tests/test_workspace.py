@@ -1,7 +1,6 @@
 """Workspace initialization, tool registration, generated instructions, pointers and check."""
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,7 @@ from student_workspace.tools import (
     render_workspace_md,
     unregister_tool,
 )
-from student_workspace.workspace import APP_LAUNCHER, initialize_workspace
+from student_workspace.workspace import initialize_workspace, set_up_agent_files
 
 REPO = Path(__file__).parent.parent
 STARTERS = {
@@ -28,18 +27,6 @@ STARTERS = {
     f"{STATE_DIR}/source-manifest.json",
     f"{STATE_DIR}/workspace.json",
 }
-
-
-@pytest.mark.skipif(os.name != "nt", reason="The launcher is a Windows command file")
-def test_initializer_keeps_a_user_owned_launcher(tmp_path):
-    launcher = tmp_path / APP_LAUNCHER
-    original = b"@echo off\r\necho My launcher\r\n"
-    launcher.write_bytes(original)
-
-    result = initialize_workspace(tmp_path)
-
-    assert launcher.read_bytes() == original
-    assert APP_LAUNCHER not in result.updated_files
 
 
 def fake_tool(tmp_path: Path, *, name="fake-tool", check=None, skills=(), instructions=None) -> Path:
@@ -72,13 +59,13 @@ def fake_tool(tmp_path: Path, *, name="fake-tool", check=None, skills=(), instru
 def test_initializer_builds_layout_and_generated_instructions(tmp_path):
     root = tmp_path / "Student Workspace"
     result = initialize_workspace(root)
-    for folder in ("inbox", "sources", "knowledge", "applications", "requests", "tools", STATE_DIR):
+    for folder in ("inbox", "sources", "knowledge", "applications", "requests", STATE_DIR):
         assert (root / folder).is_dir()
-    launcher = {"Open Student Workspace.cmd"} if os.name == "nt" else set()
-    assert set(result.created_files) == STARTERS | launcher
+    assert not (root / "tools").exists()
+    assert set(result.created_files) == STARTERS
     metadata = json.loads((root / STATE_DIR / "workspace.json").read_text(encoding="utf-8"))
     assert metadata == {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "private_state_root": str(root.resolve()),
         "tools": [],
         "custom": {},
@@ -89,6 +76,7 @@ def test_initializer_builds_layout_and_generated_instructions(tmp_path):
     workspace_md = (root / "WORKSPACE.md").read_text(encoding="utf-8")
     assert "<!-- student-workspace:begin student-workspace -->" in workspace_md
     assert "student-workspace check WORKSPACE" in workspace_md
+    assert "-m student_workspace.cli COMMAND WORKSPACE" in workspace_md
 
 
 def test_initializer_preserves_user_files_custom_metadata_and_tools(tmp_path):
@@ -99,7 +87,7 @@ def test_initializer_preserves_user_files_custom_metadata_and_tools(tmp_path):
     metadata_path = root / STATE_DIR / "workspace.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata["custom"] = {"synthetic": {"nested": True}}
-    metadata["tools"] = [{"name": "kept", "version": "1", "path": "tools/kept"}]
+    metadata["tools"] = [{"name": "kept", "options": [], "data_version": 1}]
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
 
     result = initialize_workspace(root)
@@ -153,9 +141,11 @@ def test_register_generates_pointers_blocks_and_respects_user_files(tmp_path):
     user_skill.write_text("my own beta skill\n", encoding="utf-8")
     tool = fake_tool(tmp_path, skills=("alpha", "beta"), instructions="## Fake tool\n\nUse it.\n")
 
-    result = register_tool(root, tool)
+    result = register_tool(root, tool.name)
+    assert not (root / ".agents" / "skills" / "alpha").exists()  # registering never creates pointers
+    result = set_up_agent_files(root)
 
-    assert result["tool"]["name"] == "fake-tool"
+    assert require_workspace(root)[1]["tools"] == [{"name": "fake-tool", "options": [], "data_version": 0}]
     pointer = (root / ".agents" / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8")
     assert "name: alpha" in pointer and "description: Synthetic alpha skill." in pointer
     assert (root / ".claude" / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == pointer
@@ -172,12 +162,46 @@ def test_register_generates_pointers_blocks_and_respects_user_files(tmp_path):
     assert "fake-tool" not in (root / "WORKSPACE.md").read_text(encoding="utf-8")
 
 
+def test_pointers_survive_a_tool_or_skill_that_cannot_be_read_this_time(tmp_path):
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    tool = fake_tool(tmp_path, skills=("alpha", "beta"))
+    register_tool(root, tool.name)
+    set_up_agent_files(root)
+    alpha = root / ".agents" / "skills" / "alpha" / "SKILL.md"
+    beta = root / ".claude" / "skills" / "beta" / "SKILL.md"
+    skill_file = tool / "skills" / "alpha" / "SKILL.md"
+    manifest_path = tool / "student-workspace-tool.json"
+    manifest = manifest_path.read_text(encoding="utf-8")
+
+    saved = skill_file.read_text(encoding="utf-8")
+    skill_file.unlink()
+    refresh_workspace(root, create_instructions=False)
+    assert alpha.is_file() and beta.is_file()
+    skill_file.write_text(saved, encoding="utf-8")
+    refresh_workspace(root, create_instructions=False)
+    assert alpha.is_file()
+
+    manifest_path.write_text("{not json", encoding="utf-8")
+    refresh_workspace(root, create_instructions=False)
+    assert alpha.is_file() and beta.is_file()
+
+    # Still removed once the tool is read and no longer lists the skill, or is unregistered.
+    listed = json.loads(manifest)
+    listed["skills"] = ["alpha"]
+    manifest_path.write_text(json.dumps(listed), encoding="utf-8")
+    refresh_workspace(root, create_instructions=False)
+    assert alpha.is_file() and not beta.exists()
+    unregister_tool(root, tool.name)
+    assert not alpha.exists()
+
+
 def test_registration_rejects_bad_manifests_and_unknown_options(tmp_path):
     root = tmp_path / "workspace"
     initialize_workspace(root)
     tool = fake_tool(tmp_path)
     with pytest.raises(WorkspaceStateError, match="unknown setup options"):
-        register_tool(root, tool, options=("nope",))
+        register_tool(root, tool.name, options=("nope",))
     manifest = json.loads((tool / "student-workspace-tool.json").read_text())
     manifest["owned_paths"] = ["../escape"]
     (tool / "student-workspace-tool.json").write_text(json.dumps(manifest))
@@ -187,7 +211,7 @@ def test_registration_rejects_bad_manifests_and_unknown_options(tmp_path):
     manifest["package"] = "not-an-installed-package"
     (tool / "student-workspace-tool.json").write_text(json.dumps(manifest))
     with pytest.raises(WorkspaceStateError, match="not installed"):
-        register_tool(root, tool)
+        register_tool(root, tool.name)
     assert require_workspace(root)[1]["tools"] == []
 
 
@@ -205,22 +229,30 @@ def test_core_manifest_lists_existing_skills():
 def test_check_combines_tool_exit_codes(tmp_path, capsys, code, expected):
     root = tmp_path / "workspace"
     initialize_workspace(root)
-    register_tool(root, fake_tool(tmp_path, check=["python", "-c", f"import sys; sys.exit({code})"]))
+    register_tool(root, fake_tool(tmp_path, check=["-c", f"import sys; sys.exit({code})"]).name)
     report = check_workspace(root)
     assert (report["status"], report["exit_code"]) == expected
     assert main(["check", str(root)]) == expected[1]
 
 
-def test_check_reports_missing_tool_folder_and_version_drift(tmp_path):
+def test_check_reports_data_versions_and_a_missing_package(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
     initialize_workspace(root)
-    tool = fake_tool(tmp_path)
-    register_tool(root, tool)
+    register_tool(root, "student-workspace")
+    register_tool(root, fake_tool(tmp_path).name)
     metadata_path = root / STATE_DIR / "workspace.json"
     metadata = json.loads(metadata_path.read_text())
-    metadata["tools"][0]["version"] = "0.0.0"
+    current = metadata["tools"][0]["data_version"]
+    assert current > 0 and check_workspace(root)["exit_code"] == 0
+    metadata["tools"][0]["data_version"] = current - 1
     metadata_path.write_text(json.dumps(metadata))
-    assert check_workspace(root)["exit_code"] == 2
-    metadata["tools"][0]["path"] = str(tmp_path / "missing")
+    report = check_workspace(root)
+    assert report["exit_code"] == 2
+    assert "behind this app's" in report["results"][1]["detail"][0]
+    metadata["tools"][0]["data_version"] = current + 1
     metadata_path.write_text(json.dumps(metadata))
     assert check_workspace(root)["exit_code"] == 1
+    metadata["tools"][0]["data_version"] = current
+    metadata_path.write_text(json.dumps(metadata))
+    monkeypatch.delenv("STUDENT_WORKSPACE_PACKAGES")
+    assert check_workspace(root)["exit_code"] == 1  # the fake tool is not part of the app

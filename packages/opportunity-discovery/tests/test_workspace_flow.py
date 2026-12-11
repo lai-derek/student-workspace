@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 from student_workspace.sources import register_source
@@ -18,7 +17,6 @@ from tests.test_screening import PROFILE, generation, lead
 
 pytest.importorskip("academic_planning", reason="the flow needs both tools installed")
 
-PACKAGES = Path(__file__).parents[2]
 FALL = lead(1, title="Physics Internship, Fall 2032")
 SUMMER = lead(2, title="Physics Internship, Summer 2032")
 
@@ -83,9 +81,9 @@ def chat(request, tmp_path):
     if request.param == "fresh":
         initialize_workspace(root)
     else:
-        # A 0.1.x workspace with the student's own files and abroad record.
+        # A workspace the student already uses, with their own files.
         (root / ".student-workspace").mkdir(parents=True)
-        metadata = {"schema_version": "1.0", "private_state_root": str(root), "tools": []}
+        metadata = {"schema_version": "2.0", "private_state_root": str(root), "tools": []}
         (root / ".student-workspace/workspace.json").write_text(json.dumps(metadata), encoding="utf-8")
         (root / "knowledge").mkdir()
         (root / "knowledge/PROFILE.md").write_text("# Mine\n", encoding="utf-8")
@@ -93,7 +91,7 @@ def chat(request, tmp_path):
         initialize_workspace(root)
     chat = Chat(root, manifest)
     for name in ("student-workspace", "academic-planning", "opportunity-discovery"):
-        chat.run("student_workspace", "register", root, PACKAGES / name, "--no-setup")
+        chat.run("student_workspace", "register", root, name, "--no-setup")
     chat.run("academic_planning", "--workspace", root, "init", "--with-abroad")
     set_screening_profile(root, PROFILE)
     if request.param == "existing":

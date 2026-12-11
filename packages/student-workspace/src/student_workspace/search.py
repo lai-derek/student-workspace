@@ -35,8 +35,7 @@ MAX_TEXT_BYTES = 2_000_000
 MAX_DOCUMENT_BYTES = 25_000_000
 MAX_TEXT_CHARS = 2_000_000
 CHUNK_CHARS = 1500
-# Tool code at the top level; caches and backups at any depth.
-SKIPPED_ROOTS = frozenset({"tools"})
+# Caches and backups at any depth.
 SKIPPED_FOLDERS = frozenset(
     {"node_modules", "__pycache__", "backup", "backups", "cache", "caches", "tmp", "temp", "site-packages"}
 )
@@ -139,7 +138,7 @@ def _chunks(text: str) -> Iterator[tuple[int, str, str]]:
 def _searchable(root: Path) -> Iterator[tuple[str, Path]]:
     for path in walk_files(root, SKIPPED_FOLDERS):
         relative = path.relative_to(root)
-        if relative.parts[0].casefold() in SKIPPED_ROOTS or relative.as_posix() in GENERATED_FILES:
+        if relative.as_posix() in GENERATED_FILES:
             continue
         # Earlier builds of generated files are backups of what `artifacts/` already shows.
         folders = [part.casefold() for part in relative.parts[:-1]]

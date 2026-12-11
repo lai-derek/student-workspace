@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../build/payload/python/": "python/",
+      "../build/payload/packages/": "packages/"
+    }
+  }
+}

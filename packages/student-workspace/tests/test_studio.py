@@ -14,6 +14,7 @@ import pytest
 from pypdf import PdfReader
 
 from student_workspace.cli import main as cli_main
+from student_workspace.state import WorkspaceStateError
 from student_workspace.studio import ats, db, export, handoff, importer, review
 from student_workspace.studio.markup import plain, segments, smarten
 from student_workspace.studio.render import Renderer, compile_source, export_source
@@ -115,6 +116,9 @@ def test_database_lives_in_the_workspace_and_migrates_once(tmp_path: Path, monke
             original = old_resume(studio, "applications/acme")
 
     assert (root / db.DB_RELATIVE).is_file()
+    with pytest.raises(WorkspaceStateError, match="needs updating"):
+        Studio(root)  # only the migration step upgrades an existing database
+    db.connect(root, upgrade=True).close()
 
     def read_upgraded() -> None:
         with Studio(root) as studio:
@@ -167,6 +171,7 @@ def test_a_0_2_0_database_becomes_a_resume_drive_and_loses_nothing(tmp_path: Pat
             versions = {folder: old_resume(studio, folder) for folder in folders}
             studio.set_pinned(versions[folders[0]], True)
 
+    db.connect(root, upgrade=True).close()
     with Studio(root) as studio:
         names = {r["versions"][0]["id"]: r["name"] for r in studio.resumes()}
         assert names == {versions[folder]: folder.removeprefix("applications/") for folder in folders}
@@ -194,13 +199,23 @@ def test_an_interrupted_migration_leaves_the_0_2_0_database_as_it_was(tmp_path: 
             version = old_resume(studio, "applications/acme")
         patch.setattr(db, "MIGRATIONS", broken)
         with pytest.raises(sqlite3.OperationalError, match="missing"):
-            Studio(root)
+            db.connect(root, upgrade=True)
         patch.setattr(db, "MIGRATIONS", old)
         with Studio(root) as studio:
             row = studio.conn.execute("SELECT application_folder FROM resumes").fetchone()
             assert row[0] == "applications/acme"
+    db.connect(root, upgrade=True).close()
     with Studio(root) as studio:
         assert studio.version(version)["resume_name"] == "acme"
+
+
+def test_a_database_newer_than_the_app_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    with Studio(root) as studio, studio.conn:
+        studio.conn.execute("INSERT INTO schema_migrations VALUES (9999, 't')")
+    with pytest.raises(WorkspaceStateError, match="newer version"):
+        db.connect(root, upgrade=True)
 
 
 def test_foreign_keys_are_enforced(studio: Studio) -> None:

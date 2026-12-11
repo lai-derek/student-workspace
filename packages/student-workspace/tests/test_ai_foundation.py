@@ -355,7 +355,7 @@ def test_oauth_rejects_tampered_signature_or_nonce(wire):
 
 def test_registered_modules_and_isolated_broken_declaration(root, wire, monkeypatch):
     for name in ("opportunity-discovery", "academic-planning"):
-        register_tool(root, PACKAGES / name, run_setup=False)
+        register_tool(root, name, run_setup=False)
     points = list(runner.entry_points(group=runner.ENTRY_POINT_GROUP))
     meta = root / STATE_DIR / "workspace.json"
     settings = read_json(meta, {})
@@ -987,7 +987,7 @@ def opportunity_workspace(root, tmp_path, monkeypatch):
     from opportunity_discovery import collection
     from opportunity_discovery.config import load_workspace_config
 
-    register_tool(root, PACKAGES / "opportunity-discovery", run_setup=False)
+    register_tool(root, "opportunity-discovery", run_setup=False)
     config, errors = load_workspace_config(root)
     assert not errors
     config.fetch.max_retries = 0

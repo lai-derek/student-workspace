@@ -8,18 +8,20 @@ Commands below run from PowerShell in your workspace folder:
 
 ```powershell
 $workspace = (Get-Location).Path
-$opdisc = ".\tools\.venv\Scripts\opdisc.exe"
-$sw = ".\tools\.venv\Scripts\student-workspace.exe"
+$py = "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe"
+$opdisc = { & $py -m opportunity_discovery.cli @args }
+$sw = { & $py -m student_workspace.cli @args }
 ```
 
-On Linux use `tools/.venv/bin/opdisc`. Backups, restore, knowledge snapshots,
+`$py` is the app's own Python; if you installed the app somewhere else, use
+`python\python.exe` in that folder. Backups, restore, knowledge snapshots,
 applications and agent requests belong to Student Workspace; see its
-`docs/recovery.md` and `docs/applications.md` in `tools/student-workspace/`.
+[recovery](../../student-workspace/docs/recovery.md) and
+[applications](../../student-workspace/docs/applications.md) guides.
 
 ## Opportunities in the app
 
-Double-click **Open Student Workspace.cmd** in your workspace (or run
-`& $sw serve $workspace`) and choose **Opportunities**.
+Open **Student Workspace** from the Start menu and choose **Opportunities**.
 
 - **Consider first** shows imported review decisions that still need attention, with reasons and a next action.
 - **Saved** is your active list: promoted items first, then those that still need research.
@@ -287,12 +289,6 @@ run:
 
 A successful import makes the decisions available in the app. If the command rejects a response, correct the reported problem before retrying. If collection has generated new exports, ask the agent to refresh its response against them.
 
-On Linux:
-
-```bash
-tools/.venv/bin/opdisc apply-review . review.json
-```
-
 The 40-lead packet is a starting sample, not a complete review. Prefer a bounded
 personal screening batch for later research. Public queues and new/changed-lead
 packets remain available. Imported decisions record successful findings, not
@@ -322,7 +318,7 @@ Create a new temporary workspace:
 
 ```powershell
 $demo = Join-Path $env:TEMP ("Opportunity-Demo-" + [guid]::NewGuid().ToString("N"))
-.\tools\.venv\Scripts\python.exe tools\opportunity-discovery\scripts\demo_workspace.py $demo
+& $py -B "$env:LOCALAPPDATA\Student Workspace\App\packages\opportunity-discovery\scripts\demo_workspace.py" $demo
 & $sw serve $demo
 ```
 

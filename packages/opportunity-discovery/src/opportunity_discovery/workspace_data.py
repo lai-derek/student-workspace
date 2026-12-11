@@ -1,0 +1,32 @@
+"""Opportunity Discovery's data version: one step per collection database migration.
+
+The core's migration step calls `migrate`; nothing else upgrades an existing database.
+Migrations are never deleted.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import db as dbm
+from .config import collector_dir
+from .tool_setup import repair_task
+
+
+def migrations() -> list[str]:
+    return [f"collection/{name}" for name in dbm.migration_names()]
+
+
+def migrate(root: Path) -> None:
+    path = collector_dir(root) / "data" / "opdisc.sqlite3"
+    if path.is_file():
+        conn = dbm.connect(path)
+        try:
+            dbm.migrate(conn, upgrade=True)
+        finally:
+            conn.close()
+
+
+def on_launch(root: Path) -> None:
+    """Re-register the daily collection task if the program has moved since it was registered."""
+    repair_task(root)

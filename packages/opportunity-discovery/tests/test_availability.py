@@ -40,8 +40,9 @@ def connect(root, tmp_path, monkeypatch, *plans, records=None):
         ("opportunity-discovery", [".student-workspace/opportunity-discovery/"]),
         ("planner", ["knowledge/demo/"]),
     ):
-        folder = tmp_path / f"tool-{name}"
-        folder.mkdir(exist_ok=True)
+        folder = tmp_path / "packages" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("STUDENT_WORKSPACE_PACKAGES", str(folder.parent))
         manifest = {
             "schema_version": "1.0",
             "name": name,
@@ -50,7 +51,7 @@ def connect(root, tmp_path, monkeypatch, *plans, records=None):
             "owned_paths": owned,
         }
         (folder / "student-workspace-tool.json").write_text(json.dumps(manifest), encoding="utf-8")
-        register_tool(root, folder, run_setup=False)
+        register_tool(root, name, run_setup=False)
     planner = SimpleNamespace(
         INTERFACE_VERSION=1, records=records or (lambda _root: {"records": list(plans), "superseded": []})
     )

@@ -15,7 +15,7 @@ Distinguish course selection from section selection. Confirm only consequential 
 
 ## Research and compute
 
-Read the [scheduling interface](references/interface.md) when using the commands or preparing inputs. The implementation is [scheduling.py](../../src/academic_planning/scheduling.py), run as `python -m academic_planning.scheduling` from `tools/.venv`; all database/workspace paths are explicit or relative to the working directory.
+Read the [scheduling interface](references/interface.md) when using the commands or preparing inputs. The implementation is the `academic_planning.scheduling` module, run as `python -m academic_planning.scheduling` with the app's Python (WORKSPACE.md's Commands section); all database/workspace paths are explicit or relative to the working directory.
 
 - Verify the named term in UCLA's official Schedule of Classes, and check catalog/department rules and student records for requisites, restrictions and eligibility. Record allowed lecture/discussion/lab bundles explicitly, including closed and unknown sections. Verify finals and locations; never turn missing information into an empty/known value.
 - Reuse researched snapshots when suitable, but saved observations do not establish current seats or rules. Refresh materially changed or stale facts and store a new snapshot. Preserve evidence files before registration; use the workspace's source-registration conventions where available. The scheduling importer does not register or authenticate sources.

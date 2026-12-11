@@ -4,8 +4,11 @@ Commands run from PowerShell in your workspace folder:
 
 ```powershell
 $workspace = (Get-Location).Path
-$sw = ".\tools\.venv\Scripts\student-workspace.exe"
+$sw = { & "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe" -m student_workspace.cli @args }
 ```
+
+`$sw` runs the app's command line with the app's own Python. If you installed
+the app somewhere else, use `python\python.exe` in that folder.
 
 ## Backup and restore
 
@@ -21,13 +24,13 @@ $backup = Join-Path $backupFolder ("workspace-" + (Get-Date -Format "yyyyMMdd-HH
 
 A full backup preserves your workspace files, including skills and folders you add. The command creates the backup folder if needed.
 
-Left out: `tools/` (setup reinstalls it), Git history, caches and temporary files, earlier backup ZIPs, and files linked from outside your workspace. Databases such as the collector's are copied safely even while a tool is running.
+Left out: Git history, caches and temporary files, earlier backup ZIPs, and files linked from outside your workspace. Databases such as the collector's are copied safely even while a tool is running.
 
 For a smaller backup, use `--kind state`. It keeps instructions, skills, knowledge, applications, `.student-workspace/` (board state, history, collector data) and the folders tools declare as theirs. It omits `inbox/`, `sources/`, and other custom folders.
 
 Backups are **unencrypted ZIP files containing private information**. Store them accordingly and use a new filename for each backup.
 
-On a new computer or after removing your workspace, run the Student Workspace setup first. Then run the PowerShell setup at the top of this page with the workspace you want to restore.
+On a new computer or after removing your workspace, install Student Workspace first. Then run the PowerShell setup at the top of this page with the workspace you want to restore.
 
 Choose the backup ZIP and restore:
 

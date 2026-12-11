@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "academic-planning"
-version = "0.3.5"
+version = "0.4.0"
 description = "AI-assisted UCLA course planning and scheduling in a student workspace"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.14"
 dependencies = [
-    "student-workspace>=0.5,<0.6",
+    "student-workspace==0.6.0",
     "PyYAML>=6.0.3,<7",
     "XlsxWriter>=3.2.9,<4",
     "reportlab>=4.4,<5",
@@ -28,6 +28,9 @@ academic-planning = "academic_planning.interface"
 
 [project.entry-points."student_workspace.agent"]
 academic-planning = "academic_planning.agent:declare"
+
+[project.entry-points."student_workspace.data"]
+academic-planning = "academic_planning.workspace_data"
 
 [project.urls]
 Homepage = "https://github.com/lai-derek/student-workspace/tree/main/packages/academic-planning"

@@ -10,7 +10,7 @@ workspace folder. Each run needs a new folder, so this one includes the time:
 
 ```powershell
 $demo = Join-Path $env:TEMP ("academic-demo-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
-.\tools\.venv\Scripts\academic-planning.exe --workspace $demo demo
+& "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe" -m academic_planning.cli --workspace $demo demo
 ```
 
 The output lists the files it built in `$demo\artifacts\academic-planning`. If

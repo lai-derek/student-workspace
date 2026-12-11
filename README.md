@@ -13,21 +13,22 @@ Claude Code or Codex.
 
 ## Install
 
-1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip)
-   and extract it (right-click, **Extract All**).
-2. In the extracted folder, double-click `Install.cmd`. If Windows warns about
-   the file, choose **Run**.
-3. Choose a folder for your workspace (default `Documents\Student Workspace`)
-   and finish the wizard.
+1. From the [latest release](https://github.com/lai-derek/student-workspace/releases/latest),
+   download `Student-Workspace_<version>_x64-setup.exe` and run it.
+2. The installer isn't code-signed yet, so Windows may say it protected your
+   PC. Choose **More info**, then **Run anyway**.
+3. Setup installs for your account only, with no administrator prompt, and
+   opens the app. Choose **Create a workspace** (default
+   `Documents\Student Workspace`) or open one you already have.
 
-**Requirements:** Windows and Python 3.14 or newer. If Python is missing, setup
-offers to install it. Filling in application forms uses Google Chrome, or
-Microsoft Edge if Chrome isn't installed.
+**Requirements:** Windows 10 or 11. Everything else is included. Filling in
+application forms uses Google Chrome, or Microsoft Edge if Chrome isn't
+installed.
 
 ## Use it
 
-Double-click **Open Student Workspace.cmd** in your workspace folder. The app
-opens in your browser.
+Open **Student Workspace** from the Start menu. It opens your last workspace;
+**Workspace → Open workspace…** switches to another.
 
 - **Opportunities:** internships, research positions, programs and events, with AI picks in **Consider first**.
   Use **Collect now** for fresh leads, **Add a posting** for one you found, and **Start application** to begin applying.
@@ -38,8 +39,9 @@ opens in your browser.
   point** marks the versions the AI tailors from.
 - **Assistant:** connect AI to set up your opportunity profile, refresh recommendations, read a posting,
   suggest resume wording or review a document.
-- **Workspace:** your personal details for applications, and a check that
-  everything is installed correctly.
+- **Workspace:** your personal details for applications, a check that
+  everything is in order, and settings for daily collection and outside AI
+  agents.
 
 ### Apply with AI
 
@@ -64,12 +66,13 @@ Put a résumé or notes in `inbox/`. In **Assistant**, choose **Set up my opport
 
 ### Use your own agent
 
-You can also use Claude Code, Codex or another agent for opportunity recommendations and course planning. Open your workspace folder in your agent and ask it to read `WORKSPACE.md`, then ask it to find internships or plan courses. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
+You can also use Claude Code, Codex or another agent for opportunity recommendations and course planning. In **Workspace**, select **Set up for outside AI agents**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships or plan courses. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
 
 ## How it works
 
-- **A local app:** a Python (FastAPI) server on 127.0.0.1 with a React and
-  TypeScript interface, built from three packages joined through entry points.
+- **A desktop app:** a small Tauri window around a Python (FastAPI) server on
+  127.0.0.1 with a React and TypeScript interface, built from three packages
+  joined through entry points. The app brings its own Python.
 - **AI with limited reach:** the model that reads web pages gets no tools or
   personal data, and the agent that drafts answers never sees the page.
 - **Verified form filling:** the approved answers and files are bound by a hash,
@@ -97,9 +100,18 @@ Backups are ordinary ZIP files with your private files in them. See
 
 ## Update
 
-Download the latest `Student-Tools-Setup.zip` and run `Install.cmd` on the same
-folder. Setup backs up your workspace first and puts the previous version back
-if the update fails.
+The app checks for a new version once a day (turn this off under **Updates**)
+and installs one only when you select **Install**. Updates replace the program
+and never your workspace. When a new version changes how workspace data is
+stored, it backs up the workspace first and restores the backup if anything goes
+wrong. To go back a version, run an older installer.
+
+## Uninstall
+
+Uninstall **Student Workspace** in Windows Settings → Apps. This removes the
+program only: your workspace, sign-in and settings stay. If you want your
+ChatGPT sign-in revoked, select **Disconnect ChatGPT** in **Assistant** first
+(and **Remove API key** if you saved one).
 
 ## Help
 

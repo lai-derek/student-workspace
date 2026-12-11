@@ -2,8 +2,8 @@
 
 Academic records live in `knowledge/academics/` and goals in
 `knowledge/goals/academic-career.md`; original evidence stays in `sources/`.
-Generated views go to `artifacts/academic-planning/`. Run the tool from
-`tools/.venv`:
+Generated views go to `artifacts/academic-planning/`. Run the tool with the
+app's Python (see Commands; `python` below is that Python):
 
 ```text
 academic-planning --workspace . context --focus overview

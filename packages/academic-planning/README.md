@@ -9,14 +9,17 @@ you or changes MyUCLA on its own.
 
 ## Install
 
-Academic Planning installs with [Student Workspace](https://github.com/lai-derek/student-workspace).
-You need Windows, Python 3.14 or newer (setup can install it), and an AI agent
-that can read files, run commands and browse the web.
+Academic Planning is part of the [Student Workspace](https://github.com/lai-derek/student-workspace)
+app for Windows. You also need an AI agent that can read files, run commands and
+browse the web.
 
-1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip), extract it and run `Install.cmd`.
-2. Choose a folder. Academic Planning creates no records until you first use it.
+1. Install the app with `Student-Workspace_<version>_x64-setup.exe` from the
+   [latest release](https://github.com/lai-derek/student-workspace/releases/latest)
+   and create a workspace.
+2. In **Workspace**, select **Set up for outside AI agents**. Academic Planning
+   creates no records until you first use it.
 
-To update, download the latest setup ZIP and run it on the same workspace.
+The app offers updates itself.
 
 ## Use
 

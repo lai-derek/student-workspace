@@ -1,15 +1,15 @@
 # Architecture
 
-Student Workspace is a local web app for Windows. A Python server runs on the
-student's computer, and the interface opens in their browser. All personal
-files stay in one workspace folder that the student chooses.
+Student Workspace is a desktop app for Windows. A Python server runs on the
+student's computer, and the interface opens in the app's own window. All
+personal files stay in one workspace folder that the student chooses.
 
 ## Local app
 
 A FastAPI server listens only on 127.0.0.1 and serves a React and TypeScript
 interface. Every request needs the session cookie from the launch link. Changes
-also need a matching origin and a custom header, so other websites open in the
-same browser can't use the app.
+also need a matching origin and a custom header, so other websites open in a
+browser can't use the app.
 
 Resumes are stored as structured data and typeset with Typst. An edit and its
 new preview take about 20 ms, and the downloaded `.typ` file compiles to the
@@ -81,10 +81,25 @@ controls took 8.5 calls and 16.3 seconds
 
 ## Updates
 
-The installer uses only Python's standard library, so the setup wizard runs
-before anything else is installed. It checks each package against the SHA-256
-in the release manifest, backs up the workspace, and runs the workspace check
-before and after. It rolls back only for problems the update introduced.
+The app is a Tauri 2 shell with its own Python (python-build-standalone, with
+dependencies locked by hash) and every package, installed per user in
+`%LOCALAPPDATA%\Student Workspace\App`. The workspace holds only personal files.
+The shell starts the server with no console window inside a job object, reads
+its port and a per-launch token from one line on stdout, and opens the window
+with that token. It never touches workspace files and gives the page no shell
+commands.
+
+Updates are checked at most once a day and installed only when the student
+agrees. The download must match the public key built into the app. The installer
+waits for anything still running from the program folder, replaces `python\` and
+`packages\` whole, and never changes the workspace.
+
+Data changes between versions go through one migration step when the app opens a
+workspace. Each package's data version is the length of its migration list. The
+step backs up the workspace, runs the migrations and the workspace check, and
+restores the backup if the check finds an error that wasn't there before. An app
+refuses data newer than its own, and the command line refuses data that needs
+migrating until `student-workspace migrate` runs.
 
 ## Tests
 

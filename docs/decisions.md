@@ -7,6 +7,95 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-10: A version that drops a package unregisters it first
+
+**Problem.** A workspace lists the tools registered in it. If the app opens a
+workspace that lists a package the app doesn't have, it can't tell a damaged
+install from a package a newer version removed. Treating it as newer data
+pointed the student at the wrong fix and offered to restore a backup.
+
+**Options.**
+- Treat a missing package as newer data (as before).
+- Skip it and open the workspace without it.
+- Treat it as a damaged install, and make any version that drops a package
+  unregister it in its own migration.
+
+**Choice.** The third. A registered package the app lacks stops the launch with
+"missing the … package; run Setup again to repair the app". No backup is
+offered. A version that removes a package adds a core data migration that
+unregisters it from each workspace and leaves the package's files in the
+workspace as the student's own.
+
+**Reason.**
+- Only Setup repairs a damaged install, and restoring a backup can't.
+- Skipping a package silently would hide its records from the app.
+- Unregistering in a migration gets a backup first, like every other data
+  change.
+
+**Costs.** A version that drops a package needs a migration to unregister it.
+
+**How we'll know.** A workspace that lists a package the app lacks gets the
+repair message, never the newer-version message.
+
+---
+
+## 2026-12-08: The desktop app uses Tauri 2 and bundles Python
+
+**Problem.** Every workspace held its own copy of the program, and installing
+needed a separately installed Python.
+
+**Options.**
+- Electron.
+- Tauri 2.
+- pywebview.
+- Bundling Python with python-build-standalone, the embeddable package, or
+  PyInstaller.
+
+**Choice.**
+- A Tauri 2 shell with WebView2, and python-build-standalone with locked
+  dependencies.
+- Installed per user in `%LOCALAPPDATA%\Student Workspace\App` by default.
+- Updates are signature-checked and installed when the student clicks.
+- The workspace keeps only personal files.
+- Data changes between versions go through one migration step with a backup.
+  Versions before 0.6.0 aren't supported.
+
+**Reason.**
+- The Electron runtime alone measured 320–353 MB installed, against ≈280 MB
+  for the Python payload.
+- Microsoft keeps WebView2 current.
+- Tauri's memory advantage is largest on macOS, which is planned for 1.0.0.
+- python-build-standalone is a normal, relocatable Python, so entry points and
+  the CLI work unchanged.
+
+**Costs.**
+- A small amount of Rust and the MSVC toolchain.
+- An updater signing key that must not be lost.
+- A custom copy of Tauri's NSIS template to maintain.
+- WebKit testing on macOS.
+
+**How we'll know.**
+- A fresh install and an update between two 0.6 builds with a data migration
+  pass on native Windows.
+- A forced migration failure restores the workspace.
+- Size and idle memory are recorded.
+
+---
+
+## 2026-12-08: The desktop app moves ahead of Interview Prep
+
+**Problem.** Students outside the project can't easily install the app, so
+Interview Prep isn't worth sharing until there is one installer.
+
+**Choice.** The desktop app and `Setup.exe` become 0.6.0 and Interview Prep
+moves to 0.7.0. macOS is planned for 1.0.0. This replaces the order in
+[AI moves ahead of Interview Prep](#2026-12-06-ai-moves-ahead-of-interview-prep).
+
+**How we'll know.** Someone other than the owner installs 0.6.0 with
+`Setup.exe` alone.
+
+---
+
 ## 2026-12-06: AI is optional and runs inside the app
 
 **Problem.** The handoff workflow makes students switch apps and move the

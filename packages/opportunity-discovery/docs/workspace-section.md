@@ -25,7 +25,7 @@ aliases and broad academic families into major_match_terms. Ask whether regions
 are preferences or limits and whether short programs elsewhere are acceptable
 with covered travel. Then import structured private screening settings with
 `opdisc profile WORKSPACE FILE`, following
-`tools/opportunity-discovery/schemas/opportunity-screening-profile.schema.json`.
+`PACKAGES/opportunity-discovery/schemas/opportunity-screening-profile.schema.json`.
 Keep unknown credentials unknown. Do not require the user to write JSON.
 Reuse documented citizenship and institution regions. Distinguish current degree
 enrollment from an explicitly documented completed-degree inventory; missing
@@ -47,7 +47,7 @@ confirmation.
 
 ### Opportunity review
 
-When asked, follow `tools/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md`
+When asked, follow `PACKAGES/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md`
 and `docs/INTEGRATION_CONTRACT.md` there for review import. Read the profile and
 current exports; check run_summary.json and source_health.json for collection
 failures. The packet is a sample. Use `opdisc screen WORKSPACE` on the whole

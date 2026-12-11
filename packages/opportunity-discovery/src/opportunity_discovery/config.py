@@ -229,33 +229,21 @@ COLLECTOR_STATE = "opportunity-discovery"
 
 
 def collector_dir(workspace: Path) -> Path:
-    """Collector data, exports and logs for one workspace; updates of tools/ never touch it."""
+    """Collector data, exports and logs for one workspace; app updates never touch it."""
     from student_workspace.state import STATE_DIR
 
     return Path(workspace).expanduser().resolve() / STATE_DIR / COLLECTOR_STATE
 
 
-def registered_tool_path(workspace: Path) -> Path | None:
-    """The folder student-workspace registered for this tool, if any."""
-    from student_workspace.state import require_workspace
-
-    root, metadata = require_workspace(workspace)
-    record = next((tool for tool in metadata.get("tools", []) if tool.get("name") == COLLECTOR_STATE), None)
-    if record is None:
-        return None
-    tool_path = Path(str(record.get("path", "")))
-    return tool_path if tool_path.is_absolute() else root / tool_path
-
-
 def load_workspace_config(workspace: Path, config_path: Path | None = None) -> tuple[EngineConfig, list[str]]:
-    """Load the registered tool's configuration with paths below the workspace."""
+    """Load the app's configuration for this tool with paths below the workspace."""
     from student_workspace.state import require_workspace
 
     root, _metadata = require_workspace(workspace)
     if config_path is None:
-        base = registered_tool_path(root)
-        if base is not None:
-            config_path = base / "config" / DEFAULT_CONFIG_NAME
+        from student_workspace.tools import package_dir
+
+        config_path = package_dir(COLLECTOR_STATE) / "config" / DEFAULT_CONFIG_NAME
     state = collector_dir(root)
     overrides = {
         name: str(state / name.removesuffix("_dir")) for name in ("data_dir", "output_dir", "logs_dir")

@@ -8,7 +8,7 @@ import unittest
 
 from student_workspace.check import check_workspace
 from student_workspace.tools import load_manifest, register_tool
-from student_workspace.workspace import initialize_workspace
+from student_workspace.workspace import initialize_workspace, set_up_agent_files
 
 from academic_planning.cli import main
 from academic_planning.core import Workspace
@@ -33,7 +33,7 @@ class ToolTests(unittest.TestCase):
 
     def test_registration_creates_no_records_until_first_use(self):
         before = {path for path in (self.root / "knowledge").rglob("*")}
-        result = register_tool(self.root, REPO)
+        result = register_tool(self.root, "academic-planning")
         self.assertIsNone(result["setup"])
         self.assertEqual({path for path in (self.root / "knowledge").rglob("*")}, before)
         self.assertFalse((self.root / "artifacts").exists())
@@ -52,11 +52,12 @@ class ToolTests(unittest.TestCase):
     def test_losing_the_academic_record_is_an_error_not_a_fresh_start(self):
         initialize(self.root)
         (self.root / "knowledge/academics/academic.yaml").unlink()
-        register_tool(self.root, REPO)
+        register_tool(self.root, "academic-planning")
         self.assertEqual(check_workspace(self.root)["exit_code"], 1)
 
     def test_first_use_initializes_records_and_check_is_current_then_stale(self):
-        register_tool(self.root, REPO)
+        register_tool(self.root, "academic-planning")
+        set_up_agent_files(self.root)  # the student turns on files for outside agents
         initialize(self.root)
         self.assertTrue((self.root / "knowledge/academics/academic.yaml").is_file())
         for skill in ("plan-academics", "audit-academic-planning"):

@@ -12,7 +12,7 @@ from student_workspace import changes, context
 from student_workspace.changes import PreparedChange, cancel, confirm, list_changes, propose, undo
 from student_workspace.cli import main
 from student_workspace.recovery import backup_workspace, restore_workspace_backup
-from student_workspace.state import STATE_DIR, WorkspaceStateError, read_json
+from student_workspace.state import STATE_DIR, UnsupportedWorkspaceError, WorkspaceStateError
 from student_workspace.tools import register_tool
 from student_workspace.workspace import initialize_workspace
 
@@ -77,7 +77,7 @@ def install(monkeypatch, **modules):
 
 
 def add_tool(root, tmp_path, name, owned):
-    folder = tmp_path / f"tool-{name}"
+    folder = tmp_path / name
     folder.mkdir()
     manifest = {
         "schema_version": "1.0",
@@ -87,7 +87,7 @@ def add_tool(root, tmp_path, name, owned):
         "owned_paths": owned,
     }
     (folder / "student-workspace-tool.json").write_text(json.dumps(manifest), encoding="utf-8")
-    register_tool(root, folder)
+    register_tool(root, name)
 
 
 @pytest.fixture
@@ -522,8 +522,8 @@ def test_commands_round_trip(root, tmp_path, capsys):
     assert main(["change", "propose", str(root), "demo", "save-plan", str(payload)]) == 1
 
 
-def test_a_workspace_from_before_these_features_works_unchanged(tmp_path, monkeypatch):
-    """0.1.x metadata: no custom settings, no change records, notes without frontmatter."""
+def test_a_workspace_from_before_0_6_is_refused_unchanged(tmp_path, monkeypatch):
+    """Workspaces made before the desktop app are not supported, and nothing in them changes."""
     root = tmp_path / "old"
     (root / STATE_DIR).mkdir(parents=True)
     (root / "knowledge").mkdir()
@@ -532,12 +532,11 @@ def test_a_workspace_from_before_these_features_works_unchanged(tmp_path, monkey
     (root / STATE_DIR / "workspace.json").write_text(json.dumps(metadata), encoding="utf-8")
     install(monkeypatch)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
-    result = context.overview(root)
-    assert result["plans"] == result["rules"] == result["topics"] == result["unavailable"] == []
+    with pytest.raises(UnsupportedWorkspaceError, match="before 0.6.0"):
+        context.overview(root)
+    with pytest.raises(UnsupportedWorkspaceError):
+        initialize_workspace(root)
     assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
-    changes.set_autosave(root, True)
-    assert context.overview(root)["autosave_tentative_plans"] is True
-    assert read_json(root / STATE_DIR / "workspace.json", {})["tools"] == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Junctions are a Windows feature")

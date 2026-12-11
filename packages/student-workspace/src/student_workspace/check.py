@@ -1,4 +1,4 @@
-"""Workspace-wide check: exit 0 current, 2 stale, 1 error."""
+"""Workspace-wide check: exit 0 current, 2 stale (data version behind or a tool says so), 1 error."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 from . import __version__
 from .recovery import audit_workspace
 from .state import WorkspaceStateError, require_workspace
-from .tools import installed_version, registered_tools, resolve_command
+from .tools import data_version, hidden_window, installed_version, registered_tools, resolve_command
 
 OK, ERROR, STALE = 0, 1, 2
 _RANK = {OK: 0, STALE: 1, ERROR: 2}
@@ -48,16 +48,24 @@ def check_workspace(root: Path) -> dict[str, Any]:
         except WorkspaceStateError as exc:
             results.append({"name": name, "status": ERROR, "detail": [str(exc)]})
             continue
-        if version != record.get("version"):
+        recorded, current = record.get("data_version"), data_version(name)
+        if not isinstance(recorded, int) or isinstance(recorded, bool):
+            status = ERROR
+            detail.append("workspace.json has no valid data version for this tool")
+        elif recorded > current:
+            status = ERROR
+            detail.append(f"data version {recorded} is newer than this app's {current}")
+        elif recorded < current:
             status = STALE
             detail.append(
-                f"installed {version} but registered {record.get('version')}; "
-                f"run student-workspace register WORKSPACE {folder}"
+                f"data version {recorded} is behind this app's {current}; run student-workspace migrate"
             )
         if manifest["check_command"]:
             try:
                 command = resolve_command(manifest["check_command"], root)
-                completed = subprocess.run(command, capture_output=True, text=True, check=False)
+                completed = subprocess.run(
+                    command, capture_output=True, text=True, check=False, **hidden_window()
+                )
             except (OSError, WorkspaceStateError) as exc:
                 status = ERROR
                 detail.append(str(exc))

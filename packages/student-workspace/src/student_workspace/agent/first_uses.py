@@ -13,7 +13,7 @@ from ..state import WorkspaceStateError, atomic_json
 from ..studio import handoff
 from ..studio.review import suggestion_key
 from ..studio.store import Studio
-from ..tools import registered_tools
+from ..tools import package_dir
 from .provider import OpenAI
 from .runner import schema, structured
 from .runs import Run
@@ -31,12 +31,8 @@ COMMENT = schema(
 
 
 def _skill(root: Path, name: str, begin: str, end: str) -> str:
-    candidates = [
-        folder / "skills" / name / "SKILL.md"
-        for record, folder, _manifest, _error in registered_tools(root)
-        if record["name"] == "student-workspace"
-    ]
-    candidates.append(Path(__file__).resolve().parents[3] / "skills" / name / "SKILL.md")
+    # The core's skills ship in the app's packages/student-workspace/ folder.
+    candidates = [package_dir("student-workspace") / "skills" / name / "SKILL.md"]
     for path in candidates:
         try:
             text = path.read_text(encoding="utf-8")

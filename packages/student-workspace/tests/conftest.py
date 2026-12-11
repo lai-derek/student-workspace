@@ -3,6 +3,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def synthetic_packages(tmp_path, monkeypatch):
+    """Tool folders a test makes in tmp_path are found as if the app included them."""
+    monkeypatch.setenv("STUDENT_WORKSPACE_PACKAGES", str(tmp_path))
+
 
 @contextmanager
 def mock_form(content, *, get=None, post=None, posts=None, cors=False):

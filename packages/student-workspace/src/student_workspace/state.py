@@ -19,13 +19,24 @@ from typing import Any
 from urllib.parse import urlsplit
 
 STATE_DIR = ".student-workspace"
-WORKSPACE_SCHEMA_VERSION = "1.0"
+# 2.0 is the desktop app's workspace (0.6.0 and later). Earlier workspaces are not supported.
+WORKSPACE_SCHEMA_VERSION = "2.0"
 STATE_SCHEMA_VERSION = "1.0"
 SAFE_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 
 
 class WorkspaceStateError(ValueError):
     """Private workspace state or input failed validation."""
+
+
+class UnsupportedWorkspaceError(WorkspaceStateError):
+    """A workspace made before 0.6.0, which this app does not open."""
+
+
+EARLIER_WORKSPACE = (
+    "This workspace was made by a version of Student Workspace before 0.6.0, "
+    "which this app doesn't support. Nothing in it was changed."
+)
 
 
 def utc_now() -> str:
@@ -230,6 +241,8 @@ def require_workspace(root: Path) -> tuple[Path, dict[str, Any]]:
     """Resolve an initialized workspace and validate its machine metadata."""
     root = Path(root).expanduser().resolve()
     metadata = read_json(root / STATE_DIR / "workspace.json", {})
+    if metadata.get("schema_version") == "1.0":
+        raise UnsupportedWorkspaceError(EARLIER_WORKSPACE)
     if metadata.get("schema_version") != WORKSPACE_SCHEMA_VERSION:
         raise WorkspaceStateError(f"{root} is not an initialized schema-{WORKSPACE_SCHEMA_VERSION} workspace")
     require_object(metadata.get("custom", {}), f"{STATE_DIR}/workspace.json.custom")
