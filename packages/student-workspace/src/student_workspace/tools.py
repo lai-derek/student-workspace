@@ -1,4 +1,10 @@
-"""Tool registration, generated instructions and skill pointers."""
+"""Tool registration, generated instructions and skill pointers.
+
+Every package ships inside the app: its Python code in the app's Python, and its
+skills, docs, schemas, config and scripts in `packages/<name>/` beside it. The
+workspace records only each tool's name, options and data version, so nothing in
+it names the program's folder.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +13,12 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
-import sysconfig
+import sys
 from importlib import metadata as importlib_metadata
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 from typing import Any
 
 from . import __version__
@@ -43,7 +49,7 @@ _BLOCK = re.compile(
 )
 WORKSPACE_HEADER = """# Student Workspace
 
-Keep personal material in this workspace. Setup rewrites only the generated
+Keep personal material in this workspace. The app rewrites only the generated
 blocks below; text you add outside them is preserved.
 
 """
@@ -128,20 +134,56 @@ def load_manifest(tool_dir: Path) -> dict[str, Any]:
     return manifest
 
 
-def scripts_dir() -> Path:
-    return Path(sysconfig.get_path("scripts"))
+# Extra folders holding `<name>/student-workspace-tool.json`, searched before the app's own
+# packages. For tests and development only; the app never sets it.
+PACKAGES_ENV = "STUDENT_WORKSPACE_PACKAGES"
+DATA_ENTRY_POINTS = "student_workspace.data"
+
+
+def app_folder() -> Path | None:
+    """The installed app's folder (holding `python/` and `packages/`), or None when run from source."""
+    folder = Path(sys.base_prefix).resolve().parent
+    return folder if (folder / "packages" / CORE_TOOL / MANIFEST_NAME).is_file() else None
+
+
+def packages_root() -> Path:
+    """`packages/` in the installed app, or in the source checkout when run from source."""
+    app = app_folder()
+    return app / "packages" if app else Path(__file__).resolve().parents[3]
+
+
+def package_dir(name: str) -> Path:
+    for extra in os.environ.get(PACKAGES_ENV, "").split(os.pathsep):
+        if extra and (Path(extra) / name / MANIFEST_NAME).is_file():
+            return Path(extra) / name
+    return packages_root() / name
+
+
+def app_packages() -> list[str]:
+    """Every package the app includes, the core first."""
+    root = packages_root()
+    names = sorted(path.parent.name for path in root.glob(f"*/{MANIFEST_NAME}"))
+    return sorted(names, key=lambda name: name != CORE_TOOL)
+
+
+def python_command() -> list[str]:
+    """The app's own Python.
+
+    `-B` keeps it from writing bytecode into the program folder; `-s` keeps packages a separate
+    Python installed in the user's profile from loading into the app.
+    """
+    return [sys.executable, "-s", "-B"]
 
 
 def resolve_command(command: list[str], workspace: Path, extra: list[str] | None = None) -> list[str]:
-    """Run a tool command from the same environment as student-workspace."""
-    executable = command[0]
-    suffix = ".exe" if os.name == "nt" else ""
-    local = scripts_dir() / f"{executable}{suffix}"
-    resolved = str(local) if local.is_file() else shutil.which(executable)
-    if resolved is None:
-        raise WorkspaceStateError(f"command not found in the tools environment: {executable}")
-    arguments = [part.replace("{workspace}", str(workspace)) for part in command[1:]]
-    return [resolved, *arguments, *(extra or [])]
+    """A manifest command: arguments for the app's Python, such as `-m package.cli check {workspace}`."""
+    arguments = [part.replace("{workspace}", str(workspace)) for part in command]
+    return [*python_command(), *arguments, *(extra or [])]
+
+
+def hidden_window() -> dict[str, Any]:
+    """subprocess keyword arguments that keep a child from opening a console window on Windows."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def installed_version(package: str) -> str:
@@ -151,9 +193,19 @@ def installed_version(package: str) -> str:
         raise WorkspaceStateError(f"package {package} is not installed in this environment") from exc
 
 
-def _tool_path(root: Path, record: dict[str, Any]) -> Path:
-    path = Path(str(record.get("path", "")))
-    return path if path.is_absolute() else root / path
+def data_module(name: str) -> ModuleType | None:
+    """A package's data module: `migrations()` lists its data migrations and `migrate(root)` runs them."""
+    for entry in importlib_metadata.entry_points(group=DATA_ENTRY_POINTS):
+        if entry.name == name:
+            module = entry.load()
+            return module if isinstance(module, ModuleType) else None
+    return None
+
+
+def data_version(name: str) -> int:
+    """The data version a package's code expects: the length of its migration list."""
+    module = data_module(name)
+    return len(module.migrations()) if module else 0
 
 
 def registered_tools(root: Path) -> list[ToolRow]:
@@ -161,7 +213,7 @@ def registered_tools(root: Path) -> list[ToolRow]:
     root, metadata = require_workspace(root)
     rows: list[ToolRow] = []
     for record in metadata.get("tools", []):
-        folder = _tool_path(root, record)
+        folder = package_dir(str(record.get("name")))
         try:
             rows.append((record, folder, load_manifest(folder), None))
         except WorkspaceStateError as exc:
@@ -173,47 +225,64 @@ def _write_metadata_tools(root: Path, tools: list[dict[str, Any]]) -> None:
     path = root / STATE_DIR / "workspace.json"
     metadata = read_json(path, {})
     metadata["tools"] = tools
+    # The newest app that wrote data versions, named when an older app refuses the workspace.
+    metadata["app_version"] = __version__
     atomic_json(path, metadata)
 
 
 def register_tool(
     root: Path,
-    tool_dir: Path,
+    name: str,
     *,
     options: tuple[str, ...] = (),
     run_setup: bool = True,
     agent_instructions: bool = True,
 ) -> dict[str, Any]:
-    """Record a tool in workspace.json, run its setup hook and refresh instructions."""
+    """Record one of the app's packages in workspace.json, run its setup hook and refresh instructions.
+
+    A newly registered tool starts at its current data version. Registering it again keeps the
+    recorded version, which only the migration step moves.
+    """
     root, metadata = require_workspace(root)
-    tool_dir = Path(tool_dir).resolve()
-    manifest = load_manifest(tool_dir)
-    version = installed_version(manifest["package"])
+    manifest = load_manifest(package_dir(name))
+    installed_version(manifest["package"])
     known = {option["name"]: option for option in manifest["setup_options"]}
     unknown = set(options) - set(known)
     if unknown:
         raise WorkspaceStateError(f"unknown setup options for {manifest['name']}: {sorted(unknown)}")
-    try:
-        stored = tool_dir.relative_to(root).as_posix()
-    except ValueError:
-        stored = tool_dir.as_posix()
-    record = {"name": manifest["name"], "version": version, "path": stored, "options": sorted(options)}
+    earlier = next((item for item in metadata.get("tools", []) if item.get("name") == manifest["name"]), None)
+    version = earlier.get("data_version") if earlier else data_version(manifest["name"])
+    record = {"name": manifest["name"], "options": sorted(options), "data_version": version}
     tools = [item for item in metadata.get("tools", []) if item.get("name") != manifest["name"]]
     tools.append(record)
     tools.sort(key=lambda item: (item.get("name") != CORE_TOOL, str(item.get("name"))))
     _write_metadata_tools(root, tools)
     setup: dict[str, Any] | None = None
     if run_setup and manifest["setup_command"]:
-        extra = [arg for name in options for arg in known[name]["args"]]
+        extra = [arg for option in options for arg in known[option]["args"]]
         command = resolve_command(manifest["setup_command"], root, extra)
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        completed = subprocess.run(command, capture_output=True, text=True, check=False, **hidden_window())
         setup = {"exit_code": completed.returncode, "output": (completed.stdout + completed.stderr).strip()}
         if completed.returncode != 0:
             raise WorkspaceStateError(f"{manifest['name']} setup failed: {setup['output'][-2000:]}")
     refresh = (
-        refresh_workspace(root) if agent_instructions else {"created": [], "updated": [], "warnings": []}
+        refresh_workspace(root, create_instructions=False)
+        if agent_instructions
+        else {"created": [], "updated": [], "warnings": []}
     )
     return {"tool": record, "setup": setup, **refresh}
+
+
+def register_app_packages(root: Path, *, options: dict[str, tuple[str, ...]] | None = None) -> list[str]:
+    """Register every package the app includes that the workspace doesn't list yet."""
+    _root, metadata = require_workspace(root)
+    listed = {item.get("name") for item in metadata.get("tools", [])}
+    added = []
+    for name in app_packages():
+        if name not in listed:
+            register_tool(root, name, options=(options or {}).get(name, ()))
+            added.append(name)
+    return added
 
 
 def unregister_tool(root: Path, name: str) -> dict[str, Any]:
@@ -225,31 +294,55 @@ def unregister_tool(root: Path, name: str) -> dict[str, Any]:
     return refresh_workspace(root)
 
 
+DEFAULT_PYTHON = r"Student Workspace\App\python\python.exe"
+DEFAULT_PACKAGES = r"Student Workspace\App\packages"
+
+
+def shown_python() -> str:
+    """The app's Python for instructions, without the Windows user's name when it's in its default place."""
+    python = Path(sys.executable)
+    local = os.environ.get("LOCALAPPDATA")
+    if local and os.path.normcase(str(python)) == os.path.normcase(str(Path(local) / DEFAULT_PYTHON)):
+        return "$env:LOCALAPPDATA\\" + DEFAULT_PYTHON
+    return str(python)
+
+
+def shown_packages() -> str:
+    """The app's package files for instructions, shown the same way as its Python."""
+    folder = packages_root()
+    local = os.environ.get("LOCALAPPDATA")
+    if local and os.path.normcase(str(folder)) == os.path.normcase(str(Path(local) / DEFAULT_PACKAGES)):
+        return "$env:LOCALAPPDATA\\" + DEFAULT_PACKAGES
+    return str(folder)
+
+
+def _commands_section() -> str:
+    python = shown_python()
+    return (
+        "## Commands\n\n"
+        "The app's command line runs with the app's own Python. In PowerShell:\n\n"
+        f'    & "{python}" -m student_workspace.cli COMMAND WORKSPACE\n\n'
+        "Below, `student-workspace` stands for that command, and `opdisc` and `academic-planning` "
+        "for the same Python with `-m opportunity_discovery.cli` and `-m academic_planning.cli`. "
+        "`WORKSPACE` is this folder (`.` when you run them here). Each package's docs, schemas and "
+        f"skills are in `{shown_packages()}\\<name>\\`, called `PACKAGES` below. The app keeps this "
+        "block current when it moves.\n"
+    )
+
+
 def _core_section() -> str:
     return files("student_workspace").joinpath("workspace-section.md").read_text(encoding="utf-8")
 
 
-def _tools_section(root: Path, rows: list[ToolRow]) -> str:
+def _tools_section(rows: list[ToolRow]) -> str:
     lines = ["## Installed tools", "", f"Student Workspace {__version__} includes:", ""]
-    for record, folder, manifest, error in rows:
-        try:
-            shown = folder.relative_to(root).as_posix()
-        except ValueError:
-            shown = str(folder)
+    for record, _folder, manifest, error in rows:
         if manifest is None:
-            lines.append(f"- `{record.get('name')}` in `{shown}`: manifest unreadable ({error}).")
+            lines.append(f"- `{record.get('name')}`: manifest unreadable ({error}).")
             continue
-        detail = f"- **{manifest['display_name']}** in `{shown}/`."
-        if manifest["check_command"]:
-            detail += f" Check: `{' '.join(manifest['check_command'])}`."
+        detail = f"- **{manifest['display_name']}**."
         if manifest["owned_paths"]:
             detail += " Owns " + ", ".join(f"`{p}`" for p in manifest["owned_paths"]) + "."
-        if manifest["protected_paths"]:
-            detail += (
-                " Ask before changing its "
-                + ", ".join(f"`{shown}/{p}`" for p in manifest["protected_paths"])
-                + "."
-            )
         lines.append(detail)
     return "\n".join(lines) + "\n"
 
@@ -257,7 +350,9 @@ def _tools_section(root: Path, rows: list[ToolRow]) -> str:
 def instruction_blocks(root: Path) -> dict[str, str]:
     """Generated WORKSPACE.md blocks in display order."""
     rows = registered_tools(root)
-    blocks = {CORE_TOOL: _core_section().rstrip("\n") + "\n\n" + _tools_section(root, rows)}
+    blocks = {
+        CORE_TOOL: _commands_section() + "\n" + _core_section().rstrip("\n") + "\n\n" + _tools_section(rows)
+    }
     for record, folder, manifest, _error in rows:
         if manifest is None or manifest["name"] == CORE_TOOL or not manifest["instructions"]:
             continue
@@ -311,7 +406,8 @@ def _pointer(root: Path, target: Path, name: str, description: str) -> str:
         f"---\nname: {name}\ndescription: {description}\n---\n\n"
         f"Read and follow [the maintained skill]({link}). Resolve its links relative to that file. "
         "Where it gives separate Codex and Claude Code instructions, use the ones for your agent.\n\n"
-        "Setup generates this discovery entry. Change the skill in its tool folder, not here.\n"
+        "Student Workspace generates this discovery entry and keeps its link current. "
+        "The maintained skill is part of the app; don't change it.\n"
     )
 
 
@@ -320,7 +416,11 @@ def _sha(text: str) -> str:
 
 
 def refresh_workspace(root: Path, *, create_instructions: bool = True) -> dict[str, Any]:
-    """Regenerate WORKSPACE.md blocks and skill pointers from registered tools."""
+    """Regenerate WORKSPACE.md blocks and skill pointers from registered tools.
+
+    Generated blocks change only inside their markers, and pointers only while their hash still
+    matches generated.json. Without `create_instructions`, no missing file is created.
+    """
     root, _metadata = require_workspace(root)
     created: list[str] = []
     updated: list[str] = []
@@ -348,13 +448,18 @@ def refresh_workspace(root: Path, *, create_instructions: bool = True) -> dict[s
     state = read_json(state_path, {"schema_version": "1.0", "files": {}})
     previous: dict[str, str] = dict(require_object(state.get("files", {}), "generated files"))
     current: dict[str, str] = {}
+    # Pointers for skills that couldn't be read this time stay: their tool may still list them.
+    unread_manifest = False
+    unread_skills: set[str] = set()
     for _record, folder, manifest, error in registered_tools(root):
         if manifest is None:
+            unread_manifest = True
             warnings.append(f"skipped skills for an unreadable tool manifest: {error}")
             continue
         for skill in manifest["skills"]:
             target = folder / "skills" / skill / "SKILL.md"
             if not target.is_file():
+                unread_skills.add(skill)
                 warnings.append(f"{manifest['name']} lists missing skill {skill}")
                 continue
             name, description = _frontmatter(target)
@@ -375,12 +480,17 @@ def refresh_workspace(root: Path, *, create_instructions: bool = True) -> dict[s
                         current[relative] = _sha(content)
                         continue
                     updated.append(relative)
+                elif not create_instructions:
+                    continue  # never create a pointer the student doesn't have
                 else:
                     created.append(relative)
                 atomic_text(path, content)
                 current[relative] = _sha(content)
     for relative, digest in previous.items():
         if relative in current:
+            continue
+        if unread_manifest or PurePosixPath(relative).parts[-2] in unread_skills:
+            current[relative] = digest  # removed only once its tool is read and no longer lists it
             continue
         path = root / relative
         if path.is_file() and _sha(path.read_text(encoding="utf-8")) == digest:

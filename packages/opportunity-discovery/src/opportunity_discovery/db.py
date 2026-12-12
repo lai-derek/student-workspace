@@ -41,8 +41,19 @@ def _available_migrations() -> list[tuple[int, str, str]]:
     return out
 
 
-def migrate(conn: sqlite3.Connection) -> list[int]:
-    """Apply pending migrations. Idempotent. Returns applied versions."""
+def migration_names() -> list[str]:
+    """The collection database's migration list, in order; this tool's data version."""
+    return [name for _version, name, _sql in _available_migrations()]
+
+
+def migrate(conn: sqlite3.Connection, *, upgrade: bool = False) -> list[int]:
+    """Apply pending migrations. Idempotent. Returns applied versions.
+
+    A new database gets every migration. An existing one is upgraded only with `upgrade` (the
+    core's migration step), and one with migrations this code doesn't know is refused.
+    """
+    from student_workspace.state import WorkspaceStateError
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -54,18 +65,50 @@ def migrate(conn: sqlite3.Connection) -> list[int]:
     )
     conn.commit()
     applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}
+    available = _available_migrations()
+    known = {version for version, _name, _sql in available}
+    if applied - known:
+        raise WorkspaceStateError(
+            "The opportunity database is from a newer version of Student Workspace; install that version."
+        )
+    if applied and known - applied and not upgrade:
+        raise WorkspaceStateError(
+            "The opportunity database needs updating; run `student-workspace migrate WORKSPACE` first."
+        )
     newly_applied: list[int] = []
-    for version, name, sql in _available_migrations():
+    for version, name, sql in available:
         if version in applied:
             continue
-        with conn:
-            conn.executescript(sql)
-            conn.execute("INSERT INTO schema_migrations (version, name) VALUES (?, ?)", (version, name))
+        _apply(conn, version, name, sql)
         newly_applied.append(version)
+    # Each backfill only touches rows it hasn't done yet, so an interrupted one resumes safely.
     _backfill_career_profiles(conn)
     _backfill_observation_payloads(conn)
     _compress_legacy_cache_rows(conn)
     return newly_applied
+
+
+def _apply(conn: sqlite3.Connection, version: int, name: str, sql: str) -> None:
+    """Run one migration script and record it in a single transaction: all of it or none.
+
+    In the default transaction mode `executescript` commits first and then runs each statement on its
+    own, so a script stopped partway would leave schema changes without their version row.
+    """
+    previous = conn.autocommit
+    conn.commit()
+    conn.autocommit = True
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.executescript(sql)
+            conn.execute("INSERT INTO schema_migrations (version, name) VALUES (?, ?)", (version, name))
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.autocommit = previous
 
 
 def payload_hash(record_json: str) -> str:

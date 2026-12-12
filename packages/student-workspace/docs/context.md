@@ -8,13 +8,16 @@ Run them from PowerShell in your workspace folder.
 
 ```powershell
 $workspace = (Get-Location).Path
-$sw = ".\tools\.venv\Scripts\student-workspace.exe"
+$sw = { & "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe" -m student_workspace.cli @args }
 ```
+
+`$sw` runs the app's command line with the app's own Python. If you installed
+the app somewhere else, use `python\python.exe` in that folder.
 
 To try them without your own workspace, follow
 [run from source](../../../docs/development.md#run-from-source), then set `$workspace` to
-the demo folder and `$sw` to `.\.venv\Scripts\student-workspace.exe`. Use Python
-3.15 and open the demo folder in your agent to try the chat workflow.
+the demo folder and `$sw` to `{ & .\.venv\Scripts\python.exe -m student_workspace.cli @args }`.
+Open the demo folder in your agent to try the chat workflow.
 
 ## Look things up
 
@@ -35,7 +38,7 @@ topic this way; no schema changes.
 notes. It reads text formats such as Markdown, YAML, JSON, CSV, HTML, TeX and
 Typst up to 2 MB, and PDF and Word (`.docx`) files up to 25 MB. It indexes
 the first 2 million extracted characters per file. Image-only PDFs need OCR
-before their contents are searchable. Search skips `tools/`, hidden folders,
+before their contents are searchable. Search skips hidden folders,
 caches, backups and earlier builds in `artifacts/`. If files exceed the size
 limits or text extraction fails, the output gives the total and names up to
 five examples. Results carry labels that describe how to use them.

@@ -23,7 +23,7 @@ Keep one current catalog row per canonical record, with ID, type, linked title, 
 
 ## Source registration
 
-Read `tools/student-workspace/schemas/source-manifest.schema.json` before changing `.student-workspace/source-manifest.json`; prefer the `student-workspace source` commands. Preserve existing entries and custom metadata. Each imported source needs:
+Read `PACKAGES/student-workspace/schemas/source-manifest.schema.json` (WORKSPACE.md's Commands section names `PACKAGES`) before changing `.student-workspace/source-manifest.json`; prefer the `student-workspace source` commands. Preserve existing entries and custom metadata. Each imported source needs:
 
 - SHA-256 of the saved bytes;
 - original filename;

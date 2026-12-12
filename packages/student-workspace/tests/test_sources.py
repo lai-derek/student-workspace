@@ -72,7 +72,7 @@ def test_sqlite_backup_is_consistent_and_restore_drops_stale_journals(tmp_path):
     manifest = json.loads(manifest_path.read_text())
     manifest["sqlite_files"] = ["data/app.sqlite"]
     manifest_path.write_text(json.dumps(manifest))
-    register_tool(root, tool)
+    register_tool(root, tool.name)
     database = root / "data" / "app.sqlite"
     database.parent.mkdir()
     writer = sqlite3.connect(database)

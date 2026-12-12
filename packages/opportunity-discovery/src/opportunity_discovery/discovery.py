@@ -111,9 +111,8 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
 
 
 NO_COLLECTION = (
-    "No leads collected yet. Ask your AI to create your first board, or run "
-    r"`.\tools\.venv\Scripts\opdisc.exe --workspace . run` from PowerShell in the workspace folder. "
-    "The first collection takes about 10 minutes."
+    "No leads collected yet. Use **Collect now** in Opportunities; "
+    "the first collection takes about 10 minutes."
 )
 
 

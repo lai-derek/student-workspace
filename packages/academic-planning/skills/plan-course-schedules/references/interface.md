@@ -1,6 +1,6 @@
 # Scheduling operations and JSON interface
 
-Uses the Python standard library only; no Node, service or credentials are required. Run it with the workspace's tools environment (`tools/.venv/Scripts/python.exe -m academic_planning.scheduling` on Windows); `python scheduling.py` below stands for that command:
+Uses the Python standard library only; no Node, service or credentials are required. Run it with the app's Python (`python.exe -m academic_planning.scheduling`, with the Python named in WORKSPACE.md's Commands section); `python scheduling.py` below stands for that command:
 
 ```text
 python scheduling.py --workspace STUDENT_FOLDER init

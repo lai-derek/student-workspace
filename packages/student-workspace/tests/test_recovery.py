@@ -230,7 +230,6 @@ def test_full_and_state_backups_have_documented_scope_and_skip_symlinks(tmp_path
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-    (root / "tools" / "not-backed-up.txt").write_text("installed tool file\n", encoding="utf-8")
     (root / ".student-workspace" / "cache").mkdir()
     (root / ".student-workspace" / "cache" / "ignored.bin").write_bytes(b"cache")
     with suppress(OSError):
@@ -280,9 +279,6 @@ def test_workspace_backup_preserves_instructions_and_custom_files(tmp_path, kind
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
-    engine_code = root / "tools" / "opportunity-discovery" / "collector.py"
-    engine_code.parent.mkdir(parents=True)
-    engine_code.write_bytes(b"installed tool stays unchanged")
     archive = tmp_path / f"custom-{kind}.zip"
     assert main(["--json", "backup", str(root), str(archive), "--kind", kind]) == 0
     expected = dict(settings)
@@ -291,7 +287,6 @@ def test_workspace_backup_preserves_instructions_and_custom_files(tmp_path, kind
     with zipfile.ZipFile(archive) as saved:
         for relative, content in expected.items():
             assert saved.read(relative) == content
-        assert engine_code.relative_to(root).as_posix() not in saved.namelist()
         if kind == "state":
             assert not set(custom_files) & set(saved.namelist())
     for relative in expected:
@@ -315,7 +310,6 @@ def test_workspace_backup_preserves_instructions_and_custom_files(tmp_path, kind
     with zipfile.ZipFile(pre_restore) as saved:
         for relative in expected:
             assert saved.read(relative) == b"changed before restore\r\n"
-    assert engine_code.read_bytes() == b"installed tool stays unchanged"
 
 
 def test_full_backup_skips_generated_files_and_prior_backups_but_keeps_regular_zips(tmp_path):
@@ -332,7 +326,6 @@ def test_full_backup_skips_generated_files_and_prior_backups_but_keeps_regular_z
         ".student-workspace/temp/payload",
         ".student-workspace/backups/old.zip",
         "notes/draft.restore.tmp",
-        "tools/opportunity-discovery/config/unrelated.txt",
     ]
     for relative in excluded:
         target = root / relative
@@ -436,8 +429,6 @@ def test_skill_backups_restore_exact_bytes_and_preserve_pre_restore_copies(tmp_p
     cached = root / skill_prefix / "scripts" / "__pycache__" / "ignored.pyc"
     cached.parent.mkdir()
     cached.write_bytes(b"cache")
-    unrelated = root / "tools" / "sentinel.txt"
-    unrelated.write_bytes(b"tools stay unchanged")
     archive = tmp_path / f"skills-{kind}.zip"
     backup_workspace(root, archive, kind=kind)
 
@@ -450,7 +441,6 @@ def test_skill_backups_restore_exact_bytes_and_preserve_pre_restore_copies(tmp_p
             assert entries[relative]["size"] == len(content)
         assert not any("\\" in name for name in saved.namelist())
         assert cached.relative_to(root).as_posix() not in saved.namelist()
-        assert not any(name.startswith("tools/") for name in saved.namelist())
 
     changed_skill = root / skill_prefix / "SKILL.md"
     changed_bytes = b"# Later synthetic instructions\r\n"
@@ -466,7 +456,6 @@ def test_skill_backups_restore_exact_bytes_and_preserve_pre_restore_copies(tmp_p
     for relative, content in skill_files.items():
         assert (root / relative).read_bytes() == content
     assert extra.read_bytes() == b"# Newer skill stays in place\n"
-    assert unrelated.read_bytes() == b"tools stay unchanged"
     with zipfile.ZipFile(pre_restore) as saved:
         assert saved.read(f"{skill_prefix}/SKILL.md") == changed_bytes
         assert saved.read(extra.relative_to(root).as_posix()) == extra.read_bytes()
@@ -603,8 +592,6 @@ def test_restore_verifies_backup_and_creates_full_pre_restore_backup(tmp_path):
     ("bad_path", "error"),
     [
         ("../escape.txt", "unsafe path"),
-        ("tools/overwrite.py", "declared scope"),
-        ("tools/opportunity-discovery/config/other.toml", "declared scope"),
         (".student-workspace/backups/old.zip", "declared scope"),
         ("notes/.venv/overwrite.py", "declared scope"),
         ("notes/./draft.md", "unsafe path"),
@@ -793,3 +780,24 @@ def test_recovery_cli_json(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["kind"] == "state"
     assert main(["--json", "audit", str(root)]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_restore_keeps_only_the_newest_pre_restore_copies_in_the_backups_folder(tmp_path):
+    from student_workspace.recovery import KEEP_PRE_RESTORE
+
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root, agent_instructions=False)
+    backups = root / ".student-workspace" / "backups"
+    archive = backups / "manual.zip"
+    backup_workspace(root, archive, kind="full")
+    for _round in range(KEEP_PRE_RESTORE + 2):
+        restore_workspace_backup(root, archive)
+    assert len(list(backups.glob("pre-restore-*.zip"))) == KEEP_PRE_RESTORE
+    assert archive.is_file()
+
+    elsewhere = tmp_path / "Saved backups"
+    outside = elsewhere / "copy.zip"
+    backup_workspace(root, outside, kind="full")
+    for _round in range(KEEP_PRE_RESTORE + 1):
+        restore_workspace_backup(root, outside)
+    assert len(list(elsewhere.glob("pre-restore-*.zip"))) == KEEP_PRE_RESTORE + 1  # not the app's folder

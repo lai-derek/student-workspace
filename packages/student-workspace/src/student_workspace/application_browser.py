@@ -70,6 +70,10 @@ class ApplicationBrowser:
         result = self.call("scan", identifier)
         return result["fields"], result["fee"]
 
+    def is_open(self) -> bool:
+        """Whether the application browser is running, as during form filling."""
+        return self.worker is not None and self.worker.is_alive()
+
     def shutdown(self) -> None:
         with suppress(WorkspaceStateError):
             self.call("shutdown", "")

@@ -17,6 +17,7 @@ from .application_checks import check_application_request
 from .changes import cancel, confirm, list_changes, propose, set_autosave, undo
 from .check import check_workspace
 from .context import autosave_enabled, overview, topic
+from .migration import UNGATED_COMMANDS, migrate_workspace, require_current_data
 from .recovery import (
     audit_workspace,
     backup_workspace,
@@ -28,8 +29,14 @@ from .recovery import (
 from .search import find
 from .sources import import_source, register_source
 from .state import WorkspaceStateError, require_workspace
-from .tools import instruction_blocks, refresh_workspace, register_tool, unregister_tool
-from .workspace import WorkspaceInitError, initialize_workspace
+from .tools import (
+    instruction_blocks,
+    refresh_workspace,
+    register_app_packages,
+    register_tool,
+    unregister_tool,
+)
+from .workspace import WorkspaceInitError, initialize_workspace, location_warnings, set_up_agent_files
 
 
 def _emit(args: argparse.Namespace, payload: Any, lines: list[str]) -> None:
@@ -46,30 +53,57 @@ def _warnings(warnings: list[str]) -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    result = initialize_workspace(Path(args.workspace), agent_instructions=not args.preserve_instructions)
+    if args.warnings_only:
+        warnings = location_warnings(Path(args.workspace))
+        _emit(args, {"schema_version": "1.0", "warnings": warnings}, [f"WARNING {w}" for w in warnings])
+        return 0
+    result = initialize_workspace(Path(args.workspace), agent_instructions=args.agent_files)
+    added = register_app_packages(result.root)
+    if args.agent_files:
+        set_up_agent_files(result.root)
     _emit(
         args,
-        result.to_dict(),
+        {**result.to_dict(), "registered": added},
         [
             f"workspace ready at {result.root}",
             f"created {len(result.created_files)} files; updated {len(result.updated_files)}; "
             f"preserved {len(result.preserved_files)}",
-        ],
+        ]
+        + ([f"registered {', '.join(added)}"] if added else []),
     )
     _warnings(list(result.warnings))
+    return 0
+
+
+def cmd_agent_files(args: argparse.Namespace) -> int:
+    result = set_up_agent_files(Path(args.workspace))
+    _emit(args, result, [f"created {len(result['created'])}; updated {len(result['updated'])}"])
+    _warnings(result["warnings"])
+    return 0
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    result = migrate_workspace(Path(args.workspace))
+    lines = (
+        [f"migrated {', '.join(result['migrated'])}; backup: {result['backup']}"]
+        if result["migrated"]
+        else ["the workspace's data is current; nothing to migrate"]
+    )
+    lines += [f"Before migrating: {problem}" for problem in result["preexisting_problems"]]
+    _emit(args, result, lines)
     return 0
 
 
 def cmd_register(args: argparse.Namespace) -> int:
     result = register_tool(
         Path(args.workspace),
-        Path(args.tool),
+        args.tool,
         options=tuple(args.option),
         run_setup=not args.no_setup,
         agent_instructions=not args.preserve_instructions,
     )
     tool = result["tool"]
-    _emit(args, result, [f"registered {tool['name']} {tool['version']} from {tool['path']}"])
+    _emit(args, result, [f"registered {tool['name']} (data version {tool['data_version']})"])
     _warnings(result["warnings"])
     return 0
 
@@ -82,7 +116,7 @@ def cmd_unregister(args: argparse.Namespace) -> int:
 
 
 def cmd_refresh(args: argparse.Namespace) -> int:
-    result = refresh_workspace(Path(args.workspace))
+    result = refresh_workspace(Path(args.workspace), create_instructions=False)
     _emit(args, result, [f"created {len(result['created'])}; updated {len(result['updated'])}"])
     _warnings(result["warnings"])
     return 0
@@ -493,48 +527,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return 0 if result["valid"] else 1
 
 
-def cmd_update(args: argparse.Namespace) -> int:
-    from . import installer
-
-    options: dict[str, list[str]] = {}
-    for value in args.option:
-        tool, separator, option = value.partition(":")
-        if not separator or not option:
-            raise WorkspaceStateError("--option takes TOOL:OPTION")
-        options.setdefault(tool, []).append(option)
-    try:
-        release = installer.load_release(args.release)
-        if not args.reinstall and installer.already_current(Path(args.workspace), release):
-            _emit(
-                args,
-                {"schema_version": "1.0", "release": release.get("release"), "changed": False},
-                [
-                    f"Already current: Student Workspace {release['release']}; nothing to install.",
-                    "Use --reinstall to reinstall it (for example to repair tools/).",
-                ],
-            )
-            return 0
-        result = installer.install(
-            Path(args.workspace),
-            release,
-            options=options,
-            progress=None
-            if args.quiet or args.json_output
-            else lambda _f, message: print(message, flush=True),
-        )
-    except installer.InstallError as exc:
-        print(f"ERROR update stopped: {exc}", file=sys.stderr)
-        return 1
-    _emit(
-        args,
-        result,
-        [f"installed: Student Workspace {result['release']}"]
-        + [f"backup: {result['backup']}", f"check exit code: {result['check_exit_code']}"]
-        + [f"Before the update: {problem}" for problem in result["preexisting_problems"]],
-    )
-    return 0
-
-
 def cmd_resume(args: argparse.Namespace) -> int:
     """Application Studio from the command line (for scripts and AI agents)."""
     from .studio import ats, export, handoff, importer, usage
@@ -635,8 +627,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     # Imported here so the other commands don't pay for loading the web stack.
-    from .web.serve import serve
+    from .web.serve import serve, serve_app
 
+    if args.app:
+        return serve_app(Path(args.workspace))
+    require_current_data(Path(args.workspace))
     with contextlib.suppress(KeyboardInterrupt):  # Ctrl+C is the normal way to stop it
         serve(
             Path(args.workspace),
@@ -667,16 +662,23 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("workspace", help="private workspace root")
         return command
 
-    p = add("init", cmd_init, "create or repair the workspace folders and starter files")
-    p.add_argument("--preserve-instructions", action="store_true", help="leave outside-agent files alone")
-    p = add("register", cmd_register, "register an installed tool folder and run its setup")
-    p.add_argument("tool", help="tool folder containing student-workspace-tool.json")
+    p = add("init", cmd_init, "create or repair a workspace and register the app's packages")
+    p.add_argument(
+        "--agent-files",
+        action="store_true",
+        help="also set up WORKSPACE.md, AGENTS.md, CLAUDE.md and skills for outside AI agents",
+    )
+    p.add_argument("--warnings-only", action="store_true", help="only report warnings about the location")
+    add("agent-files", cmd_agent_files, "set up the files outside AI agents (Claude Code, Codex) read")
+    add("migrate", cmd_migrate, "update the workspace's data to this version (backs up first)")
+    p = add("register", cmd_register, "register one of the app's packages and run its setup")
+    p.add_argument("tool", help="package name, such as opportunity-discovery")
     p.add_argument("--option", action="append", default=[], help="setup option named by the tool manifest")
     p.add_argument("--no-setup", action="store_true", help="record the tool without running its setup")
     p.add_argument("--preserve-instructions", action="store_true", help="leave outside-agent files alone")
     p = add("unregister", cmd_unregister, "remove a tool from the workspace registry")
     p.add_argument("name")
-    add("refresh", cmd_refresh, "regenerate WORKSPACE.md blocks and skill pointers")
+    add("refresh", cmd_refresh, "update existing WORKSPACE.md blocks and skill pointers")
     add("instructions", cmd_instructions, "print the generated WORKSPACE.md blocks")
     add("check", cmd_check, "check the workspace and every tool (0 current, 2 stale, 1 error)")
     source = sub.add_parser("source", help="preserve and register evidence below sources/")
@@ -853,6 +855,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("choice", choices=("use", "keep", "reject"))
     p.add_argument("--version", metavar="VERSION_ID", help="use it in this version (default: the request's)")
     p = add("serve", cmd_serve, "open the Student Workspace app in the browser (runs until stopped)")
+    p.add_argument(
+        "--app",
+        action="store_true",
+        help="started by the desktop app: migrate if needed, report the port on stdout, stop at stdin's end",
+    )
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
     p.add_argument("--no-browser", action="store_true", help="print the link instead of opening it")
     p.add_argument(
@@ -862,22 +869,20 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="URL",
         help="also accept this origin, e.g. http://localhost:5173 for the Vite dev server",
     )
-    p = add("update", cmd_update, "install the latest tested release into tools/ (backs up first)")
-    p.add_argument("--release", default=None, help="release.json path or URL (default: latest release)")
-    p.add_argument("--option", action="append", default=[], metavar="TOOL:OPTION")
-    p.add_argument(
-        "--reinstall", action="store_true", help="reinstall even when everything is already current"
-    )
     return parser
+
+
+def _initialized(root: Path) -> bool:
+    return (root / ".student-workspace" / "workspace.json").is_file()
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if getattr(args, "release", "") is None:
-        from .installer import RELEASE_URL
-
-        args.release = RELEASE_URL
     try:
+        workspace = getattr(args, "workspace", None)
+        gated = args.command not in UNGATED_COMMANDS | {"serve", "init"}
+        if workspace and (gated or args.command == "init" and _initialized(Path(workspace))):
+            require_current_data(Path(workspace))
         return int(args.func(args))
     except (OSError, WorkspaceStateError, WorkspaceInitError) as exc:
         print(f"ERROR {args.command}: {exc}", file=sys.stderr)

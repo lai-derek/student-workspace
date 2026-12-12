@@ -214,3 +214,26 @@ def test_adding_through_the_app(board):
     on_board = app.post("/add/collected", {"opportunity_id": UNREVIEWED})
     assert on_board["status"] == "added" and UNREVIEWED in app.ids(view="all")
     assert app.post("/add/link", {"link": "ftp://synthetic.example"}, status=400)
+
+
+def test_settings_say_when_daily_collection_runs_for_another_workspace(board, tmp_path, monkeypatch):
+    from opportunity_discovery import tool_setup
+    from opportunity_discovery import web as section_web
+
+    root, app = board
+    task: dict[str, str] | None = None
+    monkeypatch.setattr(tool_setup, "scheduled_task", lambda: task)
+
+    def move_task(_root, enabled):  # the one task moves to whichever workspace turns it on
+        nonlocal task
+        task = {"script": "run.ps1", "workspace": str(root), "python": "python.exe"} if enabled else None
+        return enabled
+
+    monkeypatch.setattr(section_web, "set_daily_collection", move_task)
+
+    assert app.get("/daily-collection") == {"enabled": False, "other_workspace": None}
+    other = str(tmp_path / "other-workspace")
+    task = {"script": "run.ps1", "workspace": other, "python": "python.exe"}
+    assert app.get("/daily-collection") == {"enabled": False, "other_workspace": other}
+    assert app.post("/daily-collection", {"enabled": True}) == {"enabled": True, "other_workspace": None}
+    assert app.get("/daily-collection") == {"enabled": True, "other_workspace": None}

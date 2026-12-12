@@ -46,9 +46,10 @@ checkout; it never belongs in public exports or fixtures.
    scoring semantics — stable IDs must survive so downstream dismissals
    persist across runs.
 6. **Automatic scheduled runs must not rewrite source rules, code, weights,
-   or configuration.** The Task Scheduler task only runs `scripts/run.ps1`
-   for one workspace (i.e., `opdisc --workspace WORKSPACE run`), and setup
-   registers it only when the user leaves that option selected. Registry edits
+   or configuration.** The Task Scheduler task only runs the command line from
+   the app's install, through `scripts/run.ps1`, for one workspace (i.e.,
+   `python.exe -m opportunity_discovery.cli --workspace WORKSPACE run`). It is
+   registered only when the student turns daily collection on. Registry edits
    are human/agent actions, reviewed, never automated.
 7. **No application submission or authenticated-source automation is allowed.**
    No logins, no CAPTCHA bypassing, no rate-limit abuse, no scraping of paid

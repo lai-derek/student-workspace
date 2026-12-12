@@ -5,7 +5,7 @@ description: Organize supplied resumes, essays, documents, and user clarificatio
 
 # Ingest Application Materials
 
-Work from the private workspace root containing `WORKSPACE.md` and `.student-workspace/workspace.json`. Keep personal files outside `tools/`. Read workspace instructions and [record conventions](references/records.md) before saving sources or labeled records.
+Work from the private workspace root containing `WORKSPACE.md` and `.student-workspace/workspace.json`. Read workspace instructions and [record conventions](references/records.md) before saving sources or labeled records.
 
 ## Find what already exists
 
@@ -28,6 +28,6 @@ Ask only about uncertainty that materially affects identity, credentials, metric
 
 Create only useful activity, story, capability, or theme records. Link concrete claims to source passages, retain uncertainty, and use stable IDs. Update the current profile and catalog where affected; check easily missed academic results, honors, coursework, and constraints without creating redundant records.
 
-Verify source hashes, transcription fidelity, record IDs, catalog links, and evidence anchors for the changed files. Run `student-workspace audit` when source registrations change; it checks source integrity and exposure, not the accuracy of the prose. Run it from `tools/.venv` (`tools/.venv/Scripts/student-workspace.exe` on Windows).
+Verify source hashes, transcription fidelity, record IDs, catalog links, and evidence anchors for the changed files. Run `student-workspace audit` when source registrations change; it checks source integrity and exposure, not the accuracy of the prose. Run it with the command in WORKSPACE.md's Commands section.
 
 Report material additions, merges, unresolved facts, and checks performed. Do not turn saved drafts into evidence or update tool decisions such as opportunity boards as part of ingestion.

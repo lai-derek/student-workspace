@@ -16,7 +16,7 @@ Follow `WORKSPACE.md`. Start with the named artifact or session delta. Audits ar
 
 ## Verify
 
-For source/reference integrity or Git-exposure issues, run `student-workspace audit WORKSPACE_PATH` from `tools/.venv`. Do not collect, restore, or import reviews just to audit content. Skill-only changes need skill validation and relevant link/behavior checks, not an unrelated whole-workspace audit.
+For source/reference integrity or Git-exposure issues, run `student-workspace audit WORKSPACE_PATH` (the command in WORKSPACE.md's Commands section). Do not collect, restore, or import reviews just to audit content. Skill-only changes need skill validation and relevant link/behavior checks, not an unrelated whole-workspace audit.
 
 Inspect the affected chain: hashes and transcription where relevant, source registrations, IDs/statuses, catalog entries, links/anchors, draft provenance, prompts, and limits. Consult [record conventions](../ingest-application-materials/references/records.md) only when needed. Structural checks prove neither factual truth nor persuasive quality. Use the known delta rather than modification-time scans or requiring Git access. Preserve imported originals and distinguish pre-existing defects.
 

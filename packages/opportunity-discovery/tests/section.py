@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from student_workspace.tools import data_version
 from student_workspace.web.app import create_app
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH
 
@@ -23,9 +24,12 @@ def register(root: Path) -> None:
     path = root / ".student-workspace/workspace.json"
     metadata = json.loads(path.read_text(encoding="utf-8"))
     if not any(item["name"] == "opportunity-discovery" for item in metadata["tools"]):
-        folder = Path(__file__).parent.parent
         metadata["tools"].append(
-            {"name": "opportunity-discovery", "version": "0", "path": str(folder), "options": []}
+            {
+                "name": "opportunity-discovery",
+                "options": [],
+                "data_version": data_version("opportunity-discovery"),
+            }
         )
         path.write_text(json.dumps(metadata), encoding="utf-8")
 

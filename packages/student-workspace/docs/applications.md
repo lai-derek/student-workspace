@@ -137,8 +137,11 @@ workspace folder after setting two variables:
 
 ```powershell
 $workspace = (Get-Location).Path
-$sw = ".\tools\.venv\Scripts\student-workspace.exe"
+$sw = { & "$env:LOCALAPPDATA\Student Workspace\App\python\python.exe" -m student_workspace.cli @args }
 ```
+
+`$sw` runs the app's command line with the app's own Python. If you installed
+the app somewhere else, use `python\python.exe` in that folder.
 
 Applications and submissions:
 

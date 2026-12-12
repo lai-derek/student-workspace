@@ -42,9 +42,9 @@ GENERATED_DIRECTORIES = {
     ".mypy_cache",
     ".ruff_cache",
 }
-# Tools are reinstalled from a release, so backups hold only personal state.
-EXCLUDED_ROOTS = {"tools"}
 BACKUP_KINDS = {"full", "state"}
+# Copies of the workspace that `restore` saves before restoring, kept in the workspace's backups folder.
+KEEP_PRE_RESTORE = 3
 BACKUP_MANIFEST = ".student-workspace-backup.json"
 SQLITE_HEADER = b"SQLite format 3\x00"
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
@@ -696,7 +696,7 @@ def _archive_path_allowed(name: str, kind: str, state_roots: tuple[str, ...] | N
     folded = tuple(part.casefold() for part in parts)
     if set(folded) & GENERATED_DIRECTORIES or name.endswith(".restore.tmp"):
         return False
-    if folded[0] == BACKUP_MANIFEST or folded[0] in EXCLUDED_ROOTS:
+    if folded[0] == BACKUP_MANIFEST:
         return False
     if (
         folded[0] == STATE_DIR
@@ -857,12 +857,18 @@ def restore_workspace_backup(
                             json.loads(temporary.read_text(encoding="utf-8")),
                             "archived workspace metadata",
                         )
-                        archived_custom = require_object(
-                            archived_metadata.get("custom", {}), "archived workspace custom"
-                        )
+                        if archived_metadata.get("schema_version") != current_metadata["schema_version"]:
+                            raise WorkspaceStateError(
+                                "this backup is from a version of Student Workspace before 0.6.0"
+                            )
+                        require_object(archived_metadata.get("custom", {}), "archived workspace custom")
+                        # The tools' data versions go back with their data; the folder stays where it is.
                         atomic_json(
                             temporary,
-                            {**current_metadata, "custom": archived_custom},
+                            {
+                                **archived_metadata,
+                                "private_state_root": current_metadata["private_state_root"],
+                            },
                         )
                     os.replace(temporary, target)
                     if _is_sqlite(target) and not _frozen(name):
@@ -874,6 +880,7 @@ def restore_workspace_backup(
                         temporary.unlink()
                 restored += 1
         completed.append("restored-files")
+        _prune_pre_restore_copies(root, pre_restore)
         write_checkpoint(
             root,
             operation="restore-workspace",
@@ -896,6 +903,47 @@ def restore_workspace_backup(
             error=str(exc),
         )
         raise
+
+
+def _prune_pre_restore_copies(root: Path, keep: Path) -> None:
+    """Keep the newest pre-restore copies in the workspace's backups folder; others are left alone."""
+    folder = root / STATE_DIR / "backups"
+    if keep.parent != folder.resolve():
+        return
+    # Names made within the same second get a counter, so the order is by time written.
+    copies = sorted(folder.glob("pre-restore-*.zip"), key=lambda path: (path.stat().st_mtime_ns, path.name))
+    for old in copies[:-KEEP_PRE_RESTORE]:
+        if old != keep:
+            old.unlink(missing_ok=True)
+
+
+def remove_files_not_in_backup(root: Path, archive_path: Path) -> list[str]:
+    """Delete the files a full backup would hold that this full backup doesn't: what was created since.
+
+    Only the migration step uses it, after restoring the backup it made just before migrating. The
+    same rules decide what counts as backed up, so backups, caches and other workspace backups are
+    never touched, and neither is the checkpoint the restore has just written.
+    """
+    root, _metadata = require_workspace(root)
+    archive_path = Path(archive_path).expanduser().resolve()
+    manifest, entries = _validated_backup(archive_path)
+    if manifest["backup_kind"] != "full":
+        raise WorkspaceStateError("only a full backup says which files didn't exist yet")
+    kept = {str(entry["path"]).casefold() for entry in entries}
+    kept.add(f"{STATE_DIR}/checkpoint.json")
+    removed: list[str] = []
+    files, _skipped = _backup_files(root, "full", archive_path)
+    for path in files:
+        relative = _safe_relative(root, path)
+        if relative.casefold() in kept:
+            continue
+        sqlite = _is_sqlite(path)
+        path.unlink()
+        if sqlite:
+            for suffix in SQLITE_SIDECARS:
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+        removed.append(relative)
+    return sorted(removed)
 
 
 def _git_root(path: Path) -> Path | None:

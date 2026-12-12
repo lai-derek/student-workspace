@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "student-workspace"
-version = "0.5.2"
+version = "0.6.0"
 description = "Shared setup, state, recovery and application handoffs for a private student workspace."
 readme = "README.md"
 requires-python = ">=3.14"
@@ -27,6 +27,9 @@ student-workspace = "student_workspace.cli:main"
 
 [project.entry-points."student_workspace.agent"]
 student-workspace = "student_workspace.agent.core_tools:declare"
+
+[project.entry-points."student_workspace.data"]
+student-workspace = "student_workspace.workspace_data"
 
 [project.urls]
 Homepage = "https://github.com/lai-derek/student-workspace/tree/main/packages/student-workspace"
@@ -61,4 +64,3 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-markers = ["venv_install: builds real virtual environments with pip; CI runs these on one Python version"]

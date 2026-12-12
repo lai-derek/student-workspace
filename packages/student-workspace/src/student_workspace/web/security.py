@@ -39,7 +39,7 @@ CONTENT_SECURITY_POLICY = (
     "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 NOT_SIGNED_IN = """<!doctype html><meta charset="utf-8"><title>Student Workspace</title>
-<p>Open Student Workspace from its launcher (or the link printed by
+<p>Open Student Workspace from the Start menu (or the link printed by
 <code>student-workspace serve</code>). This page needs that link to sign in.</p>
 """
 

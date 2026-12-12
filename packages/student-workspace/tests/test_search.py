@@ -129,9 +129,8 @@ def test_same_size_edit_with_preserved_timestamp_replaces_cached_text(root):
     assert paths(find(root, "volcanology")) == []
 
 
-def test_backups_caches_tools_hidden_folders_and_generated_files_are_left_out(root):
+def test_backups_caches_hidden_folders_and_generated_files_are_left_out(root):
     for relative in (
-        "tools/demo/README.md",
         "backups/old/note.md",
         "work/cache/note.md",
         "artifacts/planner/history/build-1/note.md",

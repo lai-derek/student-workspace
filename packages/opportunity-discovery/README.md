@@ -10,20 +10,22 @@ computer.
 
 ## Install
 
-Opportunity Discovery installs with [Student Workspace](https://github.com/lai-derek/student-workspace).
-You need Windows, Python 3.14 or newer (setup can install it), and an AI agent
+Opportunity Discovery is part of the [Student Workspace](https://github.com/lai-derek/student-workspace)
+app for Windows. AI recommendations use the app's assistant or your own agent
 that can read files, run commands and browse the web.
 
-1. Download [Student-Tools-Setup.zip](https://github.com/lai-derek/student-workspace/releases/latest/download/Student-Tools-Setup.zip), extract it and run `Install.cmd`.
-2. Choose a folder. Daily collection at 7:30 a.m. is off unless you check it.
+1. Install the app with `Student-Workspace_<version>_x64-setup.exe` from the
+   [latest release](https://github.com/lai-derek/student-workspace/releases/latest)
+   and create a workspace.
+2. Daily collection at 7:30 a.m. is off until you turn it on in **Workspace**.
 3. Follow [set up your profile and first recommendations](docs/AI_SETUP.md).
    The first collection takes about 10 minutes.
 
-To update, download the latest setup ZIP and run it on the same workspace.
+The app offers updates itself.
 
 ## Use
 
-Double-click **Open Student Workspace.cmd** in your workspace and choose
+Open **Student Workspace** from the Start menu and choose
 **Opportunities**. **Consider first** shows the opportunities your AI has
 reviewed and recommends; **Explore** lets you search every collected lead. Mark
 items done or hide them as you go, and use **Add a posting** for one you found

@@ -61,6 +61,14 @@ def main(argv=None):
     ingest.add_argument("file", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command != "check" and (args.workspace / ".student-workspace" / "workspace.json").is_file():
+            from student_workspace.migration import require_current_data
+            from student_workspace.state import WorkspaceStateError
+
+            try:
+                require_current_data(args.workspace)
+            except WorkspaceStateError as exc:
+                raise PlanningError(str(exc)) from exc
         if args.command == "init":
             result = initialize(args.workspace, with_abroad=args.with_abroad)
         elif args.command == "demo":

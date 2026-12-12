@@ -111,7 +111,8 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(f"  - {e}", file=sys.stderr)
         return 2
     conn = dbm.connect(cfg.paths.data_dir / "opdisc.sqlite3")
-    applied = dbm.migrate(conn)
+    # A workspace's database is upgraded only by the core's migration step.
+    applied = dbm.migrate(conn, upgrade=not args.collector_workspace)
     sources, src_errors = load_sources(cfg.sources_file)
     sync_sources_to_db(conn, sources)
     for d in (cfg.paths.data_dir, cfg.paths.output_dir, cfg.paths.logs_dir):
@@ -850,6 +851,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(getattr(args, "quiet", False))
+    workspace = getattr(args, "workspace", None) or args.collector_workspace
+    if workspace and args.command != "check":
+        from student_workspace.migration import require_current_data
+
+        try:
+            require_current_data(Path(workspace))
+        except WorkspaceStateError as exc:
+            print(f"ERROR {args.command}: {exc}", file=sys.stderr)
+            return 2
     return args.func(args)
 
 

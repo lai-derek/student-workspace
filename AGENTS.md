@@ -5,11 +5,11 @@ Read this before changing anything in this repository.
 ## What this repository is
 
 Student Workspace, one app made of separate packages. The core package is the
-backbone of a private student workspace: setup and updates, workspace state, the shared source
+backbone of a private student workspace: workspace setup and data migrations, workspace state, the shared source
 registry, knowledge snapshots, backup/restore/audit, a workspace-wide check,
 tool registration, application handoffs, and the shared application-writing
-skills, the shared application record and agent requests. Setup always installs
-the core and both tools. The tools
+skills, the shared application record and agent requests. The app always includes
+the core and both tools, with its own Python, in a Tauri desktop shell (`desktop/`). The tools
 (opportunity-discovery, academic-planning) depend on the core and join a workspace
 through their `student-workspace-tool.json`. The hard rules below apply to the core; each tool's own rules add to them.
 
@@ -22,19 +22,32 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
    requests. Add a dependency only when a feature needs it.
 2. **No personal data in this repository.** Skills, fixtures and examples are
    synthetic or generic. Private state lives only in a user-selected workspace.
-3. **Updates never touch personal files.** The installer changes only
-   `tools/`, backs up the workspace first, and restores the previous `tools/`
-   on failure. A workspace check error triggers a rollback only if it was
-   absent before the update. Setup reports existing errors. It refuses to
-   replace a tool folder that is a Git checkout.
-4. **`src/student_workspace/installer.py` stays standard-library only and
-   imports nothing from this package**: the wizard loads it before anything is
-   installed.
+3. **App updates never touch the workspace.**
+   - The app, with its own Python and every package, is installed per user. The
+     default is `%LOCALAPPDATA%\Student Workspace\App`.
+   - Installing, updating, repairing or uninstalling changes only the program
+     folder. Uninstalling never deletes a workspace, sign-in or settings.
+   - Workspace data changes between versions only through the core's migration
+     step: it backs up the workspace first; it restores the backup if the
+     workspace check finds an error that wasn't there before; errors that already
+     existed are reported, not rolled back.
+   - Migrations are never deleted.
+   - An app never opens a workspace whose data is newer than its own.
+4. **The desktop shell stays thin.**
+   - The Tauri shell does four things: starts the bundled Python server; shows
+     it in one window; keeps one instance; installs updates the student
+     approves, after checking their signature.
+   - It never reads or writes workspace files and gives the page no shell
+     commands.
+   - Workspace logic lives only in Python, so the app and the command line
+     behave the same.
+   - Nothing stores the program's path. References outside the app are repaired
+     on launch.
 5. **Never overwrite user-owned files.** Outside-agent conventions are optional:
    WORKSPACE.md blocks, skill pointers, manifest `instructions` and `skills`,
    and handoffs under `requests/`. Preserve existing WORKSPACE.md blocks and
-   personal text. Save reviewed document edits as new revisions. The CLI remains
-   available for maintenance and tests.
+   personal text. Save reviewed document edits as new revisions. The CLI ships
+   with the app, and WORKSPACE.md gives the command.
 6. **Windows is the primary platform.** Use `pathlib`, `os.replace` for atomic
    writes, and forward slashes in any path written to JSON. WSL/Linux results
    do not verify Windows behavior.
@@ -53,6 +66,7 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 9. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
+   The window opens the app with a per-launch token the shell passes privately.
 10. **Never hold personal secrets in student records.** Do not ask for or store
     national IDs, identity document numbers or scans, payment details, login
     credentials, immigration document numbers, tax documents, medical or
@@ -64,7 +78,7 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 
 One repository and one app version (the core package's), separate packages. Each
 package keeps its own `pyproject.toml`, tests, internal version and
-`student-workspace-tool.json`, and is zipped on its own. A tool's setup creates no
+`student-workspace-tool.json`, read from the app's `packages\<name>\`. A tool's setup creates no
 personal records until first use. A package reaches another only through that
 package's public functions, never its files or data. `packages/opportunity-discovery/`
 has its own `AGENTS.md` with rules for that tool.
@@ -77,19 +91,36 @@ has its own `AGENTS.md` with rules for that tool.
     application record), `agent_requests.py` (`requests/`),
     `application_files.py` (the application page's files and suggested next
     action), `submissions.py` (what was sent), `document_review.py` (changes,
-    checks and agent comments), `application_checks.py`, `installer.py`
-    (install/update core), `cli.py`, `studio/` (the resume drive; `review.py`
-    reviews agent wording).
+    checks and agent comments), `application_checks.py`, `migration.py` (data
+    versions and the migration step), `workspace_data.py` (the core's data
+    version), `cli.py`, `studio/` (the resume drive; `review.py` reviews agent
+    wording).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
-    (routes), `security.py` (request checks), `serve.py` (startup),
-    `tool_routes.py` (each tool's section, mounted behind the same checks).
-  - `installer/`: `Install.cmd`, `setup.ps1` (finds Python) and `install.py` (wizard).
+    (routes), `security.py` (request checks), `serve.py` (startup and the
+    desktop app's handshake), `tool_routes.py` (each tool's section, mounted
+    behind the same checks).
   - `schemas/`, `skills/`, `docs/`, `tests/`.
 - `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.
-- `scripts/build_release.py`: zips each package from the release tag, writes `release.json` with their SHA-256 and `Student-Tools-Setup.zip`; its docstring has the publishing steps.
-- `.github/workflows/ci.yml`: one CI run for all packages.
+- `desktop/`: the Tauri shell (`src/`), its status page (`ui/`), the locked
+  payload dependencies (`requirements.lock`) and the installer's NSIS template
+  and hooks (`nsis/`).
+- `scripts/build_release.py`: builds the Python payload and `Setup.exe`; its
+  docstring has the steps. `scripts/check_nsis_template.py` flags upstream
+  template changes.
+- `.github/workflows/ci.yml`: one CI run for all packages and the shell.
+  `release.yml` builds a version tag into a draft release.
+
+## Values that never change
+
+Changing any of these strands installed copies:
+
+- Product name: `Student Workspace`
+- Bundle ID: `io.github.lai-derek.student-workspace`
+- Updater address: `https://github.com/lai-derek/student-workspace/releases/latest/download/latest.json`
+- Updater public key: rotated only by an update signed with the old key
+- App data folder: `%LOCALAPPDATA%\Student Workspace\`
 
 Before proposing a change, run each affected package's checks from its folder
 (the core: `python -m pytest`, `ruff check .`, `ruff format --check .`, `mypy`;
-the tools: as in `ci.yml`), and record results in the maintainer's private
+the tools and `desktop/`: as in `ci.yml`), and record results in the maintainer's private
 notes, not in this repository. Plans and working notes stay out of this repository.

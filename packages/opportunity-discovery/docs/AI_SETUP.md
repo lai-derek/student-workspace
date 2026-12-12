@@ -26,7 +26,7 @@ are optional. Start with what you have.
 Send this prompt:
 
 > Read WORKSPACE.md and the current profile instructions in
-> tools/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md. Organize my supplied material and inbox
+> PACKAGES/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md. Organize my supplied material and inbox
 > into a profile and catalog, preserving the originals. Use documented answers
 > first; ask concise questions about missing information that affects screening,
 > including study stage, major, graduation, interests, and available locations.
@@ -56,7 +56,7 @@ Your board is the list of opportunities your AI has reviewed and recommends.
 Send this prompt to create it:
 
 > Read WORKSPACE.md and the current review instructions in
-> tools/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md and
+> PACKAGES/opportunity-discovery/docs/PRIVATE_WORKSPACE_OPERATIONS.md and
 > INTEGRATION_CONTRACT.md beside it. Create my
 > opportunity board: collect leads, screen the full collection, and investigate
 > a recommended compact batch, including promising leads that need clarification.
@@ -83,14 +83,13 @@ collection in a new workspace takes about 10 minutes before screening starts.
 
 ### 3. Open and use it afterward
 
-On Windows, double-click **Open Student Workspace.cmd** in your workspace and
-choose **Opportunities**. Keep its window open while you use the app.
+Open **Student Workspace** from the Start menu and choose **Opportunities**.
 
 Use **Done** when no further action is needed, **Delete** to hide an unwanted
 item, and **Restore** to bring either back. **Add a posting** puts a posting you
 found yourself on your board, by link, pasted text or an image.
 
-Daily collection, if you turned it on in setup, adds new leads to Explore but
+Daily collection, if you turned it on in **Workspace**, adds new leads to Explore but
 doesn't update Consider first; to turn it on later, see
 [Collection on Windows](OPERATIONS_WINDOWS.md#daily-collection). To refresh
 recommendations, send the step 2 prompt again. Ranking runs locally; only the

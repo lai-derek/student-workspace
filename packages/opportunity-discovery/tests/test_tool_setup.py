@@ -1,8 +1,9 @@
-"""Registration with student-workspace: setup, check, and workspace-local collector paths."""
+"""Registration with student-workspace: setup, check, workspace-local collector paths, daily collection."""
 
 import json
 import os
 import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,9 +12,10 @@ from student_workspace.check import check_workspace as check_all
 from student_workspace.tools import load_manifest, register_tool
 from student_workspace.workspace import initialize_workspace
 
+from opportunity_discovery import tool_setup
 from opportunity_discovery.cli import main
 from opportunity_discovery.config import collector_dir, load_workspace_config
-from opportunity_discovery.tool_setup import DASHBOARD_MARKER, check_workspace
+from opportunity_discovery.tool_setup import TASK_NAME, check_workspace
 
 REPO_ROOT = Path(__file__).parent.parent
 
@@ -21,14 +23,14 @@ REPO_ROOT = Path(__file__).parent.parent
 def registered(tmp_path: Path) -> Path:
     root = tmp_path / "workspace"
     initialize_workspace(root)
-    register_tool(root, REPO_ROOT)
+    register_tool(root, "opportunity-discovery")
     return root
 
 
 def test_manifest_is_valid_and_matches_the_package():
     manifest = load_manifest(REPO_ROOT)
     assert manifest["name"] == "opportunity-discovery"
-    assert manifest["check_command"] == ["opdisc", "check", "{workspace}"]
+    assert manifest["check_command"] == ["-m", "opportunity_discovery.cli", "check", "{workspace}"]
     assert (REPO_ROOT / manifest["instructions"]).is_file()
     assert manifest["sqlite_files"] == [".student-workspace/opportunity-discovery/data/opdisc.sqlite3"]
 
@@ -44,31 +46,12 @@ def test_registration_runs_setup_and_writes_instructions(tmp_path):
     workspace_md = (root / "WORKSPACE.md").read_text(encoding="utf-8")
     assert "<!-- student-workspace:begin opportunity-discovery -->" in workspace_md
     assert "opdisc screen WORKSPACE" in workspace_md
-    assert not (root / "Open Dashboard.cmd").exists()  # the dashboard is part of the app
     metadata = json.loads((root / ".student-workspace" / "workspace.json").read_text(encoding="utf-8"))
     assert [tool["name"] for tool in metadata["tools"]] == ["opportunity-discovery"]
     assert check_all(root)["exit_code"] == 0
 
 
-def test_setup_keeps_a_user_owned_dashboard_launcher(tmp_path):
-    root = tmp_path / "workspace"
-    initialize_workspace(root)
-    launcher = root / "Open Dashboard.cmd"
-    launcher.write_bytes(b"@echo off\r\necho my own launcher\r\n")
-    register_tool(root, REPO_ROOT)
-    assert launcher.read_bytes() == b"@echo off\r\necho my own launcher\r\n"
-
-
-def test_setup_removes_the_launcher_an_earlier_setup_wrote(tmp_path):
-    root = tmp_path / "workspace"
-    initialize_workspace(root)
-    launcher = root / "Open Dashboard.cmd"
-    launcher.write_text(f"@echo off\n{DASHBOARD_MARKER}\n", encoding="utf-8")
-    register_tool(root, REPO_ROOT)
-    assert not launcher.exists()
-
-
-def test_workspace_config_uses_the_registered_tool_and_workspace_paths(tmp_path):
+def test_workspace_config_comes_from_the_app_and_paths_from_the_workspace(tmp_path):
     root = registered(tmp_path)
     cfg, errors = load_workspace_config(root)
     assert errors == []
@@ -88,7 +71,8 @@ def test_cli_workspace_option_reads_collector_state_from_any_folder(tmp_path, mo
 
 def test_check_reports_missing_current_stale_and_broken_state(tmp_path, capsys):
     root = registered(tmp_path)
-    assert check_workspace(root)[0] == 0
+    code, messages = check_workspace(root)
+    assert code == 0 and "Collect now" in messages[0]
     manifest = collector_dir(root) / "output" / "export_manifest.json"
     now = datetime(2026, 11, 1, tzinfo=UTC)
     manifest.write_text(json.dumps({"generated_at": (now - timedelta(days=1)).isoformat()}), encoding="utf-8")
@@ -111,3 +95,53 @@ def test_student_workspace_check_reports_stale_collection(tmp_path):
     report = check_all(root)
     assert report["exit_code"] == 2
     assert report["status"] == "stale"
+
+
+def test_the_task_runs_the_apps_python_from_its_package_folder(tmp_path):
+    command = tool_setup.register_task(tmp_path)
+    assert command[command.index("-File") + 1] == str(REPO_ROOT.resolve() / "scripts" / "register-task.ps1")
+    assert command[-6:] == [
+        "-WorkspacePath",
+        str(tmp_path),
+        "-PythonPath",
+        sys.executable,
+        "-TaskName",
+        TASK_NAME,
+    ]
+
+
+def task(script: Path, workspace: Path, python: str) -> dict[str, str]:
+    return {"script": str(script), "workspace": str(workspace), "python": python}
+
+
+def test_launch_re_registers_the_task_only_when_the_program_moved(tmp_path, monkeypatch):
+    root = registered(tmp_path)
+    here = REPO_ROOT.resolve() / "scripts" / "run.ps1"
+    registered_again: list[bool] = []
+    monkeypatch.setattr(tool_setup, "set_daily_collection", lambda _root, on: registered_again.append(on))
+
+    monkeypatch.setattr(tool_setup, "scheduled_task", lambda: None)
+    assert tool_setup.repair_task(root) is False
+    monkeypatch.setattr(tool_setup, "scheduled_task", lambda: task(here, root, sys.executable))
+    assert tool_setup.repair_task(root) is False
+    monkeypatch.setattr(
+        tool_setup, "scheduled_task", lambda: task(here, tmp_path / "other", "C:/Old/python.exe")
+    )
+    assert tool_setup.repair_task(root) is False  # another workspace's task is left alone
+    monkeypatch.setattr(
+        tool_setup, "scheduled_task", lambda: task(tmp_path / "Old" / "run.ps1", root, "C:/Old/p.exe")
+    )
+    assert tool_setup.repair_task(root) is True
+    assert registered_again == [True]
+
+
+def test_task_arguments_are_read_back():
+    arguments = (
+        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\\App\\packages'
+        '\\opportunity-discovery\\scripts\\run.ps1" -WorkspacePath "D:\\Mi Espacio"'
+        ' -PythonPath "C:\\App\\python\\python.exe"'
+    )
+    match = tool_setup._TASK_ARGUMENTS.search(arguments)
+    assert match is not None
+    assert match["workspace"] == "D:\\Mi Espacio"
+    assert match["python"] == "C:\\App\\python\\python.exe"

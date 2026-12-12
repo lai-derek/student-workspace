@@ -75,8 +75,9 @@ export default function App() {
               path="/courses"
               element={
                 <InfoPage title="Courses">
-                  Open your workspace folder in your AI agent and ask it to plan your next term. Academic Planning
-                  saves your planner and advising files in <code>artifacts/academic-planning/</code>.
+                  Set up your workspace for outside AI agents in Workspace, then open the folder in your AI agent and
+                  ask it to plan your next term. Academic Planning saves your planner and advising files in{" "}
+                  <code>artifacts/academic-planning/</code>.
                 </InfoPage>
               }
             />

@@ -64,8 +64,8 @@ deadline is reported, stop optional reviews and deliver usable text first.
 
 Put a first artifact in `drafts/`. Put a changed version in `revisions/` with
 a new filename; never overwrite a user-edited file. Write `response.json` in
-this folder using `schemas/application-response.schema.json` from
-`tools/student-workspace/` when reporting drafted files or questions. The
+this folder using `schemas/application-response.schema.json` from the app's
+`packages/student-workspace/` folder when reporting drafted files or questions. The
 response is a handoff record, not an application submission. Do not submit,
 message, upload, or enter credentials on the user's behalf.
 

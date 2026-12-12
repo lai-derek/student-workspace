@@ -58,7 +58,7 @@ def create_demo(root: Path) -> dict[str, object]:
                 "custom": {"synthetic": True},
             }
         )
-    register_tool(root, ENGINE, run_setup=False)
+    register_tool(root, "opportunity-discovery", run_setup=False)
     (root / "opportunities").mkdir(exist_ok=True)
     generation = default_manifest_path(root).parent
     generation.mkdir(parents=True)

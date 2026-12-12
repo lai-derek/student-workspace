@@ -1,5 +1,5 @@
 """opportunity_discovery: deterministic public opportunity-discovery engine."""
 
-__version__ = "0.3.4"
+__version__ = "0.4.0"
 
 USER_AGENT = f"opportunity-discovery/{__version__} (public-source lead collector; contact: repo maintainer)"

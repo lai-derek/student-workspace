@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, type WorkspaceStatus } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
+import WorkspaceSettings from "./WorkspaceSettings";
 
 const tone = { ok: "ok", current: "ok", stale: "warning", error: "error" } as const;
 
@@ -55,6 +56,7 @@ export default function WorkspaceView() {
           <p className="muted">{loading ? "Running every tool's check (a few seconds)…" : ""}</p>
         )}
       </Card>
+      <WorkspaceSettings />
       {status?.tools.map((tool) => (
         <Card
           key={tool.name}

@@ -44,13 +44,6 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.14", "3.15"]
-        # Installer tests that build real virtual environments take about two
-        # thirds of the core suite's time, so only one Python version runs them.
-        include:
-          - python-version: "3.14"
-            pytest-args: -m "not venv_install"
-          - python-version: "3.15"
-            pytest-args: ""
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -70,7 +63,7 @@ jobs:
           mypy
           ruff format --check --config pyproject.toml ../../scripts
           ruff check --config pyproject.toml ../../scripts
-          python -m pytest ${{ matrix.pytest-args }}
+          python -m pytest
 
       - name: opportunity-discovery
         working-directory: packages/opportunity-discovery
@@ -102,3 +95,36 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  desktop:
+    name: desktop (Rust checks, payload smoke test)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: desktop-${{ hashFiles('desktop/Cargo.lock') }}
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: Rust checks
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+      - name: NSIS template is current
+        run: python scripts/check_nsis_template.py
+      # Builds the bundled Python with every package and runs the command lines on a synthetic
+      # workspace. Pull requests get no secrets, so nothing is signed here.
+      - name: Payload smoke test
+        run: python scripts/build_release.py --payload-only

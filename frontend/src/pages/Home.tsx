@@ -65,8 +65,8 @@ export default function Home() {
       </Card>
       <Card title="Your workspace">
         <p>
-          Your files stay in your workspace folder. Your AI agent works there too: see <code>WORKSPACE.md</code>. Check
-          that every tool is set up in <Link to="/workspace">Workspace</Link>.
+          Your files stay in your workspace folder. In <Link to="/workspace">Workspace</Link> you can check that every
+          tool is set up and set the folder up for your own AI agent, such as Claude Code or Codex.
         </p>
       </Card>
     </>

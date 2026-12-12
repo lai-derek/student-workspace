@@ -23,7 +23,7 @@ class PlanFixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "student"
         demo(self.root)
-        register_tool(self.root, PACKAGE, run_setup=False)
+        register_tool(self.root, "academic-planning", run_setup=False)
 
     def payload(self, **overrides):
         return {

@@ -30,6 +30,8 @@ from .privacy import Redactor, decode_document
 
 RUN_ID = re.compile(r"airun_[0-9a-f]{16}")
 ARTIFACTS = "artifacts/student-workspace/ai"
+# Runs in progress in this process, so closing the app can ask first.
+ACTIVE: set[str] = set()
 
 
 def _run_path(root: Path, identifier: str) -> Path:
@@ -123,6 +125,7 @@ class Run:
             "proposals": [],
         }
         self.save()
+        ACTIVE.add(self.data["id"])
 
     def save(self) -> None:
         path = _run_path(self.root, self.data["id"])
@@ -251,6 +254,7 @@ class Run:
         self.data["status"] = "error" if error else "completed"
         self.data["output"] = output
         self.data["error"] = self.privacy.text(error)
+        ACTIVE.discard(self.data["id"])
         self.save()
         return view(self.root, self.data)
 

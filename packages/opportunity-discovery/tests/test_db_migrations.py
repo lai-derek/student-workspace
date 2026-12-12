@@ -1,6 +1,9 @@
 import json
 import sqlite3
 
+import pytest
+from student_workspace.state import WorkspaceStateError
+
 from opportunity_discovery import db as dbm
 from opportunity_discovery.db import connect, current_version, migrate
 
@@ -61,13 +64,19 @@ def test_baseline_database_upgrades_through_migrations_0003_0004_and_0005(tmp_pa
     assert current_version(conn) == 2
 
     monkeypatch.setattr(dbm, "_available_migrations", lambda: migrations[:4])
-    assert migrate(conn) == [3, 4]
+    with pytest.raises(WorkspaceStateError, match="needs updating"):
+        migrate(conn)  # only the core's migration step upgrades an existing database
+    assert migrate(conn, upgrade=True) == [3, 4]
     assert current_version(conn) == 4
 
     monkeypatch.setattr(dbm, "_available_migrations", lambda: migrations)
-    assert migrate(conn) == [5, 6, 7, 8, 9, 10]
+    assert migrate(conn, upgrade=True) == [5, 6, 7, 8, 9, 10]
     assert current_version(conn) == 10
     assert migrate(conn) == []
+
+    monkeypatch.setattr(dbm, "_available_migrations", lambda: migrations[:9])
+    with pytest.raises(WorkspaceStateError, match="newer version"):
+        migrate(conn, upgrade=True)
 
     opportunity_columns = {row["name"] for row in conn.execute("PRAGMA table_info(opportunities)").fetchall()}
     assert {
@@ -137,3 +146,31 @@ def test_migration_backfills_profile_routes_without_changing_identity(tmp_path):
         "all-opportunities",
     }
     conn.close()
+
+
+def test_a_migration_that_fails_partway_leaves_no_partial_schema_and_runs_again(tmp_path, monkeypatch):
+    conn = connect(tmp_path / "db.sqlite3")
+    migrate(conn)
+    shipped = dbm._available_migrations()
+    version = shipped[-1][0] + 1
+    name = f"{version:04d}_test.sql"
+
+    def columns() -> set[str]:
+        return {row["name"] for row in conn.execute("PRAGMA table_info(meta)")}
+
+    broken = "ALTER TABLE meta ADD COLUMN added_by_test TEXT;\nINSERT INTO no_such_table VALUES (1);"
+    monkeypatch.setattr(dbm, "_available_migrations", lambda: [*shipped, (version, name, broken)])
+    with pytest.raises(sqlite3.OperationalError):
+        migrate(conn, upgrade=True)
+    assert "added_by_test" not in columns()
+    assert current_version(conn) == version - 1
+
+    fixed = "ALTER TABLE meta ADD COLUMN added_by_test TEXT;"
+    monkeypatch.setattr(dbm, "_available_migrations", lambda: [*shipped, (version, name, fixed)])
+    assert migrate(conn, upgrade=True) == [version]
+    assert "added_by_test" in columns()
+    assert current_version(conn) == version
+    # The connection is back in its usual transaction mode for the rest of the app.
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('after-test', 'x')")
+    conn.rollback()
+    assert conn.execute("SELECT 1 FROM meta WHERE key='after-test'").fetchone() is None

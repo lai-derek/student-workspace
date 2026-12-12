@@ -67,7 +67,7 @@ def test_everything_needs_the_session_cookie(workspace: Path) -> None:
     api = client.get("/api/sections")
     assert api.status_code == 401 and api.json() == {"detail": "not signed in"}
     page = client.get("/")
-    assert page.status_code == 401 and "launcher" in page.text
+    assert page.status_code == 401 and "Start menu" in page.text
 
 
 def test_session_start_checks_the_token_and_sets_a_strict_cookie(workspace: Path) -> None:
@@ -170,7 +170,7 @@ def test_missing_frontend_page_explains_recovery(workspace: Path, monkeypatch: p
     monkeypatch.setattr(app_module, "STATIC_DIR", workspace / "no-build")
     response = signed_in(make_app(workspace)).get("/")
     assert response.status_code == 200
-    assert "npm run build" in response.text and "run setup again" in response.text
+    assert "npm run build" in response.text and "run its Setup again" in response.text
 
 
 def test_built_interface_is_served_for_any_page_path(

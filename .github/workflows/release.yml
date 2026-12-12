@@ -1,0 +1,45 @@
+name: Release
+
+# A version tag (0.6.0) builds Setup.exe, signs the update and creates a draft release.
+# The maintainer reviews the draft and publishes it, marked as the latest release: installed
+# apps read releases/latest/download/latest.json.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: NSIS template is current
+        run: python scripts/check_nsis_template.py
+      - name: Build and sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python scripts/build_release.py --release "$GITHUB_REF_NAME"
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Student Workspace $GITHUB_REF_NAME" --notes-file dist/RELEASE_NOTES.md \
+            dist/Student-Workspace_*_x64-setup.exe dist/Student-Workspace_*_x64-setup.exe.sig \
+            dist/latest.json dist/SHA256SUMS.txt
