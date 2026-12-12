@@ -89,5 +89,4 @@ before and after. It rolls back only for problems the update introduced.
 ## Tests
 
 About 1,250 Python tests plus frontend tests run in CI on Windows with Python
-3.14 and 3.15, along with Ruff and mypy. Each package records its results in
-its `VALIDATION.md`.
+3.14 and 3.15, along with Ruff and mypy.

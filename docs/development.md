@@ -36,13 +36,11 @@ One app with one version, made of separate Python packages:
   [releases](releases).
 
 Coding agents and contributors: read [AGENTS.md](../AGENTS.md) first. Checks are
-in [.github/workflows/ci.yml](../.github/workflows/ci.yml), and results are
-recorded in each package's `VALIDATION.md`
-([core](../packages/student-workspace/VALIDATION.md)).
+in [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 
 ## Design notes
 
 - [Architecture](../ARCHITECTURE.md).
-- [Updates plan](app-updates-plan.md) and [decisions](decisions.md).
+- [Decisions](decisions.md).
 - [Workspace context](../packages/student-workspace/docs/context.md): commands
   for agents and the interface for tool authors.

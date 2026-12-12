@@ -32,7 +32,7 @@ The generated files are in `artifacts/academic-planning/`:
 first, open the [sample outputs](examples/) made from a fictional student.
 
 More: [record formats](docs/records.md) (mostly for your agent),
-[how it fits the workspace](docs/integration.md), [validation](VALIDATION.md).
+[how it fits the workspace](docs/integration.md).
 
 ## License
 

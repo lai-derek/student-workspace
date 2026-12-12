@@ -199,6 +199,18 @@ def test_a_page_that_cannot_be_read_asks_for_text_or_an_image(root, status, body
     assert board(root) == {}
 
 
+def test_a_page_that_shows_its_posting_only_by_script_asks_for_the_text(root):
+    shell = """<!doctype html><html><head><title>Careers | Synthetic Lab</title>
+    <script src="/static/app.js"></script></head><body><div id="root"></div>
+    <noscript>Enable JavaScript to view this site.</noscript></body></html>"""
+    mock = fetcher(**{PAGE: (200, shell, "text/html")})
+    result = adding.add_link(root, PAGE, fetcher=mock)
+    assert result["status"] == "needs-input" and "only through script" in result["reason"]
+    assert board(root) == {}
+    ai = fetch_posting(mock, PAGE, for_ai=True)
+    assert ai.raw is None and "paste its text" in ai.reason
+
+
 @pytest.mark.parametrize(
     "url",
     [

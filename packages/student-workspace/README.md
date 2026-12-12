@@ -8,7 +8,6 @@ app (`student-workspace serve`). Setup installs it into
 [main README](https://github.com/lai-derek/student-workspace#readme).
 
 More: [applications](docs/applications.md), [troubleshooting](docs/troubleshooting.md),
-[backup and recovery](docs/recovery.md), [context, plans and search](docs/context.md),
-[validation](VALIDATION.md).
+[backup and recovery](docs/recovery.md), [context, plans and search](docs/context.md).
 
 MIT license; see [LICENSE](LICENSE).

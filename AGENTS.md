@@ -91,4 +91,5 @@ has its own `AGENTS.md` with rules for that tool.
 
 Before proposing a change, run each affected package's checks from its folder
 (the core: `python -m pytest`, `ruff check .`, `ruff format --check .`, `mypy`;
-the tools: as in `ci.yml`), and record results in that package's `VALIDATION.md`.
+the tools: as in `ci.yml`), and record results in the maintainer's private
+notes, not in this repository. Plans and working notes stay out of this repository.

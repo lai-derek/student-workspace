@@ -11,6 +11,7 @@ import typst
 from fastapi.testclient import TestClient
 
 from student_workspace import context, personal_details, recovery, search
+from student_workspace.agent.privacy import clean_text
 from student_workspace.state import STATE_DIR, WorkspaceStateError
 from student_workspace.web.app import create_app
 from student_workspace.web.security import CSRF_HEADER
@@ -129,3 +130,27 @@ def test_transcript_bytes_are_encrypted_and_not_returned_to_the_browser(app):
     opted = post(browser, "/transcript", revision=stored["revision"], may_include=True)
     assert opted["revision"] != stored["revision"]
     assert personal_details.load(root).authorized() == {"transcript": encoded}
+
+
+def test_model_text_keeps_job_ids_in_links_but_not_phone_numbers():
+    # A Greenhouse job ID has ten digits, like a phone number. Synthetic values only.
+    link = "https://careers.acme.example/jobs?gh_jid=4567890123"
+    cleaned = clean_text(f"Apply at {link} or call 456-789-0123 or (456) 789 0123.")
+    assert link in cleaned and cleaned.count("{{phone}}") == 2
+    assert (
+        clean_text("https://acme.example/apply?ref=someone@example.com")
+        == "https://acme.example/apply?ref={{email}}"
+    )
+    assert (
+        clean_text("Card 4111 1111 1111 1111 in https://acme.example/?n=4111111111111111").count(
+            "{{card_number}}"
+        )
+        == 2
+    )
+
+
+def test_model_text_keeps_record_ids_whose_digits_look_like_a_phone_number():
+    # Résumé and evidence IDs are random hex; some hold a ten-digit run.
+    ids = "sec_1135237978b3 bul_ab4567890123 ent_4567890123ab"
+    assert clean_text(ids) == ids
+    assert clean_text("Call 4567890123 or +1 456.789.0123.") == "Call {{phone}} or {{phone}}."

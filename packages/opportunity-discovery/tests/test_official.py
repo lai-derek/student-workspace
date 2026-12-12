@@ -135,6 +135,16 @@ def test_the_public_suffix_list_separates_sites_on_shared_hosting(site):
     assert official.site("93.184.215.14") == "93.184.215.14"
 
 
+# From an https page, "https:///jobs/9" resolves to the same host; "http:///jobs/9" stays host-less.
+@pytest.mark.parametrize("location", ["mailto:jobs@acme.example", "http:///jobs/9"])
+def test_a_redirect_to_a_non_web_address_says_so(site, location):
+    start = "https://careers.acme.example/jobs/9"
+    site.routes[start] = (302, location, "")
+    with pytest.raises(WorkspaceStateError, match="isn't a web page"):
+        official.fetch_page(site, start)
+    assert pages(site) == [start]
+
+
 def test_a_same_site_redirect_to_sign_in_is_still_blocked(site):
     start = "https://careers.acme.example/jobs/9"
     site.routes[start] = (302, "https://accounts.acme.example/login?next=/jobs/9", "")
@@ -254,10 +264,17 @@ def test_a_missing_posting_may_be_closed_but_is_only_a_failed_check(site, tmp_pa
 
 
 def test_a_link_redaction_would_change_is_not_given(site, tmp_path, monkeypatch):
-    url = "https://careers.acme.example/jobs?gh_jid=4567890123"
+    url = "https://careers.acme.example/jobs?ref=someone@example.com"
     candidate = lead(url, "FPGA Design Intern")
     result = check(tool_context(tmp_path, site, candidate, monkeypatch), candidate)
     assert "link" not in result and "Opportunities" in result["student_options"]
+
+
+def test_a_job_id_that_looks_like_a_phone_number_keeps_its_link(site, tmp_path, monkeypatch):
+    url = "https://careers.acme.example/jobs?gh_jid=4567890123"
+    candidate = lead(url, "FPGA Design Intern")
+    result = check(tool_context(tmp_path, site, candidate, monkeypatch), candidate)
+    assert result["link"] == url
 
 
 @pytest.mark.parametrize(

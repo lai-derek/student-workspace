@@ -17,7 +17,11 @@ _PERSONAL_LINES = re.compile(
     r"password|security answer|2fa code)[ \t]*[:=])[^\r\n]+"
 )
 _EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
-_PHONE = re.compile(r"(?<!\d)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
+# A phone number stands apart from letters and underscores, so record IDs such as
+# sec_1135237978b3 keep their digits, as in sensitive_patterns.
+_PHONE = re.compile(r"(?<!\w)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\w)")
+# Web links keep their digits: a 10-digit job ID such as Greenhouse's gh_jid looks like a phone number.
+_WEB_LINK = re.compile(r"(?i)\bhttps?://[^\s<>\"'`]+")
 _API_KEY = re.compile(r"\bsk-(?:[A-Za-z0-9_-]{12,})\b")
 _GPA = re.compile(r"(?i)\b(?:GPA\s*[:=]?\s*[0-4](?:\.\d+)?|[0-4]\.\d+\s*GPA)\b")
 
@@ -36,10 +40,18 @@ def decode_document(data: bytes) -> str:
     return data.decode(encoding)
 
 
+def _phones(value: str) -> str:
+    parts, start = [], 0
+    for link in _WEB_LINK.finditer(value):
+        parts += [_PHONE.sub("{{phone}}", value[start : link.start()]), link.group()]
+        start = link.end()
+    return "".join([*parts, _PHONE.sub("{{phone}}", value[start:])])
+
+
 def clean_text(value: str) -> str:
     value = _PERSONAL_LINES.sub(r"\1 {{private_value}}", value)
     value = _EMAIL.sub("{{email}}", value)
-    value = _PHONE.sub("{{phone}}", value)
+    value = _phones(value)
     value = sensitive_patterns.redact(value)
     value = _GPA.sub("{{gpa}}", value)
     return _API_KEY.sub("{{api_key}}", value)

@@ -29,6 +29,8 @@ from .constants import HEALTH_RATE_LIMITED, MAX_SOURCE_RESPONSE_BYTES
 log = logging.getLogger(__name__)
 
 RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
+# httpx refuses a redirect whose Location isn't a web address (mailto:, a missing host).
+NOT_WEB_REDIRECT = "redirects to an address that isn't a web page"
 
 
 @dataclass
@@ -182,6 +184,9 @@ class Fetcher:
             except (httpx.TimeoutException, httpx.TransportError, httpx.DecodingError) as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 status = None
+            except httpx.InvalidURL:
+                error = NOT_WEB_REDIRECT
+                status = 400
             except ValueError as exc:
                 error = str(exc)
                 status = 400  # unsafe redirects/configuration errors are never retryable
