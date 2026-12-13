@@ -5,17 +5,17 @@
 1. Put a résumé, project notes or other evidence in `inbox/`. Open **Assistant** and connect ChatGPT or an OpenAI API key.
 2. Choose **Set up my opportunity profile**. Review the proposed fields and their evidence. Use **Answer questions or update profile** to give missing details. Profile and catalog edits become reviewable revisions. An imported file is copied to `sources/`, and its original stays in `inbox/`.
 3. Choose **Refresh recommendations**. The assistant screens the collection and checks up to 15 official pages. In **Opportunities**, open **Consider first** for AI picks. Each pick links to its run and **Undo run**.
-4. Use **Collect now** in **Opportunities** whenever you want fresh leads. It runs without AI. Daily collection remains optional in setup.
+4. Use **Collect now** in **Opportunities** whenever you want fresh leads. It runs without AI. You can turn on daily collection in **Workspace**.
 
 Use **Apply low-stakes changes automatically** in Assistant to save inbox imports, findings and recommendations as the run proceeds. With that setting off, review those proposals in the run. Screening profile edits and document revisions always require confirmation.
 
 ## With your own agent
 
-Follow these steps after installing with the Student Workspace setup.
-Open your Student Workspace folder as a project in your AI tool. It needs
-access to files and local commands; reviewing opportunities also needs web access.
-The included AGENTS.md and CLAUDE.md point to WORKSPACE.md. With another tool,
-ask it to read WORKSPACE.md.
+In the app, select **Workspace → Set up for outside AI agents**. Then open your
+workspace folder as a project in your AI tool. It needs access to files and local
+commands. Reviewing opportunities also needs web access. The generated
+`AGENTS.md` and `CLAUDE.md` files point to `WORKSPACE.md`. Ask your agent to read
+`WORKSPACE.md` if it hasn't already.
 
 ### 1. Add your information
 

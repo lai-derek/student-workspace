@@ -53,18 +53,13 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
             sleep(0.02)
 
 
-def migrate(conn: sqlite3.Connection, *, upgrade: bool = False) -> list[int]:
-    """Apply pending migrations using explicit transactions on an autocommit connection.
-
-    A new database gets every migration. An existing one is upgraded only with `upgrade`, and one
-    with migrations this code doesn't know is refused.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-    )
+def _applied_versions(conn: sqlite3.Connection, known: set[int], *, upgrade: bool) -> set[int]:
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone()
+    if table is None:
+        return set()
     done = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
-    paths = [MIGRATIONS / name for name in migration_names()]
-    known = {int(path.name[:4]) for path in paths}
     if done - known:
         raise WorkspaceStateError(
             "The resume database is from a newer version of Student Workspace; install that version."
@@ -73,28 +68,43 @@ def migrate(conn: sqlite3.Connection, *, upgrade: bool = False) -> list[int]:
         raise WorkspaceStateError(
             "The resume database needs updating; run `student-workspace migrate WORKSPACE` first."
         )
+    return done
+
+
+def migrate(conn: sqlite3.Connection, *, upgrade: bool = False) -> list[int]:
+    """Apply pending migrations in one transaction on an autocommit connection.
+
+    A new database gets every migration. An existing one is upgraded only with `upgrade`, and one
+    with migrations this code doesn't know is refused.
+    """
+    paths = [(int(name[:4]), MIGRATIONS / name) for name in migration_names()]
+    known = {version for version, _ in paths}
+    if _applied_versions(conn, known, upgrade=upgrade) == known:
+        return []
+
     applied = []
-    for path in paths:
-        version = int(path.name[:4])
-        if version in done:
-            continue
-        script = path.read_text(encoding="utf-8")
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            # Another request may have applied this migration while we waited for the write lock.
-            recorded = conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
-            ).fetchone()
-            if recorded is None:
-                conn.executescript(script)
-                conn.execute(
-                    "INSERT INTO schema_migrations VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
-                    (version,),
-                )
-                applied.append(version)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Another opener may have initialized the database while we waited for the write lock.
+        done = _applied_versions(conn, known, upgrade=upgrade)
+        if not done:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations"
+                " (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+        for version, path in paths:
+            if version in done:
+                continue
+            conn.executescript(path.read_text(encoding="utf-8"))
+            conn.execute(
+                "INSERT INTO schema_migrations VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+                (version,),
+            )
+            done.add(version)
+            applied.append(version)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
     return applied

@@ -138,23 +138,43 @@ def serve_app(root: Path) -> int:
         _report(FAILED, {"kind": "failed", "message": str(exc) or type(exc).__name__})
         return 1
 
-    sock, port = _bind(0)
-    sock.listen()
-    token = secrets.token_urlsafe(32)
-    app = create_app(root, token, port=port)
-    config = uvicorn.Config(
-        app, log_level="warning", access_log=False, timeout_graceful_shutdown=GRACEFUL_SECONDS
-    )
-    server = uvicorn.Server(config)
+    class DesktopServer(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets)
+            # Uvicorn sets started after the lifespan startup and the event loop's listener.
+            if self.started and not self.should_exit:
+                _report(READY, {"port": port, "token": token})
 
-    def stop_at_end_of_input() -> None:
+    def stop_at_end_of_input(server: uvicorn.Server) -> None:
         # The desktop app closes stdin to stop the server; so does Windows when the app crashes.
         if stdin is not None:
             with suppress(OSError, ValueError):
                 stdin.read()
         server.should_exit = True
 
-    threading.Thread(target=stop_at_end_of_input, name="stdin-watch", daemon=True).start()
-    _report(READY, {"port": port, "token": token})
-    server.run(sockets=[sock])
-    return 0
+    server = None
+    try:
+        sock, port = _bind(0)
+        with sock:
+            token = secrets.token_urlsafe(32)
+            app = create_app(root, token, port=port)
+            config = uvicorn.Config(
+                app,
+                lifespan="on",
+                log_level="warning",
+                access_log=False,
+                timeout_graceful_shutdown=GRACEFUL_SECONDS,
+            )
+            server = DesktopServer(config)
+            threading.Thread(
+                target=stop_at_end_of_input, args=(server,), name="stdin-watch", daemon=True
+            ).start()
+            server.run(sockets=[sock])
+        if server.started:
+            return 0
+    except Exception, SystemExit:
+        if server is not None and server.started:
+            raise
+        traceback.print_exc()
+    _report(FAILED, {"kind": "failed", "message": "The app's local server could not start."})
+    return 1

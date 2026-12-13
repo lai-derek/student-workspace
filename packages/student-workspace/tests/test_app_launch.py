@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
-import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -27,17 +28,16 @@ def workspace(tmp_path: Path) -> Path:
     return root
 
 
-def start(root: Path) -> subprocess.Popen[str]:
+def start(root: Path, *, instrument: tuple[str, ...] = ()) -> subprocess.Popen[str]:
     return subprocess.Popen(
-        # The same command the desktop app runs.
+        # Without instrumentation this is the same command the desktop app runs.
         [
             sys.executable,
             "-I",
             "-B",
             "-X",
             "utf8",
-            "-m",
-            "student_workspace.cli",
+            *(instrument or ("-m", "student_workspace.cli")),
             "serve",
             str(root),
             "--app",
@@ -47,6 +47,81 @@ def start(root: Path) -> subprocess.Popen[str]:
         stderr=subprocess.PIPE,
         text=True,
     )
+
+
+# Instrument the child before it runs the real CLI. The control connection releases each
+# gate independently of the desktop stdin pipe. Use stdout for markers to observe their
+# order relative to the real desktop handshake.
+INSTRUMENT_LAUNCH = """
+import asyncio
+import runpy
+import socket
+import sys
+from contextlib import asynccontextmanager
+
+import uvicorn
+from student_workspace.web import app as app_module, serve
+
+scenario, port = sys.argv[1:3]
+del sys.argv[1:3]
+control = socket.create_connection(("127.0.0.1", int(port)), timeout=20)
+
+async def wait_for_release():
+    assert await asyncio.to_thread(control.recv, 1) == b"+"
+
+if scenario == "startup":
+    original_startup = uvicorn.Server.startup
+
+    async def startup(self, sockets=None):
+        print("startup-blocked", flush=True)
+        await wait_for_release()
+        await original_startup(self, sockets)
+        assert self.started
+        print("server-started", flush=True)
+
+    uvicorn.Server.startup = startup
+elif scenario == "startup-failure":
+    original_create = serve.create_app
+
+    @asynccontextmanager
+    async def fail(_app):
+        raise RuntimeError("synthetic startup failure")
+        yield
+
+    def create_app(*args, **kwargs):
+        app = original_create(*args, **kwargs)
+        app.router.lifespan_context = fail
+        return app
+
+    serve.create_app = create_app
+else:
+    def check_workspace(root):
+        control.sendall(b"e")  # entered the authenticated /api/workspace handler
+        assert control.recv(1) == b"+"
+        return {
+            "workspace": str(root), "version": "test", "status": "current",
+            "results": [{"detail": ["check completed"]}],
+        }
+
+    app_module.check_workspace = check_workspace
+    original_drain = uvicorn.Server._wait_tasks_to_complete
+
+    async def drain(self):
+        control.sendall(b"d")  # shutdown has closed the listener and is draining requests
+        await original_drain(self)
+
+    uvicorn.Server._wait_tasks_to_complete = drain
+
+with control:
+    runpy.run_module("student_workspace.cli", run_name="__main__")
+"""
+
+
+def start_instrumented(root: Path, listener: socket.socket, scenario: str) -> subprocess.Popen[str]:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(20)
+    return start(root, instrument=("-c", INSTRUMENT_LAUNCH, scenario, str(listener.getsockname()[1])))
 
 
 def first_line(process: subprocess.Popen[str]) -> tuple[str, dict[str, object]]:
@@ -203,29 +278,70 @@ def test_the_default_install_location_is_shown_without_the_user_name(monkeypatch
     assert shown_python() == str(tmp_path / "Custom" / "python" / "python.exe")
 
 
-def test_closing_waits_for_a_request_in_progress(tmp_path):
-    """A save that is still running when stdin closes finishes before the server stops."""
+def test_ready_follows_server_startup(tmp_path):
     root = workspace(tmp_path)
-    process = start(root)
-    try:
-        _marker, ready = first_line(process)
-        started = time.monotonic()
-        result: dict[str, object] = {}
+    with socket.socket() as listener:
+        process = start_instrumented(root, listener, "startup")
+        try:
+            control, _address = listener.accept()
+            with control:
+                assert process.stdout is not None
+                phase = process.stdout.readline().partition(" ")[0].strip()
+                assert phase == "startup-blocked"
+                control.sendall(b"+")
+                assert process.stdout.readline().strip() == "server-started"
+                marker, ready = first_line(process)
+                assert marker == READY
+                assert get(ready["port"], ready["token"], "/api/app/busy")["busy"] is False
+            assert process.stdin is not None
+            process.stdin.close()
+            assert process.wait(timeout=40) == 0
+        finally:
+            process.kill()
 
-        import threading
 
-        def slow() -> None:
-            # The workspace check runs every tool's own check: a request that takes a moment.
-            result.update(get(ready["port"], ready["token"], "/api/workspace"))
+def test_lifespan_startup_failure_reports_error_without_ready(tmp_path):
+    root = workspace(tmp_path)
+    with socket.socket() as listener:
+        process = start_instrumented(root, listener, "startup-failure")
+        try:
+            control, _address = listener.accept()
+            with control:
+                marker, failure = first_line(process)
+                assert marker == FAILED and failure["kind"] == "failed"
+                assert "token" not in failure
+                assert process.wait(timeout=40) == 1
+                assert process.stdout is not None and process.stdout.read() == ""
+                assert process.stderr is not None and "synthetic startup failure" in process.stderr.read()
+        finally:
+            process.kill()
 
-        worker = threading.Thread(target=slow)
-        worker.start()
-        time.sleep(0.3)
-        assert process.stdin is not None
-        process.stdin.close()
-        worker.join(timeout=60)
-        assert process.wait(timeout=60) == 0
-    finally:
-        process.kill()
-    assert result.get("status") in {"current", "stale"}
-    assert time.monotonic() - started < 60
+
+def test_closing_waits_for_a_request_in_progress(tmp_path):
+    """The authenticated request is still blocked when stdin closes and shutdown starts."""
+    root = workspace(tmp_path)
+    with socket.socket() as listener:
+        process = start_instrumented(root, listener, "shutdown")
+        try:
+            control, _address = listener.accept()
+            with control, ThreadPoolExecutor(max_workers=1) as executor:
+                marker, ready = first_line(process)
+                assert marker == READY
+                control.settimeout(10)
+                response = executor.submit(get, ready["port"], ready["token"], "/api/workspace")
+                assert control.recv(1) == b"e"
+                assert process.stdin is not None
+                process.stdin.close()
+                assert control.recv(1) == b"d"
+                assert not response.done()
+                control.sendall(b"+")
+                assert response.result(timeout=10) == {
+                    "root": str(root.resolve()),
+                    "version": "test",
+                    "status": "current",
+                    "findings": ["check completed"],
+                    "tools": [],
+                }
+                assert process.wait(timeout=40) == 0
+        finally:
+            process.kill()

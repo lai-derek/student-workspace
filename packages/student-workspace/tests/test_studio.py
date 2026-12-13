@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from threading import Barrier
@@ -101,6 +102,51 @@ def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> No
         opens = [pool.submit(open_studio) for _ in range(workers)]
         for opened in opens:
             opened.result()
+
+
+def test_first_open_keeps_migrations_invisible_until_commit(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    names = db.migration_names()
+    for name in names:
+        (migrations / name).write_bytes((db.MIGRATIONS / name).read_bytes())
+    with (migrations / names[-1]).open("a", encoding="utf-8") as script:
+        script.write("\nSELECT observe_schema();\n")
+    monkeypatch.setattr(db, "MIGRATIONS", migrations)
+
+    path = root / db.DB_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    observed = []
+
+    with closing(sqlite3.connect(path, autocommit=True)) as writer:
+        writer.execute("PRAGMA foreign_keys = ON")
+        writer.execute("PRAGMA journal_mode = WAL").fetchone()
+        with closing(sqlite3.connect(path, autocommit=True)) as reader:
+
+            def observe_schema() -> None:
+                tables = reader.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
+                observed.append(tables)
+
+            writer.create_function("observe_schema", 0, observe_schema)
+            assert db.migrate(writer) == VERSIONS
+
+            assert observed == [[]]
+            assert reader.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() == [
+                (version,) for version in VERSIONS
+            ]
+
+
+def test_opening_current_database_does_not_wait_for_writer(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    with Studio(root) as writer:
+        writer.conn.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(db, "LOCK_TIMEOUT", 0)
+        with Studio(root) as reader:
+            rows = reader.conn.execute("SELECT version FROM schema_migrations ORDER BY version")
+            assert [row[0] for row in rows] == VERSIONS
 
 
 def test_database_lives_in_the_workspace_and_migrates_once(tmp_path: Path, monkeypatch) -> None:
