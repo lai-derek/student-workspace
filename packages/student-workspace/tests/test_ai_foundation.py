@@ -979,6 +979,131 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
         assert studio.version(imported["id"]) == original
 
 
+@pytest.mark.parametrize("error", [None, "ownership", "metric"])
+def test_tailoring_provider_receives_reader_impact_judgment(root, wire, resume_link, error):
+    api = client(root)
+    connect(api)
+    app = post(api, "/api/applications", {"title": "Synthetic firmware role"})
+    endpoint = f"/api/applications/{app['application_id']}/drafting/tailoring"
+    tex = (Path(__file__).parent / "fixtures" / "studio" / "jake-resume.tex").read_text(encoding="utf-8")
+    tex = tex.replace("https://github.com/example-alex", resume_link[0])
+    imported = post(api, "/api/studio/resumes", {"resume_name": "Supported work", "name": "", "tex": tex})
+    section = imported["sections"][1]
+    entry = section["entries"][0]
+    bullet = entry["bullets"][0]
+    supported = "Wrote firmware for a team-built sensor logger; measured 2 ms sampling latency."
+    initial = {
+        None: supported,
+        "ownership": "Designed and built the entire sensor logger alone; measured 2 ms sampling latency.",
+        "metric": "Wrote firmware for a team-built sensor logger; measured 1 ms sampling latency.",
+    }[error]
+    with Studio(root) as studio:
+        studio.set_pinned(imported["id"], True)
+        evidence = studio.add_evidence(
+            "Synthetic bench record",
+            "Student wrote the firmware; teammates designed and built the hardware. "
+            "Bench measurements showed 2 ms sampling latency.",
+        )
+        studio.link_evidence(evidence, "bullet", bullet["id"])
+        if error is None:
+            variant = studio.add_variant(bullet["id"], supported)
+            studio.choose_variant(imported["id"], bullet["id"], variant)
+        original = studio.version(imported["id"])
+
+    def plan(text, addresses):
+        return message(
+            {
+                "sections": [
+                    {
+                        "id": section["id"],
+                        "entries": [
+                            {
+                                "id": entry["id"],
+                                "bullets": [
+                                    {
+                                        "id": bullet["id"],
+                                        "text": text,
+                                        "evidence": [evidence],
+                                        "addresses": addresses,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "questions": [],
+            }
+        )
+
+    finding = {
+        "kind": error,
+        "quote": initial,
+        "comment": "Attribute hardware to teammates." if error == "ownership" else "Correct latency to 2 ms.",
+    }
+    wire.output.extend(
+        [plan(initial, []), message({"findings": [finding] if error else []}), message({"findings": []})]
+    )
+    if error:
+        key = digest([error, initial.casefold()])[:12]
+        wire.output.extend([plan(supported, [key]), message({"findings": []}), message({"findings": []})])
+    proposal = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})["proposal"]
+    assert proposal["checks"]["errors"] == []
+    assert proposal["findings"] == [] and proposal["plan"]["questions"] == []
+    assert proposal["stop"] == "Readers raised no consequential findings"
+    assert proposal["reader_rounds"] == (2 if error else 1)
+    result = proposal["plan"]["sections"][0]["entries"][0]["bullets"][0]
+    assert result["text"] == supported
+    assert result["addresses"] == ([key] if error else [])
+    authors, readers = [], []
+    for _, request in wire.calls:
+        name = request["text"]["format"]["name"]
+        instructions = request["instructions"]
+        material = json.loads(request["input"][0]["content"][0]["text"])
+        if name == "resume_author":
+            authors.append(material)
+            assert (
+                "Preserve concise accurate ownership, supported results and accepted wording" in instructions
+            )
+            assert "false or materially misleading impression" in instructions
+            assert "Correct genuine ownership or metric errors using the evidence" in instructions
+        else:
+            assert name in {"resume_audience_reader", "resume_critical_reader"}
+            readers.append(material)
+            assert "Return an empty findings array" in instructions
+            assert "A reader's question alone does not justify a caveat" in instructions
+            assert "treat underselling as a defect" in instructions
+            assert "Preserve accepted phrasing" in instructions
+            assert "Flag ownership or metric errors when these materials establish them" in instructions
+            assert "private evidence and source notes are unavailable" in instructions
+            assert "When edits are authorized" not in instructions
+            assert "Now consult established evidence" not in instructions
+            assert "retrieve-application-evidence" not in instructions
+            assert "independent-readers.md" not in instructions
+            assert "humanizer" not in instructions
+            assert "## Finish once" not in instructions
+            assert "tools" not in request
+            assert set(material) == {"resume", "posting"}
+            assert "Synthetic bench record" not in json.dumps(material)
+            assert "alex@example.edu" not in json.dumps(material)
+    assert len(authors) == (2 if error else 1) and len(readers) == 2 * len(authors)
+    source_bullet = next(
+        row
+        for source_section in authors[0]["outline"]
+        for source_entry in source_section["entries"]
+        for row in source_entry["bullets"]
+        if row["id"] == bullet["id"]
+    )
+    assert source_bullet["keep_wording"] == (error is None)
+    if error:
+        assert authors[1]["findings"][0]["quote"] == initial
+        assert authors[1]["findings"][0]["id"] == key
+        assert "teammates designed and built the hardware" in authors[1]["evidence"][0]["body"]
+    with Studio(root) as studio:
+        assert studio.version(imported["id"]) == original
+        assert len(studio.resumes()[0]["versions"]) == 1
+    assert not wire.output
+
+
 OPPORTUNITIES = "/api/tools/opportunity-discovery"
 
 

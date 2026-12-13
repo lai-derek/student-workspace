@@ -11,15 +11,27 @@ Your files stay on your computer. AI is optional: sign in with ChatGPT or use an
 OpenAI API key in the app, or open the folder in your own AI agent, such as
 Claude Code or Codex.
 
-## Install
+## Get started
 
-1. From the [latest release](https://github.com/lai-derek/student-workspace/releases/latest),
-   download `Student-Workspace_<version>_x64-setup.exe` and run it.
+If there is no published installer for the version in this checkout, clone the
+repository or extract its source ZIP and follow
+[Run from source](docs/development.md#run-from-source). The instructions create an
+empty temporary workspace and open the app in your browser.
+
+### Install a published version
+
+Follow these steps if a [published release](https://github.com/lai-derek/student-workspace/releases)
+has an installer for the version you want.
+
+1. Download that release's `Student-Workspace_<version>_x64-setup.exe` and run it.
 2. The installer isn't code-signed yet, so Windows may say it protected your
    PC. Choose **More info**, then **Run anyway**.
 3. Setup installs for your account only, with no administrator prompt, and
    opens the app. Choose **Create a workspace** (default
-   `Documents\Student Workspace`) or open one you already have.
+   `Documents\Student Workspace`) or open a workspace created with 0.6.0 or later.
+
+Workspaces created before 0.6.0 are unsupported. If you have one, create a new
+workspace and move your files into it.
 
 **Requirements:** Windows 10 or 11. Everything else is included. Filling in
 application forms uses Google Chrome, or Microsoft Edge if Chrome isn't
@@ -27,8 +39,9 @@ installed.
 
 ## Use it
 
-Open **Student Workspace** from the Start menu. It opens your last workspace;
-**Workspace → Open workspace…** switches to another.
+To launch the desktop app, open **Student Workspace** from the Start menu.
+It opens your last workspace. **Workspace → Open workspace…** switches to
+another.
 
 - **Opportunities:** internships, research positions, programs and events, with AI picks in **Consider first**.
   Use **Collect now** for fresh leads, **Add a posting** for one you found, and **Start application** to begin applying.
@@ -100,11 +113,17 @@ Backups are ordinary ZIP files with your private files in them. See
 
 ## Update
 
-The app checks for a new version once a day (turn this off under **Updates**)
-and installs one only when you select **Install**. Updates replace the program
-and never your workspace. When a new version changes how workspace data is
-stored, it backs up the workspace first and restores the backup if anything goes
-wrong. To go back a version, run an older installer.
+By default, the desktop app checks on launch if it has never checked or at
+least 24 hours have passed since the last check. Use **Updates → Check for updates**
+to check now, or turn off **Check for updates automatically** in the same menu.
+The app installs an update only when you select **Install**.
+
+Updates replace the program. When the updated app opens a workspace that needs
+a data migration, it backs up the workspace first and restores the backup if the
+workspace check finds a new error. To go back a version, run an older installer.
+If the workspace data is too new, the older app refuses to open it and offers the
+pre-migration backup when available. Restoring it saves a copy of the current
+workspace first, then replaces matching files with their pre-migration copies.
 
 ## Uninstall
 

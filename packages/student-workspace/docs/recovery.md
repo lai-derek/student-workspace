@@ -30,7 +30,10 @@ For a smaller backup, use `--kind state`. It keeps instructions, skills, knowled
 
 Backups are **unencrypted ZIP files containing private information**. Store them accordingly and use a new filename for each backup.
 
-On a new computer or after removing your workspace, install Student Workspace first. Then run the PowerShell setup at the top of this page with the workspace you want to restore.
+On a new computer or after removing your workspace, install Student Workspace
+and use **Create a workspace** to initialize an empty restore destination. Close
+the app, open PowerShell in that new workspace folder, and run the setup at the
+top of this page.
 
 Choose the backup ZIP and restore:
 
