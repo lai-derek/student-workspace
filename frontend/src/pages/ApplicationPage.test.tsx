@@ -1,8 +1,16 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
-import { api, type FullApplication } from "../api";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { api, type FullApplication, type PracticeNote } from "../api";
 import ApplicationPage from "./ApplicationPage";
+
+beforeAll(() => {
+  // jsdom has the dialog element but lacks its native open and close methods.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -47,8 +55,8 @@ const application: FullApplication = {
   suggested_action: "Choose a resume",
 };
 
-function setup() {
-  vi.spyOn(api, "application").mockResolvedValue(application);
+function setup(shown = application) {
+  vi.spyOn(api, "application").mockResolvedValue(shown);
   vi.spyOn(api, "resumes").mockResolvedValue([]);
   const setStatus = vi.spyOn(api, "setStatus").mockResolvedValue({ ...application, status: "submitted" });
   render(
@@ -94,4 +102,318 @@ it("suggests a next action and records a submission with the chosen files", asyn
   expect(body.files).toEqual(["applications/example-lab/essay.md"]);
   expect(body.version_id).toBeUndefined(); // the linked resume was deleted
   expect(screen.getByRole("link", { name: "Review" }).getAttribute("href")).toContain("/review?document=");
+});
+
+function recorded(submissionId: string, label: string) {
+  return {
+    ...application.submissions[0],
+    folder: `2026-12-02-${submissionId}`,
+    submission_id: submissionId,
+    resume: { kind: "studio" as const, label, file: "resume.pdf", structure: "resume-structure.json" },
+  };
+}
+
+it("practices the chosen recorded résumé offline, reveals omissions and order, and resets on retry or close", async () => {
+  const a = recorded("sub_0123456789ab", "Hardware · Recorded A");
+  const b = recorded("sub_0123456789ac", "Hardware · Recorded B");
+  const practice = vi.spyOn(api, "recallMaterial").mockResolvedValue({
+    kind: "outline",
+    sections: [
+      { title: "Projects", entries: ["Sensor Rig", "Software Demo", "Sensor Rig"] },
+      { title: "Activities", entries: ["Example Club"] },
+    ],
+  });
+  setup({ ...application, submissions: [b, a] });
+  fireEvent.click(await screen.findByRole("button", { name: /Practice this résumé.*Recorded A/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "Practice this résumé" }));
+  expect(dialog.getByText(/Submitted 2026-12-02.*sub_0123456789ab/)).toBeTruthy();
+  const input = await dialog.findByRole("textbox");
+  expect(practice).toHaveBeenCalledExactlyOnceWith(application.application_id, a.submission_id, expect.any(AbortSignal));
+  expect(dialog.queryByText("Sensor Rig")).toBeNull();
+  fireEvent.change(input, { target: { value: "activities!\n- EXAMPLE CLUB\nprojects:\n- software demo\n- sensor—rig." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Reveal outline" }));
+  expect(dialog.getAllByText("Missed")).toHaveLength(1); // One occurrence of the repeated title was omitted.
+  expect(dialog.getByText("Some recalled sections were in a different order.")).toBeTruthy();
+  expect(dialog.getByText("Some recalled entries were in a different order.")).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
+  expect((dialog.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  expect(dialog.queryByText("Sensor Rig")).toBeNull();
+  expect(practice).toHaveBeenCalledTimes(1);
+  fireEvent.change(dialog.getByRole("textbox"), { target: { value: "Discard this attempt" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Close practice" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(practice.mock.calls[0][2].aborted).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /Practice this résumé.*Recorded A/ }));
+  const freshDialog = screen.getByRole("dialog");
+  const fresh = within(freshDialog);
+  expect((await fresh.findByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  fireEvent(freshDialog, new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("labels saved PDF lines and keeps private notes available for a scan", async () => {
+  const pdf = { ...recorded("sub_0123456789ab", "External"), resume: { kind: "file" as const, file: "external.pdf", structure: "resume-structure.json" } };
+  const scan = { ...recorded("sub_0123456789ac", "Scanned PDF"), resume: { kind: "file" as const, file: "scan.pdf", structure: "resume-structure.json" } };
+  const practice = vi.spyOn(api, "recallMaterial")
+    .mockResolvedValueOnce({ kind: "lines", corrected: true, lines: ["First corrected line", "Second corrected line"] })
+    .mockRejectedValueOnce(new Error("This PDF has no saved text for practice. It may be a scan. Open the PDF in the submission’s file list."));
+  vi.spyOn(api, "practiceNotes").mockResolvedValue({
+    targets: [{ id: "whole", label: "Whole résumé" }],
+    notes: [{ id: "note-1", revision: 1, kind: "gap", text: "Review the bench readings.", target: "whole", resolved: false }],
+  });
+  setup({ ...application, submissions: [pdf, scan] });
+  fireEvent.click(await screen.findByRole("button", { name: /Practice this résumé.*external.pdf/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByText(/Corrected PDF lines are saved in plain text/)).toBeTruthy();
+  expect(dialog.queryByText("First corrected line")).toBeNull();
+  fireEvent.change(dialog.getByRole("textbox"), { target: { value: "FIRST CORRECTED LINE!" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Reveal lines" }));
+  expect(dialog.getByText("Second corrected line")).toBeTruthy();
+  expect(dialog.getAllByText("Missed")).toHaveLength(1);
+  fireEvent.click(dialog.getByRole("button", { name: "Close practice" }));
+  fireEvent.click(screen.getByRole("button", { name: /Practice this résumé.*scan.pdf/ }));
+  const unavailable = within(screen.getByRole("dialog"));
+  expect((await unavailable.findByRole("alert")).textContent).toContain("Open the PDF in the submission’s file list.");
+  expect((unavailable.getByRole("button", { name: "Guided practice" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(unavailable.queryByRole("textbox")).toBeNull();
+  fireEvent.click(unavailable.getByRole("button", { name: "Private notes" }));
+  expect(await unavailable.findByText("Review the bench readings.")).toBeTruthy();
+  expect(practice).toHaveBeenLastCalledWith(application.application_id, scan.submission_id, expect.any(AbortSignal));
+});
+
+const practiceSource = {
+  material: { binding: "binding", lines: [
+    { line: 1, text: "Built and calibrated a test fixture.", entry: "Hardware" },
+    { line: 2, text: "Organized the club equipment checkout.", entry: "Example club" },
+  ] },
+  question: { kind: "question" as const, line: 2, question: "How did you decide who could check out equipment?" },
+};
+
+async function openPractice() {
+  const sent = recorded("sub_0123456789ab", "Recorded A");
+  vi.spyOn(api, "recallMaterial").mockResolvedValue({ kind: "outline", sections: [{ title: "Projects", entries: ["Test fixture"] }] });
+  setup({ ...application, submissions: [sent] });
+  const button = await screen.findByRole("button", { name: /Practice this résumé.*Recorded A/ });
+  fireEvent.click(button);
+  return within(screen.getByRole("dialog"));
+}
+
+function connectedPractice() {
+  const settings = vi.spyOn(api, "practiceSettings").mockResolvedValue({ chatgpt: false, api_key: true });
+  const models = vi.spyOn(api, "practiceModels").mockResolvedValue({ models: ["fake-model"] });
+  const material = vi.spyOn(api, "practiceMaterial").mockResolvedValue(practiceSource.material);
+  const step = vi.spyOn(api, "practiceStep").mockResolvedValue(practiceSource.question);
+  return { settings, models, material, step };
+}
+
+it("saves only an explicitly chosen offline note and can resolve, edit and delete it later", async () => {
+  const target = "a".repeat(64);
+  const targets = [{ id: "b".repeat(64), label: "Whole résumé" }, { id: target, label: "Projects · Test fixture" }];
+  let notes: PracticeNote[] = [];
+  const list = vi.spyOn(api, "practiceNotes").mockImplementation(async () => ({ targets, notes }));
+  const save = vi.spyOn(api, "changePracticeNote").mockImplementation(async (_application, _submission, change) => {
+    if (change.action === "delete") notes = [];
+    else {
+      const { kind, text, resolved } = change;
+      notes = [{ id: "note-1", target, kind, text, resolved, revision: (notes[0]?.revision ?? 0) + 1 }];
+    }
+    return { saved: true };
+  });
+  const settings = vi.spyOn(api, "practiceSettings");
+  const step = vi.spyOn(api, "practiceStep");
+  const dialog = await openPractice();
+  const noteText = "Explain how I chose the time window.";
+  expect(dialog.queryByRole("button", { name: "Add a private note" })).toBeNull();
+  expect(list).not.toHaveBeenCalled();
+  fireEvent.change(await dialog.findByRole("textbox", { name: /Sections and entries/ }), { target: { value: "My temporary recall attempt" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Reveal outline" }));
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Add a private note" }));
+  const field = await dialog.findByRole("textbox", { name: /^Note$/ }) as HTMLTextAreaElement;
+  expect(field.value).toBe("");
+  fireEvent.change(dialog.getByRole("combobox", { name: "Résumé source" }), { target: { value: target } });
+  fireEvent.change(field, { target: { value: noteText } });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Save private note" }));
+  expect(await dialog.findByText("Saved privately.")).toBeTruthy();
+  expect(save.mock.calls[0][2]).toEqual({ action: "create", target, kind: "gap", consent: true, text: noteText, resolved: false });
+  fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
+  expect(dialog.queryByText(noteText)).toBeNull();
+  expect(dialog.queryByRole("textbox", { name: /^Note$/ })).toBeNull();
+  expect(list).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(dialog.getByRole("button", { name: "Close practice" }));
+  fireEvent.click(screen.getByRole("button", { name: /Practice this résumé.*Recorded A/ }));
+  const reopened = within(screen.getByRole("dialog"));
+  expect(reopened.queryByText(noteText)).toBeNull();
+  fireEvent.click(reopened.getByRole("button", { name: "Private notes" }));
+  expect(await reopened.findByText(noteText)).toBeTruthy();
+  fireEvent.click(reopened.getByRole("button", { name: "Mark resolved" }));
+  expect(await reopened.findByRole("button", { name: "Reopen gap" })).toBeTruthy();
+  fireEvent.click(reopened.getByRole("button", { name: "Edit" }));
+  fireEvent.change(reopened.getByRole("combobox", { name: "Note type" }), { target: { value: "later" } });
+  fireEvent.change(reopened.getByRole("textbox", { name: /^Note$/ }), { target: { value: "I learned how to compare windows." } });
+  fireEvent.click(reopened.getByRole("button", { name: "Save changes" }));
+  expect(await reopened.findByText("I learned how to compare windows.", { selector: "p" })).toBeTruthy();
+  expect(reopened.getByText("What I learned later")).toBeTruthy();
+  fireEvent.click(reopened.getByRole("button", { name: "Delete" }));
+  expect(save).toHaveBeenCalledTimes(3);
+  fireEvent.click(reopened.getByRole("button", { name: "Confirm delete" }));
+  expect(await reopened.findByText(/No saved notes/)).toBeTruthy();
+  expect(settings).not.toHaveBeenCalled();
+  expect(step).not.toHaveBeenCalled();
+});
+
+it("keeps recall offline and runs a selected line through questions, pause, help and debrief", async () => {
+  const { settings, models, material, step } = connectedPractice();
+  const target = "a".repeat(64);
+  const list = vi.spyOn(api, "practiceNotes").mockResolvedValue({
+    targets: [{ id: target, label: "Example club · Checkout" }], notes: [],
+  });
+  const save = vi.spyOn(api, "changePracticeNote").mockResolvedValue({ saved: true });
+  step.mockResolvedValueOnce(practiceSource.question).mockResolvedValueOnce({
+    kind: "question", line: 2, question: "What did you do when equipment came back late?",
+  }).mockResolvedValueOnce({
+    kind: "debrief", items: [{
+      line: 2, note_target: target, quote: practiceSource.material.lines[1].text,
+      observation: "You explained how you chose a checkout policy.", practice: "Explain your role in tracking returns.",
+    }],
+  });
+  const dialog = await openPractice();
+  fireEvent.click(await dialog.findByRole("button", { name: "Reveal outline" }));
+  expect(settings).not.toHaveBeenCalled();
+  expect(models).not.toHaveBeenCalled();
+  expect(material).not.toHaveBeenCalled();
+  expect(step).not.toHaveBeenCalled();
+
+  fireEvent.click(dialog.getByRole("button", { name: "Guided practice" }));
+  expect(await dialog.findByText(/Starting shares.*OpenAI/)).toBeTruthy();
+  await dialog.findByRole("option", { name: "fake-model" });
+  expect(step).not.toHaveBeenCalled();
+  fireEvent.change(dialog.getByRole("combobox", { name: "Practice focus" }), { target: { value: "2" } });
+  fireEvent.change(dialog.getByRole("textbox", { name: /Your walkthrough/ }), { target: { value: "I created a checkout policy." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Start guided practice" }));
+  const first = await dialog.findByText(practiceSource.question.question);
+  expect(step.mock.calls[0][2]).toMatchObject({
+    line: 2, source: "api_key", model: "fake-model", walkthrough: "I created a checkout policy.", action: "question", turns: [],
+  });
+  fireEvent.change(dialog.getByRole("textbox", { name: "Your answer" }), { target: { value: "I checked the tool inventory." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Get help" }));
+  expect(dialog.getByText(/Start with what you personally did/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Pause" }));
+  expect(dialog.getByRole("heading", { name: "Practice paused" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Resume practice" }));
+  expect(dialog.getByText(first.textContent!)).toBeTruthy();
+  expect((dialog.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement).value).toBe("I checked the tool inventory.");
+  expect(step).toHaveBeenCalledTimes(1);
+  fireEvent.click(dialog.getByRole("button", { name: "Send answer" }));
+  expect(await dialog.findByText(/equipment came back late/)).toBeTruthy();
+  expect(dialog.queryByText(first.textContent!)).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Finish now" }));
+  expect(await dialog.findByRole("heading", { name: "Practice debrief" })).toBeTruthy();
+  expect(dialog.getByText(practiceSource.material.lines[1].text)).toBeTruthy();
+  expect(step.mock.calls[2][2]).toMatchObject({ action: "finish", turns: [
+    { line: 2, answer: "I checked the tool inventory." }, { line: 2, answer: "" },
+  ] });
+  expect(list).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Add as private gap" }));
+  const note = await dialog.findByRole("textbox", { name: /^Note$/ }) as HTMLTextAreaElement;
+  expect(note.value).toBe("Explain your role in tracking returns.");
+  fireEvent.change(note, { target: { value: "Explain how I tracked loaner equipment." } });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Save private note" }));
+  expect(await dialog.findByText("Saved privately.")).toBeTruthy();
+  expect(save.mock.calls[0][2]).toMatchObject({ action: "create", target, text: "Explain how I tracked loaner equipment." });
+  fireEvent.click(dialog.getByRole("button", { name: "Practice again" }));
+  expect((dialog.getByRole("textbox", { name: /Your walkthrough/ }) as HTMLTextAreaElement).value).toBe("");
+  expect(dialog.queryByText(/Explain your role in tracking returns/)).toBeNull();
+  expect(dialog.queryByText(/tracked loaner equipment/)).toBeNull();
+  expect(step).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { problem: "The folder is missing.", files: [] },
+  {
+    problem: "The submission record has changed since it was recorded.",
+    files: [{ name: "attachment.txt", sha256: "hash", bytes: 16, from: "attachment.txt" }],
+  },
+])("opens detached private notes for a damaged submission ($problem)", async ({ problem, files }) => {
+  const recall = vi.spyOn(api, "recallMaterial");
+  vi.spyOn(api, "practiceNotes").mockResolvedValue({
+    targets: [],
+    notes: [{ id: "note-1", revision: 1, kind: "original", text: "I built the test jig.", target: null, resolved: false }],
+  });
+  setup({ ...application, submissions: [{ ...recorded("sub_0123456789ab", "Lost"), resume: null, files, problems: [problem] }] });
+  fireEvent.click(await screen.findByRole("button", { name: /Review practice notes/ }));
+  const dialog = within(screen.getByRole("dialog", { name: "Review practice notes" }));
+  expect(await dialog.findByText("I built the test jig.")).toBeTruthy();
+  expect(dialog.getByText("Saved source unavailable")).toBeTruthy();
+  expect(dialog.getByRole("button", { name: "Delete" })).toBeTruthy();
+  expect(recall).not.toHaveBeenCalled();
+});
+
+it("keeps the interrupted legacy copy visible without offering practice", async () => {
+  setup({
+    ...application,
+    submissions: [{
+      ...recorded("sub_0123456789ab", "Interrupted"),
+      files: [{ name: "resume.pdf", sha256: "hash", bytes: 16, from: "resume.pdf" }],
+      interrupted: true,
+      problems: ["The record was interrupted."],
+    }],
+  });
+  expect(await screen.findByText("The record was interrupted.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "resume.pdf" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Practice this résumé|Review practice notes/ })).toBeNull();
+});
+
+it("keeps a failed start editable and ignores late responses after cancellation or closing", async () => {
+  const { step } = connectedPractice();
+  let cancelled!: (value: typeof practiceSource.question) => void;
+  let closed!: (value: typeof practiceSource.question) => void;
+  step.mockRejectedValueOnce(new Error("Guided practice couldn't complete this turn."))
+    .mockImplementationOnce(() => new Promise((resolve) => { cancelled = resolve; }))
+    .mockImplementationOnce(() => new Promise((resolve) => { closed = resolve; }));
+  const dialog = await openPractice();
+  fireEvent.click(await dialog.findByRole("button", { name: "Guided practice" }));
+  await dialog.findByRole("option", { name: "fake-model" });
+  fireEvent.change(dialog.getByRole("textbox", { name: /Your walkthrough/ }), { target: { value: "My test fixture." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Start guided practice" }));
+  expect(await dialog.findByRole("alert")).toBeTruthy();
+  expect((dialog.getByRole("textbox", { name: /Your walkthrough/ }) as HTMLTextAreaElement).value).toBe("My test fixture.");
+  fireEvent.click(dialog.getByRole("button", { name: "Start guided practice" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel request" }));
+  expect(step.mock.calls[1][3].aborted).toBe(true);
+  expect((dialog.getByRole("textbox", { name: /Your walkthrough/ }) as HTMLTextAreaElement).value).toBe("");
+
+  fireEvent.change(dialog.getByRole("textbox", { name: /Your walkthrough/ }), { target: { value: "New attempt." } });
+  fireEvent.click(dialog.getByRole("button", { name: "Start guided practice" }));
+  await act(async () => cancelled({ ...practiceSource.question, question: "Late response from cancelled practice?" }));
+  expect(dialog.queryByText(/Late response/)).toBeNull();
+  expect(dialog.getByRole("status").textContent).toContain("Preparing");
+  fireEvent.click(dialog.getByRole("button", { name: "Close practice" }));
+  expect(step.mock.calls[2][3].aborted).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: /Practice this résumé.*Recorded A/ }));
+  const fresh = within(screen.getByRole("dialog"));
+  fireEvent.click(await fresh.findByRole("button", { name: "Guided practice" }));
+  await fresh.findByRole("option", { name: "fake-model" });
+  await act(async () => closed({ ...practiceSource.question, question: "Late response from closed practice?" }));
+  expect(fresh.queryByText(/Late response/)).toBeNull();
+  expect((fresh.getByRole("textbox", { name: /Your walkthrough/ }) as HTMLTextAreaElement).value).toBe("");
+  expect(step.mock.calls[2][2]).toMatchObject({ line: null, walkthrough: "New attempt.", turns: [] });
+});
+
+it("uses the existing connection setup when disconnected without asking for models", async () => {
+  const { settings, models, material, step } = connectedPractice();
+  settings.mockResolvedValue({ chatgpt: false, api_key: false });
+  const dialog = await openPractice();
+  fireEvent.click(await dialog.findByRole("button", { name: "Guided practice" }));
+  expect((await dialog.findByRole("link", { name: /Set up an AI connection/ })).getAttribute("href")).toBe("/assistant");
+  expect(models).not.toHaveBeenCalled();
+  expect(material).not.toHaveBeenCalled();
+  expect(step).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Offline recall" }));
+  expect(dialog.getByRole("button", { name: "Reveal outline" })).toBeTruthy();
 });

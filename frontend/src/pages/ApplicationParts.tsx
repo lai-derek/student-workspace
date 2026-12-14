@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { api, type AppFile, type FullApplication, type Submission } from "../api";
 import { saveFile } from "../download";
 import { Badge, Button, Card, ErrorNote, Field } from "../kit";
+import { ResumePractice } from "./ResumePractice";
 
 // Loaded only when a PDF is shown: pdf.js is large.
 const PdfView = lazy(() => import("../PdfView"));
@@ -90,14 +91,18 @@ export function FilesCard({ application }: { application: FullApplication }) {
 
 function SubmissionRecord({ application, submission, onAddCopy }: { application: FullApplication; submission: Submission; onAddCopy: (id: string) => void }) {
   const [error, setError] = useState<string | null>(null);
+  const [practicing, setPracticing] = useState(false);
   const files = submission.files ?? [];
+  const date = submission.submitted_on ?? submission.folder.slice(0, 10);
+  const resumeLabel = submission.resume?.label || submission.resume?.file;
+  const canReviewUnavailable = !resumeLabel && submission.problems.length > 0;
   return (
     <li className="submission">
       <div className="row">
         <b className="grow">
           {submission.method === "manual" ? "Submitted manually" : submission.method === "student"
             ? "Submitted by you in the browser" : submission.method === "automated" ? "Submitted by the app" : "Sent"}{" "}
-          {submission.submitted_on ?? submission.folder.slice(0, 10)}
+          {date}
           {submission.corrects && <span className="muted"> · corrects {submission.corrects}</span>}
         </b>
         {submission.problems.length === 0 && files.length > 0 && <Badge tone="ok">copies unchanged</Badge>}
@@ -106,7 +111,29 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
         <div className="muted">Receipt confirmed by you. Saved values were checked before handover.</div>
       )}
       {submission.note && <div>{submission.note}</div>}
-      {submission.resume?.kind === "studio" && <div className="muted">Resume: {submission.resume.label}, frozen when recorded</div>}
+      {!submission.interrupted && (resumeLabel || canReviewUnavailable) && submission.submission_id && (
+        <div className="toolbar submission-practice">
+          {resumeLabel && <span className="muted">{resumeLabel} · {submission.submission_id}</span>}
+          <Button
+            size="small"
+            aria-label={`${resumeLabel ? "Practice this résumé" : "Review practice notes"} · ${date} · ${resumeLabel ?? "Archive unavailable"} · ${submission.submission_id}`}
+            onClick={() => setPracticing(true)}
+          >
+            {resumeLabel ? "Practice this résumé" : "Review practice notes"}
+          </Button>
+          {practicing && (
+            <ResumePractice
+              applicationId={application.application_id}
+              submissionId={submission.submission_id}
+              label={resumeLabel ?? "Archive unavailable"}
+              date={date}
+              notesOnly={!resumeLabel}
+              onClose={() => setPracticing(false)}
+            />
+          )}
+        </div>
+      )}
+      {!resumeLabel && files.length > 0 && <div className="muted">No résumé was identified in this submission.</div>}
       {submission.problems.map((problem) => (
         <div key={problem} role="alert" className="warning-text">
           {problem}

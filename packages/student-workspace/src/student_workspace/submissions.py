@@ -33,12 +33,14 @@ from .applications import (
     find_application,
     read_record,
 )
-from .state import require_workspace, secure_workspace_path, utc_now, workspace_lock
+from .state import WorkspaceStateError, require_workspace, secure_workspace_path, utc_now, workspace_lock
 from .windows_protection import dpapi
 
 SUBMISSIONS = "submissions"
 SUBMISSION_ID = re.compile(r"sub_[0-9a-f]{12}")
 _FOLDER = re.compile(r"(\d{4}-\d{2}-\d{2})-(sub_[0-9a-f]{12})")
+_ARCHIVED_NAME = re.compile(r"[A-Za-z0-9_ -][A-Za-z0-9._ -]*")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_ANSWER = 50_000
 # Statuses a recorded submission moves to Submitted; later ones stay as they are.
 _BEFORE_SUBMITTING = frozenset({"not-started", "in-progress"})
@@ -174,7 +176,7 @@ def record_submission(
         from .studio.store import Studio
         from .studio.usage import resume_label
 
-        with Studio(root) as studio:
+        with Studio(root) as studio, studio.transaction(write=False):
             pdf = export.build(studio, version_id, "pdf")
             structure = resume_structure(studio, version_id)
             label = resume_label(studio.version(version_id))
@@ -310,55 +312,91 @@ def record_submission(
     return {**record, "path": final.relative_to(root).as_posix()}
 
 
+def _submission_pointers(application: dict[str, Any]) -> dict[str, dict[str, str]]:
+    pointers = {}
+    for row in application.get("submissions", []):
+        name, digest = row["folder"], row["sha256"]
+        match = _FOLDER.fullmatch(name) if isinstance(name, str) else None
+        if (
+            match
+            and match[2] == row["submission_id"]
+            and isinstance(digest, str)
+            and _DIGEST.fullmatch(digest)
+        ):
+            pointers[name] = row
+    return pointers
+
+
+def submission_pointer(application: dict[str, Any], submission_id: str) -> dict[str, str]:
+    """Find a valid pointer in the application, even if the archive was lost."""
+    pointers = [
+        row for row in _submission_pointers(application).values() if row["submission_id"] == submission_id
+    ]
+    if len(pointers) != 1:
+        raise ApplicationError("This application has no completed record for that submission.")
+    return pointers[0]
+
+
 def list_submissions(root: Path, application: dict[str, Any]) -> list[dict[str, Any]]:
     """Every submission found in the folder, newest first, each checked against its hashes."""
     folder = application_folder(root, application["path"])
     base = folder / SUBMISSIONS
-    listed = {row["folder"]: row for row in application.get("submissions") or [] if isinstance(row, dict)}
+    listed = _submission_pointers(application)
     rows: list[dict[str, Any]] = []
-    names = sorted((path.name for path in base.iterdir()), reverse=True) if base.is_dir() else []
+    missing = "the folder is missing"
+    try:
+        secure_workspace_path(root, folder, base, "submissions")
+        names = sorted((path.name for path in base.iterdir()), reverse=True)
+    except FileNotFoundError:
+        names = []
+    except OSError, WorkspaceStateError:
+        names = []
+        missing = "the submissions folder is unreadable"
+
     for name in names:
         match = _FOLDER.fullmatch(name)
         if not match:
             continue
-        path = secure_workspace_path(root, base, base / name, "submission")
-        problems: list[str] = []
-        try:
-            raw = (path / "submission.json").read_bytes()
-            record = json.loads(raw)
-            if not isinstance(record, dict) or record.get("submission_id") != match[2]:
-                raise ValueError("it is not the submission its folder names")
-        except (OSError, ValueError) as exc:
-            rows.append(
-                {
-                    "folder": name,
-                    "path": path.relative_to(root).as_posix(),
-                    "problems": [f"submission.json can't be read: {exc}"],
-                }
-            )
-            continue
+        path = base / name
         expected = listed.pop(name, None)
-        if expected and expected.get("sha256") != _sha256(raw):
-            problems.append("submission.json changed after it was recorded")
-        if expected is None:
+        submission_id = expected["submission_id"] if expected else match[2]
+        row = {"folder": name, "path": path.relative_to(root).as_posix()}
+        problems: list[str] = []
+        if expected:
+            row["submission_id"] = submission_id
+        else:
             problems.append(
                 "recorded, but the application's status wasn't updated (the record was interrupted)"
             )
-        for item in record.get("files", []):
-            file = path / str(item.get("name"))
-            if PurePosixPath(str(item.get("name"))).name != item.get("name") or not file.is_file():
-                problems.append(f"{item.get('name')} is missing")
-            elif _sha256(file.read_bytes()) != item.get("sha256"):
-                problems.append(f"{item['name']} changed after it was recorded")
-        rows.append(
-            {**record, "folder": name, "path": path.relative_to(root).as_posix(), "problems": problems}
-        )
-    for name in listed:
+        try:
+            record, files = _read_submission_record(
+                root, path, application["application_id"], submission_id, expected
+            )
+        except ApplicationError as exc:
+            rows.append({**row, "problems": [*problems, str(exc)]})
+            continue
+        for filename, digest in files.items():
+            try:
+                archived = _recorded_file(root, path, filename, "archived file")
+                with archived.open("rb") as stream:
+                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            except FileNotFoundError:
+                problems.append(f"{filename} is missing")
+            except OSError, ApplicationError:
+                problems.append(f"{filename} is unreadable")
+            else:
+                if actual != digest:
+                    problems.append(f"{filename} changed after it was recorded")
+        if expected is None:
+            record["interrupted"] = True
+        rows.append({**record, **row, "problems": problems})
+    for name, pointer in listed.items():
         rows.append(
             {
                 "folder": name,
-                "path": f"{application['path']}/{SUBMISSIONS}/{name}",
-                "problems": ["the folder is missing"],
+                "submission_id": pointer["submission_id"],
+                "path": (base / name).relative_to(root).as_posix(),
+                "problems": [missing],
             }
         )
     return rows
@@ -373,6 +411,132 @@ def submission_file(root: Path, application_id: str, folder: str, name: str) -> 
     if not path.is_file():
         raise ApplicationError("not a submitted file")
     return path
+
+
+def _recorded_file(root: Path, folder: Path, name: object, label: str) -> Path:
+    # Archive names are portable single components, never paths or NTFS stream names.
+    if not isinstance(name, str) or not _ARCHIVED_NAME.fullmatch(name):
+        raise ApplicationError(f"The {label} has an invalid archived filename.")
+    try:
+        return secure_workspace_path(root, folder, folder / name, label)
+    except (WorkspaceStateError, OSError) as exc:
+        raise ApplicationError(f"The {label} is unavailable at its recorded location.") from exc
+
+
+def _recorded_json(path: Path, expected: str | None, label: str) -> dict[str, Any]:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ApplicationError(f"The {label} is missing or unreadable.") from exc
+    if expected is not None and _sha256(raw) != expected:
+        raise ApplicationError(f"The {label} has changed since it was recorded.")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ApplicationError(f"The {label} cannot be read.") from exc
+    if not isinstance(data, dict):
+        raise ApplicationError(f"The {label} cannot be read.")
+    return data
+
+
+def _read_submission_record(
+    root: Path,
+    folder: Path,
+    application_id: str,
+    submission_id: str,
+    pointer: dict[str, str] | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    path = _recorded_file(root, folder, "submission.json", "submission record")
+    record = _recorded_json(path, pointer["sha256"] if pointer else None, "submission record")
+    owner = record.get("application_id")
+    # Older interrupted folders may have no application ID. Only linked records can be used for practice.
+    if record.get("submission_id") != submission_id or (
+        owner != application_id and (pointer is not None or owner is not None)
+    ):
+        raise ApplicationError("The submission record does not match this application and submission.")
+
+    files = record.get("files")
+    if not isinstance(files, list):
+        raise ApplicationError("The submission record has no valid list of archived files.")
+    hashes: dict[str, str] = {}
+    names: set[str] = set()
+    for item in files:
+        if not isinstance(item, dict):
+            raise ApplicationError("The submission record has invalid archived file metadata.")
+        name, digest, size, origin = (item.get(key) for key in ("name", "sha256", "bytes", "from"))
+        if (
+            not isinstance(name, str)
+            or not _ARCHIVED_NAME.fullmatch(name)
+            or name.casefold() in names
+            or not isinstance(digest, str)
+            or not _DIGEST.fullmatch(digest)
+            or type(size) is not int
+            or size < 0
+            or not isinstance(origin, str)
+        ):
+            raise ApplicationError("The submission record has invalid archived file metadata.")
+        names.add(name.casefold())
+        hashes[name] = digest
+
+    resume = record.get("resume")
+    if resume is not None and (
+        not isinstance(resume, dict)
+        or resume.get("kind") not in ("studio", "file")
+        or not isinstance(resume.get("file"), str)
+        or resume["file"] not in hashes
+        or any(
+            resume.get(key) is not None and not isinstance(resume[key], str)
+            for key in ("label", "version_id")
+        )
+        or (
+            resume.get("structure") is not None
+            and (not isinstance(resume["structure"], str) or resume["structure"] not in hashes)
+        )
+    ):
+        raise ApplicationError("The submission record has invalid résumé metadata.")
+    if any(
+        record.get(key) is not None and not isinstance(record[key], str)
+        for key in ("note", "corrects", "submitted_on")
+    ):
+        raise ApplicationError("The submission record has invalid details.")
+    return record, hashes
+
+
+def recorded_resume_structure(
+    root: Path, application_id: str, submission_id: str
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Load the verified résumé metadata and structure with the submission record hash."""
+    application = find_application(root, application_id)
+    pointer = submission_pointer(application, submission_id)
+    base = application_folder(root, application["path"]) / SUBMISSIONS
+    folder = base / pointer["folder"]
+    record, hashes = _read_submission_record(root, folder, application_id, submission_id, pointer)
+    resume = record.get("resume")
+    if resume is None:
+        raise ApplicationError("This submission has no résumé identified in its saved copy.")
+    if not resume.get("structure"):
+        raise ApplicationError(
+            "This submission has no saved résumé outline or text for practice. "
+            "Open the résumé PDF in the submission’s file list."
+        )
+
+    pdf_name = resume["file"]
+    pdf = _recorded_file(root, folder, pdf_name, "archived résumé")
+    try:
+        with pdf.open("rb") as stream:
+            actual_pdf = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as exc:
+        raise ApplicationError("The archived résumé is missing or unreadable.") from exc
+    if actual_pdf != hashes[pdf_name]:
+        raise ApplicationError("The archived résumé has changed since it was recorded.")
+
+    structure_name = resume["structure"]
+    structure = _recorded_file(root, folder, structure_name, "saved résumé structure")
+    return (
+        resume,
+        _recorded_json(structure, hashes[structure_name], "saved résumé structure"),
+        pointer["sha256"],
+    )
 
 
 def extracted_lines(root: Path, application_id: str, relative: str) -> list[str]:

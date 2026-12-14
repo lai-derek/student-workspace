@@ -169,7 +169,7 @@ def attach_resume(root: Path, identifier: str, version_id: str) -> dict[str, Any
         app = applications.find_application(root, identifier)
         if version_id not in {row["version_id"] for row in resume_versions(root, app)}:
             raise WorkspaceStateError("Attach the application's résumé or the tailored one.")
-        with Studio(root) as studio:
+        with Studio(root) as studio, studio.transaction(write=False):
             pdf = export.build(studio, version_id, "pdf")
             structure = submissions.resume_structure(studio, version_id)
             name = export.file_name(studio, version_id, "pdf")

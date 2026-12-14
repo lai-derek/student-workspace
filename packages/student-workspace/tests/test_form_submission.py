@@ -374,10 +374,19 @@ def test_copy_sheet_record_keeps_the_resume_and_refuses_one_outside_the_package(
         )
         offered = api.get(base).json()["resume_versions"]
         assert [row["version_id"] for row in offered] == [linked, tailored]
+        with Studio(root) as store:
+            original = store.version(linked)["sections"][0]["entries"][0]["id"]
+            store.update_entry(original, title="Edited after attaching the résumé")
     assert api.get(base + "/copy-sheet").status_code == 200
     saved = post(api, base + "/record", {"binding": approved["hash"], "sent": True})
     assert saved["method"] == "manual"
     assert_resume_recorded(root, saved, data, studio=studio)
+    practice = api.get(f"/api/applications/{app['application_id']}/interview-prep/{saved['submission_id']}")
+    assert practice.status_code == 200
+    if studio:
+        assert practice.json()["sections"] == [{"title": "Projects", "entries": ["Synthetic Sensor Rig"]}]
+    else:
+        assert practice.json() == {"kind": "lines", "lines": [RESUME_TEXT], "corrected": False}
     package = json.loads((root / saved["path"] / "confirmed-package.json").read_text("utf-8"))
     assert package["resume"]["path"] == files[0]
 

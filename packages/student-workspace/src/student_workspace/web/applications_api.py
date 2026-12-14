@@ -5,16 +5,39 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from starlette.requests import ClientDisconnect
 
-from .. import application_files, document_review, submissions
+from .. import (
+    application_files,
+    document_review,
+    guided_practice,
+    interview_prep,
+    practice_notes,
+    submissions,
+)
 from .. import applications as records
+from ..agent.provider import OpenAI
 from ..agent_requests import create_request, list_requests, request_folder
 from ..context import opportunity_facts
 from ..studio import usage
 from ..studio.store import Studio
+
+
+async def _practice_body(request: Request, limit: int, error: str) -> bytearray:
+    # FastAPI's normal validation response includes the rejected input.
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                raise records.ApplicationError(error)
+            body.extend(chunk)
+    except ClientDisconnect:
+        raise records.ApplicationError(error) from None
+    return body
 
 
 class StartBody(BaseModel):
@@ -131,6 +154,7 @@ def confirm_forget(value: str) -> None:
 
 def applications_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications", tags=["applications"])
+    provider = OpenAI(root)
 
     def shown(application: dict[str, Any], facts: dict[str, Any] | None = None) -> dict[str, Any]:
         result = records.describe(root, application, facts)
@@ -282,6 +306,45 @@ def applications_router(root: Path) -> APIRouter:
     @router.get("/{application_id}/submissions/{folder}/{name}")
     def submitted_file(application_id: str, folder: str, name: str) -> Response:
         return _download(submissions.submission_file(root, application_id, folder, name))
+
+    @router.get("/{application_id}/interview-prep/{submission_id}")
+    def recall(
+        application_id: str, submission_id: str
+    ) -> interview_prep.OutlineRecall | interview_prep.LineRecall:
+        return interview_prep.recall_material(root, application_id, submission_id)
+
+    @router.get("/{application_id}/interview-prep/{submission_id}/guided")
+    def guided_material(application_id: str, submission_id: str) -> guided_practice.PracticeMaterial:
+        return guided_practice.practice_material(root, application_id, submission_id)
+
+    @router.post("/{application_id}/interview-prep/{submission_id}/guided")
+    async def guided_step(
+        application_id: str, submission_id: str, request: Request
+    ) -> guided_practice.PracticeQuestion | guided_practice.PracticeDebrief:
+        error = "This practice turn is invalid or too long."
+        body = await _practice_body(request, guided_practice.MAX_REQUEST_BYTES, error)
+        try:
+            turn = guided_practice.PracticeRequest.model_validate_json(body)
+        except ValidationError:
+            raise records.ApplicationError(error) from None
+        return await run_in_threadpool(
+            guided_practice.practice_step, root, provider, application_id, submission_id, turn
+        )
+
+    @router.get("/{application_id}/interview-prep/{submission_id}/notes")
+    def notes(application_id: str, submission_id: str) -> practice_notes.PracticeNotes:
+        return practice_notes.list_notes(root, application_id, submission_id)
+
+    @router.post("/{application_id}/interview-prep/{submission_id}/notes")
+    async def save_note(application_id: str, submission_id: str, request: Request) -> dict[str, bool]:
+        error = "Use a short practice note about your work and leave out sensitive details."
+        body = await _practice_body(request, practice_notes.MAX_REQUEST_BYTES, error)
+        try:
+            change = practice_notes.NOTE_CHANGE.validate_json(body)
+        except ValidationError:
+            raise records.ApplicationError(error) from None
+        await run_in_threadpool(practice_notes.change_note, root, application_id, submission_id, change)
+        return {"saved": True}
 
     @router.get("/{application_id}/extracted-lines")
     def extracted(application_id: str, path: str) -> dict[str, Any]:
