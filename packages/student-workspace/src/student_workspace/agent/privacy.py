@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from .. import personal_details, sensitive_patterns
+from ..state import WorkspaceStateError
 
 _PERSONAL_LINES = re.compile(
     r"(?im)^([ \t]*(?:home address|street address|address|phone|personal email|"
@@ -72,8 +73,11 @@ def clean(value: Any, text: Callable[[str], str] = clean_text) -> Any:
 class Redactor:
     """A run sees only this filter. It never receives the private field values or transcripts."""
 
-    def __init__(self, root: Path):
-        values = personal_details.load(root).values
+    def __init__(self, root: Path, *, fail_closed: bool = False):
+        details = personal_details.load(root)
+        if fail_closed and details.unreadable:
+            raise WorkspaceStateError(personal_details.REENTER)
+        values = details.values
         matches = [
             (key, item["value"])
             for key, item in values.items()

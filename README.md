@@ -47,6 +47,8 @@ another.
   Use **Collect now** for fresh leads, **Add a posting** for one you found, and **Start application** to begin applying.
 - **Applications:** each application's status, deadline, posting, resume,
   drafts and a copy of what you sent.
+  Open [Interview Prep](packages/student-workspace/docs/applications.md#interview-prep)
+  from a submission to practice with its saved résumé.
 - **Resumes:** start a resume from scratch, from a Jake-style LaTeX file or
   from a copy, edit it in the preview and download a PDF. **Pin as a starting
   point** marks the versions the AI tailors from.

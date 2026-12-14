@@ -245,6 +245,7 @@ export interface AppFile {
 export interface Submission {
   method?: "manual" | "student" | "automated";
   confirmation_source?: "student";
+  interrupted?: boolean;
   folder: string;
   path: string;
   submission_id?: string;
@@ -256,6 +257,44 @@ export interface Submission {
   files?: { name: string; sha256: string; bytes: number; from: string }[];
   problems: string[];
 }
+
+export type RecallMaterial =
+  | { kind: "outline"; sections: { title: string; entries: string[] }[] }
+  | { kind: "lines"; lines: string[]; corrected: boolean };
+
+export type AiConnection = "chatgpt" | "api_key";
+export interface PracticeMaterial {
+  binding: string;
+  lines: { line: number; text: string; entry: string }[];
+}
+export interface PracticeTurn {
+  line: number;
+  question: string;
+  answer: string;
+}
+export interface PracticeStep {
+  source: AiConnection;
+  model: string;
+  binding: string;
+  line: number | null;
+  walkthrough: string;
+  turns: PracticeTurn[];
+  action: "question" | "finish";
+}
+export type PracticeResult =
+  | { kind: "question"; line: number; question: string }
+  | { kind: "debrief"; items: { line: number; note_target: string; quote: string; observation: string; practice: string }[] };
+export type PracticeNoteKind = "original" | "later" | "gap";
+type PracticeNoteContent = { kind: PracticeNoteKind; text: string; resolved: boolean };
+export type PracticeNote = PracticeNoteContent & { id: string; revision: number; target: string | null };
+export type PracticeNotes = {
+  targets: { id: string; label: string }[];
+  notes: PracticeNote[];
+};
+export type PracticeNoteChange =
+  | (PracticeNoteContent & { action: "create"; target: string; consent: true })
+  | (PracticeNoteContent & { action: "edit"; id: string; revision: number })
+  | { action: "delete"; id: string; revision: number };
 
 export interface FullApplication extends Application {
   requests: AgentRequest[];
@@ -465,6 +504,21 @@ export const api = {
   recordSubmission: (id: string, body: SubmissionBody) => request<FullApplication>("POST", app(id, "/submissions"), body),
   submissionFileUrl: (id: string, folder: string, name: string) =>
     app(id, `/submissions/${encodeURIComponent(folder)}/${encodeURIComponent(name)}`),
+  recallMaterial: (id: string, submissionId: string, signal: AbortSignal) =>
+    request<RecallMaterial>("GET", app(id, `/interview-prep/${encodeURIComponent(submissionId)}`), undefined, signal),
+  practiceSettings: (signal: AbortSignal) =>
+    request<Record<AiConnection, boolean>>("GET", "/api/ai/settings", undefined, signal),
+  practiceModels: (source: AiConnection, signal: AbortSignal) =>
+    request<{ models: string[] }>("GET", "/api/ai/models/" + source, undefined, signal),
+  practiceMaterial: (id: string, submissionId: string, signal: AbortSignal) =>
+    request<PracticeMaterial>("GET", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/guided"), undefined, signal),
+  practiceStep: (id: string, submissionId: string, body: PracticeStep, signal: AbortSignal) =>
+    request<PracticeResult>("POST", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/guided"), body, signal),
+  practiceNotes: (id: string, submissionId: string, signal: AbortSignal) =>
+    request<PracticeNotes>("GET", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/notes"), undefined, signal),
+  changePracticeNote: (id: string, submissionId: string, body: PracticeNoteChange, signal: AbortSignal) =>
+    request<{ saved: boolean }>("POST", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/notes"), body, signal),
+
   extractedLines: (id: string, path: string) =>
     request<{ lines: string[] }>("GET", app(id, `/extracted-lines?path=${encodeURIComponent(path)}`)),
   documents: (id: string) => request<DocumentRef[]>("GET", app(id, "/documents")),

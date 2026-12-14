@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+import typst
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
@@ -21,6 +23,7 @@ from student_workspace.applications import ApplicationError
 from student_workspace.cli import main as cli_main
 from student_workspace.recovery import backup_workspace, restore_workspace_backup
 from student_workspace.state import WorkspaceStateError
+from student_workspace.studio import export
 from student_workspace.studio.store import Studio
 from student_workspace.web import app as app_module
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH
@@ -314,6 +317,166 @@ def client(root: Path) -> TestClient:
     )
     session.get(f"{SESSION_START_PATH}?token={TOKEN}", follow_redirects=False)
     return session
+
+
+def recall_url(application: dict, submission: dict) -> str:
+    return f"/api/applications/{application['application_id']}/interview-prep/{submission['submission_id']}"
+
+
+def test_recall_uses_the_chosen_submission_after_studio_edits(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = records.start_application(root, title="Example Lab")
+    app_id = application["application_id"]
+    version_id, _ = resume(root)
+    with Studio(root) as studio:
+        projects = studio.version(version_id)["sections"][0]
+        entry_id = projects["entries"][0]["id"]
+        demo = studio.create_entry("project", "**Synthetic Software Demo**")
+        studio.add_entry_to_section(projects["id"], demo)
+        activities = studio.add_section(version_id, "Activities", "experience")
+        club = studio.create_entry("experience", "Example Club")
+        studio.add_entry_to_section(activities, club)
+        studio.set_skills(version_id, [{"label": "Tools", "value": "Soldering"}])
+    build = export.build
+
+    def edit_after_export(studio: Studio, identifier: str, kind: export.Format) -> bytes:
+        pdf = build(studio, identifier, kind)
+        with Studio(root) as editor:
+            editor.update_entry(entry_id, title="Edited Rig B")
+        return pdf
+
+    # Even an edit between export and structure capture must leave the two in agreement.
+    with monkeypatch.context() as during_record:
+        during_record.setattr(export, "build", edit_after_export)
+        first = submissions.record_submission(root, app_id, version_id=version_id, on="2026-12-02")
+    saved = files_of(root, first)
+    second = submissions.record_submission(root, app_id, version_id=version_id, on="2026-12-02")
+
+    # No provider connection is configured in this synthetic workspace.
+    session = client(root)
+    response = session.get(recall_url(application, first))
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "kind": "outline",
+        "sections": [
+            {"title": "Projects", "entries": ["Synthetic Sensor Rig", "Synthetic Software Demo"]},
+            {"title": "Activities", "entries": ["Example Club"]},
+            {"title": "Technical Skills", "entries": ["Tools"]},
+        ],
+    }
+    later = session.get(recall_url(application, second)).json()
+    assert later["sections"][0]["entries"] == ["Edited Rig B", "Synthetic Software Demo"]
+    assert files_of(root, first) == saved
+    other = records.start_application(root, title="Other Lab")
+    assert session.get(recall_url(other, first)).status_code == 400
+    anonymous = TestClient(app_module.create_app(root, TOKEN, port=PORT), base_url=BASE)
+    assert anonymous.get(recall_url(application, first)).status_code == 401
+
+
+def test_recall_uses_corrected_external_lines_with_extracted_and_empty_fallbacks(root: Path) -> None:
+    application = records.start_application(root, title="Example Lab")
+    app_id = application["application_id"]
+    source = f"{application['path']}/external (2).PDF"
+    same_archive_name = f"{application['path']}/external -2-.pdf"
+    same_structure_name = f"{application['path']}/RESUME-STRUCTURE.JSON"
+    (root / source).write_bytes(typst.compile(b"Original extracted text"))
+    (root / same_archive_name).write_bytes(blank_pdf())
+    (root / same_structure_name).write_text("{}", encoding="utf-8")
+    corrected = submissions.record_submission(
+        root,
+        app_id,
+        files=[same_archive_name, same_structure_name, source],
+        resume_file=source,
+        resume_lines=["Projects", "Corrected sensor rig"],
+    )
+    assert corrected["resume"]["file"] == "external -2--2.PDF"
+    assert corrected["resume"]["structure"] == "resume-structure-2.json"
+    extracted = submissions.record_submission(root, app_id, files=[source], resume_file=source)
+    (root / source).write_bytes(blank_pdf())
+    scanned = submissions.record_submission(root, app_id, files=[source], resume_file=source)
+    legacy = submissions.record_submission(root, app_id, files=[source])
+
+    session = client(root)
+    assert session.get(recall_url(application, corrected)).json() == {
+        "kind": "lines",
+        "lines": ["Projects", "Corrected sensor rig"],
+        "corrected": True,
+    }
+    assert session.get(recall_url(application, extracted)).json() == {
+        "kind": "lines",
+        "lines": ["Original extracted text"],
+        "corrected": False,
+    }
+    for sent, reason in ((scanned, "no saved text"), (legacy, "no résumé identified")):
+        response = session.get(recall_url(application, sent))
+        assert response.status_code == 400 and reason in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "reason"),
+    [
+        ("resume.pdf", None, "archived résumé is missing"),
+        ("resume.pdf", b"changed", "archived résumé has changed"),
+        ("resume-structure.json", None, "saved résumé structure is missing"),
+        ("resume-structure.json", b"{", "saved résumé structure has changed"),
+        ("submission.json", b"{}", "submission record has changed"),
+    ],
+)
+def test_recall_refuses_missing_or_changed_archive_files(
+    root: Path, filename: str, content: bytes | None, reason: str
+) -> None:
+    application = records.start_application(root, title="Example Lab")
+    version_id, _ = resume(root)
+    sent = submissions.record_submission(root, application["application_id"], version_id=version_id)
+    path = root / sent["path"] / filename
+    if content is None:
+        path.unlink()
+    else:
+        path.write_bytes(content)
+    response = client(root).get(recall_url(application, sent))
+    assert response.status_code == 400 and reason in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (None, "has no saved résumé outline or text for practice"),
+        (b"{", "cannot be read"),
+        ({"schema_version": "0.3"}, "can't read"),
+        ({"schema_version": "1.0", "kind": "studio", "sections": [None]}, "outline is incomplete"),
+    ],
+)
+def test_recall_handles_an_unusable_structure_even_with_matching_hashes(
+    root: Path, content: bytes | dict | None, reason: str
+) -> None:
+    application = records.start_application(root, title="Example Lab")
+    version_id, _ = resume(root)
+    sent = submissions.record_submission(root, application["application_id"], version_id=version_id)
+    folder = root / sent["path"]
+    structure = folder / "resume-structure.json"
+    # Simulate an older or malformed archive whose original hashes still match.
+    if content is None:
+        structure.unlink()
+        del sent["resume"]["structure"]
+        sent["files"] = [item for item in sent["files"] if item["name"] != structure.name]
+    else:
+        raw = (
+            content
+            if isinstance(content, bytes)
+            else json.dumps({**content, "version_id": version_id}).encode()
+        )
+        structure.write_bytes(raw)
+        for item in sent["files"]:
+            if item["name"] == structure.name:
+                item["sha256"] = hashlib.sha256(raw).hexdigest()
+    record = json.dumps({key: value for key, value in sent.items() if key != "path"}).encode()
+    (folder / "submission.json").write_bytes(record)
+    stored = records.find_application(root, application["application_id"])
+    stored["submissions"][0]["sha256"] = hashlib.sha256(record).hexdigest()
+    records._save(root, root / stored["path"], stored)
+    response = client(root).get(recall_url(application, sent))
+    assert response.status_code == 400 and reason in response.json()["detail"]
 
 
 def test_the_application_page_through_the_app(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

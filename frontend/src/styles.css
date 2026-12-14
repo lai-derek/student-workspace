@@ -152,3 +152,47 @@ a.btn-primary { color: #fff; }
 .submissions { padding-left: 0; }
 .submission { list-style: none; padding: 8px 0; border-top: 1px solid var(--line); }
 .submission-form { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+.submission-practice { margin: 6px 0; }
+.practice-dialog {
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  font-size: 1rem;
+}
+.practice-dialog::backdrop { background: rgb(24 34 45 / 48%); }
+.practice-dialog h2 { font-size: 18px; }
+.practice-source { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.practice-dialog textarea { display: block; line-height: 1.5; }
+.practice-order { padding-left: 24px; overflow-wrap: anywhere; }
+.practice-order > li { margin-bottom: 8px; }
+.practice-order ol { padding-left: 20px; margin-top: 4px; }
+.practice-attempt { margin-bottom: 12px; }
+.practice-modes { margin-bottom: 18px; }
+.guided-result { margin-bottom: 14px; overflow-wrap: anywhere; }
+.guided-result h3 { margin: 0 0 8px; }
+.guided-result p { line-height: 1.55; }
+.guided-privacy, .guided-help {
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: .9rem;
+  line-height: 1.5;
+}
+.guided-privacy p { margin: 0; }
+.guided-privacy summary { margin-top: 6px; cursor: pointer; }
+.guided-privacy ul { max-height: 180px; overflow: auto; margin-bottom: 0; }
+.guided-actions { gap: 8px; }
+.guided-notes { list-style: none; margin: 0 0 16px; padding: 0; }
+.guided-notes > li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.guided-notes p { margin: 8px 0 0; }
+.guided-notes blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); font-weight: 600; }
+.practice-notes { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.practice-notes h3 { margin: 0 0 8px; }
+.practice-notes .toolbar, .guided-notes .btn { margin-top: 8px; }

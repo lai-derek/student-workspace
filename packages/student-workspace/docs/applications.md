@@ -96,6 +96,30 @@ in the application's `submissions/` folder and sets the status to Submitted:
 A recorded submission never changes. To correct it or add a second one, record
 another. The page warns if a recorded file later changes or goes missing.
 
+## Interview Prep
+
+On the application page, find the submission under **Submissions** and select
+**Practice this résumé**. It opens in **Offline recall** using that submission’s
+saved résumé. Recall the Studio section and entry names or the saved PDF lines,
+then reveal them to check the order. Your attempt stays in the dialog.
+
+For AI follow-up questions and a debrief, connect an AI provider in **Assistant**
+and open **Guided practice**. Review the archived excerpts before you select
+**Start guided practice**. Guided requests send excerpts, your walkthrough and
+the practice questions and answers so far to OpenAI through your chosen
+connection. The app skips recognized private details and keeps no transcript.
+Leave private details out of what you type.
+
+After revealing your recall attempt, choose **Add a private note**. In a guided
+debrief, choose **Add as private gap** beside a suggestion. Select **Save private
+note** to keep it in your workspace. Reopen **Private notes** to review it.
+
+Older submissions may lack a saved outline or text. Scanned PDFs may have no
+readable text, and saved PDF lines may lose columns and formatting. When
+practice is unavailable, open the saved PDF from the submission’s file list
+if it’s available. Existing notes are still accessible through **Private notes**
+or **Review practice notes** if the archive becomes unavailable.
+
 ## Reviews
 
 ### Resume wording

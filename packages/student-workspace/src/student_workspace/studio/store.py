@@ -149,14 +149,14 @@ class Studio:
         self.conn.close()
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Everything inside commits together or not at all; a nested use joins the outer transaction."""
+    def transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        """Use an atomic write or a read snapshot. Nested uses join the outer transaction."""
         if self.conn.in_transaction:
             yield self.conn
             return
         with self.conn:
-            # Take the write lock first, so nothing read inside can change before it is used.
-            self.conn.execute("BEGIN IMMEDIATE")
+            # Writers reserve the lock up front. Readers use a WAL snapshot without blocking edits.
+            self.conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield self.conn
 
     def _one(self, sql: str, params: Iterable[Any], what: str) -> sqlite3.Row:
