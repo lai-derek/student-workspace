@@ -7,8 +7,9 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from tests import test_practice_notes, test_submissions
 
-from student_workspace import migration, workspace_data
+from student_workspace import applications, migration, practice_notes, workspace_data
 from student_workspace.cli import main
 from student_workspace.migration import (
     MigrationFailed,
@@ -73,16 +74,19 @@ def later_studio(tmp_path, monkeypatch):
 def test_each_data_version_is_the_length_of_its_migration_list():
     from academic_planning.scheduling import VERSION
     from opportunity_discovery import db as collection_db
+    from opportunity_discovery import workspace_data as discovery_data
 
     sql = sorted(path.name for path in db.MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql"))
     assert workspace_data.migrations() == [f"studio/{name}" for name in sql]
     assert data_version("student-workspace") == len(sql)
     collection = sorted(
-        path.name
+        f"collection/{path.name}"
         for path in (Path(collection_db.__file__).parent / "migrations").glob("*.sql")
         if path.name[:4].isdigit()
     )
-    assert data_version("opportunity-discovery") == len(collection)
+    discovery_migrations = [*collection[:10], "outreach/0001_manual_records", *collection[10:]]
+    assert discovery_data.migrations() == discovery_migrations
+    assert data_version("opportunity-discovery") == len(discovery_migrations)
     assert data_version("academic-planning") == VERSION
     for name in app_packages():
         assert data_module(name) is not None, f"{name} declares no data module"
@@ -287,7 +291,89 @@ def test_a_frozen_workspace_from_every_released_data_version_migrates(tmp_path, 
 def test_released_data_versions_have_frozen_workspaces():
     """A release that changes data adds its frozen workspace here, and none is ever deleted."""
     frozen = sorted(path.stem for path in FROZEN.glob("*.zip"))
-    assert "0.6.0" in frozen
+    assert {"0.6.0", "0.7.1"}.issubset(frozen)
+
+
+def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tmp_path, monkeypatch):
+    from opportunity_discovery import workspace_data as discovery_data
+
+    root = workspace(tmp_path)
+    app = applications.start_application(root, title="Synthetic Firmware Intern")
+    application_id = app["application_id"]
+    submission = test_practice_notes._external(root, app)
+    submission_id = submission["submission_id"]
+    session = test_submissions.client(root)
+    route = test_submissions.recall_url(app, submission) + "/notes"
+    target = test_practice_notes._target(
+        session.get(route).json(), "PDF line 2 · Calibrated the filter circuit."
+    )
+    note = test_practice_notes._create(target)
+    assert session.post(route, headers=test_submissions.WRITE, json=note).status_code == 200
+    before_notes = practice_notes.list_notes(root, application_id, submission_id)
+    assert before_notes["notes"][0]["text"] == note["text"]
+    before_application = applications.find_application(root, application_id)
+    notes_path = test_practice_notes.PRIVATE_PATH
+    app_path = f"{app['path']}/application.json"
+    before = {path: (root / path).read_bytes() for path in (notes_path, app_path)}
+
+    metadata_path = root / STATE_DIR / "workspace.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["app_version"] = "0.7.0"
+    discovery = next(tool for tool in metadata["tools"] if tool["name"] == "opportunity-discovery")
+    discovery["data_version"] = 10
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    assert pending_migrations(root) == ["opportunity-discovery"]
+
+    result = migrate_workspace(root)
+    assert result["migrated"] == ["opportunity-discovery"]
+    assert pending_migrations(root) == []
+    assert applications.find_application(root, application_id) == before_application
+    assert practice_notes.list_notes(root, application_id, submission_id) == before_notes
+    assert {path: (root / path).read_bytes() for path in before} == before
+
+    with zipfile.ZipFile(root / result["backup"]) as backup:
+        assert json.loads(backup.read(f"{STATE_DIR}/workspace.json"))["app_version"] == "0.7.0"
+        assert {path: backup.read(path) for path in before} == before
+    collection = discovery_data.migrations()[:10]
+    monkeypatch.setattr(discovery_data, "migrations", lambda: collection)
+    with pytest.raises(NewerDataError) as refused:
+        pending_migrations(root)
+    assert refused.value.needed == "0.7.1"
+    assert refused.value.backup == result["backup"]
+
+
+def test_frozen_outreach_survives_backup_restore_and_a_later_migration(tmp_path, monkeypatch):
+    from opportunity_discovery import outreach
+    from opportunity_discovery import workspace_data as discovery_data
+
+    from student_workspace.recovery import backup_workspace, restore_workspace_backup
+
+    root = workspace(tmp_path)
+    restore_workspace_backup(root, FROZEN / "0.7.1.zip", pre_restore_path=tmp_path / "before.zip")
+    [company] = outreach.load(root).companies
+    [contact] = company.contacts
+    assert contact.email == "avery@example.invalid"
+    assert contact.draft.subject == "Firmware internship follow-up"
+    assert [message.direction for message in company.history] == ["sent", "received"]
+    assert company.status == "replied" and company.follow_up_on.isoformat() == "2027-01-22"
+    [link] = company.links
+    assert outreach.link_label(root, link).startswith("Synthetic Firmware Intern")
+    path = f"{STATE_DIR}/opportunity-discovery/outreach.json"
+    before = (root / path).read_bytes()
+    backup = tmp_path / "with-outreach.zip"
+    backup_workspace(root, backup, kind="full")
+    outreach.save_draft(root, company.id, contact.id, outreach.Draft(subject="Temporary edit"))
+    restore_workspace_backup(root, backup)
+    assert (root / path).read_bytes() == before
+
+    migrations = discovery_data.migrations()
+    monkeypatch.setattr(discovery_data, "migrations", lambda: [*migrations, "outreach/synthetic-later"])
+    result = migrate_workspace(root)
+    assert result["migrated"] == ["opportunity-discovery"]
+    assert pending_migrations(root) == []
+    assert (root / path).read_bytes() == before
+    with zipfile.ZipFile(root / result["backup"]) as archive:
+        assert archive.read(path) == before
 
 
 def test_a_failed_migration_removes_files_it_created_and_keeps_the_rest(tmp_path, later_studio, monkeypatch):

@@ -138,8 +138,9 @@ def list_workspace_board(
     search: str | None = None,
     offset: int = 0,
     limit: int = 50,
+    include_posting_details: bool = False,
 ) -> dict[str, Any]:
-    """Read a deterministic page without changing private files."""
+    """Read a deterministic page, optionally with posting metadata for record selection."""
     if view not in BOARD_VIEWS:
         raise WorkspaceStateError(f"view must be one of {BOARD_VIEWS}")
     if (
@@ -158,6 +159,10 @@ def list_workspace_board(
     board = _validated_board(board_path)
     opportunities = require_object(board["opportunities"], "board.opportunities")
     needle = search.casefold().strip() if search else None
+    search_fields: tuple[str, ...] = ("opportunity_id", "title", "organization")
+    posting_fields = ("location_text", "provider_req_id")
+    if include_posting_details:
+        search_fields += posting_fields
     applications = applications_of(root)
     items: list[dict[str, Any]] = []
     for opportunity_id in sorted(opportunities):
@@ -174,9 +179,10 @@ def list_workspace_board(
             continue
         if availability is not None and item["availability"] != availability:
             continue
-        if needle and not any(
-            needle in str(item[key] or "").casefold() for key in ("opportunity_id", "title", "organization")
-        ):
+        if include_posting_details:
+            collector = opportunities[opportunity_id].get("collector_snapshot", {})
+            item.update({key: collector.get(key) for key in posting_fields})
+        if needle and not any(needle in str(item[key] or "").casefold() for key in search_fields):
             continue
         items.append(item)
     # Saved (the Active list) shows what a review promoted before what still needs research.

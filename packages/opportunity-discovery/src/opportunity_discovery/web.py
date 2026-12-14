@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.state import WorkspaceStateError
 
-from . import adding
+from . import adding, outreach_web
 from . import collection as collection_job
 from .actions import (
     change_workspace_opportunity,
@@ -101,6 +101,7 @@ def _choice(value: str | None, allowed: tuple[str, ...]) -> str | None:
 
 def router(root: Path) -> APIRouter:
     api = APIRouter()
+    api.include_router(outreach_web.router(root))
 
     def explore(**filters: Any) -> tuple[dict[str, Any] | None, str | None]:
         """Explore's page, or why there is none. Before the first collection it is empty, not broken."""

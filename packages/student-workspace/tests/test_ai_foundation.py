@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import threading
 import time
 import zipfile
@@ -339,6 +340,102 @@ def test_chatgpt_plan_can_be_enabled_after_initial_decline(root, wire):
     assert status["chatgpt"]
     assert returning["client_id"] == ["example-client"] and returning["prompt"] == ["consent"]
     assert returning["ext_agent_host_id"] == initial["ext_agent_host_id"]
+
+
+def test_settings_waits_for_chatgpt_credential_replacement(root, monkeypatch):
+    import msvcrt
+
+    store = provider.OpenAI(root).store
+    path = store.folder / provider.CHATGPT
+    with store.lock():
+        store.write(provider.CHATGPT, {"access_token": "old-example", "scopes": []})
+
+    replacing = threading.Event()
+    reader_attempted = threading.Event()
+    replace, read_bytes, locking = os.replace, Path.read_bytes, msvcrt.locking
+
+    def replace_chatgpt(source, target):
+        if target != path:
+            return replace(source, target)
+        replacing.set()
+        try:
+            assert reader_attempted.wait(5)
+            replace(source, target)
+        finally:
+            replacing.clear()
+
+    def read_during_replace(file):
+        if file == path and replacing.is_set():
+            # Model Windows refusing an open while the credential is being replaced.
+            reader_attempted.set()
+            raise PermissionError(13, "Permission denied", file)
+        return read_bytes(file)
+
+    def signal_lock_contention(fd, mode, count):
+        try:
+            locking(fd, mode, count)
+        except OSError:
+            reader_attempted.set()
+            raise
+
+    def enable_plan():
+        with store.lock():
+            store.write(provider.CHATGPT, {"access_token": "new-example", "scopes": [provider.PLAN_SCOPE]})
+
+    api = client(root)
+    monkeypatch.setattr(os, "replace", replace_chatgpt)
+    monkeypatch.setattr(Path, "read_bytes", read_during_replace)
+    monkeypatch.setattr(msvcrt, "locking", signal_lock_contention)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        finished = pool.submit(enable_plan)
+        assert replacing.wait(5)
+        response = api.get(APP + "/settings")
+        assert response.status_code == 200
+        assert response.json()["chatgpt"]
+        assert "error" not in response.json()
+        finished.result(timeout=5)
+
+
+def test_settings_reports_an_inaccessible_connection(root, monkeypatch):
+    path = provider.OpenAI(root).store.folder / provider.CHATGPT
+    path.parent.mkdir(parents=True)
+    read_bytes = Path.read_bytes
+
+    def deny_connection_read(file):
+        if file == path:
+            raise PermissionError(13, "Permission denied", file)
+        return read_bytes(file)
+
+    monkeypatch.setattr(Path, "read_bytes", deny_connection_read)
+    response = client(root).get(APP + "/settings")
+    assert response.status_code == 200
+    assert response.json()["error"] == (
+        "The saved AI connection could not be accessed. Check local app data permissions."
+    )
+
+
+def test_failed_plan_reconnect_reports_access_error_and_preserves_consent(root, wire, monkeypatch):
+    api = client(root)
+    wire.scope = provider.SCOPES.replace(provider.PLAN_SCOPE, "")
+    status, _ = sign_in(api, wire)
+    assert status["chatgpt_signed_in"] and not status["chatgpt"]
+
+    path = provider.OpenAI(root).store.folder / provider.CHATGPT
+    original = path.read_bytes()
+    replace = os.replace
+
+    def deny_chatgpt_replacement(source, target):
+        if target == path:
+            raise PermissionError(13, "Permission denied", target)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", deny_chatgpt_replacement)
+    wire.scope = provider.SCOPES
+    status, _ = sign_in(api, wire)
+    assert status["chatgpt_signed_in"] and not status["chatgpt"]
+    assert status["error"] == "The AI connection could not be saved. Check local app data permissions."
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("*.tmp"))
 
 
 def test_oauth_rejects_tampered_signature_or_nonce(wire):

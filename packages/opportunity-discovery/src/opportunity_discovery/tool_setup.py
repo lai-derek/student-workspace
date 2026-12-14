@@ -15,6 +15,7 @@ from student_workspace.state import STATE_DIR, WorkspaceStateError, require_work
 from student_workspace.tools import hidden_window, package_dir
 
 from . import db as dbm
+from . import outreach
 from .config import COLLECTOR_STATE, collector_dir, load_workspace_config
 from .registry import load_sources, sync_sources_to_db
 from .review import _validated_board
@@ -163,6 +164,7 @@ def check_workspace(root: Path, *, now: datetime | None = None) -> tuple[int, li
     root, _metadata = require_workspace(root)
     messages: list[str] = []
     try:
+        outreach.load(root)
         board = root / STATE_DIR / "board.json"
         if board.exists():
             _validated_board(board)

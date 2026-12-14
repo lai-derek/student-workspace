@@ -270,7 +270,9 @@ class OpenAI:
             result["chatgpt"] = result["chatgpt_signed_in"] and PLAN_SCOPE in record.get("scopes", [])
             result["api_key"] = bool(self.store.read(API_KEY).get("key"))
             if record.get("access_token") and not result["chatgpt"]:
-                result["error"] = "ChatGPT plan usage was declined. Connect again or use an API key."
+                result.setdefault(
+                    "error", "ChatGPT plan usage was declined. Connect again or use an API key."
+                )
         except WorkspaceStateError as exc:
             result["error"] = str(exc)
         return result
