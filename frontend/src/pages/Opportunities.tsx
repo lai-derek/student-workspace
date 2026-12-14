@@ -5,6 +5,7 @@ import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
 import AddPosting from "../opportunities/AddPosting";
 import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
+import Outreach from "../opportunities/Outreach";
 import { Facts, FitNotes } from "../opportunities/parts";
 import {
   discovery,
@@ -25,7 +26,28 @@ const VIEWS = [
   ["dismissed", "Dismissed"],
   ["history", "History"],
   ["explore", "Explore"],
+  ["outreach", "Outreach"],
 ] as const;
+
+function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<string, number> }) {
+  const [, setParams] = useSearchParams();
+  return (
+    <div className="tabs" role="tablist" aria-label="Opportunity views">
+      {VIEWS.map(([key, label]) => (
+        <button
+          key={key}
+          role="tab"
+          aria-selected={view === key}
+          className={`tab ${view === key ? "active" : ""}`}
+          onClick={() => setParams({ view: key })}
+        >
+          {label}
+          {counts[key] != null ? ` (${counts[key]})` : ""}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const FILTERS: Record<string, string[]> = {
   board: ["search", "availability", "application_status", "board_state"],
@@ -33,6 +55,20 @@ const FILTERS: Record<string, string[]> = {
 };
 
 export default function Opportunities() {
+  const [params] = useSearchParams();
+  if (params.get("view") === "outreach") {
+    return (
+      <>
+        <h1>Opportunities</h1>
+        <OpportunityTabs view="outreach" />
+        <Outreach />
+      </>
+    );
+  }
+  return <OpportunityBoard />;
+}
+
+function OpportunityBoard() {
   const [params, setParams] = useSearchParams();
   const view = params.get("view") ?? "home";
   const selected = params.get("item");
@@ -163,20 +199,7 @@ export default function Opportunities() {
           }}
         />
       )}
-      <div className="tabs" role="tablist" aria-label="Opportunity views">
-        {VIEWS.map(([key, label]) => (
-          <button
-            key={key}
-            role="tab"
-            aria-selected={view === key}
-            className={`tab ${view === key ? "active" : ""}`}
-            onClick={() => setParams({ view: key })}
-          >
-            {label}
-            {counts[key] !== undefined && counts[key] !== null ? ` (${counts[key]})` : ""}
-          </button>
-        ))}
-      </div>
+      <OpportunityTabs view={view} counts={counts} />
       <Notes page={current} summary={collection} view={view} />
       <div className="studio">
         <div className="studio-left card">

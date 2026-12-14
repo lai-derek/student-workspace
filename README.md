@@ -79,6 +79,19 @@ copy sheet and you submit on your own.
 
 Put a résumé or notes in `inbox/`. In **Assistant**, choose **Set up my opportunity profile** and confirm the proposed preferences. Then choose **Refresh recommendations**. The assistant screens collected leads, checks a batch on official pages and proposes picks for **Opportunities**. Each pick links to its Assistant run, where you can review it or undo the run.
 
+### Track outreach
+
+In **Opportunities → Outreach**, add a company and a contact, then choose the
+contact under **Email draft**. **Save draft** keeps the subject and message in
+your workspace. **Open in Gmail** passes the recipient, subject and message in
+a browser URL that may remain in browser history. Review and send in Gmail, or
+use **Open in mail client** or **Copy draft**.
+
+After sending, choose **Record as sent…**, check the date and details, then
+choose **Record message** to add it to **Contact history**. A newly recorded sent
+message defaults to a follow-up 14 days after its date unless you choose another
+date. Older history entries leave the current status and follow-up in place.
+
 ### Use your own agent
 
 You can also use Claude Code, Codex or another agent for opportunity recommendations and course planning. In **Workspace**, select **Set up for outside AI agents**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships or plan courses. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.

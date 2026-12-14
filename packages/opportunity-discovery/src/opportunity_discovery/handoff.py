@@ -12,10 +12,14 @@ from .board import list_workspace_board
 from .review import OPPORTUNITY_ID
 
 
-def opportunity_item(root: Path, opportunity_id: str) -> dict[str, Any]:
+def opportunity_item(
+    root: Path, opportunity_id: str, *, include_posting_details: bool = False
+) -> dict[str, Any]:
     if not OPPORTUNITY_ID.fullmatch(opportunity_id):
         raise WorkspaceStateError("opportunity_id must be a stable opportunity ID")
-    matches = list_workspace_board(root, view="all", search=opportunity_id, limit=200)["items"]
+    matches = list_workspace_board(
+        root, view="all", search=opportunity_id, limit=200, include_posting_details=include_posting_details
+    )["items"]
     item = next((value for value in matches if value["opportunity_id"] == opportunity_id), None)
     if item is None:
         raise WorkspaceStateError(f"{opportunity_id} is not on the private board")
