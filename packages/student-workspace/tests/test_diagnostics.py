@@ -208,20 +208,24 @@ def test_default_off_disable_stops_and_three_app_separation_across_restarts(root
     )
 
     # Unrelated assistant run via API with no application focus.
-    with patch("student_workspace.web.agent_api.OpenAI") as mock_ai:
-        mock_ai.return_value.status.return_value = {"chatgpt": True, "api_key": False}
-        with patch("student_workspace.agent.runner.chat", return_value="General advice"):
-            _post(
-                session1,
-                "/api/ai/runs",
-                {
-                    "source": "chatgpt",
-                    "model": "gpt-6.2-sol",
-                    "kind": "chat",
-                    "prompt": "Unrelated general question about internships",
-                    "focus": {"focus": "/home"},
-                },
-            )
+    with (
+        patch(
+            "student_workspace.agent.provider.OpenAI.status",
+            return_value={"chatgpt": True, "api_key": False},
+        ),
+        patch("student_workspace.agent.runner.chat", return_value="General advice"),
+    ):
+        _post(
+            session1,
+            "/api/ai/runs",
+            {
+                "source": "chatgpt",
+                "model": "gpt-6.2-sol",
+                "kind": "chat",
+                "prompt": "Unrelated general question about internships",
+                "focus": {"focus": "/home"},
+            },
+        )
 
     # Simulate restart -> new session!
     session2 = _client(root)
@@ -948,20 +952,24 @@ def test_cross_application_chat_isolation_and_scoped_actions(root: Path) -> None
         )
         return "Updated Beta."
 
-    with patch("student_workspace.web.agent_api.OpenAI") as mock_ai:
-        mock_ai.return_value.status.return_value = {"chatgpt": True, "api_key": False}
-        with patch("student_workspace.agent.runner.chat", side_effect=fake_chat):
-            _post(
-                session,
-                "/api/ai/runs",
-                {
-                    "source": "chatgpt",
-                    "model": "gpt-6.2-sol",
-                    "kind": "chat",
-                    "prompt": f"Secret instruction exclusively for {app_b} Beta role.",
-                    "focus": {"focus": f"/applications/{app_a}", "application": app_a},
-                },
-            )
+    with (
+        patch(
+            "student_workspace.agent.provider.OpenAI.status",
+            return_value={"chatgpt": True, "api_key": False},
+        ),
+        patch("student_workspace.agent.runner.chat", side_effect=fake_chat),
+    ):
+        _post(
+            session,
+            "/api/ai/runs",
+            {
+                "source": "chatgpt",
+                "model": "gpt-6.2-sol",
+                "kind": "chat",
+                "prompt": f"Secret instruction exclusively for {app_b} Beta role.",
+                "focus": {"focus": f"/applications/{app_a}", "application": app_a},
+            },
+        )
 
     # App A must have NO chat event, NO App B ID, NO App B path/output, NO Beta instruction!
     r_a = session.get(f"/api/applications/{app_a}/diagnostics/report").json()
