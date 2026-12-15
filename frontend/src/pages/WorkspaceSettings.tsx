@@ -1,13 +1,21 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { home, homeWindows, type HomeSettings, type HomeWindow } from "../opportunities/homeClient";
-import { api, type DailyCollection } from "../api";
+import { api, type DailyCollection, type DiagnosticsStatus } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
+
+function formatDiagnosticsSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /** Settings kept with the workspace: files for outside AI agents and daily collection. */
 export default function WorkspaceSettings() {
   const [agentFiles, setAgentFiles] = useState<boolean | null>(null);
   const [daily, setDaily] = useState<DailyCollection | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsStatus | null>(null);
+  const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collects, setCollects] = useState(false);
@@ -18,6 +26,7 @@ export default function WorkspaceSettings() {
   useEffect(() => {
     const fail = (e: Error) => setError(e.message);
     api.workspaceSettings().then((s) => setAgentFiles(s.agent_files), fail);
+    api.diagnostics().then(setDiagnostics, fail);
     api.sections().then((sections) => {
       if (!sections.some((section) => section.id === "opportunities" && !section.error)) return;
       setCollects(true);
@@ -121,6 +130,62 @@ export default function WorkspaceSettings() {
           </div>
         </form>
       )}
+      <section style={{ marginTop: 16 }}>
+        <h3>Local application diagnostics</h3>
+        <p className="small">
+          Opt-in and off by default. When enabled, Student Workspace records compact local workflow steps,
+          answer counts, browser fill/mismatch states, sanitized failure categories, and application-linked AI
+          run metadata (plus safe superseded generated drafts) under <code>.student-workspace/diagnostics/</code> so
+          you can copy debug context for an application. Personal details, prohibited data, raw form values,
+          cookies, credentials, full prompts, and unrelated assistant threads are excluded. All diagnostic records
+          automatically expire after {diagnostics?.retention_days ?? 7} days (even when turned off), are capped at{" "}
+          {diagnostics?.cap_mb ?? 100} MB per workspace, and are excluded from workspace backups.
+        </p>
+        <p>
+          <label>
+            <input
+              type="checkbox"
+              checked={diagnostics?.enabled ?? false}
+              disabled={busy || diagnostics === null}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                setDiagNotice(null);
+                run(() => api.setDiagnostics(enabled).then((next) => {
+                  setDiagnostics(next);
+                  setDiagNotice(enabled ? "Local diagnostics enabled." : "Local diagnostics disabled.");
+                }));
+              }}
+            />{" "}
+            Enable local application diagnostics
+          </label>
+        </p>
+        <div className="row">
+          <Button
+            size="small"
+            disabled={busy || diagnostics === null}
+            onClick={() => {
+              setDiagNotice(null);
+              run(() => api.clearDiagnostics().then((cleared) => {
+                setDiagnostics(cleared);
+                setDiagNotice(
+                  cleared.cleared_apps > 0
+                    ? `Cleared diagnostics for ${cleared.cleared_apps} application(s).`
+                    : "Diagnostics cleared.",
+                );
+              }));
+            }}
+          >
+            Clear diagnostics now
+          </Button>
+          {diagnostics && (
+            <span className="small muted">
+              {formatDiagnosticsSize(diagnostics.total_bytes)} used across {diagnostics.application_count}{" "}
+              application(s)
+            </span>
+          )}
+          {diagNotice && <span className="small" role="status">{diagNotice}</span>}
+        </div>
+      </section>
     </Card>
     </div>
   );

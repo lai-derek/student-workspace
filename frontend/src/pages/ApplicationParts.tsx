@@ -35,6 +35,97 @@ function Preview({ application, file }: { application: FullApplication; file: Ap
   );
 }
 
+export function CopyDebugContextButton({
+  applicationId,
+  size = "small",
+}: {
+  applicationId: string;
+  size?: "normal" | "small";
+}) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [manualText, setManualText] = useState<string | null>(null);
+
+  async function copyText(markdown: string): Promise<boolean> {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(markdown);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback and explicit manual copy UI.
+      }
+    }
+    try {
+      const box = document.createElement("textarea");
+      box.value = markdown;
+      box.setAttribute("readonly", "true");
+      box.style.position = "fixed";
+      box.style.opacity = "0";
+      document.body.appendChild(box);
+      box.select();
+      const copied = typeof document.execCommand === "function" && document.execCommand("copy");
+      document.body.removeChild(box);
+      return copied;
+    } catch {
+      return false;
+    }
+  }
+
+  async function onCopy() {
+    setBusy(true);
+    setStatus(null);
+    setError(null);
+    setManualText(null);
+    try {
+      const report = await api.applicationDiagnosticsReport(applicationId);
+      const copied = await copyText(report.markdown);
+      if (copied) {
+        setStatus(
+          report.enabled || report.event_count > 0
+            ? `Copied debug context to clipboard (${report.event_count} event(s)).`
+            : "Copied application summary to clipboard (local diagnostics recording is off).",
+        );
+      } else {
+        setError("Could not copy debug context to the clipboard automatically. Copy the text below manually.");
+        setManualText(report.markdown);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load debug context.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "inline-flex", flexDirection: "column", gap: 6 }}>
+      <div className="row">
+        <Button size={size} disabled={busy} onClick={() => void onCopy()}>
+          {busy ? "Preparing debug context…" : "Copy debug context"}
+        </Button>
+        {status && (
+          <span className="small" role="status">
+            {status}
+          </span>
+        )}
+      </div>
+      <ErrorNote error={error} onClose={() => setError(null)} />
+      {manualText !== null && (
+        <div>
+          <textarea
+            readOnly
+            aria-label="Debug context Markdown"
+            rows={8}
+            style={{ width: "100%", fontFamily: "monospace" }}
+            value={manualText}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function FilesCard({ application }: { application: FullApplication }) {
   const [shown, setShown] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

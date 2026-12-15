@@ -88,6 +88,25 @@ The AI's work waits for your confirmation. In **Assistant** you can let
 low-stakes changes, such as notes and new drafts, save automatically. Each run
 has a review page with **Undo run**.
 
+## Troubleshoot an application
+
+In **Workspace → Settings**, turn on **Enable local application diagnostics**
+before you start. On the application page or **Prepare application**, select
+**Copy debug context**. Paste the timeline into a text editor to review it
+before sharing. Include what you expected and which step went wrong.
+
+The timeline can include filtered instructions you gave the AI for that
+application, run references, retries and errors. Form answer edits are counted
+without recording their values. General AI chats are excluded. The workspace
+can also keep filtered copies of replaced document and résumé drafts locally
+under `.student-workspace/diagnostics/`. Review any excerpts you share.
+
+Recording is off by default. Turning it off stops new entries. Existing logs
+expire after seven days, with cleanup at startup and periodically while the app
+is open. The workspace keeps up to 100 MB of diagnostics and excludes them
+from backups. **Clear diagnostics now** removes them sooner. Copies you paste
+elsewhere are outside this cleanup.
+
 ## Record a submission
 
 Submitting through the app records the submission for you. For one you sent

@@ -13,6 +13,7 @@ from starlette.requests import ClientDisconnect
 
 from .. import (
     application_files,
+    diagnostics,
     document_review,
     guided_practice,
     interview_prep,
@@ -231,7 +232,13 @@ def applications_router(root: Path) -> APIRouter:
 
     @router.get("/{application_id}")
     def get(application_id: str) -> dict[str, Any]:
-        return full(application_id)
+        result = full(application_id)
+        diagnostics.record(root, application_id, "navigation.application", deduplicate_nav=True)
+        return result
+
+    @router.get("/{application_id}/diagnostics/report")
+    def diagnostics_report(application_id: str) -> dict[str, Any]:
+        return diagnostics.build_markdown_report(root, application_id)
 
     @router.post("/{application_id}/status")
     def status(application_id: str, body: StatusBody) -> dict[str, Any]:
@@ -269,13 +276,24 @@ def applications_router(root: Path) -> APIRouter:
     @router.post("/{application_id}/requests")
     def request(application_id: str, body: RequestBody) -> dict[str, Any]:
         application = records.find_application(root, application_id)
-        create_request(
+        created = create_request(
             root,
             records.application_target(application),
             body.artifact_type,
             body.request_text,
             links=records.application_links(application),
             references=tuple(body.references),
+        )
+        diagnostics.record(
+            root,
+            application_id,
+            "application.request",
+            meta={
+                "request_id": created.get("request_id"),
+                "request_path": created.get("path"),
+                "artifact_type": body.artifact_type,
+                "reference_count": len(body.references),
+            },
         )
         return full(application_id)
 
@@ -370,7 +388,7 @@ def applications_router(root: Path) -> APIRouter:
         words: int | None = None,
         characters: int | None = None,
     ) -> dict[str, Any]:
-        return document_review.review(
+        result = document_review.review(
             root,
             application_id,
             document,
@@ -379,16 +397,42 @@ def applications_router(root: Path) -> APIRouter:
             words=words,
             characters=characters,
         )
+        diagnostics.record(
+            root,
+            application_id,
+            "navigation.document_review",
+            meta={"document_ref": document},
+            deduplicate_nav=True,
+        )
+        return result
 
     @router.post("/{application_id}/review/request")
     def review_request(application_id: str, body: ReviewRequestBody) -> dict[str, Any]:
-        return document_review.request_review(root, application_id, body.document, body.request_text)
+        created = document_review.request_review(root, application_id, body.document, body.request_text)
+        diagnostics.record(
+            root,
+            application_id,
+            "document_review.request",
+            meta={"document_ref": body.document, "request_path": created.get("request_path")},
+        )
+        return created
 
     @router.post("/{application_id}/review/choose")
     def review_choice(application_id: str, body: CommentChoiceBody) -> dict[str, Any]:
-        return document_review.decide(
+        result = document_review.decide(
             root, application_id, body.document, body.request_path, body.key, body.choice
         )
+        diagnostics.record(
+            root,
+            application_id,
+            "document_review.decide",
+            meta={
+                "document_ref": body.document,
+                "request_path": body.request_path,
+                "choice": body.choice,
+            },
+        )
+        return result
 
     @router.get("/{application_id}/forget")
     def forget_preview(application_id: str) -> dict[str, Any]:

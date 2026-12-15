@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import suppress
@@ -13,7 +14,7 @@ from typing import Any
 
 from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
 
-from . import applications, drafting, form_browser, form_scan
+from . import applications, diagnostics, drafting, form_browser, form_scan
 from .agent.provider import OpenAI
 from .agent.runner import Source
 from .form_fill import ApplicationForm
@@ -97,6 +98,7 @@ class ApplicationBrowser:
                     except Empty:
                         continue
                     response: dict[str, Any]
+                    t0 = time.monotonic()
                     try:
                         if cmd.operation in {"start", "open"} and context is not None:
                             # The student may have closed the browser window since it was opened.
@@ -124,6 +126,14 @@ class ApplicationBrowser:
                                 "message": "Sign in yourself in the application browser if the site asks. "
                                 "Then scan the form there.",
                             }
+                            with suppress(Exception):
+                                diagnostics.record(
+                                    self.root,
+                                    cmd.identifier,
+                                    "browser.open_sign_in",
+                                    duration_ms=(time.monotonic() - t0) * 1000,
+                                    meta={"browser": channel, "state": "sign_in"},
+                                )
                         elif cmd.operation == "scan":
                             if opened is None or opened[0] != cmd.identifier or opened[1].is_closed():
                                 raise WorkspaceStateError("Open the form in the application browser first.")
@@ -146,7 +156,19 @@ class ApplicationBrowser:
                                 self.root, context, channel, cmd.identifier, cmd.binding, selection
                             )
                             self.identifier = cmd.identifier
-                            response = session.open()
+                            session._in_command = True
+                            try:
+                                response = session.open()
+                            finally:
+                                session._in_command = False
+                            with suppress(Exception):
+                                diagnostics.record(
+                                    self.root,
+                                    cmd.identifier,
+                                    "browser.start",
+                                    duration_ms=(time.monotonic() - t0) * 1000,
+                                    meta=session.diag_summary(),
+                                )
                         elif cmd.operation in {"close", "shutdown"}:
                             owner = session.identifier if session else opened[0] if opened else None
                             if owner and (cmd.operation == "shutdown" or owner == cmd.identifier):
@@ -159,6 +181,15 @@ class ApplicationBrowser:
                                     with suppress(Error):
                                         context.close()
                                     context = None
+                                if cmd.operation == "close" and cmd.identifier:
+                                    with suppress(Exception):
+                                        diagnostics.record(
+                                            self.root,
+                                            cmd.identifier,
+                                            "browser.close",
+                                            duration_ms=(time.monotonic() - t0) * 1000,
+                                            meta={"state": "closed"},
+                                        )
                             response = {"state": "closed"}
                         elif opened and opened[0] == cmd.identifier and cmd.operation == "status":
                             response = {"state": "sign_in", "browser": channel}
@@ -173,13 +204,51 @@ class ApplicationBrowser:
                         else:
                             if cmd.binding != session.binding:
                                 raise WorkspaceStateError("The confirmed package changed. Open it again.")
-                            if cmd.operation == "submit":
-                                response = session.submit()
-                            elif cmd.operation == "record":
-                                response = session.record_student()
-                            else:
-                                response = session.recheck()
+                            session._in_command = True
+                            try:
+                                if cmd.operation == "submit":
+                                    response = session.submit()
+                                elif cmd.operation == "record":
+                                    response = session.record_student()
+                                else:
+                                    response = session.recheck()
+                            finally:
+                                session._in_command = False
+                            action_name = {
+                                "submit": "browser.submit",
+                                "record": "browser.record_student",
+                            }.get(cmd.operation, "browser.recheck")
+                            outcome = "error" if response.get("state") in {"blocked", "unverified"} else "ok"
+                            with suppress(Exception):
+                                diagnostics.record(
+                                    self.root,
+                                    cmd.identifier,
+                                    action_name,
+                                    outcome=outcome,
+                                    duration_ms=(time.monotonic() - t0) * 1000,
+                                    meta=session.diag_summary(),
+                                )
                     except (WorkspaceStateError, Error, OSError, ValueError) as exc:
+                        if cmd.identifier and cmd.operation not in {"status", "shutdown", "scan"}:
+                            with suppress(Exception):
+                                cat, loc, hint = diagnostics.classify_error(
+                                    self.root,
+                                    exc,
+                                    fallback_location="student_workspace/application_browser.py:_run",
+                                )
+                                diagnostics.record(
+                                    self.root,
+                                    cmd.identifier,
+                                    f"browser.{cmd.operation}",
+                                    outcome="error",
+                                    duration_ms=(time.monotonic() - t0) * 1000,
+                                    meta={
+                                        "binding": cmd.binding or None,
+                                        "failure_category": cat,
+                                        "source_location": loc,
+                                        "failure_hint": hint,
+                                    },
+                                )
                         issue = (
                             exc
                             if isinstance(exc, WorkspaceStateError)
@@ -188,7 +257,26 @@ class ApplicationBrowser:
                             )
                         )
                         cmd.result.set_exception(issue)
-                    except Exception:
+                    except Exception as exc:
+                        if cmd.identifier and cmd.operation not in {"status", "shutdown", "scan"}:
+                            with suppress(Exception):
+                                cat, loc, _hint = diagnostics.classify_error(
+                                    self.root,
+                                    exc,
+                                    fallback_location="student_workspace/application_browser.py:_run",
+                                )
+                                diagnostics.record(
+                                    self.root,
+                                    cmd.identifier,
+                                    f"browser.{cmd.operation}",
+                                    outcome="error",
+                                    duration_ms=(time.monotonic() - t0) * 1000,
+                                    meta={
+                                        "binding": cmd.binding or None,
+                                        "failure_category": cat,
+                                        "source_location": loc,
+                                    },
+                                )
                         cmd.result.set_exception(
                             WorkspaceStateError("The application browser could not complete this step.")
                         )

@@ -424,3 +424,44 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
   expect(markSelect.value).toBe(notes);
   expect(confirm.disabled).toBe(true);
 });
+
+it("shows explicit failure feedback and manual fallback when clipboard copy fails on Prepare application", async () => {
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/diagnostics/report")) {
+      return Response.json({
+        application_id: "app_0123456789abcdef",
+        enabled: true,
+        event_count: 2,
+        markdown: "# Application Debug Context\n\nManual fallback text.",
+      });
+    }
+    return Response.json({
+      saved_url: "https://company.example/apply",
+      hash: null,
+      confirmed: false,
+      package: null,
+      selectable_files: [],
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("Clipboard blocked")) },
+  });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn().mockReturnValue(false) });
+
+  render(
+    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
+  expect(await screen.findByText(/Could not copy debug context to the clipboard automatically/)).toBeTruthy();
+  const box = (await screen.findByRole("textbox", { name: "Debug context Markdown" })) as HTMLTextAreaElement;
+  expect(box.readOnly).toBe(true);
+  expect(box.value).toContain("Manual fallback text.");
+});

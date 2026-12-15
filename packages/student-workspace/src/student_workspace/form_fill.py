@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import BrowserContext, ElementHandle, Error, FilePayload, Page, Request, Route
 
-from . import applications, drafting, form_scan, greenhouse, submissions
+from . import applications, diagnostics, drafting, form_scan, greenhouse, submissions
 from .agent.privacy import Redactor
 from .agent.provider import OpenAI
 from .agent.runner import Source
@@ -179,6 +179,10 @@ class ApplicationForm:
         self.wire_issue = ""
         self.click_time = 0.0
         self.armed_at = 0.0
+        self._in_command = False
+        self._last_fill_stats: dict[str, Any] = {}
+        self._last_mismatch_stats: dict[str, Any] = {}
+        self._last_reported_state: tuple[str, int] | None = None
         _, package_path = drafting._target(root, identifier)
         self.journal = secure_workspace_path(
             root, package_path.parent, package_path.with_name("browser-submission.json"), "browser receipt"
@@ -278,8 +282,37 @@ class ApplicationForm:
     def _status(
         self, name: str, message: str, differences: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
+        previous_state = str(self.state.get("state") or "")
         self.state.update(state=name, message=message, differences=differences or [])
+        marker = (name, len(differences or []))
+        if not self._in_command and marker != self._last_reported_state and name != previous_state:
+            self._last_reported_state = marker
+            with suppress(Exception):
+                diagnostics.record(
+                    self.root,
+                    self.identifier,
+                    "browser.state_change",
+                    meta={
+                        "from_state": previous_state or None,
+                        "to_state": name,
+                        "binding": self.binding,
+                        "mismatch_count": len(differences or []),
+                        **self._last_mismatch_stats,
+                    },
+                )
         return dict(self.state)
+
+    def diag_summary(self) -> dict[str, Any]:
+        return {
+            "browser": self.browser,
+            "hosted": bool(self.hosted),
+            "binding": self.binding,
+            "state": self.state.get("state"),
+            "notes_count": len(self.notes),
+            "submission_id": (self.state.get("submission") or {}).get("submission_id"),
+            **self._last_fill_stats,
+            **self._last_mismatch_stats,
+        }
 
     def _existing(self) -> dict[str, Any] | None:
         rows = submissions.list_submissions(
@@ -325,8 +358,11 @@ class ApplicationForm:
     def _diff(self, field: str, detail: str) -> dict[str, str]:
         return {"field": self.redact.text(field), "detail": detail}
 
-    def _structure(self, rows: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    def _structure_with_kinds(
+        self, rows: dict[str, dict[str, Any]]
+    ) -> tuple[list[dict[str, str]], dict[str, int]]:
         differences = []
+        kinds: Counter[str] = Counter()
         for key, field in self.fields.items():
             row = rows.get(key)
             label = field["label"]
@@ -334,6 +370,7 @@ class ApplicationForm:
                 if not self.filled and field.get("conditional"):
                     continue
                 differences.append(self._diff(label, "This reviewed control disappeared."))
+                kinds["disappeared"] += 1
             elif (
                 not self.filled
                 and field.get("conditional_before")
@@ -342,17 +379,25 @@ class ApplicationForm:
                 continue
             elif any(field.get(atom) != row.get(atom) for atom in ("action", "method", "enctype")):
                 differences.append(self._diff(label, "The form action or submission method changed."))
+                kinds["action_changed"] += 1
             elif self._revealed(field, row):
                 continue
             elif field.get("descriptor") != row.get("descriptor"):
                 differences.append(self._diff(label, "The wording or properties of this field changed."))
+                kinds["descriptor_changed"] += 1
             elif field.get("protected_value") != row.get("protected_value"):
                 differences.append(self._diff(label, "A hidden, disabled, or off-screen value changed."))
+                kinds["protected_changed"] += 1
         for key in rows.keys() - self.fields.keys():
             if any(rows[key][name] for name in _PROTECTED):
                 differences.append(
                     self._diff(rows[key]["label"], "An unreviewed hidden or off-screen field appeared.")
                 )
+                kinds["hidden_appeared"] += 1
+        return differences, dict(kinds)
+
+    def _structure(self, rows: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+        differences, _kinds = self._structure_with_kinds(rows)
         return differences
 
     @staticmethod
@@ -482,10 +527,15 @@ class ApplicationForm:
                 return False
         return False
 
-    def _fill_pass(self) -> list[str]:
-        """Fill what differs and return the IDs of the fields this pass set."""
+    def _fill_pass(self) -> tuple[list[str], dict[str, Any]]:
+        """Fill what differs and return the IDs of the fields this pass set plus diagnostic counts."""
         filled = []
         unreachable: set[int] = set()
+        missed_by_kind: Counter[str] = Counter()
+        unsupported_by_kind: Counter[str] = Counter()
+        unreachable_count = 0
+        helper_attempts = 0
+        helper_successes = 0
         # Fill page by page. On each page, complete the helper work before local private values or files.
         ordered = sorted(
             self.fields.items(),
@@ -500,12 +550,15 @@ class ApplicationForm:
             if any(field[name] for name in (*_PROTECTED, "voluntary", "never_held")):
                 continue
             if (field.get("step") or 0) in unreachable:
+                unreachable_count += 1
+                missed_by_kind[field["kind"]] += 1
                 continue
             current, _fee = self._rows()
             row = current.get(identity)
             if row is None or any(
                 field.get(atom) != row.get(atom) for atom in ("descriptor", "action", "method")
             ):
+                missed_by_kind[field["kind"]] += 1
                 continue
             desired = self._geared(field, row)
             if desired is None or desired == drafting.STUDENT:
@@ -513,31 +566,62 @@ class ApplicationForm:
             if _equivalent(desired, self._value(row)):
                 continue
             loads = self.loads
-            with suppress(Error, WorkspaceStateError):
+            native_failed = False
+            try:
                 if not self._show_step(identity):
                     unreachable.add(field.get("step") or 0)
+                    unreachable_count += 1
+                    missed_by_kind[row["kind"]] += 1
                     continue
                 row = self._rows()[0][identity]
                 self._fill_native(field, row, desired)
-                filled.append(field["id"])
+                if not (row["kind"] in {"custom", "password", "hidden"} or row["role"]):
+                    filled.append(field["id"])
+            except Error, WorkspaceStateError:
+                native_failed = True
             self._settle(loads)
-            if (
+            needs_helper = (
                 not field["private"]
                 and isinstance(desired, str)
-                and desired
-                and row["role"]
-                and self.selection
+                and bool(desired)
+                and bool(row["role"] or row["kind"] == "custom")
                 and row["kind"] != "file"
-            ):
-                self._helper(identity, row, field, desired)
-        return filled
+            )
+            if needs_helper:
+                if self.selection:
+                    helper_attempts += 1
+                    if self._helper(identity, row, field, desired):
+                        helper_successes += 1
+                        filled.append(field["id"])
+                    else:
+                        missed_by_kind[row["kind"]] += 1
+                else:
+                    unsupported_by_kind[row["kind"]] += 1
+                    missed_by_kind[row["kind"]] += 1
+            elif native_failed:
+                missed_by_kind[row["kind"]] += 1
+            elif row["kind"] in {"custom", "password", "hidden"} or (row["role"] and field["private"]):
+                unsupported_by_kind[row["kind"]] += 1
+                missed_by_kind[row["kind"]] += 1
+        return filled, {
+            "missed_by_kind": dict(missed_by_kind),
+            "unsupported_by_kind": dict(unsupported_by_kind),
+            "unreachable_count": unreachable_count,
+            "helper_attempts": helper_attempts,
+            "helper_successes": helper_successes,
+        }
 
     def _fill(self) -> None:
         # A reload can restore the site's saved draft: lost files, old values. Fill again and say so.
         self.notes = []
+        passes = 0
+        total_filled: set[str] = set()
+        last_pass_stats: dict[str, Any] = {}
         for _ in range(3):
+            passes += 1
             loads = self.loads
-            filled = self._fill_pass()
+            filled, last_pass_stats = self._fill_pass()
+            total_filled.update(filled)
             again = [key for key in dict.fromkeys(filled) if key in self.set_by_app]
             if again:
                 labels = {field["id"]: field["label"] for field in self.fields.values()}
@@ -552,12 +636,29 @@ class ApplicationForm:
                 break
         self.filled_loads = self.loads
         self.state["notes"] = self.notes
+        missed_map = last_pass_stats.get("missed_by_kind", {})
+        unsupported_map = last_pass_stats.get("unsupported_by_kind", {})
+        self._last_fill_stats = {
+            "filled_count": len(total_filled),
+            "missed_count": sum(missed_map.values()),
+            "missed_by_kind": missed_map,
+            "unsupported_count": sum(unsupported_map.values()),
+            "unsupported_by_kind": unsupported_map,
+            "unreachable_count": last_pass_stats.get("unreachable_count", 0),
+            "helper_attempts": last_pass_stats.get("helper_attempts", 0),
+            "helper_successes": last_pass_stats.get("helper_successes", 0),
+            "reload_passes": passes,
+        }
 
-    def _helper(self, identity: str, row: dict[str, Any], field: dict[str, Any], desired: str) -> None:
+    def _helper(self, identity: str, row: dict[str, Any], field: dict[str, Any], desired: str) -> bool:
         current, _fee = self._rows()
         latest = current.get(identity)
-        if latest is None or _equivalent(desired, self._value(latest)) or _challenge(self.page):
-            return
+        if latest is None:
+            return False
+        if _equivalent(desired, self._value(latest)):
+            return True
+        if _challenge(self.page):
+            return False
         assert self.selection is not None
         source, model = self.selection
         control = self._controls(latest)[0]
@@ -572,7 +673,9 @@ class ApplicationForm:
             new, _fee = self._rows()
             return identity in new and _equivalent(desired, self._value(new[identity]))
 
-        fill_widget(
+        t0 = time.monotonic()
+        diag: dict[str, Any] = {}
+        ok = fill_widget(
             OpenAI(self.root),
             source,
             model,
@@ -582,11 +685,43 @@ class ApplicationForm:
             confirmed,
             self.redact,
             allow_images=allow_images,
+            diag=diag,
         )
+        with suppress(Exception):
+            attempts = int(diag.get("ax_attempts", 0)) + int(diag.get("image_attempts", 0))
+            if attempts > 0 or diag.get("outcome") == "error":
+                err = diag.get("error")
+                cat, loc, hint = (
+                    diagnostics.classify_error(
+                        self.root, err, fallback_location="student_workspace/form_widget.py:fill_widget"
+                    )
+                    if isinstance(err, BaseException)
+                    else (None, None, None)
+                )
+                diagnostics.record_ai_interaction(
+                    self.root,
+                    self.identifier,
+                    action="ai.widget_fill",
+                    run_id="widget_" + secrets.token_hex(6),
+                    task="form_widget_fill",
+                    model=model,
+                    source=source,
+                    outcome="ok" if ok else ("error" if err else "partial"),
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    retries=max(0, attempts - 1),
+                    failure_category=cat,
+                    source_location=loc,
+                    failure_hint=hint,
+                    extra_meta={"field_kinds": {row["kind"]: 1}},
+                )
+        return ok
 
-    def _compare_values(self, rows: dict[str, dict[str, Any]]) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    def _compare_values_with_kinds(
+        self, rows: dict[str, dict[str, Any]]
+    ) -> tuple[list[dict[str, str]], dict[str, Any], dict[str, int]]:
         differences = []
         observed = {}
+        kinds: Counter[str] = Counter()
         for key, field in self.fields.items():
             row = rows[key]
             if any(field[name] for name in _PROTECTED):
@@ -602,6 +737,7 @@ class ApplicationForm:
                     differences.append(
                         self._diff(field["label"], "Complete this yourself in the application browser.")
                     )
+                    kinds["missing_required_student"] += 1
                 else:
                     observed[field["id"]] = {"entered_by": "student"}
                 continue
@@ -631,10 +767,15 @@ class ApplicationForm:
                     left, right = self.redact.text(desired)[:200], self.redact.text(actual)[:200]
                     message = f"Expected {left!r}, found {right!r}."
                 differences.append(self._diff(field["label"], message))
+                kinds["file_hash_mismatch" if row["kind"] == "file" else "value_mismatch"] += 1
             elif row["kind"] == "file":
                 observed[field["id"]] = {"files": actual}
             else:
                 observed[field["id"]] = {"answer": self.package["answers"].get(field["id"], "")}
+        return differences, observed, dict(kinds)
+
+    def _compare_values(self, rows: dict[str, dict[str, Any]]) -> tuple[list[dict[str, str]], dict[str, Any]]:
+        differences, observed, _kinds = self._compare_values_with_kinds(rows)
         return differences, observed
 
     def _submit_plan(self, rows: dict[str, dict[str, Any]], observed: dict[str, Any]) -> None:
@@ -818,8 +959,14 @@ class ApplicationForm:
                 "cookies", "Choose your cookie settings in the application browser, then recheck."
             )
         rows, fee = self._rows()
-        differences = self._structure(rows)
+        differences, struct_kinds = self._structure_with_kinds(rows)
         if differences:
+            self._last_mismatch_stats = {
+                "mismatch_count": len(differences),
+                "structure_mismatch_count": len(differences),
+                "value_mismatch_count": 0,
+                "mismatch_kinds": struct_kinds,
+            }
             return self._status("blocked", "The live form differs from the reviewed package.", differences)
         if not self.filled or self.loads != self.filled_loads:
             self._fill()
@@ -832,8 +979,14 @@ class ApplicationForm:
                 "blocked", "The page URL changed.", [self._diff("Destination", "Open the saved form again.")]
             )
         rows, fee = self._rows()
-        differences = self._structure(rows)
+        differences, struct_kinds = self._structure_with_kinds(rows)
         if differences:
+            self._last_mismatch_stats = {
+                "mismatch_count": len(differences),
+                "structure_mismatch_count": len(differences),
+                "value_mismatch_count": 0,
+                "mismatch_kinds": struct_kinds,
+            }
             return self._status("blocked", "The live form differs from the reviewed package.", differences)
         revealed = {key for key in self.fields if key in rows and self._revealed(self.fields[key], rows[key])}
         if rows.keys() - self.fields.keys() or revealed:
@@ -848,11 +1001,22 @@ class ApplicationForm:
             )
         if fee:
             return self._status("blocked", "The form now mentions a fee or payment. Use the copy sheet.")
-        differences, observed = self._compare_values(rows)
+        differences, observed, val_kinds = self._compare_values_with_kinds(rows)
         if differences:
+            self._last_mismatch_stats = {
+                "mismatch_count": len(differences),
+                "structure_mismatch_count": 0,
+                "value_mismatch_count": len(differences),
+                "mismatch_kinds": val_kinds,
+            }
             return self._status(
                 "handoff", "Complete the listed fields in the application browser, then recheck.", differences
             )
+        self._last_mismatch_stats = {
+            "mismatch_count": 0,
+            "structure_mismatch_count": 0,
+            "value_mismatch_count": 0,
+        }
         if greenhouse.posting(self.url) is None:
             self.manual_observed = observed
             self.selection = None

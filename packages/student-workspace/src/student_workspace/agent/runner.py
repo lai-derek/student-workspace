@@ -146,6 +146,7 @@ def structured(
             )
         )
     for _ in range(6):
+        run.scratch["_diag_turns"] = int(run.scratch.get("_diag_turns", 0)) + 1
         items = _output(provider.respond(run.data["source"], payload))
         if not tools or not _continue_with_tools(run, history, items, tools, read_focus or {}):
             break
@@ -338,6 +339,15 @@ def _continue_with_tools(
             raise ProviderError("OpenAI returned an invalid tool call.")
         key = _tool_key(item, tools)
         result = _call(run, tools.get(key), item.get("arguments"), focus, provider)
+        diag_tools = run.scratch.setdefault("_diag_tools", [])
+        if isinstance(diag_tools, list) and len(diag_tools) < 40:
+            tool_name = f"{key[0]}.{key[1]}" if key[0] else str(item.get("name", "unknown"))
+            diag_tools.append(
+                {
+                    "tool": tool_name,
+                    "outcome": "error" if isinstance(result, dict) and "error" in result else "ok",
+                }
+            )
         research = run.scratch.get("tailoring_research")
         if isinstance(research, dict) and key in tools and "error" not in result:
             research_key = json.dumps([key, run.privacy.data(item.get("arguments"))], ensure_ascii=False)
@@ -390,6 +400,7 @@ def chat(
     ]
     with run.resources:
         for _turn in range(32 if task else 12):
+            run.scratch["_diag_turns"] = int(run.scratch.get("_diag_turns", 0)) + 1
             response = provider.respond(
                 run.data["source"],
                 {
