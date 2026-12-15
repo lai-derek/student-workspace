@@ -1,0 +1,491 @@
+"""Synthetic Home composition, actions and collection/evaluation integration."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Event, Thread
+from unittest.mock import MagicMock
+
+from student_workspace.agent.opportunity_evaluation import Evaluation, OpportunityEvaluator
+
+from opportunity_discovery import auto_evaluation, collection, home, outreach, runner, validate_sources, web
+from opportunity_discovery.cli import main
+from opportunity_discovery.config import collector_dir
+from opportunity_discovery.discovery import default_manifest_path
+from opportunity_discovery.home_settings import HomeSettings, save_settings
+from opportunity_discovery.screening import set_screening_profile
+from tests.helpers import load_fixture, source, write_sources_toml
+from tests.section import section
+from tests.test_review import make_workspace
+from tests.test_screening import PROFILE, lead
+
+NOW = datetime(2035, 8, 10, 18, tzinfo=UTC)
+START_ENDPOINT = "/api/applications"
+
+
+def candidate(index, *, ago=3, **fields):
+    return lead(
+        index,
+        **{
+            "canonical_url": f"https://synthetic.example/jobs/{index}",
+            "routing_state": "included",
+            "organization": f"Synthetic Employer {index}",
+            "first_seen": (NOW - timedelta(hours=ago)).isoformat(),
+            "last_changed": (NOW - timedelta(hours=ago)).isoformat(),
+            **fields,
+        },
+    )
+
+
+def publish(root: Path, items: list[dict]) -> None:
+    manifest = default_manifest_path(root)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    payload = "".join(json.dumps(item) + "\n" for item in items).encode()
+    sha256 = hashlib.sha256(payload).hexdigest()
+    (manifest.parent / "candidates.jsonl").write_bytes(payload)
+    manifest.write_text(
+        json.dumps(
+            {
+                "generation_id": sha256,
+                "files": [{"filename": "candidates.jsonl", "sha256": sha256}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class FakeEvaluator:
+    def __init__(self, *, connected=True, fail=False):
+        self.connected = connected
+        self.fail = fail
+        self.calls = []
+
+    def available(self):
+        return self.connected
+
+    def evaluate(self, evidence):
+        self.calls.append(evidence)
+        if self.fail:
+            raise RuntimeError("Synthetic provider failure with secret-shaped diagnostic")
+        return Evaluation(assessment="promising", reason="A plausible match for the year of study.")
+
+
+def files(root):
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()
+    }
+
+
+def test_home_read_only_freshness_company_watch_dates_and_actions(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setattr(web, "dashboard", lambda root, window: home.dashboard(root, window, now=NOW))
+    with section(root) as app:
+        watched = app.post("/outreach", {"name": "North Example", "watched": True})
+        assert app.get("/home")["items"] == []
+        app.post(f"/outreach/{watched['id']}/follow-up", {"status": "waiting", "follow_up_on": "2035-08-13"})
+        company = app.post(f"/outreach/{watched['id']}/contacts", {"name": "Synthetic Contact"})
+        contact = company["contacts"][0]["id"]
+        app.post(f"/outreach/{watched['id']}/contacts/{contact}/draft", {"body": "Synthetic private draft"})
+        newer = candidate(
+            1, ago=1, organization="North Example Ventures", provider="greenhouse", posted_date="2035-08-10"
+        )
+        strong = candidate(
+            2, ago=28, organization="North Example", provider="ashby", posted_date="2035-08-09"
+        )
+        urgent = candidate(3, stated_deadline="2035-08-11", deadline_timezone="America/Los_Angeles")
+        closed = candidate(4, application_state="closed")
+        duplicate = candidate(5, canonical_url=newer["canonical_url"], ago=4)
+        waiting = candidate(6)
+        started = candidate(7)
+        saved = candidate(8)
+        inactive = candidate(9, active=False)
+        publish(root, [newer, strong, urgent, closed, duplicate, waiting, started, saved, inactive])
+
+        for item in (waiting, started):
+            app.post("/add/collected", {"opportunity_id": item["opportunity_id"]})
+        app.post(f"/items/{waiting['opportunity_id']}/actions/wait", {"wait_reason": "Synthetic wait"})
+        app.post("", {"opportunity_id": started["opportunity_id"]}, prefix=START_ENDPOINT)
+
+        before = files(root)
+        response = app.get("/home", window="visit")
+        assert app.get("/home", window="visit") == response
+        assert files(root) == before
+        assert [row["opportunity_id"] for row in response["items"]][:2] == [
+            urgent["opportunity_id"],
+            strong["opportunity_id"],
+        ]
+        by_id = {row["opportunity_id"]: row for row in response["items"]}
+        assert set(by_id) == {item["opportunity_id"] for item in (newer, strong, urgent, saved)}
+        assert by_id[strong["opportunity_id"]]["company_id"] == watched["id"]
+        assert by_id[strong["opportunity_id"]]["contact_count"] == 1
+        assert by_id[newer["opportunity_id"]]["company_id"] is None
+        assert by_id[strong["opportunity_id"]]["posted_on"] == "2035-08-09"
+        assert by_id[newer["opportunity_id"]]["posted_on"] is None
+        assert by_id[urgent["opportunity_id"]]["deadline"]["source"] == "stated"
+        assert response["drafts"] == [{"id": watched["id"], "name": "North Example"}]
+        assert response["follow_ups"][0]["date"] == "2035-08-13"
+        assert "Synthetic private draft" not in json.dumps(response)
+        assert strong["opportunity_id"] not in {
+            item["opportunity_id"] for item in app.get("/home", window="24h")["items"]
+        }
+
+        app.post("/add/collected", {"opportunity_id": saved["opportunity_id"]})
+        app.post("/add/collected", {"opportunity_id": newer["opportunity_id"]})
+        app.post(f"/items/{newer['opportunity_id']}/actions/delete")
+        assert {item["opportunity_id"] for item in app.get("/home")["items"]} == {
+            strong["opportunity_id"],
+            urgent["opportunity_id"],
+        }
+        home.mark_visit(root, response["as_of"], now=NOW)
+        assert app.get("/home", window="visit")["items"] == []
+        assert home.dashboard(root, "7d", now=NOW)["items"]
+
+
+def test_material_change_can_return_to_home_with_original_found_date(tmp_path):
+    root = make_workspace(tmp_path)
+    changed = candidate(1, ago=120, last_changed=NOW.isoformat(), change_events=["application-opened"])
+    rechecked = candidate(2, ago=120, last_changed=NOW.isoformat(), change_events=[])
+    publish(root, [changed, rechecked])
+
+    [item] = home.dashboard(root, "24h", now=NOW)["items"]
+    assert item["opportunity_id"] == changed["opportunity_id"]
+    assert item["found_at"] == changed["first_seen"]
+    assert item["changed_at"] == changed["last_changed"]
+
+
+def test_default_on_off_persistence_daily_distinct_limit_and_cache_invalidation(tmp_path):
+    root = make_workspace(tmp_path)
+    first = candidate(1, ago=1)
+    second = candidate(2, ago=2)
+    publish(root, [first, second])
+    fake = FakeEvaluator()
+    with section(root) as app:
+        assert app.get("/home/settings") == {
+            "auto_evaluate": True,
+            "daily_cap": 15,
+            "shortlist_count": 8,
+            "freshness": "3d",
+        }
+        values = app.get("/home/settings") | {"auto_evaluate": False, "shortlist_count": 1, "freshness": "7d"}
+        assert app.post("/home/settings", values) == values
+        app.post("/home/settings", {**values, "daily_cap": 0}, status=422)
+    with section(root) as app:
+        assert app.get("/home/settings") == values
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert not fake.calls
+
+    save_settings(root, HomeSettings(daily_cap=1))
+    offline = FakeEvaluator(connected=False)
+    auto_evaluation.after_collection(root, evaluator=offline, now=NOW)
+    assert not offline.calls and auto_evaluation.evaluations(root)["status"] == "disconnected"
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert len(fake.calls) == 1 and auto_evaluation.evaluations(root)["status"] == "limit"
+    assert home.dashboard(root, "3d", now=NOW)["items"][0]["assessment"]["assessment"] == "promising"
+    publish(root, [first | {"last_seen": NOW.isoformat(), "last_changed": NOW.isoformat()}, second])
+    retry = FakeEvaluator()
+    auto_evaluation.after_collection(root, evaluator=retry, now=NOW)
+    assert not retry.calls
+
+    next_day = NOW + timedelta(days=1)
+    auto_evaluation.after_collection(root, evaluator=retry, now=next_day)
+    assert len(retry.calls) == 1
+    assert retry.calls[0]["public_posting"]["organization"] == second["organization"]
+    changed = first | {
+        "requirements_text": "Added a new class requirement.",
+        "last_changed": next_day.isoformat(),
+        "change_events": ["requirements-changed"],
+    }
+    publish(root, [changed, second])
+    auto_evaluation.after_collection(root, evaluator=retry, now=next_day + timedelta(minutes=1))
+    assert len(retry.calls) == 1
+    auto_evaluation.after_collection(root, evaluator=retry, now=next_day + timedelta(days=1))
+    assert len(retry.calls) == 2
+    assert retry.calls[-1]["public_posting"]["requirements_text"] == changed["requirements_text"]
+
+
+def test_auto_evaluation_uses_only_the_final_urgent_shortlist(tmp_path):
+    root = make_workspace(tmp_path)
+    save_settings(root, HomeSettings(shortlist_count=1, daily_cap=1))
+    newest = candidate(1, ago=1)
+    urgent = candidate(2, ago=20, stated_deadline="2035-08-11")
+    publish(root, [newest, urgent])
+    assert [row["opportunity_id"] for row in home.dashboard(root, None, now=NOW)["items"]] == [
+        urgent["opportunity_id"]
+    ]
+
+    fake = FakeEvaluator()
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert [row["public_posting"]["organization"] for row in fake.calls] == [urgent["organization"]]
+
+    # An occupied shortlist slot cannot make a hidden role eligible the following day.
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW + timedelta(days=1))
+    assert len(fake.calls) == 1
+
+
+def test_auto_evaluation_uses_marked_visit_and_ignores_transient_filter(tmp_path):
+    root = make_workspace(tmp_path)
+    preferences = HomeSettings(freshness="visit")
+    save_settings(root, preferences)
+    cutoff = NOW - timedelta(minutes=20)
+    home.mark_visit(root, cutoff.isoformat(), now=NOW)
+    old = candidate(1, ago=1)
+    at_cutoff = candidate(2, first_seen=cutoff.isoformat())
+    rechecked = candidate(3, ago=48, last_changed=NOW.isoformat(), change_events=[])
+    publish(root, [old, at_cutoff, rechecked])
+
+    assert home.dashboard(root, None, now=NOW)["items"] == []
+    assert len(home.dashboard(root, "7d", now=NOW)["items"]) == 3
+    fake = FakeEvaluator()
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert not fake.calls
+
+    changed = old | {
+        "requirements_text": "Added an electronics lab requirement.",
+        "last_changed": NOW.isoformat(),
+        "change_events": ["requirements-changed"],
+    }
+    publish(root, [changed, at_cutoff, rechecked])
+    [visible] = home.dashboard(root, None, now=NOW)["items"]
+    assert visible["opportunity_id"] == old["opportunity_id"]
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert [row["public_posting"]["organization"] for row in fake.calls] == [old["organization"]]
+    assert home.dashboard(root, None, now=NOW)["window"] == "visit"
+
+
+def test_auto_evaluation_excludes_saved_and_deduplicates_before_sending(tmp_path):
+    root = make_workspace(tmp_path)
+    saved = candidate(1, ago=1)
+    duplicate = candidate(2, canonical_url=saved["canonical_url"])
+    first = candidate(3, ago=2)
+    second = candidate(4, canonical_url=first["canonical_url"], ago=4)
+    publish(root, [saved, duplicate, first, second])
+    with section(root) as app:
+        app.post("/add/collected", {"opportunity_id": saved["opportunity_id"]})
+
+    picks = home.dashboard(root, None, now=NOW)["items"]
+    assert [row["opportunity_id"] for row in picks] == [first["opportunity_id"]]
+    fake = FakeEvaluator()
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert [row["public_posting"]["organization"] for row in fake.calls] == [first["organization"]]
+
+
+def test_provider_boundary_filters_labelled_values_in_real_collection_request_and_cache(tmp_path):
+    root = make_workspace(tmp_path)
+    set_screening_profile(
+        root,
+        PROFILE
+        | {
+            "interest_keywords": [
+                "electronics",
+                "The API key is test-fixture-only",
+                "access token validation",
+                "Private key:",
+                "split-list-fixture",
+                "Password:\nmultiline-list-fixture",
+                "API key rotation",
+            ]
+        },
+    )
+    item = candidate(
+        1,
+        requirements_text="Digital circuits\nSecurity answer: excerpt-fixture\nPassword hashing",
+        description_excerpt="National ID:\n\nmultiline-excerpt-fixture\ncontinuation-fixture",
+    )
+    publish(root, [item])
+    evaluator = OpportunityEvaluator(root)
+    provider = evaluator.provider = MagicMock()
+    provider.status.return_value = {"chatgpt": False, "api_key": True}
+    provider.models.return_value = ["gpt-5-mini"]
+
+    def respond(source, body):
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json.dumps(
+                                {
+                                    "assessment": "promising",
+                                    "reason": "Electronics fit.\nThe API key is reason-fixture",
+                                }
+                            ),
+                        }
+                    ],
+                }
+            ]
+        }
+
+    provider.respond.side_effect = respond
+    auto_evaluation.after_collection(root, evaluator=evaluator, now=NOW)
+    provider.respond.assert_called_once()
+    body = provider.respond.call_args.args[1]
+    assert "-fixture" not in body["input"][0]["content"]
+    transmitted = json.loads(body["input"][0]["content"])
+    assert transmitted["screening_preferences"]["interest_keywords"] == [
+        "electronics",
+        "access token validation",
+        "API key rotation",
+    ]
+    assert transmitted["public_posting"]["requirements_text"] == "Digital circuits\nPassword hashing"
+    assert "-fixture" not in json.dumps(auto_evaluation.evaluations(root))
+    [pick] = home.dashboard(root, None, now=NOW)["items"]
+    assert pick["assessment"] == {"assessment": "promising", "reason": "Electronics fit."}
+
+    next_day = NOW + timedelta(days=1)
+    changed = item | {
+        "requirements_text": "Updated electronics requirements",
+        "last_changed": next_day.isoformat(),
+        "change_events": ["requirements-changed"],
+    }
+    publish(root, [changed])
+    provider.respond.side_effect = RuntimeError("Password: diagnostic fixture")
+    auto_evaluation.after_collection(root, evaluator=evaluator, now=next_day)
+    assert provider.respond.call_count == 2
+    assert "diagnostic fixture" not in json.dumps(auto_evaluation.evaluations(root))
+    [pick] = home.dashboard(root, None, now=next_day)["items"]
+    assert pick["assessment_state"] == "failed"
+    assert pick["assessment"] is None
+
+
+def test_provider_failure_and_overlapping_jobs_reserve_once(tmp_path):
+    root = make_workspace(tmp_path)
+    publish(root, [candidate(1)])
+    entered = Event()
+    release = Event()
+
+    class BusyEvaluator(FakeEvaluator):
+        def evaluate(self, evidence):
+            entered.set()
+            assert release.wait(5)
+            return super().evaluate(evidence)
+
+    fake = BusyEvaluator(fail=True)
+    kwargs = {"evaluator": fake, "now": NOW}
+    thread = Thread(target=auto_evaluation.after_collection, args=(root,), kwargs=kwargs)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        assert home.dashboard(root, "3d", now=NOW)["items"][0]["assessment_state"] == "running"
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                """
+from pathlib import Path
+from datetime import datetime
+import sys
+from opportunity_discovery.auto_evaluation import after_collection
+
+class Unavailable:
+    def available(self):
+        return False
+
+after_collection(Path(sys.argv[1]), evaluator=Unavailable(), now=datetime.fromisoformat(sys.argv[2]))
+""",
+                str(root),
+                NOW.isoformat(),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        assert not child.stderr
+        assert auto_evaluation.evaluations(root)["status"] == "running"
+    finally:
+        release.set()
+        thread.join(5)
+    assert len(fake.calls) == 1
+    assert auto_evaluation.evaluations(root)["status"] == "partial"
+    assert home.dashboard(root, "3d", now=NOW)["items"][0]["assessment_state"] == "failed"
+    auto_evaluation.after_collection(root, **kwargs)
+    assert len(fake.calls) == 1
+    assert "secret-shaped diagnostic" not in json.dumps(auto_evaluation.evaluations(root))
+
+
+def test_local_screening_and_provider_input_allowlist(tmp_path):
+    root = make_workspace(tmp_path)
+    profile = PROFILE | {"citizenships": ["US"], "interest_keywords": ["physics"]}
+    set_screening_profile(root, profile)
+    allowed = candidate(1, ago=28)
+    forbidden = candidate(
+        2, graduation_window_language="Expected graduation between December 2031 and August 2032."
+    )
+    publish(
+        root,
+        [
+            allowed
+            | {"private_notes": "Do not send this", "work_auth_language": "US persons only for export"}
+            | {
+                "work_auth_language": None,
+            },
+            forbidden,
+        ],
+    )
+    company = outreach.create_company(
+        root, outreach.CompanyDetails(name=allowed["organization"], watched=True)
+    )
+    outreach.update_contact(
+        root, company.id, outreach.ContactFields(name="Synthetic Contact", email="test@example.invalid")
+    )
+    fake = FakeEvaluator()
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert [row["public_posting"]["organization"] for row in fake.calls] == [allowed["organization"]]
+    raw = json.dumps(fake.calls)
+    assert "private_notes" not in raw and "test@example.invalid" not in raw and "citizenships" not in raw
+
+
+def test_manual_and_scheduled_collection_use_persisted_results(
+    tmp_path, engine_config, mock_fetcher, monkeypatch
+):
+    root = make_workspace(tmp_path)
+    paths = collector_dir(root)
+    cfg = engine_config
+    cfg.paths.data_dir = paths / "data"
+    cfg.paths.output_dir = paths / "output"
+    cfg.paths.logs_dir = paths / "logs"
+    monkeypatch.setattr(collection, "load_workspace_config", lambda _root: (cfg, []))
+    monkeypatch.setattr("opportunity_discovery.cli.load_workspace_config", lambda *_args: (cfg, []))
+    monkeypatch.setattr(runner, "Fetcher", lambda *_args, **_kwargs: mock_fetcher)
+    write_sources_toml(cfg, [{key: value for key, value in asdict(source()).items() if value is not None}])
+    url = "https://boards-api.greenhouse.io/v1/boards/acmesilicon/jobs"
+    mock_fetcher.add(url, 200, load_fixture("greenhouse_jobs.json"))
+    monkeypatch.setattr(validate_sources, "Fetcher", lambda _cfg: mock_fetcher)
+    assert main(["--workspace", str(root), "validate-sources", "--source-id", "greenhouse-acmesilicon"]) == 0
+
+    collected = Event()
+    observed = []
+    fake = FakeEvaluator()
+    run_evaluation = auto_evaluation.after_collection
+
+    def evaluate(_root):
+        observed.append(home.collection_health(root))
+        assert default_manifest_path(root).is_file()
+        run_evaluation(root, evaluator=fake)
+        collected.set()
+
+    monkeypatch.setattr(auto_evaluation, "after_collection", evaluate)
+    monkeypatch.setattr(collection, "after_collection", evaluate)
+    with section(root) as app:
+        app.post("/collection")
+        assert collected.wait(10)
+        assert app.get("/collection")["status"] == "completed"
+    assert observed[0]["last_success"]
+    assert fake.calls
+    calls_after_refresh = len(fake.calls)
+
+    # The Task Scheduler wrapper uses this invocation. No app or window is needed.
+    assert main(["--workspace", str(root), "run", "--force"]) == 0
+    assert len(observed) == 2 and observed[1]["last_success"] >= observed[0]["last_success"]
+    assert len(fake.calls) == calls_after_refresh
+    mock_fetcher.add(url, 503, "")
+    assert main(["--workspace", str(root), "run", "--force"]) == 1
+    assert len(observed) == 2
+    assert home.collection_health(root)["last_success"] == observed[1]["last_success"]

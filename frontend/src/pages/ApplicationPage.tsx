@@ -1,6 +1,6 @@
 // One application: status and deadline, next action, posting, resume, drafts and requests, submissions.
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api, type ForgetPlan, type FullApplication, type ResumeSummary, type Status } from "../api";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { FilesCard, SubmissionsCard } from "./ApplicationParts";
@@ -40,6 +40,11 @@ export default function ApplicationPage() {
     }
   }, []);
 
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (application && hash === "#submissions") document.getElementById("submissions")?.scrollIntoView?.();
+  }, [application, hash]);
+
   if (!application) {
     return (
       <>
@@ -73,7 +78,9 @@ export default function ApplicationPage() {
       <ResumeCard application={application} run={run} />
       <FilesCard application={application} />
       <RequestsCard application={application} run={run} reload={load} />
-      <SubmissionsCard key={`submissions-${application.updated_at}`} application={application} run={run} />
+      <div id="submissions">
+        <SubmissionsCard key={`submissions-${application.updated_at}`} application={application} run={run} />
+      </div>
       <ManageCard
         key={`manage-${application.updated_at}`}
         application={application}

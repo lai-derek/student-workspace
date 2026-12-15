@@ -84,7 +84,12 @@ def test_each_data_version_is_the_length_of_its_migration_list():
         for path in (Path(collection_db.__file__).parent / "migrations").glob("*.sql")
         if path.name[:4].isdigit()
     )
-    discovery_migrations = [*collection[:10], "outreach/0001_manual_records", *collection[10:]]
+    discovery_migrations = [
+        *collection[:10],
+        "outreach/0001_manual_records",
+        *collection[10:],
+        "outreach/0002_company_watch",
+    ]
     assert discovery_data.migrations() == discovery_migrations
     assert data_version("opportunity-discovery") == len(discovery_migrations)
     assert data_version("academic-planning") == VERSION
@@ -291,7 +296,7 @@ def test_a_frozen_workspace_from_every_released_data_version_migrates(tmp_path, 
 def test_released_data_versions_have_frozen_workspaces():
     """A release that changes data adds its frozen workspace here, and none is ever deleted."""
     frozen = sorted(path.stem for path in FROZEN.glob("*.zip"))
-    assert {"0.6.0", "0.7.1"}.issubset(frozen)
+    assert {"0.6.0", "0.7.1", "0.7.2"}.issubset(frozen)
 
 
 def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tmp_path, monkeypatch):
@@ -338,7 +343,7 @@ def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tm
     monkeypatch.setattr(discovery_data, "migrations", lambda: collection)
     with pytest.raises(NewerDataError) as refused:
         pending_migrations(root)
-    assert refused.value.needed == "0.7.1"
+    assert refused.value.needed == "0.7.2"
     assert refused.value.backup == result["backup"]
 
 
@@ -441,3 +446,30 @@ def test_failed_attempts_are_pruned_but_the_named_backup_is_kept(tmp_path, later
     kept = sorted(p.name for p in backups.glob("pre-migration-*.zip"))
     assert len(kept) == migration.KEEP_BACKUPS + 1
     assert named.name in kept
+
+
+def test_upgrade_from_0_7_1_preserves_home_opt_out_and_existing_outreach(tmp_path):
+    from opportunity_discovery import outreach
+    from opportunity_discovery.home_settings import HomeSettings, save_settings, settings
+
+    from student_workspace.recovery import restore_workspace_backup
+
+    root = workspace(tmp_path)
+    restore_workspace_backup(root, FROZEN / "0.7.1.zip", pre_restore_path=tmp_path / "before.zip")
+    assert pending_migrations(root) == ["opportunity-discovery"]
+    assert settings(root).auto_evaluate
+    previous = HomeSettings(auto_evaluate=False, daily_cap=6, shortlist_count=4, freshness="7d")
+    save_settings(root, previous)
+    [company] = outreach.load(root).companies
+    assert not company.watched
+    before = (root / STATE_DIR / "opportunity-discovery/outreach.json").read_bytes()
+
+    result = migrate_workspace(root)
+    assert result["migrated"] == ["opportunity-discovery"]
+    assert settings(root) == previous
+    assert outreach.load(root).companies == [company]
+    assert (root / STATE_DIR / "opportunity-discovery/outreach.json").read_bytes() == before
+    with zipfile.ZipFile(root / result["backup"]) as archived:
+        assert archived.read(f"{STATE_DIR}/opportunity-discovery/outreach.json") == before
+        prefs = json.loads(archived.read(f"{STATE_DIR}/opportunity-discovery/home-settings.json"))
+    assert prefs == previous.model_dump()

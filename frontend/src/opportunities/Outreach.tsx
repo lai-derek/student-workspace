@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
 import {
@@ -35,7 +35,12 @@ function today() {
 
 export default function Outreach() {
   const [companies, setCompanies] = useState<CompanySummary[]>();
-  const [selected, setSelected] = useState<string>();
+  const [params] = useSearchParams();
+  const linkedCompany = params.get("company");
+  const [selected, setSelected] = useState<string | undefined>(() => linkedCompany ?? undefined);
+  useEffect(() => {
+    if (linkedCompany) setSelected(linkedCompany);
+  }, [linkedCompany]);
   const [company, setCompany] = useState<Company>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,7 +120,7 @@ export default function Outreach() {
             >
               <strong>{item.name}</strong>
               <span className="small muted">
-                {followUpStatuses[item.status]}
+                {followUpStatuses[item.status]}{item.watched && " · Watching"}
                 {item.follow_up_on && ` · ${item.follow_up_on < today() ? "Overdue" : "Follow up"} ${item.follow_up_on}`}
               </span>
             </button>
@@ -145,11 +150,14 @@ function CompanyForm({ company, busy, onSave }: {
   return (
     <form onSubmit={(event) => {
       const value = fieldValues(event);
-      void onSave({ name: value("name"), website: value("website"), location: value("location") });
+      void onSave({ name: value("name"), website: value("website"), location: value("location"), watched: value("watched") === "on" });
     }}>
       <Field label="Company name"><input name="name" defaultValue={company?.name} required maxLength={200} /></Field>
       <Field label="Website"><input name="website" type="url" defaultValue={company?.website} maxLength={500} /></Field>
       <Field label="Location"><input name="location" defaultValue={company?.location} maxLength={500} /></Field>
+      <label>
+        <input type="checkbox" name="watched" defaultChecked={company?.watched} /> Prioritize this company on Home
+      </label>
       <Button type="submit" disabled={busy}>{company ? "Save company" : "Create company"}</Button>
     </form>
   );

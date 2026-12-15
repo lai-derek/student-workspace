@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
 
 from ..extraction import description_location, extract_description
 from ..models import AdapterResult, RawOpportunity
@@ -109,14 +108,6 @@ class GreenhouseAdapter:
         offices = job.get("offices") or []
         locations = ", ".join(o.get("name", "") for o in offices if isinstance(o, dict) and o.get("name"))
         loc_text = locations or (job.get("location") or {}).get("name") or None
-        updated = job.get("updated_at") or ""
-        posted = None
-        if updated:
-            try:
-                dt = datetime.strptime(updated.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S%z")
-                posted = dt.astimezone(UTC).date().isoformat()
-            except ValueError:
-                posted = updated[:10]
         content = job.get("content") or ""
         facts = extract_description(content)
         loc_text = loc_text or description_location(content)
@@ -135,7 +126,6 @@ class GreenhouseAdapter:
                 if loc_text and ("remote" in loc_text.lower() or "anywhere" in loc_text.lower())
                 else None
             ),
-            posted_date=posted,
             employment_type="internship" if re.search(r"\bintern(?:ship)?\b", title_l) else None,
             description_excerpt=excerpt,
             extra={"requirements_extracted": True},

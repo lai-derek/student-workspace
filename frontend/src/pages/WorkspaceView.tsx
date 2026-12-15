@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { api, type WorkspaceStatus } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
 import WorkspaceSettings from "./WorkspaceSettings";
@@ -21,6 +21,10 @@ export default function WorkspaceView() {
   }, []);
 
   useEffect(load, [load]);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === "#settings") document.getElementById("settings")?.scrollIntoView?.();
+  }, [hash]);
 
   return (
     <>

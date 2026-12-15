@@ -48,7 +48,12 @@ Agent tools come in tiers:
   student;
 - deleting and settings have no agent tool at all.
 
-Every run can be reviewed and undone. Personal details such as a phone number
+Assistant proposals can be reviewed and undone. The automatic opportunity
+evaluator runs after manual or scheduled collection when AI is connected and
+the workspace setting is on. It uses one tool-free request per shortlisted
+candidate, with public posting excerpts and selected screening preferences.
+Its private reservations and assessments are separate from collector exports
+and board decisions. Personal details such as a phone number
 are encrypted with Windows DPAPI. The model sees placeholders such as
 `{{phone}}`, and code fills in the real values at the last step.
 

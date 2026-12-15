@@ -84,6 +84,7 @@ class CompanyDetails(Record):
     name: Name
     website: ShortText = ""
     location: ShortText = ""
+    watched: bool = False
 
     @field_validator("website")
     @classmethod
@@ -239,7 +240,8 @@ def update_company(root: Path, identifier: UUID, fields: CompanyDetails | Follow
 
     def change(company: Company) -> None:
         for name, value in fields.model_dump().items():
-            setattr(company, name, value)
+            if name != "watched" or name in fields.model_fields_set:
+                setattr(company, name, value)
 
     return _change_company(root, identifier, change)
 

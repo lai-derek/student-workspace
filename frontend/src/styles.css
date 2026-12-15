@@ -197,3 +197,14 @@ a.btn-primary { color: #fff; }
 .practice-notes { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .practice-notes h3 { margin: 0 0 8px; }
 .practice-notes .toolbar, .guided-notes .btn { margin-top: 8px; }
+
+.home-actions { flex-wrap: wrap; gap: .55rem .85rem; }
+.home-picks, .home-task-list { list-style: none; padding: 0; }
+.home-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: .75rem; }
+.home-picks:empty { display: none; }
+.home-pick { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .85rem; overflow-wrap: anywhere; }
+.home-pick h3 { margin: 0 0 .4rem; }
+.home-pick p { margin: .35rem 0; }
+.home-pick .home-actions { margin-top: .7rem; }
+.home-task-list li { padding: .45rem 0; }
+.home-settings-fields { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }

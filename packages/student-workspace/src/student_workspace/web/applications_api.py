@@ -186,14 +186,21 @@ def applications_router(root: Path) -> APIRouter:
         }
 
     @router.get("")
-    def listing() -> dict[str, Any]:
+    def listing(for_home: bool = False) -> dict[str, Any]:
         found = records.list_applications(root)
         ids = [item["opportunity_id"] for item in found["applications"] if item["opportunity_id"]]
         facts = opportunity_facts(root, list(dict.fromkeys(ids)))
         return {
             **found,
-            "applications": [shown(item, facts) for item in found["applications"]],
-            "folders": records.folders_without_record(root),
+            "applications": [
+                {
+                    **(records.describe(root, item, facts) if for_home else shown(item, facts)),
+                    "has_recorded_submission": bool(item.get("submissions")),
+                }
+                for item in found["applications"]
+                if not for_home or item["open"]
+            ],
+            "folders": [] if for_home else records.folders_without_record(root),
             "statuses": records.STATUSES,
             "unavailable": facts["unavailable"],
         }

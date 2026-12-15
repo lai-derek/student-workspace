@@ -224,6 +224,7 @@ export interface Application {
   status: Status;
   history: { status: Status; on: string; interview_on: string | null; note: string | null }[];
   interview_on: string | null;
+  has_recorded_submission?: boolean;
   deadline: Deadline | null;
   effective_deadline: Deadline | null;
   next_action: { text: string; date: string | null } | null;
@@ -466,7 +467,7 @@ export const api = {
   setDailyCollection: (enabled: boolean) =>
     request<DailyCollection>("POST", "/api/tools/opportunity-discovery/daily-collection", { enabled }),
 
-  applications: () => request<ApplicationList>("GET", "/api/applications"),
+  applications: (forHome = false) => request<ApplicationList>("GET", forHome ? "/api/applications?for_home=true" : "/api/applications"),
   application: (id: string) => request<FullApplication>("GET", app(id)),
   startApplication: (body: {
     title?: string;
@@ -538,6 +539,7 @@ export const api = {
   forgetApplication: (id: string, confirm: string) => request<ForgetPlan>("POST", app(id, "/forget"), { confirm }),
 
   resumes: () => request<ResumeSummary[]>("GET", studio("/resumes")),
+  recentResumes: () => request<{ id: string; name: string; version_id: string }[]>("GET", studio("/resumes/recent")),
   renameResume: (id: string, text: string) => request<{ status: string }>("POST", studio(`/resumes/${id}/rename`), { text }),
   archiveResume: (id: string, archived: boolean) =>
     request<{ status: string }>("POST", studio(`/resumes/${id}/archive`), { archived }),

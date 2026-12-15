@@ -27,9 +27,9 @@ checkout; it never belongs in public exports or fixtures.
    fixtures, and public exports. Generic provider-neutral tools may read and
    write those values only within an explicitly selected external private
    workspace. No personal data may be committed, and this engine must not add
-   a model/LLM/API dependency. Its Assistant module declares tools for the core to
-   run. Personal screening, findings and recommendations stay in the private
-   workspace.
+   a model/LLM/API dependency. This tool may invoke the core's bounded evaluator
+   on a private shortlist after the collection completes. Personal screening,
+   findings and recommendations stay in the private workspace.
 2. **Generated live data must remain untracked.** `data/`, `output/`, `logs/`,
    SQLite files, fetched payloads, caches — never commit them. Run
    `opdisc audit` before publishing anything.
@@ -50,7 +50,8 @@ checkout; it never belongs in public exports or fixtures.
    the app's install, through `scripts/run.ps1`, for one workspace (i.e.,
    `python.exe -m opportunity_discovery.cli --workspace WORKSPACE run`). It is
    registered only when the student turns daily collection on. Registry edits
-   are human/agent actions, reviewed, never automated.
+   are human/agent actions, reviewed, never automated. A successful run can
+   invoke the configured private opportunity evaluator after exporting.
 7. **No application submission or authenticated-source automation is allowed.**
    No logins, no CAPTCHA bypassing, no rate-limit abuse, no scraping of paid
    or account-gated boards, no submissions/messages/uploads anywhere.

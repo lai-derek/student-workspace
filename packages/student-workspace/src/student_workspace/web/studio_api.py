@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from ..state import secure_workspace_path
 from ..studio import ats, export, handoff, importer, review, usage
 from ..studio.render import Rendered, Renderer
-from ..studio.store import ENTRY_KINDS, Studio, StudioError
+from ..studio.store import ENTRY_KINDS, Studio, StudioError, recent_resumes
 
 Kind = Literal["section", "entry", "bullet"]
 
@@ -212,6 +212,10 @@ def studio_router(root: Path) -> APIRouter:
         return data, rendered
 
     # ---------- resumes ----------
+
+    @router.get("/resumes/recent")
+    def list_recent_resumes() -> list[dict[str, str]]:
+        return recent_resumes(root)
 
     @router.get("/resumes")
     def list_resumes() -> list[dict[str, Any]]:

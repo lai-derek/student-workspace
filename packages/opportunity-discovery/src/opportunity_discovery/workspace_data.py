@@ -16,7 +16,7 @@ from .tool_setup import repair_task
 def migrations() -> list[str]:
     collection = [f"collection/{name}" for name in dbm.migration_names()]
     # Keep the ten 0.6.0 collection migrations first and append later changes in order.
-    return [*collection[:10], "outreach/0001_manual_records", *collection[10:]]
+    return [*collection[:10], "outreach/0001_manual_records", *collection[10:], "outreach/0002_company_watch"]
 
 
 def migrate(root: Path) -> None:

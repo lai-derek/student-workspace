@@ -16,7 +16,9 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 ## Hard rules
 
 1. **AI is optional and off until connected.** The core works without a model.
-   AI runs only when the student starts it. There is no telemetry. Before
+   AI runs when the student starts it, except for bounded automatic opportunity
+   evaluation after successful collection when a provider is connected. That
+   feature defaults on and is configurable per workspace. There is no telemetry. Before
    connecting, show what a run may send: the posting, résumé, relevant workspace
    knowledge and drafts. Keep never-held and semi-sensitive values out of model
    requests. Add a dependency only when a feature needs it.
