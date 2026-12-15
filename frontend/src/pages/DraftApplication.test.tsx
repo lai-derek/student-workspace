@@ -173,3 +173,254 @@ it("opens the form for the student to sign in, then scans that page", async () =
   expect(screen.getByText("Limit 200 words")).toBeTruthy();
   expect(screen.getByText(/Check this yourself in the application browser/)).toBeTruthy();
 });
+
+it("builds and saves a tailored résumé, offers the new version for manual PDF attachment, and preserves unsaved form state", async () => {
+  const url = "https://company.example/apply";
+  const letter = "applications/example/letter.pdf";
+  const oldResume = "applications/example/old-resume.pdf";
+  const frozen = "applications/example/Application Version 2.pdf";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  let resumeVersions = [{ version_id: "ver_1", label: "General · Pinned" }];
+  const baseView = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true,
+    selectable_files: [{ path: letter }, { path: oldResume }],
+    package: {
+      url, warnings: [], answers: { project: "Initial draft." },
+      files: [{ path: letter, name: "letter.pdf", sha256: "a".repeat(64) }],
+      uploads: { resume_file: [letter] },
+      resume: { path: letter, name: "letter.pdf", marked: true },
+      fields: [
+        { ...field, id: "project", label: "Describe the project" },
+        { ...field, id: "resume_file", kind: "file", label: "Upload résumé" },
+      ],
+    },
+  };
+  const tailoringInitial = {
+    starting_points: [{ id: "ver_1", label: "General · Pinned" }],
+    binding: null,
+    proposal: null,
+  };
+  const tailoringProposed = {
+    starting_points: tailoringInitial.starting_points,
+    binding: "bind_tailored",
+    proposal: {
+      starting_point: "ver_1",
+      preview: true,
+      reader_rounds: 1,
+      stop: "Readers raised no consequential findings",
+      plan: { questions: [], highlights: ["Highlighted systems lab project."] },
+      checks: { errors: [], warnings: [], pages: 1, coverage: { covered: 6, missing: 0 } },
+      findings: [],
+    },
+  };
+  const tailoringSaved = {
+    ...tailoringProposed,
+    proposal: {
+      ...tailoringProposed.proposal,
+      saved: {
+        version: "ver_2",
+        wording_reviews: ["/review/wording?request=requests/req_1&version=ver_2"],
+      },
+    },
+  };
+
+  let tailoringState: Record<string, unknown> = tailoringInitial;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: true, api_key: false });
+    if (path.endsWith("/ai/models/chatgpt")) return Response.json({ models: ["gpt-6.2-sol"] });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (init?.method === "POST" && path.endsWith("/tailoring")) {
+      tailoringState = tailoringProposed;
+      return Response.json(tailoringState);
+    }
+    if (init?.method === "POST" && path.endsWith("/tailoring/save")) {
+      resumeVersions = [
+        { version_id: "ver_1", label: "General · Pinned" },
+        { version_id: "ver_2", label: "Application · Version 2" },
+      ];
+      tailoringState = tailoringSaved;
+      return Response.json({ version: "ver_2", wording_reviews: tailoringSaved.proposal.saved.wording_reviews });
+    }
+    if (path.endsWith("/tailoring")) return Response.json(tailoringState);
+    if (init?.method === "POST" && path.endsWith("/resume-pdf")) {
+      return Response.json({
+        ...baseView,
+        resume_versions: resumeVersions,
+        selectable_files: [{ path: letter }, { path: oldResume }, { path: frozen }],
+        attached: frozen,
+      });
+    }
+    return Response.json({ ...baseView, resume_versions: resumeVersions });
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  const oldResumeBox = screen.getByRole<HTMLInputElement>("checkbox", { name: oldResume });
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+
+  fireEvent.change(answer, { target: { value: "Unsaved edited answer." } });
+  fireEvent.click(oldResumeBox);
+  const oldUploadSelect = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Upload field for " + oldResume });
+  fireEvent.change(oldUploadSelect, { target: { value: "resume_file" } });
+  fireEvent.change(markSelect, { target: { value: oldResume } });
+  expect(confirm.disabled).toBe(true);
+
+  await waitFor(() => expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Build résumé proposal" }).disabled,
+  ).toBe(false));
+  const documentGetsBefore = fetch.mock.calls.filter(([path]) => path.endsWith("/document")).length;
+  const aiCallsBefore = fetch.mock.calls.filter(([path]) => path.includes("/ai/")).length;
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Pinned starting point" }), { target: { value: "ver_1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Build résumé proposal" }));
+
+  const saveVersion = await screen.findByRole("button", { name: "Save structure as a new version" });
+  expect(screen.getByText("Highlighted systems lab project.")).toBeTruthy();
+  fireEvent.click(saveVersion);
+
+  const attachNew = await screen.findByRole("button", { name: "Attach PDF of Application · Version 2" });
+  expect(attachNew).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: frozen })).toBeNull();
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/resume-pdf"))).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/edit"))).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/confirm"))).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/browser/submit"))).toBe(false);
+  expect(fetch.mock.calls.filter(([path]) => path.endsWith("/document")).length).toBe(documentGetsBefore);
+  expect(fetch.mock.calls.filter(([path]) => path.includes("/ai/")).length).toBe(aiCallsBefore);
+
+  expect(answer.value).toBe("Unsaved edited answer.");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter }).checked).toBe(true);
+  expect(oldResumeBox.checked).toBe(true);
+  expect(oldUploadSelect.value).toBe("resume_file");
+  expect(markSelect.value).toBe(oldResume);
+  expect(confirm.disabled).toBe(true);
+
+  fireEvent.click(attachNew);
+  const frozenBox = await screen.findByRole<HTMLInputElement>("checkbox", { name: frozen });
+  expect(frozenBox.checked).toBe(true);
+  expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/resume-pdf"))![1]!.body as string)).toEqual({
+    version_id: "ver_2",
+  });
+  expect(answer.value).toBe("Unsaved edited answer.");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter }).checked).toBe(true);
+  expect(oldResumeBox.checked).toBe(true);
+  expect(oldUploadSelect.value).toBe("resume_file");
+  expect(markSelect.value).toBe(oldResume);
+  expect(confirm.disabled).toBe(true);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/confirm"))).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/browser/submit"))).toBe(false);
+});
+
+it("preserves unsaved form state when tailoring save, version refresh, or PDF attachment fails", async () => {
+  const url = "https://company.example/apply";
+  const letter = "applications/example/letter.pdf";
+  const notes = "applications/example/notes.pdf";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const baseView = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true,
+    selectable_files: [{ path: letter }, { path: notes }],
+    resume_versions: [{ version_id: "ver_1", label: "General · Pinned" }],
+    package: {
+      url, warnings: [], answers: { project: "Initial draft." },
+      files: [{ path: letter, name: "letter.pdf", sha256: "a".repeat(64) }],
+      resume: { path: letter, name: "letter.pdf", marked: true },
+      fields: [{ ...field, id: "project", label: "Describe the project" }],
+    },
+  };
+  const proposed = {
+    starting_points: [{ id: "ver_1", label: "General · Pinned" }],
+    binding: "bind_fail_test",
+    proposal: {
+      starting_point: "ver_1",
+      preview: true,
+      reader_rounds: 1,
+      stop: "Readers raised no consequential findings",
+      plan: { questions: [] },
+      checks: { errors: [], warnings: [], pages: 1, coverage: { covered: 4, missing: 0 } },
+      findings: [],
+    },
+  };
+
+  let saveAttempt = 0;
+  let draftGetCount = 0;
+  let tailoringState: Record<string, unknown> = proposed;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (init?.method === "POST" && path.endsWith("/tailoring/save")) {
+      saveAttempt += 1;
+      if (saveAttempt === 1) {
+        return Response.json({ detail: "Proposal expired." }, { status: 400 });
+      }
+      tailoringState = {
+        ...proposed,
+        proposal: { ...proposed.proposal, saved: { version: "ver_2", wording_reviews: [] } },
+      };
+      return Response.json({ version: "ver_2", wording_reviews: [] });
+    }
+    if (path.endsWith("/tailoring")) return Response.json(tailoringState);
+    if (init?.method === "POST" && path.endsWith("/resume-pdf")) {
+      return Response.json({ detail: "PDF export failed." }, { status: 500 });
+    }
+    draftGetCount += 1;
+    if (draftGetCount >= 2) {
+      return Response.json({ detail: "Version refresh failed." }, { status: 500 });
+    }
+    return Response.json(baseView);
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+
+  fireEvent.change(answer, { target: { value: "Unsaved answer before failures." } });
+  fireEvent.click(notesBox);
+  fireEvent.change(markSelect, { target: { value: notes } });
+
+  const saveVersion = await screen.findByRole("button", { name: "Save structure as a new version" });
+  fireEvent.click(saveVersion);
+  expect((await screen.findByText("Proposal expired.")).textContent).toBe("Proposal expired.");
+  expect(draftGetCount).toBe(1);
+  expect(answer.value).toBe("Unsaved answer before failures.");
+  expect(notesBox.checked).toBe(true);
+  expect(markSelect.value).toBe(notes);
+  expect(confirm.disabled).toBe(true);
+
+  fireEvent.click(saveVersion);
+  expect((await screen.findByText("Version refresh failed.")).textContent).toBe("Version refresh failed.");
+  expect((await screen.findByRole("link", { name: "Open the new version" })).getAttribute("href")).toBe("/resumes/ver_2");
+  expect(answer.value).toBe("Unsaved answer before failures.");
+  expect(notesBox.checked).toBe(true);
+  expect(markSelect.value).toBe(notes);
+  expect(confirm.disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Attach PDF of General · Pinned" }));
+  expect((await screen.findByText("PDF export failed.")).textContent).toBe("PDF export failed.");
+  expect(answer.value).toBe("Unsaved answer before failures.");
+  expect(notesBox.checked).toBe(true);
+  expect(markSelect.value).toBe(notes);
+  expect(confirm.disabled).toBe(true);
+});

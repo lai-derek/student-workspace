@@ -196,7 +196,7 @@ class Studio:
 
     # ---------- library ----------
 
-    def create_entry(self, kind: str, title: str, **fields: Any) -> str:
+    def create_entry(self, kind: str, title: str, *, studio_only: bool = False, **fields: Any) -> str:
         if kind not in ENTRY_KINDS:
             raise StudioError(f"entry kind must be one of {', '.join(ENTRY_KINDS)}")
         values = self._entry_values({"title": title, **fields})
@@ -205,13 +205,14 @@ class Studio:
         with self.transaction() as c:
             c.execute(
                 "INSERT INTO entries (id, kind, title, url, tech, details, subtitle, location, dates, note,"
-                " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " created_at, updated_at, studio_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry_id,
                     kind,
                     *(values.get(f, None if f == "url" else "") for f in ENTRY_FIELDS),
                     now,
                     now,
+                    studio_only,
                 ),
             )
         return entry_id
@@ -241,13 +242,15 @@ class Studio:
                 (*values.values(), utc_now(), entry_id),
             )
 
-    def create_bullet(self, entry_id: str, text: str) -> str:
+    def create_bullet(self, entry_id: str, text: str, *, studio_only: bool = False) -> str:
         text = _text(text, "bullet")
         self._one("SELECT id FROM entries WHERE id = ?", [entry_id], "entry")
         bullet_id = _id("bul")
         now = utc_now()
         with self.transaction() as c:
-            c.execute("INSERT INTO bullets VALUES (?,?,?,?,?)", (bullet_id, entry_id, text, now, now))
+            c.execute(
+                "INSERT INTO bullets VALUES (?,?,?,?,?,?)", (bullet_id, entry_id, text, now, now, studio_only)
+            )
         return bullet_id
 
     def add_variant(
@@ -276,12 +279,18 @@ class Studio:
 
     def library(self) -> list[dict[str, Any]]:
         """Every library entry with its bullets, for adding to a version."""
-        entries = [dict(row) for row in self.conn.execute("SELECT * FROM entries ORDER BY kind, title")]
+        entries = [
+            dict(row)
+            for row in self.conn.execute("SELECT * FROM entries WHERE NOT studio_only ORDER BY kind, title")
+        ]
         for entry in entries:
+            entry.pop("studio_only")
             entry["bullets"] = [
                 dict(row)
                 for row in self.conn.execute(
-                    "SELECT id, text FROM bullets WHERE entry_id = ? ORDER BY created_at, id", (entry["id"],)
+                    "SELECT id, text FROM bullets WHERE entry_id = ? AND NOT studio_only"
+                    " ORDER BY created_at, id",
+                    (entry["id"],),
                 )
             ]
         return entries
@@ -465,13 +474,14 @@ class Studio:
                 ),
             )
             self.conn.execute(
-                "INSERT INTO version_entries SELECT ?, entry_id, position, hidden FROM version_entries"
+                "INSERT INTO version_entries SELECT ?, entry_id, position, hidden, overrides"
+                " FROM version_entries"
                 " WHERE section_id = ?",
                 (section_id, section["id"]),
             )
         self.conn.execute(
             "INSERT INTO version_bullets SELECT ?, bullet_id, position, hidden, variant_id,"
-            " override_text, raw_typst FROM version_bullets WHERE version_id = ?",
+            " override_text, raw_typst, citations, wording_lock FROM version_bullets WHERE version_id = ?",
             (target_id, source_id),
         )
 
@@ -516,11 +526,16 @@ class Studio:
             "SELECT COUNT(*) FROM version_entries WHERE section_id = ?", (section_id,)
         ).fetchone()[0]
         with self.transaction() as c:
-            c.execute("INSERT INTO version_entries VALUES (?,?,?,0)", (section_id, entry_id, position))
+            c.execute(
+                "INSERT INTO version_entries (section_id, entry_id, position) VALUES (?,?,?)",
+                (section_id, entry_id, position),
+            )
             if with_bullets:
                 for i, bullet in enumerate(
                     c.execute(
-                        "SELECT id FROM bullets WHERE entry_id = ? ORDER BY created_at, id", (entry_id,)
+                        "SELECT id FROM bullets WHERE entry_id = ? AND NOT studio_only"
+                        " ORDER BY created_at, id",
+                        (entry_id,),
                     ).fetchall()
                 ):
                     c.execute(
@@ -530,10 +545,10 @@ class Studio:
                     )
             self._touch(version_id)
 
-    def add_bullet(self, version_id: str, entry_id: str, text: str) -> str:
+    def add_bullet(self, version_id: str, entry_id: str, text: str, *, studio_only: bool = False) -> str:
         """A new library bullet under the entry, shown at the end of the entry in this version."""
         self._require_entry_in_version(version_id, entry_id)
-        bullet_id = self.create_bullet(entry_id, text)
+        bullet_id = self.create_bullet(entry_id, text, studio_only=studio_only)
         position = len(self._bullet_ids(version_id, entry_id))
         with self.transaction() as c:
             c.execute(
@@ -572,7 +587,8 @@ class Studio:
         override = None if text == row["library_text"] else text
         with self.transaction() as c:
             c.execute(
-                "UPDATE version_bullets SET override_text = ?, variant_id = NULL, raw_typst = NULL"
+                "UPDATE version_bullets SET override_text = ?, variant_id = NULL,"
+                " raw_typst = NULL, wording_lock = 0"
                 " WHERE version_id = ? AND bullet_id = ?",
                 (override, version_id, bullet_id),
             )
@@ -603,7 +619,8 @@ class Studio:
             )
         with self.transaction() as c:
             c.execute(
-                "UPDATE version_bullets SET variant_id = ?, override_text = NULL, raw_typst = NULL"
+                "UPDATE version_bullets SET variant_id = ?, override_text = NULL, raw_typst = NULL,"
+                " wording_lock = 0"
                 " WHERE version_id = ? AND bullet_id = ?",
                 (variant_id, version_id, bullet_id),
             )
@@ -770,6 +787,100 @@ class Studio:
             "entry in this version",
         )
 
+    def rename_section(self, version_id: str, section_id: str, title: str) -> None:
+        title = _text(title, "section title", limit=80)
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE version_sections SET title = ? WHERE id = ? AND version_id = ?",
+                (title, section_id, version_id),
+            )
+            self._touch(version_id)
+
+    def section_entries(self, version_id: str, section_id: str) -> list[dict[str, str]]:
+        return [
+            {"id": row[0]}
+            for row in self.conn.execute(
+                "SELECT ve.entry_id FROM version_entries ve JOIN version_sections s ON s.id = ve.section_id"
+                " WHERE s.id = ? AND s.version_id = ? ORDER BY ve.position",
+                (section_id, version_id),
+            )
+        ]
+
+    def order_tailored_bullets(self, version_id: str, entry_id: str, selected: list[str]) -> None:
+        for bullet_id in self._bullet_ids(version_id, entry_id):
+            self.set_hidden(version_id, "bullet", bullet_id, bullet_id not in selected)
+        for position, bullet_id in enumerate(selected):
+            self.move(version_id, "bullet", bullet_id, position)
+
+    def set_wording_lock(self, version_id: str, bullet_id: str, locked: bool) -> None:
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE version_bullets SET wording_lock = ? WHERE version_id = ? AND bullet_id = ?",
+                (locked, version_id, bullet_id),
+            )
+            self._touch(version_id)
+
+    def update_version_entry(self, version_id: str, entry_id: str, **fields: Any) -> None:
+        with self.transaction() as c:
+            row = self._one(
+                "SELECT ve.section_id, ve.overrides FROM version_entries ve JOIN version_sections s"
+                " ON s.id = ve.section_id WHERE s.version_id = ? AND ve.entry_id = ?",
+                [version_id, entry_id],
+                "entry",
+            )
+            if row["overrides"] is None:
+                self.update_entry(entry_id, **fields)
+                return
+            overrides = {**json.loads(row["overrides"]), **self._entry_values(fields)}
+            c.execute(
+                "UPDATE version_entries SET overrides = ? WHERE section_id = ? AND entry_id = ?",
+                (json.dumps(overrides), row["section_id"], entry_id),
+            )
+            self._touch(version_id)
+
+    def place_tailored_entry(
+        self, version_id: str, section_id: str, entry_id: str, fields: dict[str, Any]
+    ) -> None:
+        self._one(
+            "SELECT id FROM version_sections WHERE id = ? AND version_id = ?",
+            [section_id, version_id],
+            "section",
+        )
+        values = self._entry_values(fields)
+        with self.transaction() as c:
+            row = c.execute(
+                "SELECT ve.section_id, ve.overrides FROM version_entries ve JOIN version_sections s"
+                " ON s.id = ve.section_id WHERE s.version_id = ? AND ve.entry_id = ?",
+                (version_id, entry_id),
+            ).fetchone()
+            if row is None:
+                self.add_entry_to_section(section_id, entry_id, with_bullets=False)
+                old_section, old_fields = section_id, {}
+            else:
+                old_section, old_fields = row["section_id"], json.loads(row["overrides"] or "{}")
+            c.execute(
+                "UPDATE version_entries SET section_id = ?, hidden = 0, overrides = ?"
+                " WHERE section_id = ? AND entry_id = ?",
+                (section_id, json.dumps({**old_fields, **values}), old_section, entry_id),
+            )
+            self._touch(version_id)
+
+    def set_tailored_citations(self, version_id: str, bullet_id: str, citations: list[str]) -> None:
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE version_bullets SET citations = ? WHERE version_id = ? AND bullet_id = ?",
+                (json.dumps(citations), version_id, bullet_id),
+            )
+            self._touch(version_id)
+
+    def _bullet_evidence(self, bullet: sqlite3.Row) -> list[dict[str, Any]]:
+        notes = {note["id"]: note for note in self._linked_evidence("bullet", bullet["bullet_id"])}
+        for identifier in json.loads(bullet["citations"]):
+            row = self.conn.execute("SELECT * FROM evidence_notes WHERE id = ?", (identifier,)).fetchone()
+            if row is not None:
+                notes.setdefault(identifier, dict(row))
+        return list(notes.values())
+
     def version(self, version_id: str) -> dict[str, Any]:
         """Everything the editor shows for one version, including hidden items."""
         row = self._one(
@@ -798,7 +909,8 @@ class Studio:
         ).fetchall():
             entries = []
             for entry in self.conn.execute(
-                "SELECT e.*, ve.hidden FROM version_entries ve JOIN entries e ON e.id = ve.entry_id"
+                "SELECT e.*, ve.hidden, ve.overrides FROM version_entries ve"
+                " JOIN entries e ON e.id = ve.entry_id"
                 " WHERE ve.section_id = ? ORDER BY ve.position",
                 (section["id"],),
             ).fetchall():
@@ -818,6 +930,7 @@ class Studio:
                             "override_text": bullet["override_text"],
                             "variant_id": bullet["variant_id"],
                             "raw_typst": bullet["raw_typst"],
+                            **({"keep_wording": True} if bullet["wording_lock"] else {}),
                             "hidden": bool(bullet["hidden"]),
                             "variants": [
                                 dict(v)
@@ -827,7 +940,7 @@ class Studio:
                                     (bullet["bullet_id"],),
                                 )
                             ],
-                            "evidence": self._linked_evidence("bullet", bullet["bullet_id"]),
+                            "evidence": self._bullet_evidence(bullet),
                         }
                     )
                 entries.append(
@@ -835,6 +948,7 @@ class Studio:
                         "id": entry["id"],
                         "kind": entry["kind"],
                         **{field: entry[field] for field in ENTRY_FIELDS},
+                        **json.loads(entry["overrides"] or "{}"),
                         "hidden": bool(entry["hidden"]),
                         "evidence": self._linked_evidence("entry", entry["id"]),
                         "bullets": bullets,

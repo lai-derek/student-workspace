@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { request } from "../api";
-import { Button, Card, ErrorNote, Field } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field } from "../kit";
 
 const PdfView = lazy(() => import("../PdfView"));
 
@@ -13,17 +13,23 @@ interface TailoringView {
     preview: boolean;
     reader_rounds: number;
     stop: string;
-    plan: { questions: string[] };
-    checks: { errors: string[]; pages: number; coverage: { covered: number; missing: number } };
+    plan: { questions?: string[]; highlights?: string[] };
+    checks: {
+      errors: string[];
+      warnings?: string[];
+      pages: number;
+      coverage: { covered: number; missing: number };
+    };
     findings: { id: string; reader: string; quote: string; comment: string }[];
-    saved?: { version: string; wording_reviews: string[] };
+    saved?: { version: string; wording_reviews?: string[] };
   } | null;
 }
 
-export default function TailoredResume({ endpoint, source, model }: {
+export default function TailoredResume({ endpoint, source, model, onSaved }: {
   endpoint: string;
   source: "chatgpt" | "api_key";
   model: string;
+  onSaved?: () => void;
 }) {
   const [view, setView] = useState<TailoringView>();
   const [starter, setStarter] = useState("");
@@ -44,6 +50,14 @@ export default function TailoredResume({ endpoint, source, model }: {
   }, [endpoint]);
 
   const proposal = view?.proposal;
+  const errors = proposal?.checks?.errors ?? [];
+  const warnings = proposal?.checks?.warnings ?? [];
+  const highlights = proposal?.plan?.highlights ?? [];
+  const questions = proposal?.plan?.questions ?? [];
+  const findings = proposal?.findings ?? [];
+  const wordingReviews = proposal?.saved?.wording_reviews ?? [];
+  const canSave = Boolean(proposal?.preview && view?.binding && errors.length === 0);
+
   return (
     <Card title="Tailor résumé">
       <ErrorNote error={error} />
@@ -66,25 +80,66 @@ export default function TailoredResume({ endpoint, source, model }: {
           <p>Starting point {view?.starting_points.find((item) => item.id === proposal.starting_point)?.label ?? proposal.starting_point}</p>
           <p>{proposal.stop}. Reader rounds {proposal.reader_rounds}.</p>
           <p>Pages {proposal.checks.pages}. Posting terms covered {proposal.checks.coverage.covered}. Missing {proposal.checks.coverage.missing}.</p>
-          {proposal.checks.errors.length > 0 && <ul>{proposal.checks.errors.map((item) => <li key={item}>{item}</li>)}</ul>}
-          {proposal.findings.map((finding, index) => (
-            <section key={index}><p><strong>{finding.reader} reader</strong></p>
+          {highlights.length > 0 && (
+            <section aria-label="Key changes">
+              <p><strong>Key changes</strong></p>
+              <ul>{highlights.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            </section>
+          )}
+          {errors.length > 0 && (
+            <section role="alert" aria-label="Blocking issues">
+              <p><Badge tone="error">Blocked</Badge> <strong>Fix before saving</strong></p>
+              <ul>{errors.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            </section>
+          )}
+          {warnings.length > 0 && (
+            <section aria-label="Advisory warnings">
+              <p>
+                <Badge tone="warning">Advisory</Badge>{" "}
+                <strong>{errors.length > 0 ? "Warnings" : "Warnings (save still allowed)"}</strong>
+              </p>
+              <ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            </section>
+          )}
+          {findings.map((finding, index) => (
+            <section key={finding.id || index}><p><strong>{finding.reader} reader</strong></p>
               <blockquote>{finding.quote}</blockquote><p>{finding.comment}</p></section>
           ))}
-          {proposal.plan.questions.length > 0 && <ul>{proposal.plan.questions.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+          {questions.length > 0 && (
+            <section aria-label="Open questions">
+              <p><strong>Questions</strong></p>
+              <ul>{questions.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            </section>
+          )}
           {proposal.preview && <Button onClick={() => setPreview(!preview)}>{preview ? "Hide PDF" : "Show proposed PDF"}</Button>}
-          {preview && <Suspense fallback={<p>Loading PDF…</p>}>
+          {preview && proposal.preview && <Suspense fallback={<p>Loading PDF…</p>}>
             <PdfView url={endpoint + "/preview?" + view?.binding} />
           </Suspense>}
           {proposal.preview && !proposal.saved && (
-            <Button disabled={busy || !view?.binding} onClick={() => void perform(async () => {
-              await request("POST", endpoint + "/save", { binding: view!.binding });
-              return request<TailoringView>("GET", endpoint);
-            })}>Save structure as a new version</Button>
+            <Button disabled={busy || !canSave} onClick={() => {
+              if (!canSave || !view?.binding) return;
+              void perform(async () => {
+                await request("POST", endpoint + "/save", { binding: view.binding });
+                onSaved?.();
+                return request<TailoringView>("GET", endpoint);
+              });
+            }}>Save structure as a new version</Button>
           )}
           {proposal.saved && <div>
             <p><Link to={"/resumes/" + proposal.saved.version}>Open the new version</Link></p>
-            {proposal.saved.wording_reviews.map((url, index) => <p key={url}><Link to={url}>Review suggested wording {index + 1}</Link></p>)}
+            {wordingReviews.length > 0 ? (
+              <section aria-label="Wording reviews">
+                <p>
+                  <Badge tone="neutral">Wording reviews</Badge>{" "}
+                  Review or revisit suggested wording created with this version:
+                </p>
+                <ul>
+                  {wordingReviews.map((url, index) => (
+                    <li key={url}><Link to={url}>Review suggested wording {index + 1}</Link></li>
+                  ))}
+                </ul>
+              </section>
+            ) : <p className="muted small">No wording reviews were created.</p>}
           </div>}
         </>
       )}

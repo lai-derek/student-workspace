@@ -56,12 +56,12 @@ def hashes(root: Path) -> dict[str, str]:
 
 @pytest.fixture
 def later_studio(tmp_path, monkeypatch):
-    """A later app version whose resume database gains a fourth migration."""
+    """A later app version whose résumé database gains one migration."""
     folder = tmp_path / "later-migrations"
     folder.mkdir()
     for path in db.MIGRATIONS.glob("*.sql"):
         (folder / path.name).write_bytes(path.read_bytes())
-    later = folder / "0004_later.sql"
+    later = folder / f"{len(db.migration_names()) + 1:04d}_later.sql"
     later.write_text("ALTER TABLE resumes ADD COLUMN later_note TEXT;\n", encoding="utf-8")
 
     def use() -> Path:
@@ -132,7 +132,7 @@ def test_older_data_is_backed_up_migrated_and_recorded(tmp_path, later_studio):
     assert {entry["path"]: entry["sha256"] for entry in listed}.items() >= {
         key: value for key, value in before.items() if not key.endswith(".sqlite3")
     }.items()
-    assert metadata["tools"][0]["data_version"] == 4
+    assert metadata["tools"][0]["data_version"] == data_version("student-workspace")
     with Studio(root) as studio:
         columns = {row[1] for row in studio.conn.execute("PRAGMA table_info(resumes)")}
         assert "later_note" in columns and studio.resumes()[0]["id"] == resume
@@ -296,7 +296,7 @@ def test_a_frozen_workspace_from_every_released_data_version_migrates(tmp_path, 
 def test_released_data_versions_have_frozen_workspaces():
     """A release that changes data adds its frozen workspace here, and none is ever deleted."""
     frozen = sorted(path.stem for path in FROZEN.glob("*.zip"))
-    assert {"0.6.0", "0.7.1", "0.7.2"}.issubset(frozen)
+    assert {"0.6.0", "0.7.1", "0.7.2", "0.7.3"}.issubset(frozen)
 
 
 def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tmp_path, monkeypatch):
@@ -343,7 +343,7 @@ def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tm
     monkeypatch.setattr(discovery_data, "migrations", lambda: collection)
     with pytest.raises(NewerDataError) as refused:
         pending_migrations(root)
-    assert refused.value.needed == "0.7.2"
+    assert refused.value.needed == "0.7.3"
     assert refused.value.backup == result["backup"]
 
 
@@ -374,7 +374,7 @@ def test_frozen_outreach_survives_backup_restore_and_a_later_migration(tmp_path,
     migrations = discovery_data.migrations()
     monkeypatch.setattr(discovery_data, "migrations", lambda: [*migrations, "outreach/synthetic-later"])
     result = migrate_workspace(root)
-    assert result["migrated"] == ["opportunity-discovery"]
+    assert result["migrated"] == ["student-workspace", "opportunity-discovery"]
     assert pending_migrations(root) == []
     assert (root / path).read_bytes() == before
     with zipfile.ZipFile(root / result["backup"]) as archive:
@@ -456,7 +456,7 @@ def test_upgrade_from_0_7_1_preserves_home_opt_out_and_existing_outreach(tmp_pat
 
     root = workspace(tmp_path)
     restore_workspace_backup(root, FROZEN / "0.7.1.zip", pre_restore_path=tmp_path / "before.zip")
-    assert pending_migrations(root) == ["opportunity-discovery"]
+    assert pending_migrations(root) == ["student-workspace", "opportunity-discovery"]
     assert settings(root).auto_evaluate
     previous = HomeSettings(auto_evaluate=False, daily_cap=6, shortlist_count=4, freshness="7d")
     save_settings(root, previous)
@@ -465,7 +465,7 @@ def test_upgrade_from_0_7_1_preserves_home_opt_out_and_existing_outreach(tmp_pat
     before = (root / STATE_DIR / "opportunity-discovery/outreach.json").read_bytes()
 
     result = migrate_workspace(root)
-    assert result["migrated"] == ["opportunity-discovery"]
+    assert result["migrated"] == ["student-workspace", "opportunity-discovery"]
     assert settings(root) == previous
     assert outreach.load(root).companies == [company]
     assert (root / STATE_DIR / "opportunity-discovery/outreach.json").read_bytes() == before

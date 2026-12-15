@@ -36,6 +36,14 @@ Describe AI collaboration positively and accurately through supported contributi
 
 ## Draft for the reader
 
+<!-- studio-author:start -->
+Identify what the posting and target audience would value most and choose the strongest supported angle on each experience. Let the posting drive the emphasis—including mixed or hybrid roles—rather than forcing content into fixed job categories, weights, or templates.
+
+Aim for punchy, specific, memorable writing: a reader skimming the first few lines should immediately grasp the strongest relevant accomplishment, while a technical reader looking closer finds real substance. Leave methodology and interview-style explanations off the page unless they directly strengthen the case.
+
+Tailor supporting sections—such as coursework, honors, technology lines, activities, and grouped skills—alongside bullets so the whole document reinforces the same target angle. Preserve accepted phrasing, student corrections, and accurate collaborative ownership without apologetic hedging or invented facts.
+<!-- studio-author:end -->
+
 A good default baseline is direct and confident: a clear claim, substantial evidence, concise interpretation, and personality connected to the point. Name supported accomplishments and ownership without apologetic hedging. Confidence comes from actions, results, and judgment, not inflated adjectives. A selection answer may lead with achievement; mentoring may lead with background or a concrete question.
 
 Match the relationship and the user's voice, not automatically the assistant's conversational manner; follow explicit constraints. For substantial new prose, use the designated voice sample linked from `knowledge/PROFILE.md` if it is not already available in context. Borrow its explanatory structure and diction, not its facts or phrases. Reuse that reading on follow-up edits. Preserve direct opinions, unusual details, and natural sentence movement. Expressiveness need not mean flowery anecdotes, inserted jokes, slogans, or extended introspection. Prefer a developed example to an inventory when the prompt asks for a story. Explain technical terms through observable actions or decisions.

@@ -91,6 +91,7 @@ def layout(positions: dict[str, Any], margin: float) -> dict[str, Any]:
         end = ends.get(start["id"], start)
         boxes[start["id"]] = {
             "page": start["page"],
+            "end_page": end["page"],
             "x": start["x"],
             "top": start["y"],
             # The end marker sits on the last line's top; add roughly one line of height.

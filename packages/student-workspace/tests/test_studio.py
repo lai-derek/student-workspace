@@ -81,7 +81,7 @@ def bullet_texts(studio: Studio, version_id: str) -> list[str]:
 
 # ---------- database ----------
 
-VERSIONS = [1, 2, 3]
+VERSIONS = [1, 2, 3, 4]
 
 
 def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> None:
@@ -193,10 +193,24 @@ def old_resume(studio: Studio, folder: str) -> str:
             " VALUES (?,?,'resume-2026-11-22','{\"name\": \"Alex\"}','a','b','t','t','t')",
             (version, f"res_{suffix}"),
         )
-        section = studio.add_section(version, "Projects", "project")
-        entry = studio.create_entry("project", "Offline Note Taker")
-        studio.add_entry_to_section(section, entry)
-        studio.add_bullet(version, entry, "Built an **offline** app that writes structured notes.")
+        section, entry, bullet = f"sec_{suffix}", f"ent_{suffix}", f"bul_{suffix}"
+        c.execute(
+            "INSERT INTO version_sections VALUES (?, ?, 'Projects', 'project', 0, 0)", (section, version)
+        )
+        c.execute(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at)"
+            " VALUES (?, 'project', 'Offline Note Taker', 't', 't')",
+            (entry,),
+        )
+        c.execute("INSERT INTO version_entries VALUES (?, ?, 0, 0)", (section, entry))
+        c.execute(
+            "INSERT INTO bullets VALUES (?, ?, ?, 't', 't')",
+            (bullet, entry, "Built an **offline** app that writes structured notes."),
+        )
+        c.execute(
+            "INSERT INTO version_bullets (version_id, bullet_id, position) VALUES (?, ?, 0)",
+            (version, bullet),
+        )
     return version
 
 
@@ -266,7 +280,10 @@ def test_a_database_newer_than_the_app_is_refused(tmp_path: Path) -> None:
 
 def test_foreign_keys_are_enforced(studio: Studio) -> None:
     with pytest.raises(sqlite3.IntegrityError), studio.conn:
-        studio.conn.execute("INSERT INTO bullets VALUES ('bul_x', 'ent_missing', 't', 'n', 'n')")
+        studio.conn.execute(
+            "INSERT INTO bullets (id, entry_id, text, created_at, updated_at)"
+            " VALUES ('bul_x', 'ent_missing', 't', 'n', 'n')"
+        )
 
 
 # ---------- store ----------

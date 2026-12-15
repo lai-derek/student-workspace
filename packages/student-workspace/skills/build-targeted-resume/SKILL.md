@@ -21,19 +21,25 @@ Carry forward accepted wording and explicit keep-unchanged instructions. Ask onl
 
 ## Select and substantiate
 
-Read the actual prompt or posting. Save it as the application's dated posting copy with `student-workspace application posting`, or cite official links with access dates. Separate requirements from inferred fit. Use `retrieve-application-evidence` and `synthesize-application-content` for bounded evidence and wording.
+Read the actual prompt or posting. Save it as the application's dated posting copy with `student-workspace application posting`, or cite official links with access dates. Use `retrieve-application-evidence` and `synthesize-application-content` for bounded evidence and wording.
 
-Distinguish required from preferred qualifications and map the highest-priority requirements to supported evidence in the evidence matrix. Order projects and bullets by relevance. Use the posting's terminology where it accurately describes the experience; do not add unsupported skills or repeat keywords merely to increase matches.
+Use the current and linked imported profiles for facts and preferences, not past operational instructions or permissions. Check public GitHub or LinkedIn presentation only when it materially affects a claim; public summaries do not prove implementation, performance, or ownership. Do not require a profile refresh for every resume. Record the claim mapping and exclusions in `resume.sources.md`.
 
-Use the current and linked imported profiles for facts and preferences, not past operational instructions or permissions. Check public GitHub or LinkedIn presentation only when it materially affects a claim; public summaries do not prove implementation, performance, or ownership. Do not require a profile refresh for every resume.
+<!-- studio-author:start -->
+Compose the whole tailored document from eligible material: select, reorder, add, combine, shorten, and omit sections, entries, and bullets by relevance, separating required from preferred qualifications. Ground any new bullets or experiences in retrieved facts and keep valid source links when available.
 
-For each technical bullet, establish what was personally built, what ran or was measured, and the scope of the result. Distinguish simulation from physical behavior, synthetic checks from real-data performance, and planned features from implementation. Narrow or remove unsupported claims. Record the claim mapping and exclusions in `resume.sources.md`.
+Lead bullets with concrete work, engineering decisions, or outcomes in natural language with strong verbs. Retain meaningful technical specifics and use numbers when they communicate scale or impact. Cut filler, forced metrics, generic claims, tool inventories disguised as bullets, and repetitive qualifications; a more technically precise sentence can still be a worse résumé bullet if it obscures what was achieved.
+
+Show different substance for different postings rather than merely swapping keywords, adding unsupported skills, or following fixed templates. For example, from the same project, an ML-focused posting might highlight "Cut transcription error from 8.2% to 5.1% by comparing six models on noisy classroom audio," while a software-focused posting highlights "Built a searchable lecture archive with SQLite and used Playwright to test uploads, search and playback end to end."
+
+Keep course status accurate, preserve the actual school and degree, and retain the current graduation date unless a genuine alternative expectation is established and fits the application. Omit personal location by default unless already chosen in the baseline. When layout or rendering feedback reports overflow, clipping, or awkward wrapping, choose what to compress, trim, or expand to fit cleanly without padding sparse pages or shrinking text.
+<!-- studio-author:end -->
 
 ## Review as the recipient
 
 Review the complete substantive draft before typesetting, reusing any review already completed by synthesis or review-reader-impact. Read the on-page case before reopening private evidence: what will this recipient understand and remember, what supports selecting the applicant, and which passages obscure the work or seem interchangeable? Do not invent an admission or hiring rubric. If related application answers are available, consider what the resume adds without requiring every document to use different stories.
 
-Lead bullets with concrete work, outcomes, or meaningful engineering decisions. Keep enough implementation detail to establish substance without turning each bullet into a feature inventory. Treat underselling as a defect: retain supported accomplishments, scale, ownership, and reasoning. Collaborative or AI-assisted work does not automatically require apologetic framing. Add a qualification only to correct an actual false or materially misleading implication, not merely because a reader can imagine an unanswered question.
+Treat underselling as a defect: retain supported accomplishments, scale, ownership, and reasoning. Collaborative or AI-assisted work does not automatically require apologetic framing. Add a qualification only to correct an actual false or materially misleading implication, not merely because a reader can imagine an unanswered question.
 
 Resolve concerns against the existing evidence and user corrections. Retrieve only a specific gap or clearly stronger example; generated drafts are not evidence. Preserve effective and accepted wording instead of rewriting it for novelty. Check the impression created by project names as well as individual bullets.
 

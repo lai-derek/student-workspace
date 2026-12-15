@@ -963,13 +963,18 @@ def test_application_document_saves_new_revisions_and_renders_the_latest(root, w
 
 
 @pytest.fixture
-def resume_link():
+def resume_link(monkeypatch):
+    from student_workspace.studio import tailoring
+
     requests = []
+    monkeypatch.setattr(
+        tailoring, "_link_target", lambda url: ("mail" if url.startswith("mailto:") else "web", "127.0.0.1")
+    )
 
     class LinkEndpoint(BaseHTTPRequestHandler):
         def do_HEAD(self):  # noqa: N802
             requests.append(self.path)
-            self.send_response(200)
+            self.send_response(404 if self.path.endswith("/notes") else 200)
             self.end_headers()
 
         def log_message(self, *args):
@@ -1021,7 +1026,7 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
                                     },
                                     {
                                         "id": unsupported["id"],
-                                        "text": "Invented a result",
+                                        "text": unsupported["text"],
                                         "evidence": ["missing"],
                                         "addresses": [],
                                     },
@@ -1056,9 +1061,10 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
     assert proposal["checks"]["pages"] == 1 and proposal["reader_rounds"] == 2
     assert set(checked_links) == {"/portfolio", "/portfolio/notes"}
     assert proposal["stop"] == "A finding repeated on the same passage"
-    assert any("What evidence supports" in question for question in proposal["plan"]["questions"])
+    assert any("citations" in warning for warning in proposal["checks"]["warnings"])
+    assert any("could not be reached" in warning for warning in proposal["checks"]["warnings"])
     chosen = proposal["plan"]["sections"][0]["entries"][0]["bullets"]
-    assert chosen[0]["evidence"] == [evidence] and len(chosen) == 1
+    assert chosen[0]["evidence"] == [evidence] and len(chosen) == 2 and chosen[1]["evidence"] == []
     preview = api.get(endpoint + "/preview")
     assert preview.status_code == 200, preview.text
     assert "tested it on the bench." in PdfReader(io.BytesIO(preview.content)).pages[0].extract_text()
@@ -1537,3 +1543,428 @@ def test_refresh_checks_imports_and_undoes_official_findings(
     assert saved_findings(root) == {}
     assert api.get(OPPORTUNITIES + "/items?view=home").json()["items"] == []
     assert len(load_current_queue(default_manifest_path(root), filename="candidates.jsonl")[1]) == 7
+
+
+def test_whole_resume_tailoring_export_and_interview_snapshot(root, wire, monkeypatch):
+    from student_workspace import submissions
+    from student_workspace.studio import export, review, tailoring
+
+    api = client(root)
+    connect(api)
+    failed_urls = []
+    monkeypatch.setattr(
+        tailoring, "_link_target", lambda url: ("mail" if url.startswith("mailto:") else "web", "127.0.0.1")
+    )
+
+    def unavailable(url, _address):
+        failed_urls.append(url)
+        return False
+
+    monkeypatch.setattr(tailoring, "_get_link", unavailable)
+    hidden_text = "Confidential invisible calibration fixture"
+    protected_text = "Published reproducible evaluation scripts and documented the data splits."
+    before = "Worked on a tool for lecture recordings."
+    with Studio(root) as studio:
+        _, starter = studio.create_resume(
+            "Synthetic general résumé",
+            header={
+                "name": "Casey Example",
+                "contact": [
+                    {"text": "casey@example.test", "url": "mailto:casey@example.test"},
+                    {"text": "Portfolio", "url": "https://portfolio.example.test"},
+                ],
+            },
+            skills=[{"label": "Tools", "value": "Python, C, SQLite, LTspice"}],
+        )
+        studio.set_pinned(starter, True)
+        education = studio.add_section(starter, "Education", "education")
+        school = studio.create_entry(
+            "education",
+            "Northfield Institute of Technology",
+            subtitle="B.S. Electrical Engineering",
+            dates="June 2028",
+            note="Coursework: Signals and Systems, Data Structures, Probability, Analog Circuits",
+        )
+        studio.add_entry_to_section(education, school)
+        projects = studio.add_section(starter, "Projects", "project")
+        archive = studio.create_entry("project", "Lecture Archive", dates="2025–2026")
+        oscillator = studio.create_entry("project", "Voltage-Controlled Oscillator", dates="2026")
+        studio.add_entry_to_section(projects, archive)
+        studio.add_entry_to_section(projects, oscillator)
+        broad = studio.add_bullet(starter, archive, before)
+        stored_wording = "Indexed lecture titles and speaker names for search."
+        outside_bullet = studio.create_bullet(archive, stored_wording)
+        protected = studio.add_bullet(starter, archive, "Shared scripts.")
+        studio.choose_variant(starter, protected, studio.add_variant(protected, protected_text))
+        oscillation = studio.add_bullet(starter, oscillator, "Built and tested a circuit on a breadboard.")
+        hidden = studio.add_bullet(starter, oscillator, hidden_text)
+        studio.set_hidden(starter, "bullet", hidden, True)
+        private = studio.add_evidence("Calibration private fixture", hidden_text)
+        studio.link_evidence(private, "bullet", hidden)
+        library_entry = studio.create_entry(
+            "experience", "Northfield Campus Media", subtitle="Student developer"
+        )
+        library_bullet = studio.create_bullet(library_entry, "Maintained lecture uploads for campus media.")
+        original = studio.version(starter)
+        original_library = studio.library()
+        before_pdf = export.build(studio, starter, "pdf")
+
+    # These details are absent from the pinned document and its attached evidence.
+    knowledge = root / "knowledge" / "synthetic-projects.md"
+    knowledge.write_text(
+        "# Synthetic project notebook\n"
+        "Lecture Archive comparison: six ASR models on 280 noisy classroom recordings. "
+        "Held-out word error fell from 8.2% to 5.1%.\n"
+        "Lecture Archive: built a searchable SQLite archive and wrote Playwright tests for uploads, "
+        "search and playback. A newer count is 5,023 recordings after importing a second semester.\n"
+        "Oscillator: chose a Schmitt-trigger relaxation topology to tolerate noisy thresholds. "
+        "Modeled propagation delay in LTspice and measured a 210 Hz to 4.8 kHz range on the bench.\n"
+        "Instrumentation lab assistant: built a repeatable oscilloscope calibration "
+        "worksheet for four benches.\n"
+        "Student correction: expected graduation is December 2027 after the revised course plan. "
+        "Analog Circuits is in progress. Signals and Systems, Data Structures and Probability are complete.\n"
+        "Student ID: 777000111\n",
+        encoding="utf-8",
+    )
+    with Studio(root) as studio:
+        note_id = studio.add_evidence("Lecture Archive evaluation", "Held-out WER dropped from 8.2% to 5.1%.")
+
+    def bullet(identifier, text, evidence=()):
+        return {"id": identifier, "text": text, "evidence": list(evidence), "addresses": []}
+
+    def entry(identifier, bullets=(), **fields):
+        return {"id": identifier, "bullets": list(bullets), "fields": fields}
+
+    def layout(first, second, courses, skill_rows, *, date=None, experience=None):
+        sections = [
+            {"id": projects, "entries": [first, second]},
+            {"id": education, "entries": [entry(school, note=courses, dates=date)]},
+        ]
+        if experience:
+            sections.insert(
+                1, {"id": None, "kind": "experience", "title": "Experience", "entries": [experience]}
+            )
+        return {
+            "sections": sections,
+            "skills": skill_rows,
+            "questions": [],
+            "highlights": ["Led with the strongest relevant work."],
+        }
+
+    ml = "Cut transcription error from 8.2% to 5.1% by comparing six models on noisy classroom audio."
+    swe = (
+        "Built a searchable SQLite archive for about 5,000 lectures. "
+        "Tested upload, search and playback with Playwright."
+    )
+    ee = (
+        "Modeled Schmitt-trigger delay in LTspice and measured a 210 Hz to 4.8 kHz "
+        "tuning range on a breadboard."
+    )
+    audio_context = bullet(None, "Evaluated on a held-out set of 280 recordings from noisy classrooms.")
+    board_context = bullet(
+        None, "Used hysteresis to stabilize switching when the input crossed noisy thresholds."
+    )
+    small_osc = entry(oscillator, [bullet(oscillation, "Built and tested a circuit on a breadboard.")])
+    new_experience = entry(
+        None,
+        [bullet(None, "Wrote an oscilloscope calibration worksheet used across four benches.")],
+        title="Instrumentation Lab",
+        subtitle="Lab assistant",
+    )
+    new_experience["kind"] = "experience"
+    cases = {
+        "ml": (
+            "Applied ML Intern. Compare speech models, design held-out evaluations, "
+            "and interpret error metrics.",
+            layout(
+                entry(
+                    archive,
+                    [
+                        bullet(broad, ml, [note_id]),
+                        audio_context,
+                        bullet(protected, "Changed protected text."),
+                    ],
+                    tech="Python, speech evaluation",
+                ),
+                small_osc,
+                "Completed coursework: Probability, Signals and Systems",
+                [{"label": "Evaluation", "value": "Python, ASR benchmarking, held-out testing"}],
+            ),
+            ml,
+        ),
+        "swe": (
+            "Software Engineering Intern. Build data-backed applications and browser tests "
+            "for user workflows.",
+            layout(
+                entry(
+                    archive,
+                    [
+                        bullet(broad, swe),
+                        bullet(outside_bullet, stored_wording),
+                        bullet(protected, protected_text),
+                    ],
+                    tech="SQLite, Playwright",
+                ),
+                small_osc,
+                "Completed coursework: Data Structures",
+                [{"label": "Application development", "value": "Python, SQLite, Playwright"}],
+                experience=entry(
+                    library_entry, [bullet(library_bullet, "Maintained lecture uploads for campus media.")]
+                ),
+            ),
+            swe,
+        ),
+        "ee": (
+            "Electrical Engineering Intern. Simulate analog circuits, build prototypes and measure "
+            "bench performance. Expected graduation by December 2027.",
+            layout(
+                entry(oscillator, [bullet(oscillation, ee), board_context], tech="LTspice, oscilloscope"),
+                entry(archive, [bullet(protected, protected_text)]),
+                "Completed: Signals and Systems. In progress: Analog Circuits.",
+                [{"label": "Circuits and lab", "value": "LTspice, oscilloscopes, breadboard prototyping"}],
+                date="December 2027",
+                experience=new_experience,
+            ),
+            ee,
+        ),
+    }
+    artifact_dir = os.environ.get("STUDIO_EXAMPLE_DIR")
+    if artifact_dir:
+        Path(artifact_dir, "starting-point.pdf").write_bytes(before_pdf)
+        (Path(artifact_dir) / "synthetic-projects.md").write_text(
+            knowledge.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+    for role, (posting, authored, leading) in cases.items():
+        app = applications.start_application(root, title=f"Synthetic {role.upper()} internship")
+        identifier = app["application_id"]
+        applications.set_posting(root, identifier, posting)
+        applications.link_resume(root, identifier, starter, "Pinned starting point")
+        endpoint = f"/api/applications/{identifier}/drafting/tailoring"
+        calls_before = len(wire.calls)
+        wire.output.append(
+            [
+                call("read_file", {"path": "knowledge/synthetic-projects.md"}, 1),
+                call("search_resume_evidence", {"query": "Lecture Archive evaluation"}, 2),
+                call("search_resume_evidence", {"query": "Calibration private fixture"}, 3),
+                call("search_resume_library", {"query": "Northfield Campus Media"}, 4),
+                call("search_resume_library", {"query": "Lecture Archive"}, 5),
+            ]
+        )
+        if role == "ee":
+            bloated = json.loads(json.dumps(authored))
+            bloated["sections"][0]["entries"][0]["bullets"].extend(
+                bullet(None, f"Draft filler {index}. " + "Long layout example. " * 65) for index in range(8)
+            )
+            wire.output.append(message(bloated))
+        wire.output.extend([message(authored), message({"findings": []}), message({"findings": []})])
+        result = post(api, endpoint, {**MODEL, "starting_point": starter})
+        proposal = result["proposal"]
+        assert proposal["checks"]["pages"] == 1 and proposal["checks"]["errors"] == []
+        assert proposal["checks"]["warnings"]
+        assert proposal["plan"]["highlights"] and proposal["reader_rounds"] == 1
+        author_calls = [
+            body for _, body in wire.calls[calls_before:] if body["text"]["format"]["name"] == "resume_author"
+        ]
+        transmitted = json.dumps(author_calls)
+        assert (
+            "777000111" not in transmitted
+            and hidden_text not in transmitted
+            and "casey@example.test" not in transmitted
+        )
+        assert "5,023 recordings" in transmitted and "Northfield Campus Media" in transmitted
+        assert str(note_id) in transmitted and str(private) not in transmitted
+        for name in (
+            "retrieve-application-evidence",
+            "synthesize-application-content",
+            "build-targeted-resume",
+        ):
+            extract = tailoring._studio_skill(name, "author")
+            assert extract and extract in author_calls[0]["instructions"]
+        assert "<!-- studio-" not in author_calls[0]["instructions"]
+        if role == "ee":
+            revised = json.loads(author_calls[-1]["input"][0]["content"][0]["text"])
+            assert revised["code_checks"]["pages"] > 1 and revised["code_checks"]["overflow_passages"]
+            assert "5,023 recordings" in json.dumps(revised["research"])
+            assert leading in json.dumps(revised["prior"])
+        preview = api.get(endpoint + "/preview")
+        assert preview.status_code == 200, preview.text
+        preview_text = " ".join(PdfReader(io.BytesIO(preview.content)).pages[0].extract_text().split())
+        assert leading in preview_text and protected_text in preview_text
+        assert (stored_wording in preview_text) == (role == "swe")
+        assert hidden_text not in preview_text and "casey@example.test" in preview_text
+        post(api, endpoint + "/save", {"binding": "0" * 64}, status=400)
+        saved = post(api, endpoint + "/save", {"binding": result["binding"]})
+        with Studio(root) as studio:
+            for url in saved["wording_reviews"]:
+                query = parse_qs(urlsplit(url).query)
+                request_path = query["request"][0]
+                rows = review.wording_review(studio, request_path, saved["version"])["rows"]
+                for row in rows:
+                    review.choose(studio, request_path, row["key"], "use", saved["version"])
+        with Studio(root) as reopened:
+            after_pdf = export.build(reopened, saved["version"], "pdf")
+            after_text = " ".join(PdfReader(io.BytesIO(after_pdf)).pages[0].extract_text().split())
+            assert preview_text == after_text
+            copy = reopened.new_version(saved["version"])
+            assert (
+                " ".join(
+                    PdfReader(io.BytesIO(export.build(reopened, copy, "pdf"))).pages[0].extract_text().split()
+                )
+                == after_text
+            )
+            assert reopened.version(starter) == original and reopened.library() == original_library
+        sent = submissions.record_submission(root, identifier, version_id=saved["version"])
+        _, archive_structure, _ = submissions.recorded_resume_structure(
+            root, identifier, sent["submission_id"]
+        )
+        assert leading in json.dumps(archive_structure, ensure_ascii=False)
+        assert archive_structure["skills"] == authored["skills"]
+        post(api, f"/api/studio/versions/{copy}/entries/{school}", {"note": "Student-edited copy only."})
+        with Studio(root) as studio:
+
+            def education_data(version):
+                return next(
+                    e
+                    for section in studio.render_data(version)["sections"]
+                    for e in section["entries"]
+                    if e["id"] == school
+                )
+
+            assert education_data(copy)["note"] == "Student-edited copy only."
+            assert (
+                education_data(saved["version"])["note"]
+                == authored["sections"][-1]["entries"][0]["fields"]["note"]
+            )
+            assert "Coursework: Signals and Systems" in education_data(starter)["note"]
+        recall = api.get(f"/api/applications/{identifier}/interview-prep/{sent['submission_id']}")
+        assert recall.status_code == 200, recall.text
+        assert recall.json()["kind"] == "outline"
+        assert authored["skills"][0]["label"] in json.dumps(recall.json())
+        assert hidden_text not in json.dumps(archive_structure, ensure_ascii=False)
+        if role == "ee":
+            assert "December 2027" in json.dumps(archive_structure)
+            assert "Instrumentation Lab" in json.dumps(archive_structure)
+        if role == "ml":
+            assert note_id in json.dumps(archive_structure)
+        assert applications.find_application(root, identifier)["resume"]["version_id"] == starter
+        if artifact_dir:
+            Path(artifact_dir, f"{role}.pdf").write_bytes(after_pdf)
+            Path(artifact_dir, f"{role}.txt").write_text(after_text + "\n", encoding="utf-8")
+            Path(artifact_dir, f"{role}-posting.md").write_text(posting + "\n", encoding="utf-8")
+    assert failed_urls
+    assert not wire.output
+
+
+@pytest.mark.parametrize("template", ["jake", "classic", "modern"])
+def test_tailoring_sparse_page_is_readable_in_every_template(root, wire, template):
+    api = client(root)
+    connect(api)
+    app = applications.start_application(root, title="Sensor Systems Intern")
+    endpoint = f"/api/applications/{app['application_id']}/drafting/tailoring"
+    with Studio(root) as studio:
+        _, starter = studio.create_resume(
+            "Synthetic starter", header={"name": "Avery Example"}, template=template
+        )
+        studio.set_pinned(starter, True)
+        section = studio.add_section(starter, "Projects", "project")
+        entry = studio.create_entry("project", "Bench Logger")
+        studio.add_entry_to_section(section, entry)
+        text = "Measured a two millisecond sampling interval."
+        bullet = studio.add_bullet(starter, entry, text)
+    plan = {
+        "sections": [
+            {
+                "id": section,
+                "entries": [
+                    {"id": entry, "bullets": [{"id": bullet, "text": text, "evidence": [], "addresses": []}]}
+                ],
+            }
+        ],
+        "questions": [],
+    }
+    wire.output.extend([message(plan), message({"findings": []}), message({"findings": []})])
+    result = post(api, endpoint, {**MODEL, "starting_point": starter})
+    assert result["proposal"]["checks"]["errors"] == []
+    assert any("unused" in warning for warning in result["proposal"]["checks"]["warnings"])
+    with Studio(root) as studio:
+        studio.edit_bullet(starter, bullet, "Student updated the pinned version.")
+    assert api.get(endpoint + "/preview").status_code == 400
+    post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
+
+
+def test_tailoring_invalid_reference_keeps_inspectable_draft_and_blocks_save(root, wire):
+    api = client(root)
+    connect(api)
+    app = applications.start_application(root, title="Sensor Systems Intern")
+    endpoint = f"/api/applications/{app['application_id']}/drafting/tailoring"
+    with Studio(root) as studio:
+        _, starter = studio.create_resume("Synthetic starter", header={"name": "Avery Example"})
+        studio.set_pinned(starter, True)
+        section = studio.add_section(starter, "Projects", "project")
+        entry = studio.create_entry("project", "Bench Logger")
+        studio.add_entry_to_section(section, entry)
+        text = "Measured a two millisecond sampling interval."
+        bullet = studio.add_bullet(starter, entry, text)
+        hidden = studio.add_bullet(starter, entry, "Keep this hidden.")
+        studio.set_hidden(starter, "bullet", hidden, True)
+    plan = {
+        "sections": [
+            {
+                "id": section,
+                "entries": [
+                    {
+                        "id": entry,
+                        "bullets": [
+                            {"id": bullet, "text": text, "evidence": [], "addresses": []},
+                            {"id": hidden, "text": "Keep this hidden.", "evidence": [], "addresses": []},
+                        ],
+                    }
+                ],
+            }
+        ],
+        "questions": [],
+    }
+    wire.output.extend([message(plan), message(plan)])
+    result = post(api, endpoint, {**MODEL, "starting_point": starter})
+    assert result["proposal"]["preview"] and result["proposal"]["checks"]["errors"]
+    assert result["proposal"]["reader_rounds"] == 0 and not wire.output
+    pdf = api.get(endpoint + "/preview")
+    assert pdf.status_code == 200
+    extracted = PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
+    assert text in extracted and "Keep this hidden." not in extracted
+    post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
+
+
+def test_tailoring_rejects_unsafe_link_without_request(root, wire, monkeypatch):
+    from student_workspace.studio import tailoring
+
+    def unexpected(*_):
+        pytest.fail("An unsafe résumé URL was sent to the HTTP client.")
+
+    monkeypatch.setattr(tailoring, "_get_link", unexpected)
+    api = client(root)
+    connect(api)
+    app = applications.start_application(root, title="Synthetic Firmware Intern")
+    endpoint = f"/api/applications/{app['application_id']}/drafting/tailoring"
+    with Studio(root) as studio:
+        _, starter = studio.create_resume(
+            "Synthetic starter",
+            header={
+                "name": "Avery Example",
+                "contact": [
+                    {"text": "Private profile", "url": "http://127.0.0.1/private"},
+                ],
+            },
+        )
+        studio.set_pinned(starter, True)
+        section = studio.add_section(starter, "Projects", "project")
+        entry = studio.create_entry("project", "Bench Logger")
+        studio.add_entry_to_section(section, entry)
+    plan = {"sections": [{"id": section, "entries": [{"id": entry, "bullets": []}]}], "questions": []}
+    wire.output.extend([message(plan), message(plan)])
+    result = post(api, endpoint, {**MODEL, "starting_point": starter})
+    assert any("unsafe link" in error for error in result["proposal"]["checks"]["errors"])
+    assert not result["proposal"]["preview"]
+    assert api.get(endpoint + "/preview").status_code == 400
+    post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
