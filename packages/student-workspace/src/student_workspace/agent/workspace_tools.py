@@ -223,6 +223,10 @@ def _read(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     limit = _integer(args, "limit", 40, _MAX_LINES)
     relative = require_string(args.get("path"), "path")
     path = _file_path(ctx.root, relative)
+    if path.relative_to(ctx.root.absolute()).as_posix().casefold() in ctx.scratch.get(
+        "tailoring_hidden_paths", ()
+    ):
+        raise WorkspaceStateError("This source is excluded from the current résumé draft.")
     content, _, _ = _decode(_read_bytes(ctx.root, path))
     lines = document_lines(content)
     ctx.mark_untrusted()
@@ -269,6 +273,8 @@ def _search(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         if count > _MAX_SEARCH_ENTRIES or remaining_bytes <= 0:
             return {"matches": matches, "truncated": True}
         relative = path.relative_to(root).as_posix()
+        if relative.casefold() in ctx.scratch.get("tailoring_hidden_paths", ()):
+            continue
         try:
             data = _read_bytes(root, _file_path(root, relative))
             remaining_bytes -= len(data)

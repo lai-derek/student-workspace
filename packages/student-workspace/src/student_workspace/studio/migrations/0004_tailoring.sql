@@ -1,0 +1,5 @@
+ALTER TABLE entries ADD COLUMN studio_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bullets ADD COLUMN studio_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE version_entries ADD COLUMN overrides TEXT;
+ALTER TABLE version_bullets ADD COLUMN citations TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE version_bullets ADD COLUMN wording_lock INTEGER NOT NULL DEFAULT 0;

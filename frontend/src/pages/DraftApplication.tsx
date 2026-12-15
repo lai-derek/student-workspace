@@ -227,7 +227,11 @@ export default function DraftApplication() {
           {models.map((item) => <option key={item}>{item}</option>)}
         </select>
       </Field>}
-      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} />
+      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
+        request<DraftView>("GET", base).then((updated) => setView((previous) => previous && ({
+          ...previous, resume_versions: updated.resume_versions,
+        })), (reason: Error) => setError(reason.message));
+      }} />
       <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
         request<DraftView>("GET", base).then((updated) => setView((previous) => previous && ({
           ...previous, selectable_files: updated.selectable_files,

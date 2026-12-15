@@ -329,7 +329,7 @@ def studio_router(root: Path) -> APIRouter:
     @router.post("/versions/{version_id}/entries/{entry_id}")
     def update_entry(version_id: str, entry_id: str, body: EntryPatch) -> dict[str, Any]:
         fields = body.model_dump(exclude_none=True)
-        return change(version_id, lambda s: s.update_entry(entry_id, **fields))
+        return change(version_id, lambda s: s.update_version_entry(version_id, entry_id, **fields))
 
     @router.post("/versions/{version_id}/hide")
     def hide(version_id: str, body: HiddenBody) -> dict[str, Any]:

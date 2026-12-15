@@ -156,10 +156,8 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
     )
     if size != LETTER:
         findings.append(_finding("warning", "page-size", f"Page is {size[0]}x{size[1]} pt, not US Letter."))
-    if len(flat) < 200:
-        findings.append(
-            _finding("error", "no-text", "Almost no text can be extracted; a parser would see a blank page.")
-        )
+    if not flat:
+        findings.append(_finding("error", "no-text", "No readable text could be extracted from the PDF."))
     if LIGATURES.search(text):
         findings.append(
             _finding(
@@ -167,12 +165,17 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
             )
         )
 
-    missing = []
+    expected = [s["title"] for s in data["sections"]]
     for section in data["sections"]:
         for entry in section["entries"]:
-            for value in [entry["title"], *(b["text"] for b in entry["bullets"] if not b.get("raw"))]:
-                if _norm(plain(value)) not in flat:
-                    missing.append(plain(value)[:60])
+            expected.extend(
+                entry.get(field, "")
+                for field in ("title", "subtitle", "location", "dates", "tech", "details", "note")
+            )
+            expected.extend(b["text"] for b in entry["bullets"] if not b.get("raw"))
+    for group in data.get("skills", []):
+        expected.extend((group["label"], group["value"]))
+    missing = [plain(value)[:60] for value in expected if value and _norm(plain(value)) not in flat]
     findings.append(
         _finding(
             "error",
@@ -180,7 +183,7 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
             f"{len(missing)} item(s) don't extract as written: " + "; ".join(missing[:3]),
         )
         if missing
-        else _finding("ok", "text", "Every title and bullet extracts as written.")
+        else _finding("ok", "text", "The résumé content extracts as written.")
     )
 
     headings = [section["title"] for section in data["sections"]]
@@ -239,7 +242,7 @@ def _outside_margins(pdf: bytes, margin: float, tolerance: float = 1.0) -> list[
     """Text lines whose characters cross the left or right margin."""
     outside = []
     for layout in extract_pages(io.BytesIO(pdf)):
-        width = layout.width
+        width, height = layout.width, layout.height
         for element in layout:
             if not isinstance(element, LTTextContainer):
                 continue
@@ -251,6 +254,8 @@ def _outside_margins(pdf: bytes, margin: float, tolerance: float = 1.0) -> list[
                 if chars and (
                     min(c.x0 for c in chars) < margin - tolerance
                     or max(c.x1 for c in chars) > width - margin + tolerance
+                    or min(c.y0 for c in chars) < -tolerance
+                    or max(c.y1 for c in chars) > height + tolerance
                 ):
                     outside.append(line.get_text().strip()[:40])
     return outside

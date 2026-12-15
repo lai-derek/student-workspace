@@ -196,12 +196,76 @@ def choose(
     """Use, Keep or Reject one suggestion. Choosing again replaces the earlier choice."""
     if choice not in CHOICES:
         raise StudioError(f"choose one of {', '.join(CHOICES)}")
-    review = wording_review(studio, request_path, version_id)
-    row = next((row for row in review["rows"] if row.get("key") == key), None)
-    if row is None:
-        raise StudioError("that suggestion isn't in this request")
-    apply_choice(studio, request_path, key, row, choice, review["version_id"])
-    return wording_review(studio, request_path, review["version_id"])
+    # Serialize version changes and decisions from multiple sections of a tailored proposal.
+    with workspace_lock(studio.root, "application-drafting"):
+        review = wording_review(studio, request_path, version_id)
+        row = next((row for row in review["rows"] if row.get("key") == key), None)
+        if row is None:
+            raise StudioError("that suggestion isn't in this request")
+        target, _ = _suggestions(studio, request_path)
+        if target.get("tailored"):
+            _choose_tailored(studio, request_path, key, row, choice, review, target)
+        else:
+            apply_choice(studio, request_path, key, row, choice, review["version_id"])
+        return wording_review(studio, request_path, review["version_id"])
+
+
+def _choose_tailored(
+    studio: Studio,
+    request_path: str,
+    key: str,
+    row: dict[str, Any],
+    choice: str,
+    review: dict[str, Any],
+    target: dict[str, Any],
+) -> None:
+    from .handoff import requests_for
+    from .tailoring import _layout_checks
+
+    version_id, bullet_id = review["version_id"], row["bullet_id"]
+    if version_id != target["version_id"] or not row["in_version"]:
+        raise StudioError("Review this suggestion on the version made for this proposal.")
+    decision = {
+        "choice": choice,
+        "bullet_id": bullet_id,
+        "version_id": version_id,
+        "proposed": row["proposed"],
+    }
+    previous = row["decision"]
+    expected = row["proposed"] if previous and previous["choice"] == "use" else row["based_on"]
+    with studio.transaction():
+        current = studio._version_bullet(version_id, bullet_id)
+        if studio._effective_text(current) != expected or current["hidden"]:
+            raise StudioError("This bullet changed after the proposal. Review its current wording in Studio.")
+        if choice == "use":
+            studio.edit_bullet(version_id, bullet_id, row["proposed"])
+            studio.set_wording_lock(version_id, bullet_id, True)
+        elif previous and previous["choice"] == "use":
+            studio.edit_bullet(version_id, bullet_id, row["based_on"])
+        pending = any(
+            other.get("key") != key and not other["decision"] for other in review["rows"] if other.get("key")
+        )
+        if not pending:
+            pending = any(
+                _tailored_pending(studio, request["request_path"])
+                for request in requests_for(studio, version_id)
+                if request["request_path"] != request_path
+            )
+        if not pending:
+            checks, _ = _layout_checks(studio.render_data(version_id), studio.version(version_id)["template"])
+            if checks["errors"]:
+                raise StudioError(checks["errors"][0])
+    save_decision(studio.root, request_path, key, decision)
+
+
+def _tailored_pending(studio: Studio, request_path: str) -> bool:
+    folder = request_folder(studio.root, request_path)
+    target = json.loads((folder / "target.json").read_text(encoding="utf-8"))
+    if not target.get("tailored"):
+        return False
+    _, variants = _suggestions(studio, request_path)
+    decisions = read_decisions(studio.root, request_path)
+    return any(suggestion_key(row["bullet_id"], row["text"]) not in decisions for row in variants)
 
 
 def apply_choice(

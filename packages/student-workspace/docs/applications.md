@@ -50,9 +50,14 @@ application's page.
    window that opens, then select **Scan the open form**. The AI never sees
    your sign-in.
 2. **Tailor your resume.** Choose a pinned starting point and select **Build
-   résumé proposal**. The AI picks and rewords content for the posting, and two
-   separate AI readers critique it. Review the findings and the proposed PDF,
-   then save it as a new version.
+   résumé proposal**. The AI tailors the whole résumé for the posting—selecting
+   and reordering sections, adapting coursework, skills, and technology lines,
+   and proposing grounded bullets or experiences from your workspace—while two
+   separate AI readers critique it. Review key changes, any blocking or advisory
+   checks, open questions, reader findings, and the proposed PDF (even if
+   blocking checks prevent saving). Once blocking checks pass—advisory warnings
+   alone do not block saving—save the proposal as a new version, then finish any
+   pending wording reviews before attaching its PDF.
 3. **Draft the answers.** Select **Draft answers**, then edit any answer. Use
    **Draft document** for a cover letter or essay; each save is a new revision.
 4. **Confirm.** Add attachments, select **Save package**, then **Confirm this

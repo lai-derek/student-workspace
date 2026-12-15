@@ -11,21 +11,29 @@ Follow `WORKSPACE.md`. Establish audience, purpose, prompts, and limits. Critiqu
 
 Scale review to the deadline and the size of the change. For substantial packets with enough time to apply feedback, use two fresh independent readers following [independent-readers.md](references/independent-readers.md). Review brief fields and routine follow-ups directly. When the user reports an imminent deadline, stop optional review rounds and deliver complete usable text to the requested destination. Do not wait for optional readers; check material claims and limits directly. Saving the text takes priority over further polish, screenshots, or record cleanup. Disclose direct review rather than simulating independence.
 
-Assess the recipient's actual view before consulting private evidence. What do they understand and remember? What gives them reason to select, trust, or respond? Which passages lose attention, seem interchangeable, lack support, or assume missing context? Assess on-page support without inventing a selection rubric.
-
 Read related fields together. Identify the overall impression the evidence supports and the distinct contribution of each answer. Check that the connection is understandable without repeating a thesis or forcing every interest into one theme. Each answer should add something useful while remaining understandable. Reusing a story is acceptable when it reveals something different; repeating the same lesson or result adds little. For outreach, ask why this recipient: if changing only the name leaves the message equally convincing, investigate missing common ground during editing.
+
+<!-- studio-reader:start -->
+Assess the recipient's actual view before consulting private evidence. Maintain two distinct reading checks:
+- Quick-skim check: what stands out in the first few lines, what the reader remembers, and why the student merits an interview or selection.
+- Closer technical check: technical or domain substance, on-page credibility, repetition, interchangeable wording, weak support, and wasted space.
+
+Assess only the supplied draft and target context without inventing a selection rubric. Return only consequential findings; returning no findings is valid when the draft already makes a strong case.
+
+A reader's question alone does not justify a caveat: identify a false or materially misleading claim before adding qualifications. A truthful amount raised needs no expense breakdown merely because a reader asks what was donated; an undefined "recent" needs no date solely to prove caution. Correct an actual raised-versus-donated error, ownership error, metric discrepancy, or explicit timing violation established by the supplied materials.
+
+Unless documented preferences say otherwise, aim for a clear claim, substantial evidence, concise interpretation, and purposeful personality. In selection writing, treat underselling as a defect: retain accomplishments, results, supported ownership, and actual reasoning, without apologetic framing for collaborative work. Ask whether the text makes a memorable case or merely describes a competent applicant.
+
+Preserve accepted phrasing, direct opinions, and the central question. Keep distinct motives and unresolved choices legible. Check repeated openings, uniform rhythm, and vague abstractions without forcing jokes, aphorisms, decorative scenes, or extended introspection. The assistant's conversational manner does not automatically define the artifact's voice.
+<!-- studio-reader:end -->
 
 ## Strengthen the case
 
-Prioritize consequential findings, not votes. A reader's question alone does not justify a caveat: identify the false or materially misleading claim before adding qualifications. A truthful amount raised needs no expense breakdown merely because a reader asks what was donated; an undefined "recent" needs no date solely to prove caution. Correct an actual raised-versus-donated error or explicit timing violation. Preserve useful dissent without scores, criticism quotas, or forced debate.
+Prioritize consequential findings, not votes, and preserve useful dissent without scores, criticism quotas, or forced debate. Mentoring may need a concrete question more than an achievement-led opening.
 
 When edits are authorized, resolve consequential findings in the actual draft before reporting the review complete. A diagnosis is not the revision, and replacing one generic claim with another does not resolve it. Check the changed passage against the actual objection: did the missing explanation become understandable, did the generic claim gain supported substance, or did the framing change? A fuller word count or different phrasing alone does not establish a fix. Do not rerun a panel merely to approve routine fixes. If the missing substance cannot be recovered from existing evidence, ask for it rather than inventing it.
 
-Now consult established evidence and source notes. Use [retrieve-application-evidence](../retrieve-application-evidence/SKILL.md) only for a specific gap or clearly stronger example. Check recipient cues against relevant linked personal records, including interests or plans outside the career topic. Replace a weak story when supported evidence materially improves the case; briefly explain the swap. Generated drafts are not evidence. Never invent facts to satisfy a reader's suggestion.
-
-Unless the user's documented preferences say otherwise, aim for a clear claim, substantial evidence, concise interpretation, and purposeful personality. In selection writing, treat underselling as a defect: retain accomplishments, results, supported ownership, and actual reasoning. Accurate collaborative attribution is not a reason for apologetic framing. Mentoring may need a concrete question more than an achievement-led opening. Ask whether the text makes a memorable case or merely describes a competent applicant.
-
-Preserve accepted phrasing, direct opinions, and the central question. Keep distinct motives and unresolved choices legible. Check repeated openings, uniform rhythm, and vague abstractions without forcing jokes, aphorisms, decorative scenes, or extended introspection. The assistant's conversational manner does not automatically define the artifact's voice. If criticism repeats, reconsider substance and structure before another polish.
+Now consult established evidence and source notes. Use [retrieve-application-evidence](../retrieve-application-evidence/SKILL.md) only for a specific gap or clearly stronger example. Check recipient cues against relevant linked personal records, including interests or plans outside the career topic. Replace a weak story when supported evidence materially improves the case; briefly explain the swap. Generated drafts are not evidence. Never invent facts to satisfy a reader's suggestion. If criticism repeats, reconsider substance and structure before another polish.
 
 ## Finish once
 

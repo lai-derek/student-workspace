@@ -147,11 +147,49 @@ def _resume_evidence(ctx: ToolContext, args: dict[str, Any]) -> list[dict[str, A
     query = _text(args, "query", 160).casefold()
     ctx.mark_untrusted()
     with Studio(ctx.root) as studio:
-        return [
+        excluded = ctx.scratch.get("tailoring_hidden_notes", set())
+        found = [
             {"id": item["id"], "title": item["title"], "body": item["body"][:2000]}
             for item in studio.evidence()
-            if query in (item["title"] + "\n" + item["body"]).casefold()
+            if item["id"] not in excluded and query in (item["title"] + "\n" + item["body"]).casefold()
         ][:20]
+    if "tailoring_note_ids" in ctx.scratch:
+        ctx.scratch["tailoring_note_ids"].update(row["id"] for row in found)
+    return found
+
+
+def _resume_library(ctx: ToolContext, args: dict[str, Any]) -> list[dict[str, Any]]:
+    query = _text(args, "query", 160).casefold()
+    ctx.mark_untrusted()
+    found = []
+    for row in ctx.scratch["tailoring_library"]:
+        bullets = row["bullets"]
+        matching = [bullet for bullet in bullets if query in bullet["text"].casefold()]
+        if not matching and not any(
+            query in str(value).casefold() for key, value in row.items() if key != "bullets"
+        ):
+            continue
+        shortlist = matching or bullets
+        found.append(
+            row | {"bullets": [{**bullet, "text": bullet["text"][:1200]} for bullet in shortlist[:6]]}
+        )
+        if len(found) == 6:
+            break
+    ctx.scratch["tailoring_entry_ids"].update(row["id"] for row in found)
+    ctx.scratch["tailoring_bullet_ids"].update(bullet["id"] for row in found for bullet in row["bullets"])
+    return found
+
+
+def tailoring_reads() -> tuple[Tool, ...]:
+    return (
+        Tool(
+            "search_resume_library",
+            "Find eligible entries and bullets outside the pinned version. Search by title, kind, or detail.",
+            schema({"query": STRING}),
+            "read",
+            _resume_library,
+        ),
+    )
 
 
 def _submitted_answers(ctx: ToolContext, args: dict[str, Any]) -> list[dict[str, str]]:

@@ -1,3 +1,3 @@
 """Shared setup, state and recovery for a private student workspace."""
 
-__version__ = "0.7.2"
+__version__ = "0.7.3"
