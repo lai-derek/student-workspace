@@ -701,7 +701,9 @@ def _archive_path_allowed(name: str, kind: str, state_roots: tuple[str, ...] | N
     if (
         folded[0] == STATE_DIR
         and len(folded) > 1
-        and (folded[1] in {"backups", "cache", "caches", "tmp", "temp"} or name.endswith(".tmp"))
+        and (
+            folded[1] in {"backups", "cache", "caches", "diagnostics", "tmp", "temp"} or name.endswith(".tmp")
+        )
     ):
         return False
     return kind == "full" or state_roots is None or parts[0] in state_roots

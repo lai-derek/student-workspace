@@ -172,7 +172,12 @@ def fill_widget(
     redact: Redactor,
     *,
     allow_images: bool,
+    diag: dict[str, Any] | None = None,
 ) -> bool:
+    if diag is not None:
+        diag.update(
+            {"ax_attempts": 0, "image_attempts": 0, "outcome": "skipped", "model": model, "source": source}
+        )
     if not expected or redact.text(expected) != expected or len(expected) > 500:
         return False
     history: list[dict[str, Any]] = [
@@ -195,6 +200,9 @@ def fill_widget(
                 )
                 if not content:
                     break
+                if diag is not None:
+                    key = "image_attempts" if image else "ax_attempts"
+                    diag[key] = int(diag.get(key, 0)) + 1
                 history.append({"role": "user", "content": content})
                 output = provider.respond(
                     source,
@@ -220,6 +228,8 @@ def fill_widget(
                 if acted:
                     widget.page.wait_for_timeout(280)
                     if read_back():
+                        if diag is not None:
+                            diag["outcome"] = "filled"
                         return True
                 history.extend(
                     [
@@ -231,9 +241,17 @@ def fill_widget(
                         },
                     ]
                 )
-            except ProviderError:
+            except ProviderError as exc:
+                if diag is not None:
+                    diag["outcome"] = "error"
+                    diag["error"] = exc
                 return False
-            except Error, TypeError, ValueError, KeyError:
+            except (Error, TypeError, ValueError, KeyError) as exc:
+                if diag is not None:
+                    diag["outcome"] = "error"
+                    diag["error"] = exc
                 break
         history = history[:1]
+    if diag is not None and diag.get("outcome") == "skipped":
+        diag["outcome"] = "missed"
     return False

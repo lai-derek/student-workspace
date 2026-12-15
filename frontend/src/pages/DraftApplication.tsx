@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { request } from "../api";
 import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
+import { CopyDebugContextButton } from "./ApplicationParts";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 
@@ -195,7 +196,10 @@ export default function DraftApplication() {
   return (
     <>
       <h1>Prepare application</h1>
-      <Link to={"/applications/" + applicationId}>Back to the application</Link>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <Link to={"/applications/" + applicationId}>Back to the application</Link>
+        <CopyDebugContextButton applicationId={applicationId} />
+      </div>
       <ErrorNote error={error} />
       {pending && <p role="status">{pending}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -228,12 +232,12 @@ export default function DraftApplication() {
         </select>
       </Field>}
       <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
-        request<DraftView>("GET", base).then((updated) => setView((previous) => previous && ({
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => setView((previous) => previous && ({
           ...previous, resume_versions: updated.resume_versions,
         })), (reason: Error) => setError(reason.message));
       }} />
       <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
-        request<DraftView>("GET", base).then((updated) => setView((previous) => previous && ({
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => setView((previous) => previous && ({
           ...previous, selectable_files: updated.selectable_files,
         })), (reason: Error) => setError(reason.message));
       }} />

@@ -19,10 +19,12 @@ import os
 import re
 import secrets
 import shutil
+import time
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import diagnostics
 from .application_files import application_file, list_files
 from .applications import (
     FOLDER,
@@ -149,6 +151,7 @@ def record_submission(
     extracted text or, with `resume_studio` ({"version_id", "label", "structure"}), the
     structure of the Studio version that file was frozen from.
     """
+    t0 = time.monotonic()
     root, _metadata = require_workspace(root)
     day = date.fromisoformat(on).isoformat() if on else datetime.now().astimezone().date().isoformat()
     find_application(root, application_id)
@@ -309,7 +312,23 @@ def record_submission(
             saved["status"] = "submitted"
             saved["history"] = [*saved["history"], _history("submitted", day, None, None)]
         _save(root, folder, saved)
-    return {**record, "path": final.relative_to(root).as_posix()}
+    rel_path = final.relative_to(root).as_posix()
+    diagnostics.record(
+        root,
+        application_id,
+        "submission.record",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={
+            "submission_id": submission_id,
+            "method": method,
+            "package_hash": confirmed_package["hash"] if confirmed_package is not None else None,
+            "file_count": len(chosen),
+            "has_resume": resume_info is not None,
+            "corrects": corrects,
+            "folder": rel_path,
+        },
+    )
+    return {**record, "path": rel_path}
 
 
 def _submission_pointers(application: dict[str, Any]) -> dict[str, dict[str, str]]:

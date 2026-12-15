@@ -8,7 +8,7 @@ import hashlib
 import os
 import re
 import secrets
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -248,6 +248,19 @@ class Run:
             if not changes.needs_review(tier, opted_in=self.autosave, untrusted=self.data["untrusted"]):
                 _apply_application(self.root, self.data, proposal)
                 self.save()
+        with suppress(Exception):
+            from .. import diagnostics
+
+            diagnostics.record(
+                self.root,
+                identifier,
+                "ai.application_proposal",
+                meta={
+                    "run_id": self.data.get("id"),
+                    "changed_fields": sorted(str(key) for key in fields),
+                    "choice": proposal.get("status"),
+                },
+            )
         return {"id": proposal["id"], "status": proposal["status"]}
 
     def finish(self, *, output: Any = None, error: str = "") -> dict[str, Any]:

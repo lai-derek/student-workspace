@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api, type ForgetPlan, type FullApplication, type ResumeSummary, type Status } from "../api";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
-import { FilesCard, SubmissionsCard } from "./ApplicationParts";
+import { CopyDebugContextButton, FilesCard, SubmissionsCard } from "./ApplicationParts";
 
 type Run = (action: () => Promise<FullApplication>) => Promise<boolean>;
 
@@ -74,7 +74,10 @@ export default function ApplicationPage() {
       <StatusCard key={`status-${application.updated_at}`} application={application} run={run} />
       <NextActionCard key={`next-${application.updated_at}`} application={application} run={run} />
       <PostingCard key={`posting-${application.updated_at}`} application={application} run={run} />
-      <p><Link to={`/applications/${application.application_id}/drafting`}>Prepare application</Link></p>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <Link to={`/applications/${application.application_id}/drafting`}>Prepare application</Link>
+        <CopyDebugContextButton applicationId={application.application_id} />
+      </div>
       <ResumeCard application={application} run={run} />
       <FilesCard application={application} />
       <RequestsCard application={application} run={run} reload={load} />

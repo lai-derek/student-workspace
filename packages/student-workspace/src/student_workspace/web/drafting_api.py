@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .. import application_drafts, drafting
+from .. import application_drafts, diagnostics, drafting
 from ..agent.provider import OpenAI
 from ..agent.runner import Source
 from ..agent.runs import Run
@@ -80,8 +80,11 @@ def drafting_router(root: Path) -> APIRouter:
     provider = OpenAI(root)
 
     @router.get("")
-    def read(application_id: str) -> dict[str, Any]:
-        return drafting.read(root, application_id)
+    def read(application_id: str, refresh: bool = False) -> dict[str, Any]:
+        result = drafting.read(root, application_id)
+        if not refresh:
+            diagnostics.record(root, application_id, "navigation.prepare", deduplicate_nav=True)
+        return result
 
     @router.post("/scan")
     def scan(application_id: str, body: ScanBody) -> dict[str, Any]:

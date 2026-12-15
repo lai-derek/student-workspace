@@ -67,8 +67,11 @@ def prepare_launch(root: Path) -> None:
     It migrates older data (backing up first), registers packages this version added, and repairs
     the references outside the program that name where it runs. It never creates agent files.
     """
+    from .. import diagnostics
     from ..tools import data_module, refresh_workspace, register_app_packages, registered_tools
 
+    with suppress(Exception):
+        diagnostics.prune(root)
     migrate_workspace(root)
     register_app_packages(root)
     refresh_workspace(root, create_instructions=False)

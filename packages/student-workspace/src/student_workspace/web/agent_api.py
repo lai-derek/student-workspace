@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, SecretStr
 
-from .. import changes
+from .. import applications, changes, diagnostics
 from ..agent import posting, runner, runs
 from ..agent.opportunity_evaluation import NOTICE as OPPORTUNITY_NOTICE
 from ..agent.provider import OpenAI
@@ -53,6 +55,32 @@ class RunBody(BaseModel):
 
 class Decision(BaseModel):
     choice: Literal["confirm", "cancel"]
+
+
+def _scoped_application_id(focus: dict[str, str], kind: str) -> str | None:
+    """Only explicitly application-scoped AI tasks (wording/comments) correlate via focus.application."""
+    if kind not in {"wording", "comments"}:
+        return None
+    candidate = focus.get("application", "")
+    if isinstance(candidate, str) and applications.APPLICATION_ID.fullmatch(candidate):
+        return candidate
+    return None
+
+
+def _run_artifact_refs(run_data: dict[str, Any], *, app_folder: str | None = None) -> list[str]:
+    refs: list[str] = []
+    prefix = f"{app_folder}/" if app_folder else None
+    for item in run_data.get("proposals", []):
+        if not isinstance(item, dict):
+            continue
+        for key in ("output", "request_path"):
+            val = item.get(key)
+            if not isinstance(val, str) or not val or val in refs:
+                continue
+            if prefix and val.startswith("applications/") and not val.startswith(prefix):
+                continue
+            refs.append(val)
+    return refs
 
 
 def agent_router(root: Path) -> APIRouter:
@@ -105,7 +133,16 @@ def agent_router(root: Path) -> APIRouter:
         if not body.model.strip():
             raise WorkspaceStateError("Choose a model before starting a run.")
         focus = {key: value[:320] for key, value in body.focus.items()}
+        correlated_app = _scoped_application_id(focus, body.kind)
+        t0 = time.monotonic()
         run = runs.Run(root, body.kind, body.source, body.model)
+        template_name = (
+            "build-targeted-resume"
+            if body.kind == "wording"
+            else "review-reader-impact"
+            if body.kind == "comments"
+            else None
+        )
         try:
             if body.kind == "posting":
                 output: Any = posting.read_posting(
@@ -148,12 +185,88 @@ def agent_router(root: Path) -> APIRouter:
             message = (
                 str(exc) if isinstance(exc, WorkspaceStateError) else "The AI run could not use this input."
             )
+            if correlated_app:
+                with suppress(Exception):
+                    app_folder = None
+                    with suppress(Exception):
+                        app_folder = applications.find_application(root, correlated_app)["path"]
+                    cat, loc, hint = diagnostics.classify_error(
+                        root, exc, fallback_location="student_workspace/web/agent_api.py:start"
+                    )
+                    diagnostics.record_ai_interaction(
+                        root,
+                        correlated_app,
+                        action="ai.assistant_run",
+                        run_id=str(run.data.get("id", "")),
+                        task=body.kind,
+                        template=template_name,
+                        model=body.model,
+                        source=body.source,
+                        outcome="error",
+                        duration_ms=(time.monotonic() - t0) * 1000,
+                        student_instruction=body.prompt,
+                        tools=run.scratch.get("_diag_tools"),
+                        retries=max(0, int(run.scratch.get("_diag_turns", 1)) - 1),
+                        artifact_refs=_run_artifact_refs(run.data, app_folder=app_folder),
+                        failure_category=cat,
+                        source_location=loc,
+                        failure_hint=hint,
+                    )
             return run.finish(error=message)
-        except Exception:
+        except Exception as exc:
             # An unexpected error still ends the run, so it can be reviewed and undone.
+            if correlated_app:
+                with suppress(Exception):
+                    app_folder = None
+                    with suppress(Exception):
+                        app_folder = applications.find_application(root, correlated_app)["path"]
+                    cat, loc, _hint = diagnostics.classify_error(
+                        root, exc, fallback_location="student_workspace/web/agent_api.py:start"
+                    )
+                    diagnostics.record_ai_interaction(
+                        root,
+                        correlated_app,
+                        action="ai.assistant_run",
+                        run_id=str(run.data.get("id", "")),
+                        task=body.kind,
+                        template=template_name,
+                        model=body.model,
+                        source=body.source,
+                        outcome="error",
+                        duration_ms=(time.monotonic() - t0) * 1000,
+                        student_instruction=body.prompt,
+                        tools=run.scratch.get("_diag_tools"),
+                        retries=max(0, int(run.scratch.get("_diag_turns", 1)) - 1),
+                        artifact_refs=_run_artifact_refs(run.data, app_folder=app_folder),
+                        failure_category=cat,
+                        source_location=loc,
+                    )
             run.finish(error="The AI run stopped because of an unexpected error.")
             raise
-        return run.finish(output=output)
+        finished = run.finish(output=output)
+        if correlated_app:
+            with suppress(Exception):
+                app_folder = applications.find_application(root, correlated_app)["path"]
+                refs = _run_artifact_refs(run.data, app_folder=app_folder)
+                diagnostics.record_ai_interaction(
+                    root,
+                    correlated_app,
+                    action="ai.assistant_run",
+                    run_id=str(run.data.get("id", "")),
+                    task=body.kind,
+                    template=template_name,
+                    model=body.model,
+                    source=body.source,
+                    outcome="ok",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    student_instruction=body.prompt,
+                    tools=run.scratch.get("_diag_tools"),
+                    retries=max(0, int(run.scratch.get("_diag_turns", 1)) - 1),
+                    output_ref=refs[0] if refs else None,
+                    artifact_refs=refs,
+                    extra_meta={"proposal_count": len(run.data.get("proposals", []))},
+                )
+        return finished
 
     @router.get("/runs/{identifier}")
     def get_run(identifier: str) -> dict[str, Any]:

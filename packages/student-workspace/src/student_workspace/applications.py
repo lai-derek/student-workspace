@@ -18,12 +18,14 @@ import os
 import re
 import secrets
 import shutil
+import time
 import unicodedata
 from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from . import diagnostics
 from .context import opportunity_facts
 from .state import (
     WorkspaceStateError,
@@ -459,6 +461,7 @@ def start_application(
     that owns it. If the suggested folder exists, `FolderTaken` says so and the
     caller passes `folder` to use it or another name.
     """
+    t0 = time.monotonic()
     root, _metadata = require_workspace(root)
     info = None
     if opportunity_id is not None:
@@ -493,7 +496,21 @@ def start_application(
             usable = not (path / RECORD).exists()
             raise FolderTaken(relative, usable=usable, alternative=_numbered(root, relative))
         path.mkdir(parents=True, exist_ok=True)
-        return _save(root, path, record)
+        saved = _save(root, path, record)
+    diagnostics.record(
+        root,
+        saved["application_id"],
+        "application.start",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={
+            "opportunity_id": saved.get("opportunity_id"),
+            "status": saved["status"],
+            "has_link": bool(saved.get("link")),
+            "has_posting": bool(saved.get("posting")),
+            "folder": saved["path"],
+        },
+    )
+    return saved
 
 
 def _refuse_second_open(root: Path, opportunity_id: str, *, besides: str | None = None) -> None:
@@ -563,22 +580,46 @@ def set_status(
     note: str | None = None,
 ) -> dict[str, Any]:
     """Any status can change to any other. Every change is kept with its date."""
+    t0 = time.monotonic()
     entry = _history(status, on, note, interview_on)
+    prior_status: list[str] = []
 
     def change(record: dict[str, Any]) -> None:
         reopens = not record["archived"] and record["status"] in CLOSED_STATUSES
         if reopens and status not in CLOSED_STATUSES and record["opportunity_id"]:
             _refuse_second_open(root, record["opportunity_id"], besides=record["application_id"])
+        prior_status.append(str(record["status"]))
         record["status"] = status
         record["history"] = [*record["history"], entry]
 
-    return _update(root, application_id, change)
+    saved = _update(root, application_id, change)
+    diagnostics.record(
+        root,
+        application_id,
+        "application.status",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={
+            "from_status": prior_status[0] if prior_status else None,
+            "to_status": status,
+            "has_interview_date": bool(interview_on),
+        },
+    )
+    return saved
 
 
 def set_details(root: Path, application_id: str, **fields: Any) -> dict[str, Any]:
     """Change the title, link, deadline (the student's own) or next action."""
+    t0 = time.monotonic()
     values = _details(fields)
-    return _update(root, application_id, lambda record: record.update(values))
+    saved = _update(root, application_id, lambda record: record.update(values))
+    diagnostics.record(
+        root,
+        application_id,
+        "application.details",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={"changed_fields": sorted(values.keys()), "has_link": bool(saved.get("link"))},
+    )
+    return saved
 
 
 def _details(fields: dict[str, Any]) -> dict[str, Any]:
@@ -653,16 +694,31 @@ def write_agent_details(
 
 def set_posting(root: Path, application_id: str, text: str, *, kind: str = "full") -> dict[str, Any]:
     """Replace the one posting copy with text the student pasted."""
+    t0 = time.monotonic()
 
     def change(record: dict[str, Any]) -> None:
         previous = record["posting"] or {}
         record["posting"] = _posting(text, kind, source_sha256=previous.get("source_sha256"))
 
-    return _update(root, application_id, change)
+    saved = _update(root, application_id, change)
+    posting_obj = saved.get("posting") or {}
+    diagnostics.record(
+        root,
+        application_id,
+        "application.posting",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={
+            "posting_kind": posting_obj.get("kind"),
+            "char_count": len(posting_obj.get("text") or ""),
+            "has_source_sha256": bool(posting_obj.get("source_sha256")),
+        },
+    )
+    return saved
 
 
 def link_opportunity(root: Path, application_id: str, opportunity_id: str | None) -> dict[str, Any]:
     """Link another board item, or none. The posting copy and everything else stay."""
+    t0 = time.monotonic()
     root, _metadata = require_workspace(root)
     if (
         opportunity_id is not None
@@ -675,11 +731,20 @@ def link_opportunity(root: Path, application_id: str, opportunity_id: str | None
             _refuse_second_open(root, opportunity_id, besides=application_id)
         record["opportunity_id"] = opportunity_id
 
-    return _update(root, application_id, change)
+    saved = _update(root, application_id, change)
+    diagnostics.record(
+        root,
+        application_id,
+        "application.opportunity_link",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={"opportunity_id": opportunity_id or "none"},
+    )
+    return saved
 
 
 def link_resume(root: Path, application_id: str, version_id: str | None, label: str = "") -> dict[str, Any]:
     """Link one specific resume version, or none. The resume itself never changes."""
+    t0 = time.monotonic()
     value = (
         None
         if version_id is None
@@ -689,16 +754,34 @@ def link_resume(root: Path, application_id: str, version_id: str | None, label: 
             "linked_at": utc_now(),
         }
     )
-    return _update(root, application_id, lambda record: record.update(resume=value))
+    saved = _update(root, application_id, lambda record: record.update(resume=value))
+    diagnostics.record(
+        root,
+        application_id,
+        "application.resume_link",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={"version_id": version_id or "none"},
+    )
+    return saved
 
 
 def set_archived(root: Path, application_id: str, archived: bool) -> dict[str, Any]:
+    t0 = time.monotonic()
+
     def change(record: dict[str, Any]) -> None:
         if not archived and record["opportunity_id"] and record["status"] not in CLOSED_STATUSES:
             _refuse_second_open(root, record["opportunity_id"], besides=record["application_id"])
         record["archived"] = archived
 
-    return _update(root, application_id, change)
+    saved = _update(root, application_id, change)
+    diagnostics.record(
+        root,
+        application_id,
+        "application.archive",
+        duration_ms=(time.monotonic() - t0) * 1000,
+        meta={"archived": archived},
+    )
+    return saved
 
 
 def keep_duplicate(root: Path, keep_path: str) -> dict[str, Any]:
@@ -818,4 +901,5 @@ def forget_application(root: Path, application_id: str) -> dict[str, Any]:
                 path.unlink()
         (folder / RECORD).unlink()
         folder.rmdir()
+    diagnostics.on_forget(root, application_id)
     return plan

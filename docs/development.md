@@ -59,28 +59,15 @@ it with the command in its header.
 ### The updater signing key
 
 Installed apps accept an update only if it's signed with the private key whose
-public key is built into them. Losing the private key means installed copies can
-no longer update themselves, so keep a second copy offline. To create it once:
+public key is built into them. The production public key is set in
+`desktop/tauri.conf.json` under `plugins.updater.pubkey`. The release workflow
+uses the matching GitHub Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep a recoverable offline copy of the
+encrypted key and its password. Never commit private signing material.
 
-```powershell
-cd desktop
-npx.cmd tauri signer generate -w "$env:USERPROFILE\.tauri\student-workspace.key"
-```
-
-Choose a strong password when asked. Then:
-
-1. Replace the placeholder `plugins.updater.pubkey` in `desktop/tauri.conf.json`
-   with the contents of `student-workspace.key.pub` and commit it. The public
-   key isn't secret. Builds refuse to make a release while the placeholder is
-   there.
-2. In the repository's **Settings → Secrets and variables → Actions**, add
-   `TAURI_SIGNING_PRIVATE_KEY` (the contents of `student-workspace.key`) and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (its password), or from PowerShell:
-   `gh secret set TAURI_SIGNING_PRIVATE_KEY --body (Get-Content -Raw "$env:USERPROFILE\.tauri\student-workspace.key")`
-   and `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-3. Copy both key files to offline storage. Never commit the private key.
-
-The public key changes only through an update signed with the old key.
+For local updater tests, use a throwaway key and the build script's
+`--tauri-config` and `--base-url` overrides. Changing the production public
+key requires an update signed with the old key.
 
 ## Data versions
 

@@ -417,3 +417,20 @@ it("uses the existing connection setup when disconnected without asking for mode
   fireEvent.click(dialog.getByRole("button", { name: "Offline recall" }));
   expect(dialog.getByRole("button", { name: "Reveal outline" })).toBeTruthy();
 });
+
+it("copies debug context Markdown to the clipboard with explicit status feedback", async () => {
+  setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const report = vi.spyOn(api, "applicationDiagnosticsReport").mockResolvedValue({
+    application_id: application.application_id,
+    enabled: true,
+    event_count: 3,
+    markdown: "# Application Debug Context\n\n- **Application ID**: `app_0123456789abcdef`\n",
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
+  await waitFor(() => expect(report).toHaveBeenCalledWith(application.application_id));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("# Application Debug Context")));
+  expect(await screen.findByText("Copied debug context to clipboard (3 event(s)).")).toBeTruthy();
+});

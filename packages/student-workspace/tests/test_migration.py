@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from tests import test_practice_notes, test_submissions
 
-from student_workspace import applications, migration, practice_notes, workspace_data
+from student_workspace import __version__, applications, migration, practice_notes, workspace_data
 from student_workspace.cli import main
 from student_workspace.migration import (
     MigrationFailed,
@@ -343,7 +343,7 @@ def test_upgrade_from_0_7_0_retains_applications_and_interview_practice_notes(tm
     monkeypatch.setattr(discovery_data, "migrations", lambda: collection)
     with pytest.raises(NewerDataError) as refused:
         pending_migrations(root)
-    assert refused.value.needed == "0.7.3"
+    assert refused.value.needed == __version__
     assert refused.value.backup == result["backup"]
 
 

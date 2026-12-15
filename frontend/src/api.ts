@@ -28,6 +28,26 @@ export interface WorkspaceSettings {
   agent_files: boolean;
 }
 
+export interface DiagnosticsStatus {
+  enabled: boolean;
+  retention_days: number;
+  cap_mb: number;
+  total_bytes: number;
+  application_count: number;
+}
+
+export interface DiagnosticsCleared extends DiagnosticsStatus {
+  cleared_apps: number;
+  cleared_bytes: number;
+}
+
+export interface ApplicationDiagnosticsReport {
+  application_id: string;
+  enabled: boolean;
+  event_count: number;
+  markdown: string;
+}
+
 /** The one daily collection task: on for this workspace, or the other workspace it runs for. */
 export interface DailyCollection {
   enabled: boolean;
@@ -463,6 +483,12 @@ export const api = {
   workspace: () => request<WorkspaceStatus>("GET", "/api/workspace"),
   workspaceSettings: () => request<WorkspaceSettings>("GET", "/api/workspace/settings"),
   setUpAgentFiles: () => request<WorkspaceSettings>("POST", "/api/workspace/agent-files", {}),
+  diagnostics: () => request<DiagnosticsStatus>("GET", "/api/workspace/diagnostics"),
+  setDiagnostics: (enabled: boolean) =>
+    request<DiagnosticsStatus>("POST", "/api/workspace/diagnostics", { enabled }),
+  clearDiagnostics: () => request<DiagnosticsCleared>("POST", "/api/workspace/diagnostics/clear", {}),
+  applicationDiagnosticsReport: (id: string) =>
+    request<ApplicationDiagnosticsReport>("GET", app(id, "/diagnostics/report")),
   dailyCollection: () => request<DailyCollection>("GET", "/api/tools/opportunity-discovery/daily-collection"),
   setDailyCollection: (enabled: boolean) =>
     request<DailyCollection>("POST", "/api/tools/opportunity-discovery/daily-collection", { enabled }),

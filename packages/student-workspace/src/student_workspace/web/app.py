@@ -9,8 +9,9 @@ TypeScript types live in frontend/src/api.ts.
 from __future__ import annotations
 
 import mimetypes
+import threading
 from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Literal
 
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from .. import diagnostics
 from ..agent import runs
 from ..application_browser import browser_for
 from ..applications import FolderTaken
@@ -87,6 +89,23 @@ class WorkspaceSettings(BaseModel):
     agent_files: bool
 
 
+class DiagnosticsSettingBody(BaseModel):
+    enabled: bool
+
+
+class DiagnosticsStatus(BaseModel):
+    enabled: bool
+    retention_days: int
+    cap_mb: int
+    total_bytes: int
+    application_count: int
+
+
+class DiagnosticsCleared(DiagnosticsStatus):
+    cleared_apps: int
+    cleared_bytes: int
+
+
 class WorkspaceStatus(BaseModel):
     root: str
     version: str
@@ -97,14 +116,26 @@ class WorkspaceStatus(BaseModel):
 
 def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] = ()) -> FastAPI:
     """The app for one workspace. `token` is the secret in the launch URL."""
+    diagnostics.begin_session(root)
 
     # No /docs page: FastAPI's docs page loads scripts from a CDN, which the
     # content security policy blocks. The schema itself is served locally.
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        stop_prune = threading.Event()
+
+        def daily_prune() -> None:
+            while not stop_prune.wait(diagnostics.PRUNE_INTERVAL_SECONDS):
+                with suppress(Exception):
+                    diagnostics.prune(root)
+
+        pruner = threading.Thread(target=daily_prune, name="diagnostics-prune", daemon=True)
+        pruner.start()
         try:
             yield
         finally:
+            stop_prune.set()
+            pruner.join(timeout=1.0)
             await run_in_threadpool(browser_for(root).shutdown)
 
     app = FastAPI(
@@ -162,6 +193,18 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     def agent_files() -> WorkspaceSettings:
         set_up_agent_files(root)
         return WorkspaceSettings(agent_files=agent_files_enabled(root))
+
+    @app.get("/api/workspace/diagnostics")
+    def diagnostics_status() -> DiagnosticsStatus:
+        return DiagnosticsStatus(**diagnostics.status(root))
+
+    @app.post("/api/workspace/diagnostics")
+    def set_diagnostics(body: DiagnosticsSettingBody) -> DiagnosticsStatus:
+        return DiagnosticsStatus(**diagnostics.set_enabled(root, body.enabled))
+
+    @app.post("/api/workspace/diagnostics/clear")
+    def clear_diagnostics() -> DiagnosticsCleared:
+        return DiagnosticsCleared(**diagnostics.clear_all(root))
 
     @app.get("/api/workspace")
     def workspace() -> WorkspaceStatus:
