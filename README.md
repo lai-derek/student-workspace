@@ -75,6 +75,14 @@ also leaves personal questions such as T-shirt size, travel and demographics to
 you. If a form asks for a Social Security number or similar, the app gives you a
 copy sheet and you submit on your own.
 
+### Find opportunities on Home
+
+Home shortlists fresh leads using local screening and your watched companies.
+See deadlines and follow-ups, save a lead, dismiss it or start an application.
+Open **Explore** for the full collection and **Consider first** for reviewed
+recommendations. You can watch a company in **Opportunities → Outreach** before
+it has an opening.
+
 ### Find opportunities with AI
 
 Put a résumé or notes in `inbox/`. In **Assistant**, choose **Set up my opportunity profile** and confirm the proposed preferences. Then choose **Refresh recommendations**. The assistant screens collected leads, checks a batch on official pages and proposes picks for **Opportunities**. Each pick links to its Assistant run, where you can review it or undo the run.
@@ -114,9 +122,14 @@ You can also use Claude Code, Codex or another agent for opportunity recommendat
 ## Privacy
 
 Your files stay in your workspace folder, and the app has no analytics. Nothing
-goes to OpenAI until you connect AI and start a run. A run may send your request,
-the posting, application questions, resume content, relevant notes and drafts;
-the **Assistant** page lists this before you connect.
+goes to OpenAI until you connect AI. A run you start may send your request,
+the posting, application questions, résumé content, relevant notes and drafts.
+The **Assistant** page lists this before you connect.
+
+Automatic opportunity evaluation defaults on after successful manual or
+scheduled collection. It sends public posting excerpts and selected screening
+preferences for shortlisted opportunities. It can use ChatGPT plan limits or
+incur API charges. **Workspace → Settings** has the toggle and daily limit.
 
 Personal details such as your phone number and address are encrypted for your
 Windows account. The AI sees placeholders such as `{{phone}}`, and the app fills

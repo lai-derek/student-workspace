@@ -14,6 +14,7 @@ def test_greenhouse_success(mock_fetcher):
     assert rec.title == "FPGA Design Intern"
     assert rec.location_text == "Santa Clara, CA"
     assert rec.remote_signal is None
+    assert rec.posted_date is None  # updated_at is not a posting date.
 
 
 def test_greenhouse_empty_is_valid_empty(mock_fetcher):

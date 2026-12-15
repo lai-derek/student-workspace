@@ -95,6 +95,7 @@ export interface BoardDetail extends BoardItem {
 
 export interface CollectionProgress {
   status: "idle" | "running" | "completed" | "failed";
+  evaluating?: boolean;
   checked?: number;
   total?: number;
   failed?: number;

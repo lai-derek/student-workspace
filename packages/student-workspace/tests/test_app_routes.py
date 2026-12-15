@@ -258,3 +258,22 @@ def test_an_older_tool_without_routes_says_so(root: Path, monkeypatch: pytest.Mo
     install(monkeypatch)
     sections = {row["id"]: row["error"] for row in client(root).get("/api/sections").json()}
     assert "run Setup again" in sections["opportunities"] and sections["courses"] is None
+
+
+def test_home_reads_recent_resumes_without_initializing_or_rewriting_studio(root: Path) -> None:
+    session = client(root)
+    before = {path.relative_to(root) for path in root.rglob("*")}
+    assert session.get("/api/studio/resumes/recent").json() == []
+    assert {path.relative_to(root) for path in root.rglob("*")} == before
+
+    with Studio(root) as studio:
+        shown, version = studio.create_resume("Synthetic résumé", header={"name": "Synthetic Student"})
+        hidden, _ = studio.create_resume("Archived résumé", header={"name": "Synthetic Student"})
+        studio.set_archived(hidden, True)
+    before_content = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    assert session.get("/api/studio/resumes/recent").json() == [
+        {"id": shown, "name": "Synthetic résumé", "version_id": version}
+    ]
+    assert {
+        path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
+    } == before_content

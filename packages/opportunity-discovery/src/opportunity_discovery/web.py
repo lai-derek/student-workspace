@@ -33,6 +33,8 @@ from .discovery import (
     list_explore,
 )
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
+from .home import dashboard, mark_visit
+from .home_settings import HomeSettings, Window, save_settings, settings
 from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
 from .tool_setup import daily_collection_status, set_daily_collection
 
@@ -53,6 +55,10 @@ class RequestBody(BaseModel):
     artifact_type: str
     request_text: str
     references: list[str] = []
+
+
+class VisitBody(BaseModel):
+    as_of: str
 
 
 class DailyBody(BaseModel):
@@ -154,9 +160,26 @@ def router(root: Path) -> APIRouter:
         result["explore"] = page["queue_count"] if page else None
         return result
 
+    @api.get("/home")
+    def home(window: Window | None = None) -> dict[str, Any]:
+        return dashboard(root, window)
+
+    @api.post("/home/visit")
+    def home_visit(body: VisitBody) -> dict[str, bool]:
+        mark_visit(root, body.as_of)
+        return {"saved": True}
+
+    @api.get("/home/settings")
+    def get_home_settings() -> HomeSettings:
+        return settings(root)
+
+    @api.post("/home/settings")
+    def set_home_settings(body: HomeSettings) -> HomeSettings:
+        return save_settings(root, body)
+
     @api.post("/collection")
     def start_collection() -> dict[str, Any]:
-        collection_job.start(root, force=True)
+        collection_job.start(root, force=True, auto_evaluate=True)
         return collection_job.status(root)
 
     @api.get("/collection")

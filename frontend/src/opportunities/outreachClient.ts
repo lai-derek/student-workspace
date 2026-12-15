@@ -16,6 +16,7 @@ export interface CompanyDetails {
   name: string;
   website: string;
   location: string;
+  watched?: boolean;
 }
 
 export interface CompanySummary extends CompanyDetails, FollowUp {

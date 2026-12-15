@@ -19,12 +19,12 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from ..state import WorkspaceStateError, require_workspace, utc_now
+from ..state import WorkspaceStateError, require_workspace, state_file, utc_now
 from .db import connect
 
 TEMPLATES = ("jake", "classic", "modern")
@@ -130,6 +130,32 @@ def version_name(day: date | None = None, taken: Iterable[str] = ()) -> str:
     while f"{base}-{n}" in taken:
         n += 1
     return f"{base}-{n}"
+
+
+def recent_resumes(root: Path) -> list[dict[str, str]]:
+    """Read the five latest active résumés without creating or upgrading the library."""
+    path = state_file(root, "student-workspace", "studio.sqlite3")
+    if not path.is_file():
+        return []
+    wal = state_file(root, "student-workspace", "studio.sqlite3-wal")
+    shm = state_file(root, "student-workspace", "studio.sqlite3-shm")
+    # With an active writer use its existing sidecars. Otherwise read the checkpoint
+    # without allowing the read to create them, including on a read-only workspace.
+    mode = "mode=ro" if wal.is_file() and shm.is_file() else "mode=ro&immutable=1"
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True, timeout=0.25)) as conn:
+            result = conn.execute(
+                "SELECT r.id, r.name, v.id FROM resumes AS r JOIN versions AS v ON v.id = ("
+                "SELECT recent.id FROM versions AS recent WHERE recent.resume_id = r.id "
+                "ORDER BY recent.created_at DESC, recent.name DESC LIMIT 1"
+                ") WHERE NOT r.archived ORDER BY r.updated_at DESC, r.id LIMIT 5"
+            )
+            return [
+                {"id": identifier, "name": name, "version_id": version}
+                for identifier, name, version in result
+            ]
+    except sqlite3.Error:
+        raise StudioError("Recent résumés could not be read.") from None
 
 
 class Studio:

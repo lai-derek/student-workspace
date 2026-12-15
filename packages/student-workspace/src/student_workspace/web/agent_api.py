@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .. import changes
 from ..agent import posting, runner, runs
+from ..agent.opportunity_evaluation import NOTICE as OPPORTUNITY_NOTICE
 from ..agent.provider import OpenAI
 from ..context import autosave_enabled
 from ..state import WorkspaceStateError, require_workspace, workspace_lock
@@ -62,7 +63,7 @@ def agent_router(root: Path) -> APIRouter:
     def settings() -> dict[str, Any]:
         return {
             **provider.status(),
-            "notice": NOTICE,
+            "notice": NOTICE + " " + OPPORTUNITY_NOTICE,
             "autosave": autosave_enabled(require_workspace(root)[1], assistant=True),
         }
 

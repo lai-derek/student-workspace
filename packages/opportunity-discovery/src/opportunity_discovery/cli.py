@@ -470,6 +470,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 3
     finally:
         conn.close()
+    if args.collector_workspace and not code and summary.sources_succeeded > 0:
+        from .auto_evaluation import after_collection
+
+        after_collection(Path(args.collector_workspace).resolve())
     if args.json_output:
         print(json.dumps(summary.to_dict(), indent=2))
     elif not args.quiet:

@@ -12,6 +12,7 @@ from typing import Any
 
 from student_workspace.state import WorkspaceStateError, parse_timestamp, read_json
 
+from .auto_evaluation import after_collection
 from .config import EngineConfig, load_workspace_config
 from .discovery import default_manifest_path, load_current_queue
 from .lock import RunLock
@@ -60,7 +61,15 @@ def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
     }
 
 
-def _collect(job: CollectionJob, cfg: EngineConfig, lock: RunLock, force: bool) -> None:
+def _collect(
+    job: CollectionJob,
+    cfg: EngineConfig,
+    lock: RunLock,
+    force: bool,
+    root: Path,
+    auto_evaluate: bool,
+) -> None:
+    evaluate = False
     try:
 
         def progress(summary: RunSummary) -> None:
@@ -69,15 +78,23 @@ def _collect(job: CollectionJob, cfg: EngineConfig, lock: RunLock, force: bool) 
         with closing(ensure_ready(cfg)) as conn:
             code, summary = run_full_workflow(conn, cfg, force=force, progress=progress)
         job.result = _progress(summary, "completed" if not code else "failed")
+        evaluate = auto_evaluate and not code and summary.sources_succeeded > 0
+        if evaluate:
+            job.result["evaluating"] = True
     except Exception:
         log.exception("Could not complete opportunity collection")
         job.result = {"status": "failed", "message": "Collection could not finish. See the collector log."}
     finally:
         lock.release()
         job.finished.set()
+    if evaluate:
+        try:
+            after_collection(root)
+        finally:
+            job.result = {**job.result, "evaluating": False}
 
 
-def start(root: Path, *, force: bool) -> CollectionJob | None:
+def start(root: Path, *, force: bool, auto_evaluate: bool = False) -> CollectionJob | None:
     """Join an active app job or start the normal collector under its CLI lock."""
     root = root.resolve()
     with _guard:
@@ -95,7 +112,7 @@ def start(root: Path, *, force: bool) -> CollectionJob | None:
         job = CollectionJob()
         _jobs[root] = job
         try:
-            Thread(target=_collect, args=(job, cfg, lock, force), daemon=True).start()
+            Thread(target=_collect, args=(job, cfg, lock, force, root, auto_evaluate), daemon=True).start()
         except RuntimeError:
             _jobs.pop(root)
             lock.release()
