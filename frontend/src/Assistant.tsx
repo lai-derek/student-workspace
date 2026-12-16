@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { request } from "./api";
+import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
 
 type Source = "chatgpt" | "api_key";
@@ -87,6 +88,17 @@ export default function Assistant() {
   const focus = Object.fromEntries(query.entries());
   const connected = settings?.[source] ?? false;
 
+  const currentScreen = `${location.pathname}|${kind}`;
+  const currentScreenRef = useRef(currentScreen);
+  currentScreenRef.current = currentScreen;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     get<Settings>("/settings").then((value) => {
       setSettings(value);
@@ -120,16 +132,20 @@ export default function Assistant() {
     return () => { active = false; };
   }, [connected, source]);
 
-  async function perform(label: string, action: () => Promise<void>) {
+  async function perform(label: string, action: () => Promise<void>, originScreen = currentScreenRef.current) {
     setActivity(label);
     setError(null);
     setStatus("");
     try {
       await action();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "The action could not be completed.");
+      if (mountedRef.current && currentScreenRef.current === originScreen) {
+        setError(reason instanceof Error ? reason.message : "The action could not be completed.");
+      }
     } finally {
-      setActivity("");
+      if (mountedRef.current && currentScreenRef.current === originScreen) {
+        setActivity("");
+      }
     }
   }
 
@@ -142,29 +158,58 @@ export default function Assistant() {
     });
   }
 
+  function runLabel(runKind: string): string {
+    if (runKind === "posting") return "Read a posting";
+    if (runKind === "wording") return "Suggest bullet wording";
+    if (runKind === "comments") return "Review document";
+    return opportunityTasks[runKind] ?? "Assistant";
+  }
+
   function start() {
-    void perform("Running assistant…", async () => {
-      const body: Record<string, unknown> = { source, model, kind, focus };
-      if (kind === "posting") {
-        body.employer_domain = employerDomain;
-        if (input === "image") {
-          if (!image || image.size > 10_000_000) throw new Error("Choose a posting image under 10 MB.");
-          body.image = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
-            reader.onerror = () => reject(new Error("The image could not be read."));
-            reader.readAsDataURL(image);
-          });
+    const startScreen = currentScreenRef.current;
+    const startKind = kind;
+    void (async () => {
+      setActivity("Running assistant…");
+      setError(null);
+      setStatus("");
+      try {
+        const body: Record<string, unknown> = { source, model, kind: startKind, focus };
+        if (startKind === "posting") {
+          body.employer_domain = employerDomain;
+          if (input === "image") {
+            if (!image || image.size > 10_000_000) throw new Error("Choose a posting image under 10 MB.");
+            body.image = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+              reader.onerror = () => reject(new Error("The image could not be read."));
+              reader.readAsDataURL(image);
+            });
+          } else {
+            body[input] = prompt;
+          }
         } else {
-          body[input] = prompt;
+          body.prompt = prompt;
+          if (startKind === "opportunity_profile") body.previous_run_id = query.get("previous") ?? "";
         }
-      } else {
-        body.prompt = prompt;
-        if (kind === "opportunity_profile") body.previous_run_id = query.get("previous") ?? "";
+        const run = await post<Run>("/runs", body);
+        if (mountedRef.current && currentScreenRef.current === startScreen) {
+          navigate("/assistant/runs/" + run.id);
+        } else {
+          publishReadyAssistantRun({ id: run.id, label: runLabel(startKind) });
+        }
+      } catch (reason) {
+        const message = reason instanceof Error ? reason.message : "The action could not be completed.";
+        if (mountedRef.current && currentScreenRef.current === startScreen) {
+          setError(message);
+        } else {
+          publishReadyAssistantRun({ id: `error-${Date.now()}`, label: runLabel(startKind), error: message });
+        }
+      } finally {
+        if (mountedRef.current && currentScreenRef.current === startScreen) {
+          setActivity("");
+        }
       }
-      const run = await post<Run>("/runs", body);
-      navigate("/assistant/runs/" + run.id);
-    });
+    })();
   }
 
   return (
@@ -348,9 +393,10 @@ export function RunReview() {
   const [skipped, setSkipped] = useState<string[]>([]);
   const endpoint = "/runs/" + runId;
   useEffect(() => {
+    if (runId) dismissReadyAssistantRun(runId);
     setRun(undefined);
     get<Run>(endpoint).then(setRun, (e: Error) => setError(e.message));
-  }, [endpoint]);
+  }, [endpoint, runId]);
   async function perform(action: () => Promise<Run>) {
     setError(null);
     setBusy(true);

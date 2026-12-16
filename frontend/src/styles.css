@@ -37,6 +37,9 @@ textarea { resize: vertical; min-height: 60px; }
 .nav-title { font-weight: 600; color: #fff; padding: 0 10px 16px; }
 .nav a { display: block; color: inherit; text-decoration: none; padding: 8px 10px; border-radius: 6px; }
 .nav a.active, .nav a:hover { background: #26364a; color: #fff; }
+.nav-ready { margin-top: 12px; padding-top: 8px; border-top: 1px solid #2b3b4e; display: flex; flex-direction: column; gap: 4px; }
+.nav-ready-link { font-size: 12px; background: #203144; }
+.nav-ready-item { padding: 6px 10px; color: #f6c4be; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .main { padding: 24px; min-width: 0; }
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }

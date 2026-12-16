@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { resetDraftStore } from "../draftStore";
 import DraftApplication from "./DraftApplication";
 
 afterEach(() => {
   cleanup();
+  resetDraftStore();
   vi.unstubAllGlobals();
 });
 
@@ -464,4 +466,514 @@ it("shows explicit failure feedback and manual fallback when clipboard copy fail
   const box = (await screen.findByRole("textbox", { name: "Debug context Markdown" })) as HTMLTextAreaElement;
   expect(box.readOnly).toBe(true);
   expect(box.value).toContain("Manual fallback text.");
+});
+
+it("acknowledges only exact submitted values when a second edit and file choice happen while Save package is outstanding", async () => {
+  const url = "https://company.example/apply";
+  const letter = "applications/example/letter.pdf";
+  const notes = "applications/example/notes.pdf";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const initialHash = "1".repeat(64);
+  const savedHash = "2".repeat(64);
+  const letterFile = { path: letter, name: "letter.pdf", sha256: "a".repeat(64) };
+  const initial = {
+    saved_url: url, hash: initialHash, confirmed: false, valid: true,
+    selectable_files: [{ path: letter }, { path: notes }],
+    package: {
+      url, files: [letterFile], warnings: [], answers: { project: "Initial" },
+      resume: { path: letter, name: "letter.pdf", marked: true },
+      fields: [{ ...field, id: "project", label: "Describe the project" }],
+    },
+  };
+  let resolveEdit!: (value: Response) => void;
+  const fetch = vi.fn((path: string) => {
+    if (path.endsWith("/ai/settings")) return Promise.resolve(Response.json({ chatgpt: false, api_key: false }));
+    if (path.endsWith("/tailoring")) return Promise.resolve(Response.json({ starting_points: [], proposal: null }));
+    if (path.endsWith("/document")) return Promise.resolve(Response.json({ document: null, files: [] }));
+    if (path.endsWith("/edit")) {
+      return new Promise<Response>((resolve) => {
+        resolveEdit = resolve;
+      });
+    }
+    return Promise.resolve(Response.json(initial));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  fireEvent.change(answer, { target: { value: "First edit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+
+  // While Save package is outstanding, type a second edit and change file choices.
+  fireEvent.change(answer, { target: { value: "Second edit" } });
+  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
+  fireEvent.click(notesBox);
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
+  fireEvent.change(markSelect, { target: { value: notes } });
+
+  await act(async () => {
+    resolveEdit(
+      Response.json({
+        ...initial,
+        hash: savedHash,
+        package: { ...initial.package, answers: { project: "First edit" } },
+      }),
+    );
+  });
+
+  await waitFor(() => expect(screen.getByText(savedHash)).toBeTruthy());
+  expect(answer.value).toBe("Second edit");
+  expect(notesBox.checked).toBe(true);
+  expect(markSelect.value).toBe(notes);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+});
+
+it("preserves allowed drafts scoped by application across remounts without persisting attestation/private fields, and protects against older replies", async () => {
+  const url = "https://company.example/apply";
+  const letter = "applications/app_1/letter.pdf";
+  const notes = "applications/app_1/notes.pdf";
+  const baseField = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, action: url, max_length: null,
+  };
+  const viewFor = (id: string, hash: string, projectAnswer = "Initial") => ({
+    saved_url: url,
+    hash,
+    confirmed: false,
+    valid: true,
+    selectable_files: id === "app_1" ? [{ path: letter }, { path: notes }] : [],
+    package: {
+      url,
+      files: id === "app_1" ? [{ path: letter, name: "letter.pdf", sha256: "a".repeat(64) }] : [],
+      warnings: [],
+      answers: { project: projectAnswer, attest: "", ssn: "" },
+      resume: id === "app_1" ? { path: letter, name: "letter.pdf", marked: true } : null,
+      fields: [
+        { ...baseField, id: "project", label: "Describe the project", attestation: false, private: null },
+        { ...baseField, id: "attest", kind: "checkbox", label: "I certify", attestation: true, private: null },
+        { ...baseField, id: "ssn", label: "Tax ID", attestation: false, private: "tax_id" },
+      ],
+    },
+  });
+
+  let resolveApp1Edit!: (value: Response) => void;
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Promise.resolve(Response.json({ chatgpt: false, api_key: false }));
+    if (path.endsWith("/tailoring")) return Promise.resolve(Response.json({ starting_points: [], proposal: null }));
+    if (path.endsWith("/document")) return Promise.resolve(Response.json({ document: null, files: [] }));
+    if (path.includes("/app_1/drafting/edit") && init?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveApp1Edit = resolve;
+      });
+    }
+    if (path.includes("/app_2/drafting")) return Promise.resolve(Response.json(viewFor("app_2", "9".repeat(64), "")));
+    return Promise.resolve(Response.json(viewFor("app_1", "1".repeat(64))));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/app_1/drafting"]}>
+      <nav>
+        <Link to="/applications/app_2/drafting">Go to app 2</Link>
+        <Link to="/applications/app_1/drafting">Go to app 1</Link>
+      </nav>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const projectBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  const attestSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /I certify/ });
+  const privateSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Tax ID/ });
+  const notesCheckbox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
+
+  fireEvent.change(projectBox, { target: { value: "Saved draft" } });
+  fireEvent.change(attestSelect, { target: { value: "Check" } });
+  fireEvent.change(privateSelect, { target: { value: "{{tax_id}}" } });
+  fireEvent.click(notesCheckbox);
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+
+  // Leave app_1 while Save package is outstanding.
+  fireEvent.click(screen.getByRole("link", { name: "Go to app 2" }));
+  const app2Project = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  expect(app2Project.value).toBe("");
+
+  // Return to app_1 before the earlier Save package resolves.
+  fireEvent.click(screen.getByRole("link", { name: "Go to app 1" }));
+  const returnedProject = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  expect(returnedProject.value).toBe("Saved draft");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes }).checked).toBe(true);
+  // Attestation and private inputs must not be persisted across route changes.
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /I certify/ }).value).toBe("");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /Tax ID/ }).value).toBe("");
+
+  // Type a newer edit after remount, then resolve the older Save package reply.
+  fireEvent.change(returnedProject, { target: { value: "Newer draft after remount" } });
+  await act(async () => {
+    resolveApp1Edit(Response.json(viewFor("app_1", "2".repeat(64), "Saved draft")));
+  });
+
+  expect(returnedProject.value).toBe("Newer draft after remount");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes }).checked).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+});
+
+it("surfaces rejected stale saves with a visible retry path that refreshes the binding and preserves text", async () => {
+  const url = "https://company.example/apply";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const makeView = (hash: string, answer = "Initial") => ({
+    saved_url: url,
+    hash,
+    confirmed: false,
+    valid: true,
+    selectable_files: [],
+    package: {
+      url, files: hash === "1".repeat(64) ? [] : [{ path: "saved-elsewhere.pdf", name: "Résumé", sha256: "abc" }],
+      warnings: [], answers: { project: answer }, resume: null,
+      fields: [{ ...field, id: "project", label: "Describe the project" }],
+    },
+  });
+
+  let getCount = 0;
+  let editCount = 0;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/edit") && init?.method === "POST") {
+      editCount += 1;
+      if (editCount === 1) {
+        return Response.json({ detail: "Package binding is stale." }, { status: 409 });
+      }
+      return Response.json(makeView("4".repeat(64), "Draft to retry"));
+    }
+    getCount += 1;
+    return Response.json(makeView(getCount === 1 ? "1".repeat(64) : "3".repeat(64)));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  fireEvent.change(answer, { target: { value: "Draft to retry" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+
+  expect(await screen.findByText("Package binding is stale.")).toBeTruthy();
+  expect(answer.value).toBe("Draft to retry");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+
+  const retryButton = screen.getByRole("button", { name: "Retry save" });
+  fireEvent.click(retryButton);
+
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false));
+  const editCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/edit"));
+  expect(JSON.parse(editCalls[1][1]!.body as string)).toEqual({
+    binding: "3".repeat(64),
+    answers: { project: "Draft to retry" },
+    files: ["saved-elsewhere.pdf"],
+  });
+  expect(screen.queryByText("Package binding is stale.")).toBeNull();
+});
+
+it("presents saved recovery for intentional copy or reuse without automatically inserting into changed questions", async () => {
+  const url = "https://company.example/apply";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+  const view = {
+    saved_url: url,
+    hash: "1".repeat(64),
+    confirmed: false,
+    valid: true,
+    selectable_files: [],
+    recovery: [
+      {
+        field_id: "q_old",
+        identity: "id_why",
+        label: "Why this role?",
+        kind: "textarea",
+        value: "Earlier motivation paragraph.",
+        reason: "question_changed",
+        target_field_id: "q_why",
+        scanned_at: "2026-12-15T10:00:00Z",
+      },
+      {
+        field_id: "q_gone",
+        identity: "id_gone",
+        label: "Removed question",
+        kind: "text",
+        value: "Removed answer text.",
+        reason: "removed",
+        target_field_id: null,
+        scanned_at: "2026-12-15T10:00:00Z",
+      },
+    ],
+    package: {
+      url, files: [], warnings: [], answers: { q_why: "" }, resume: null,
+      fields: [{ ...field, id: "q_why", identity: "id_why", kind: "textarea", label: "Why this team?" }],
+    },
+  };
+
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json(view);
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const whyBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Why this team\?/ });
+  expect(screen.getByRole("heading", { name: "Saved recovery" })).toBeTruthy();
+  expect(screen.getByText("Earlier motivation paragraph.")).toBeTruthy();
+  expect(screen.getByText("Removed answer text.")).toBeTruthy();
+  // Never automatically inserted into the changed question.
+  expect(whyBox.value).toBe("");
+
+  const copyButtons = screen.getAllByRole("button", { name: "Copy" });
+  expect(copyButtons).toHaveLength(2);
+  fireEvent.click(copyButtons[1]);
+  expect(writeText).toHaveBeenCalledWith("Removed answer text.");
+  expect(screen.queryByRole("button", { name: /Use in Removed/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Use in Why this team?" }));
+  expect(whyBox.value).toBe("Earlier motivation paragraph.");
+});
+
+it("remaps unsaved edits by stable identity and keeps removed answers available to copy", async () => {
+  const url = "https://company.example/apply";
+  const baseField = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  let app1ScanCount = 0;
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.includes("/app_2/drafting")) {
+      return Response.json({
+        saved_url: url, hash: "9".repeat(64), confirmed: false, valid: true, selectable_files: [],
+        package: { url, files: [], warnings: [], answers: {}, resume: null, fields: [] },
+      });
+    }
+    app1ScanCount += 1;
+    if (app1ScanCount === 1) {
+      return Response.json({
+        saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+        package: {
+          url, files: [], warnings: [], answers: { q1: "Initial", q2: "Old extra" }, resume: null,
+          fields: [
+            { ...baseField, id: "q1", identity: "id_project", label: "Describe the project" },
+            { ...baseField, id: "q2", identity: "id_extra", label: "Extra question" },
+          ],
+        },
+      });
+    }
+    // Rescan inserted a new field at q1, shifted id_project to q2, and removed id_extra.
+    return Response.json({
+      saved_url: url, hash: "2".repeat(64), confirmed: false, valid: true, selectable_files: [],
+      package: {
+        url, files: [], warnings: [], answers: { q1: "", q2: "Initial" }, resume: null,
+        fields: [
+          { ...baseField, id: "q1", identity: "id_inserted", label: "New inserted question" },
+          { ...baseField, id: "q2", identity: "id_project", label: "Describe the project" },
+        ],
+      },
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/app_1/drafting"]}>
+      <nav>
+        <Link to="/applications/app_2/drafting">Go to app 2</Link>
+        <Link to="/applications/app_1/drafting">Go to app 1</Link>
+      </nav>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const projectBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  const extraBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Extra question/ });
+  fireEvent.change(projectBox, { target: { value: "My shifted edit" } });
+  fireEvent.change(extraBox, { target: { value: "Should not move to inserted" } });
+
+  fireEvent.click(screen.getByRole("link", { name: "Go to app 2" }));
+  await screen.findByRole("button", { name: "Save package" });
+
+  fireEvent.click(screen.getByRole("link", { name: "Go to app 1" }));
+  const insertedBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /New inserted question/ });
+  const shiftedProjectBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  expect(insertedBox.value).toBe("");
+  expect(shiftedProjectBox.value).toBe("My shifted edit");
+  expect(screen.getByRole("heading", { name: "Unsaved answers from an earlier form" })).toBeTruthy();
+  expect(screen.getByText("Should not move to inserted")).toBeTruthy();
+});
+
+it("aborts a delayed stale-save refresh before writing when navigating to a different application", async () => {
+  const url = "https://company.example/apply";
+  const baseField = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const view1 = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+    package: {
+      url, files: [], warnings: [], answers: { project: "Initial 1" }, resume: null,
+      fields: [{ ...baseField, id: "project", identity: "id_p1", label: "App 1 project" }],
+    },
+  };
+  const view2 = {
+    saved_url: url, hash: "2".repeat(64), confirmed: false, valid: true, selectable_files: [],
+    package: {
+      url, files: [], warnings: [], answers: { project: "Initial 2" }, resume: null,
+      fields: [{ ...baseField, id: "project", identity: "id_p2", label: "App 2 project" }],
+    },
+  };
+
+  let app1GetCount = 0;
+  let resolveDelayedApp1Get!: (value: Response) => void;
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Promise.resolve(Response.json({ chatgpt: false, api_key: false }));
+    if (path.endsWith("/tailoring")) return Promise.resolve(Response.json({ starting_points: [], proposal: null }));
+    if (path.endsWith("/document")) return Promise.resolve(Response.json({ document: null, files: [] }));
+    if (path.includes("/app_1/drafting/edit") && init?.method === "POST") {
+      return Promise.resolve(Response.json({ detail: "Package binding is stale." }, { status: 409 }));
+    }
+    if (path.includes("/app_2/drafting")) return Promise.resolve(Response.json(view2));
+    if (path.includes("/app_1/drafting")) {
+      app1GetCount += 1;
+      if (app1GetCount === 1) return Promise.resolve(Response.json(view1));
+      return new Promise<Response>((resolve) => {
+        resolveDelayedApp1Get = resolve;
+      });
+    }
+    return Promise.resolve(Response.json(view1));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/app_1/drafting"]}>
+      <nav>
+        <Link to="/applications/app_2/drafting">Go to app 2</Link>
+      </nav>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const box1 = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /App 1 project/ });
+  fireEvent.change(box1, { target: { value: "App 1 dirty" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
+
+  // Navigate to app_2 while app_1's retry GET is still pending, and type into app_2.
+  fireEvent.click(screen.getByRole("link", { name: "Go to app 2" }));
+  const box2 = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /App 2 project/ });
+  fireEvent.change(box2, { target: { value: "App 2 secret text" } });
+
+  await act(async () => {
+    resolveDelayedApp1Get(Response.json({ ...view1, hash: "3".repeat(64) }));
+  });
+
+  // Must not have posted a second /edit to app_1 with app_2's live refs or after leaving app_1.
+  const app1Edits = fetch.mock.calls.filter(([path]) => path.includes("/app_1/drafting/edit"));
+  expect(app1Edits).toHaveLength(1);
+  expect(box2.value).toBe("App 2 secret text");
+});
+
+it("presents an explicit conflict choice instead of blindly retrying when another window changed the same field", async () => {
+  const url = "https://company.example/apply";
+  const field = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const makeView = (hash: string, answer: string) => ({
+    saved_url: url,
+    hash,
+    confirmed: false,
+    valid: true,
+    selectable_files: [],
+    package: {
+      url, files: [], warnings: [], answers: { project: answer }, resume: null,
+      fields: [{ ...field, id: "project", identity: "id_project", label: "Describe the project" }],
+    },
+  });
+
+  let getCount = 0;
+  let editCount = 0;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/edit") && init?.method === "POST") {
+      editCount += 1;
+      if (editCount === 1) {
+        return Response.json({ detail: "Package binding is stale." }, { status: 409 });
+      }
+      return Response.json(makeView("4".repeat(64), "My local text"));
+    }
+    getCount += 1;
+    return Response.json(getCount === 1 ? makeView("1".repeat(64), "Initial") : makeView("3".repeat(64), "Other window text"));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
+  fireEvent.change(answer, { target: { value: "My local text" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
+
+  // Conflict detected: must NOT blindly POST /edit; must show both values and preserve original text.
+  expect(await screen.findByRole("heading", { name: "Save conflict" })).toBeTruthy();
+  expect(editCount).toBe(1);
+  expect(screen.getByText("Other window text")).toBeTruthy();
+  expect(screen.getAllByText("My local text").length).toBeGreaterThanOrEqual(2);
+  expect(answer.value).toBe("My local text");
+
+  fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
+  expect(screen.queryByRole("heading", { name: "Save conflict" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+
+  await waitFor(() => expect(editCount).toBe(2));
+  const editCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/edit"));
+  expect(JSON.parse(editCalls[1][1]!.body as string)).toEqual({
+    binding: "3".repeat(64),
+    answers: { project: "My local text" },
+    files: [],
+  });
 });

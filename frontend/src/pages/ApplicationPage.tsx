@@ -1,11 +1,18 @@
 // One application: status and deadline, next action, posting, resume, drafts and requests, submissions.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api, type ForgetPlan, type FullApplication, type ResumeSummary, type Status } from "../api";
+import {
+  getAppDraft,
+  getLatestAppSeq,
+  nextRequestSeq,
+  setLatestAppSeq,
+  updateAppDraft,
+} from "../draftStore";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { CopyDebugContextButton, FilesCard, SubmissionsCard } from "./ApplicationParts";
 
-type Run = (action: () => Promise<FullApplication>) => Promise<boolean>;
+type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
 
 const STATUSES: Status[] = ["not-started", "in-progress", "submitted", "interview", "offered", "rejected", "withdrawn"];
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
@@ -14,31 +21,75 @@ export default function ApplicationPage() {
   const { applicationId = "" } = useParams();
   const navigate = useNavigate();
   const [application, setApplication] = useState<FullApplication | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => getAppDraft(applicationId).saveError ?? null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const activeAppIdRef = useRef(applicationId);
+  activeAppIdRef.current = applicationId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(() => {
-    setError(null);
-    return api.application(applicationId).then(setApplication, (e: Error) => setError(e.message));
+    const targetId = applicationId;
+    const seq = nextRequestSeq();
+    setError(getAppDraft(targetId).saveError ?? null);
+    return api.application(targetId).then(
+      (data) => {
+        if (seq < getLatestAppSeq(targetId)) return;
+        setLatestAppSeq(targetId, seq);
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setApplication(data);
+        }
+      },
+      (e: Error) => {
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setError(e.message);
+        }
+      },
+    );
   }, [applicationId]);
   useEffect(() => {
     setApplication(null);
     void load();
   }, [load]);
 
-  const run: Run = useCallback(async (action) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setApplication(await action());
-      return true;
-    } catch (e) {
-      setError((e as Error).message);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  const run: Run = useCallback(
+    async (action, onSuccess) => {
+      const targetId = activeAppIdRef.current;
+      const seq = nextRequestSeq();
+      setBusy(true);
+      setError(null);
+      updateAppDraft(targetId, { saveError: undefined });
+      try {
+        const updated = await action();
+        onSuccess?.(updated);
+        if (seq >= getLatestAppSeq(targetId)) {
+          setLatestAppSeq(targetId, seq);
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setApplication(updated);
+          }
+        }
+        return true;
+      } catch (e) {
+        const message = (e as Error).message;
+        updateAppDraft(targetId, { saveError: message });
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setError(message);
+        }
+        return false;
+      } finally {
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setBusy(false);
+        }
+      }
+    },
+    [],
+  );
 
   const { hash } = useLocation();
   useEffect(() => {
@@ -63,7 +114,13 @@ export default function ApplicationPage() {
         {busy && <span className="small muted" role="status">Saving…</span>}
         <StatusBadge status={application.status} archived={application.archived} />
       </div>
-      <ErrorNote error={error} onClose={() => setError(null)} />
+      <ErrorNote
+        error={error}
+        onClose={() => {
+          setError(null);
+          updateAppDraft(application.application_id, { saveError: undefined });
+        }}
+      />
       {application.notes.length > 0 && (
         <ul className="small" role="status">
           {application.notes.map((note) => (
@@ -71,9 +128,9 @@ export default function ApplicationPage() {
           ))}
         </ul>
       )}
-      <StatusCard key={`status-${application.updated_at}`} application={application} run={run} />
-      <NextActionCard key={`next-${application.updated_at}`} application={application} run={run} />
-      <PostingCard key={`posting-${application.updated_at}`} application={application} run={run} />
+      <StatusCard key={`status-${application.application_id}`} application={application} run={run} />
+      <NextActionCard key={`next-${application.application_id}`} application={application} run={run} />
+      <PostingCard key={`posting-${application.application_id}`} application={application} run={run} />
       <div className="row" style={{ marginBottom: 12 }}>
         <Link to={`/applications/${application.application_id}/drafting`}>Prepare application</Link>
         <CopyDebugContextButton applicationId={application.application_id} />
@@ -82,10 +139,10 @@ export default function ApplicationPage() {
       <FilesCard application={application} />
       <RequestsCard application={application} run={run} reload={load} />
       <div id="submissions">
-        <SubmissionsCard key={`submissions-${application.updated_at}`} application={application} run={run} />
+        <SubmissionsCard key={`submissions-${application.application_id}`} application={application} run={run} />
       </div>
       <ManageCard
-        key={`manage-${application.updated_at}`}
+        key={`manage-${application.application_id}`}
         application={application}
         run={run}
         onForgotten={() => navigate("/applications")}
@@ -95,16 +152,22 @@ export default function ApplicationPage() {
 }
 
 function StatusCard({ application, run }: { application: FullApplication; run: Run }) {
+  const id = application.application_id;
   const [status, setStatus] = useState<string>(application.status);
   const [on, setOn] = useState(today());
   const [interviewOn, setInterviewOn] = useState(application.interview_on ?? "");
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(() => getAppDraft(id).statusNote ?? "");
   const deadline = application.effective_deadline;
   const own = application.deadline?.source === "student" ? application.deadline : null;
   const [date, setDate] = useState(own?.date ?? "");
   const [time, setTime] = useState(own?.time ?? "");
   const [zone, setZone] = useState(own?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   const changed = status !== application.status || (status === "interview" && interviewOn !== (application.interview_on ?? ""));
+
+  useEffect(() => {
+    setStatus(application.status);
+    setInterviewOn(application.interview_on ?? "");
+  }, [application.status, application.interview_on]);
 
   return (
     <Card title="Status and deadline">
@@ -127,23 +190,39 @@ function StatusCard({ application, run }: { application: FullApplication; run: R
           </Field>
         )}
         <Field label="Note (optional)">
-          <input type="text" value={note} onChange={(e) => setNote(e.target.value)} />
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => {
+              const value = e.target.value;
+              setNote(value);
+              updateAppDraft(id, { statusNote: value || undefined });
+            }}
+          />
         </Field>
       </div>
       <Button
         size="small"
         variant="primary"
         disabled={!changed && !note.trim()}
-        onClick={() =>
-          run(() =>
-            api.setStatus(application.application_id, {
-              status,
-              on: on || undefined,
-              interview_on: status === "interview" && interviewOn ? interviewOn : undefined,
-              note: note.trim() || undefined,
-            }),
-          )
-        }
+        onClick={() => {
+          const submittedNote = note;
+          void run(
+            () =>
+              api.setStatus(id, {
+                status,
+                on: on || undefined,
+                interview_on: status === "interview" && interviewOn ? interviewOn : undefined,
+                note: submittedNote.trim() || undefined,
+              }),
+            () => {
+              if ((getAppDraft(id).statusNote ?? "") === submittedNote) {
+                updateAppDraft(id, { statusNote: undefined });
+                setNote("");
+              }
+            },
+          );
+        }}
       >
         Save status
       </Button>
@@ -208,8 +287,16 @@ function StatusCard({ application, run }: { application: FullApplication; run: R
 }
 
 function NextActionCard({ application, run }: { application: FullApplication; run: Run }) {
-  const [text, setText] = useState(application.next_action?.text ?? "");
-  const [date, setDate] = useState(application.next_action?.date ?? "");
+  const id = application.application_id;
+  const [text, setText] = useState(() => getAppDraft(id).nextActionText ?? application.next_action?.text ?? "");
+  const [date, setDate] = useState(() => getAppDraft(id).nextActionDate ?? application.next_action?.date ?? "");
+
+  useEffect(() => {
+    const draft = getAppDraft(id);
+    if (draft.nextActionText === undefined) setText(application.next_action?.text ?? "");
+    if (draft.nextActionDate === undefined) setDate(application.next_action?.date ?? "");
+  }, [id, application.next_action?.text, application.next_action?.date]);
+
   return (
     <Card title="Next action">
       {application.next_action ? (
@@ -225,24 +312,76 @@ function NextActionCard({ application, run }: { application: FullApplication; ru
       )}
       <div className="row">
         <Field label="Your own next action">
-          <input type="text" value={text} onChange={(e) => setText(e.target.value)} />
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => {
+              const value = e.target.value;
+              setText(value);
+              updateAppDraft(id, { nextActionText: value });
+            }}
+          />
         </Field>
         <Field label="By (optional)">
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => {
+              const value = e.target.value;
+              setDate(value);
+              updateAppDraft(id, { nextActionDate: value });
+            }}
+          />
         </Field>
       </div>
       <div className="row">
         <Button
           size="small"
           disabled={!text.trim()}
-          onClick={() =>
-            run(() => api.setDetails(application.application_id, { next_action: { text: text.trim(), date: date || null } }))
-          }
+          onClick={() => {
+            const submittedText = text;
+            const submittedDate = date;
+            void run(
+              () => api.setDetails(id, { next_action: { text: submittedText.trim(), date: submittedDate || null } }),
+              (updated) => {
+                const draft = getAppDraft(id);
+                if (draft.nextActionText === submittedText) {
+                  updateAppDraft(id, { nextActionText: undefined });
+                  setText(updated.next_action?.text ?? "");
+                }
+                if (draft.nextActionDate === submittedDate) {
+                  updateAppDraft(id, { nextActionDate: undefined });
+                  setDate(updated.next_action?.date ?? "");
+                }
+              },
+            );
+          }}
         >
           Save next action
         </Button>
         {application.next_action && (
-          <Button size="small" variant="ghost" onClick={() => run(() => api.setDetails(application.application_id, { next_action: null }))}>
+          <Button
+            size="small"
+            variant="ghost"
+            onClick={() => {
+              const submittedText = text;
+              const submittedDate = date;
+              void run(
+                () => api.setDetails(id, { next_action: null }),
+                () => {
+                  const draft = getAppDraft(id);
+                  if (draft.nextActionText === undefined || draft.nextActionText === submittedText) {
+                    updateAppDraft(id, { nextActionText: undefined });
+                    setText("");
+                  }
+                  if (draft.nextActionDate === undefined || draft.nextActionDate === submittedDate) {
+                    updateAppDraft(id, { nextActionDate: undefined });
+                    setDate("");
+                  }
+                },
+              );
+            }}
+          >
             Clear
           </Button>
         )}
@@ -252,9 +391,16 @@ function NextActionCard({ application, run }: { application: FullApplication; ru
 }
 
 function PostingCard({ application, run }: { application: FullApplication; run: Run }) {
-  const [text, setText] = useState(application.posting?.kind === "full" ? application.posting.text : "");
-  const [editing, setEditing] = useState(false);
+  const id = application.application_id;
+  const serverText = application.posting?.kind === "full" ? application.posting.text : "";
+  const [text, setText] = useState(() => getAppDraft(id).postingText ?? serverText);
+  const [editing, setEditing] = useState(() => getAppDraft(id).postingEditing ?? false);
   const posting = application.posting;
+
+  useEffect(() => {
+    if (getAppDraft(id).postingText === undefined) setText(serverText);
+  }, [id, serverText]);
+
   return (
     <Card
       title={
@@ -263,7 +409,14 @@ function PostingCard({ application, run }: { application: FullApplication; run: 
         </>
       }
       actions={
-        <Button size="small" onClick={() => setEditing(!editing)}>
+        <Button
+          size="small"
+          onClick={() => {
+            const next = !editing;
+            setEditing(next);
+            updateAppDraft(id, { postingEditing: next || undefined });
+          }}
+        >
           {editing ? "Cancel" : "Paste the full posting"}
         </Button>
       }
@@ -282,13 +435,32 @@ function PostingCard({ application, run }: { application: FullApplication; run: 
       {editing ? (
         <>
           <Field label="Posting text" hint="Replaces this application's one copy of the posting.">
-            <textarea value={text} onChange={(e) => setText(e.target.value)} style={{ minHeight: 160 }} />
+            <textarea
+              value={text}
+              onChange={(e) => {
+                const value = e.target.value;
+                setText(value);
+                updateAppDraft(id, { postingText: value });
+              }}
+              style={{ minHeight: 160 }}
+            />
           </Field>
           <Button
             size="small"
             variant="primary"
             disabled={!text.trim()}
-            onClick={() => run(() => api.setApplicationPosting(application.application_id, text))}
+            onClick={() => {
+              const submittedText = text;
+              void run(
+                () => api.setApplicationPosting(id, submittedText),
+                () => {
+                  if (getAppDraft(id).postingText === submittedText) {
+                    updateAppDraft(id, { postingText: undefined, postingEditing: undefined });
+                    setEditing(false);
+                  }
+                },
+              );
+            }}
           >
             Save posting
           </Button>
@@ -375,9 +547,10 @@ export const requestStatus: Record<string, string> = {
 const ARTIFACTS = ["resume", "cover-letter", "essay", "short-answer", "application-notes", "interview-prep", "other"];
 
 function RequestsCard({ application, run, reload }: { application: FullApplication; run: Run; reload: () => void }) {
-  const [kind, setKind] = useState("cover-letter");
-  const [text, setText] = useState("");
-  const [references, setReferences] = useState("");
+  const id = application.application_id;
+  const [kind, setKind] = useState(() => getAppDraft(id).requestKind ?? "cover-letter");
+  const [text, setText] = useState(() => getAppDraft(id).requestText ?? "");
+  const [references, setReferences] = useState(() => getAppDraft(id).requestReferences ?? "");
   return (
     <Card title="Agent requests" actions={<Button size="small" onClick={reload}>Refresh</Button>}>
       <p className="small muted">
@@ -386,7 +559,14 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
       </p>
       <div className="row">
         <Field label="Kind">
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <select
+            value={kind}
+            onChange={(e) => {
+              const value = e.target.value;
+              setKind(value);
+              updateAppDraft(id, { requestKind: value });
+            }}
+          >
             {ARTIFACTS.map((value) => (
               <option key={value} value={value}>
                 {words(value)}
@@ -396,26 +576,48 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
         </Field>
       </div>
       <Field label="What should the agent prepare?">
-        <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={5000} />
+        <textarea
+          value={text}
+          onChange={(e) => {
+            const value = e.target.value;
+            setText(value);
+            updateAppDraft(id, { requestText: value || undefined });
+          }}
+          maxLength={5000}
+        />
       </Field>
       <Field label="Source or knowledge files (optional, one per line)">
-        <textarea value={references} onChange={(e) => setReferences(e.target.value)} placeholder="sources/example.md" />
+        <textarea
+          value={references}
+          onChange={(e) => {
+            const value = e.target.value;
+            setReferences(value);
+            updateAppDraft(id, { requestReferences: value || undefined });
+          }}
+          placeholder="sources/example.md"
+        />
       </Field>
       <Button
         size="small"
         variant="primary"
         disabled={!text.trim()}
-        onClick={() =>
-          run(() =>
-            api.requestForApplication(application.application_id, {
-              artifact_type: kind,
-              request_text: text,
-              references: references.split("\n").map((line) => line.trim()).filter(Boolean),
-            }),
-          ).then((saved) => {
-            if (saved) setText("");
-          })
-        }
+        onClick={() => {
+          const submittedText = text;
+          void run(
+            () =>
+              api.requestForApplication(id, {
+                artifact_type: kind,
+                request_text: submittedText,
+                references: references.split("\n").map((line) => line.trim()).filter(Boolean),
+              }),
+            () => {
+              if (getAppDraft(id).requestText === submittedText) {
+                updateAppDraft(id, { requestText: undefined });
+                setText("");
+              }
+            },
+          );
+        }}
       >
         Save request
       </Button>
@@ -488,12 +690,19 @@ export function ForgetDetails({ plan }: { plan: ForgetPlan }) {
 }
 
 function ManageCard({ application, run, onForgotten }: { application: FullApplication; run: Run; onForgotten: () => void }) {
-  const [title, setTitle] = useState(application.title);
-  const [link, setLink] = useState(application.link ?? "");
-  const [opportunity, setOpportunity] = useState(application.opportunity_id ?? "");
+  const id = application.application_id;
+  const [title, setTitle] = useState(() => getAppDraft(id).manageTitle ?? application.title);
+  const [link, setLink] = useState(() => getAppDraft(id).manageLink ?? application.link ?? "");
+  const [opportunity, setOpportunity] = useState(() => getAppDraft(id).manageOpportunity ?? application.opportunity_id ?? "");
   const [plan, setPlan] = useState<ForgetPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const id = application.application_id;
+
+  useEffect(() => {
+    const draft = getAppDraft(id);
+    if (draft.manageTitle === undefined) setTitle(application.title);
+    if (draft.manageLink === undefined) setLink(application.link ?? "");
+    if (draft.manageOpportunity === undefined) setOpportunity(application.opportunity_id ?? "");
+  }, [id, application.title, application.link, application.opportunity_id]);
 
   return (
     <Card
@@ -508,18 +717,77 @@ function ManageCard({ application, run, onForgotten }: { application: FullApplic
         Folder: <code>{application.path}</code>
       </p>
       <Field label="Title">
-        <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <input
+          type="text"
+          value={title}
+          onChange={(e) => {
+            const value = e.target.value;
+            setTitle(value);
+            updateAppDraft(id, { manageTitle: value });
+          }}
+        />
       </Field>
       <Field label="Link">
-        <input type="text" value={link} onChange={(e) => setLink(e.target.value)} />
+        <input
+          type="text"
+          value={link}
+          onChange={(e) => {
+            const value = e.target.value;
+            setLink(value);
+            updateAppDraft(id, { manageLink: value });
+          }}
+        />
       </Field>
-      <Button size="small" disabled={!title.trim()} onClick={() => run(() => api.setDetails(id, { title, link: link.trim() || null }))}>
+      <Button
+        size="small"
+        disabled={!title.trim()}
+        onClick={() => {
+          const submittedTitle = title;
+          const submittedLink = link;
+          void run(
+            () => api.setDetails(id, { title: submittedTitle, link: submittedLink.trim() || null }),
+            (updated) => {
+              const draft = getAppDraft(id);
+              if (draft.manageTitle === submittedTitle) {
+                updateAppDraft(id, { manageTitle: undefined });
+                setTitle(updated.title);
+              }
+              if (draft.manageLink === submittedLink) {
+                updateAppDraft(id, { manageLink: undefined });
+                setLink(updated.link ?? "");
+              }
+            },
+          );
+        }}
+      >
         Save details
       </Button>
       <Field label="Linked opportunity" hint="A board item's ID. Leave empty to unlink.">
-        <input type="text" value={opportunity} onChange={(e) => setOpportunity(e.target.value)} />
+        <input
+          type="text"
+          value={opportunity}
+          onChange={(e) => {
+            const value = e.target.value;
+            setOpportunity(value);
+            updateAppDraft(id, { manageOpportunity: value });
+          }}
+        />
       </Field>
-      <Button size="small" onClick={() => run(() => api.linkOpportunity(id, opportunity.trim() || null))}>
+      <Button
+        size="small"
+        onClick={() => {
+          const submittedOpportunity = opportunity;
+          void run(
+            () => api.linkOpportunity(id, submittedOpportunity.trim() || null),
+            (updated) => {
+              if (getAppDraft(id).manageOpportunity === submittedOpportunity) {
+                updateAppDraft(id, { manageOpportunity: undefined });
+                setOpportunity(updated.opportunity_id ?? "");
+              }
+            },
+          );
+        }}
+      >
         Save link
       </Button>{" "}
       {application.opportunity && (
