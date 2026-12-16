@@ -236,10 +236,18 @@ class Studio:
             return
         # Column names come from ENTRY_FIELDS (checked above), never from the caller.
         assignments = ", ".join(f"{name} = ?" for name in values)
+        now = utc_now()
         with self.transaction() as c:
             c.execute(
                 f"UPDATE entries SET {assignments}, updated_at = ? WHERE id = ?",
-                (*values.values(), utc_now(), entry_id),
+                (*values.values(), now, entry_id),
+            )
+            c.execute(
+                "UPDATE versions SET updated_at = ? WHERE id IN ("
+                "SELECT s.version_id FROM version_sections s"
+                " JOIN version_entries ve ON ve.section_id = s.id"
+                " WHERE ve.entry_id = ?)",
+                (now, entry_id),
             )
 
     def create_bullet(self, entry_id: str, text: str, *, studio_only: bool = False) -> str:
@@ -598,16 +606,20 @@ class Studio:
         """Make this version's wording the library wording, for every resume that uses it."""
         row = self._version_bullet(version_id, bullet_id)
         text = self._effective_text(row)
+        now = utc_now()
         with self.transaction() as c:
-            c.execute(
-                "UPDATE bullets SET text = ?, updated_at = ? WHERE id = ?", (text, utc_now(), bullet_id)
-            )
+            c.execute("UPDATE bullets SET text = ?, updated_at = ? WHERE id = ?", (text, now, bullet_id))
             c.execute(
                 "UPDATE version_bullets SET override_text = NULL, variant_id = NULL"
                 " WHERE version_id = ? AND bullet_id = ?",
                 (version_id, bullet_id),
             )
-            self._touch(version_id)
+            c.execute(
+                "UPDATE versions SET updated_at = ? WHERE id = ? OR id IN ("
+                "SELECT version_id FROM version_bullets"
+                " WHERE bullet_id = ? AND override_text IS NULL AND variant_id IS NULL)",
+                (now, version_id, bullet_id),
+            )
 
     def choose_variant(self, version_id: str, bullet_id: str, variant_id: str | None) -> None:
         self._version_bullet(version_id, bullet_id)

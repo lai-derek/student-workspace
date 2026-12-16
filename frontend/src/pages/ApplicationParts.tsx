@@ -2,6 +2,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, type AppFile, type FullApplication, type Submission } from "../api";
+import { updateAppDraft } from "../draftStore";
 import { saveFile } from "../download";
 import { Badge, Button, Card, ErrorNote, Field } from "../kit";
 import { ResumePractice } from "./ResumePractice";
@@ -128,26 +129,23 @@ export function CopyDebugContextButton({
 
 export function FilesCard({ application }: { application: FullApplication }) {
   const [shown, setShown] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const id = application.application_id;
   const resume = application.resume && !application.resume.deleted ? application.resume : null;
   return (
-    <Card
-      title="Drafts and files"
-      actions={
-        <Button size="small" onClick={() => api.openFolder(id).catch((e: Error) => setError(e.message))}>
-          Open folder
-        </Button>
-      }
-    >
-      <p className="small muted">
-        Files in <code>{application.path}</code> and your agent's drafts and revisions. PDF, text and Markdown show here;
-        open the folder for anything else. Edit files in your own editor or with your agent.
-      </p>
-      <ErrorNote error={error} onClose={() => setError(null)} />
+    <Card title="Drafts and files">
       {resume && (
         <p className="small">
-          <Link to={`/applications/${id}/review?document=${encodeURIComponent(`studio:${resume.version_id}`)}`}>
+          <Link
+            to={`/applications/${id}/review?document=${encodeURIComponent(`studio:${resume.version_id}`)}`}
+            onClick={() =>
+              updateAppDraft(id, {
+                lastStep: {
+                  label: `Review ${resume.label}`,
+                  to: `/applications/${id}/review?document=${encodeURIComponent(`studio:${resume.version_id}`)}`,
+                },
+              })
+            }
+          >
             Review the resume ({resume.label})
           </Link>
         </p>
@@ -167,7 +165,18 @@ export function FilesCard({ application }: { application: FullApplication }) {
                 </Button>
               )}
               {REVIEWABLE.has(file.kind) && (
-                <Link className="btn btn-ghost btn-small" to={`/applications/${id}/review?document=${encodeURIComponent(file.path)}`}>
+                <Link
+                  className="btn btn-ghost btn-small"
+                  to={`/applications/${id}/review?document=${encodeURIComponent(file.path)}`}
+                  onClick={() =>
+                    updateAppDraft(id, {
+                      lastStep: {
+                        label: `Review ${name(file.path)}`,
+                        to: `/applications/${id}/review?document=${encodeURIComponent(file.path)}`,
+                      },
+                    })
+                  }
+                >
                   Review
                 </Link>
               )}
@@ -204,7 +213,7 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
       {submission.note && <div>{submission.note}</div>}
       {!submission.interrupted && (resumeLabel || canReviewUnavailable) && submission.submission_id && (
         <div className="toolbar submission-practice">
-          {resumeLabel && <span className="muted">{resumeLabel} · {submission.submission_id}</span>}
+          {resumeLabel && <span className="muted">{resumeLabel}</span>}
           <Button
             size="small"
             aria-label={`${resumeLabel ? "Practice this résumé" : "Review practice notes"} · ${date} · ${resumeLabel ?? "Archive unavailable"} · ${submission.submission_id}`}
@@ -317,12 +326,11 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
 
   return (
     <Card title="Submissions" actions={!open && <Button size="small" variant="primary" onClick={() => start(null)}>Record submission</Button>}>
-      <p className="small muted">
-        Recording copies what you sent into <code>{application.path}/submissions/</code> with each file's hash. A record is never
-        edited; a correction is a new record. Nothing is sent from here.
-      </p>
       {open && (
         <div className="submission-form">
+          <p className="small muted">
+            A record is never edited; a correction is a new record. Nothing is sent from here.
+          </p>
           {corrects && <p className="small">Adds a copy for the submission {corrects}.</p>}
           <div className="row">
             <Field label="Date sent">

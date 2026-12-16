@@ -6,10 +6,10 @@ Read this before changing anything in this repository.
 
 This repository contains the public deterministic collector and provider-neutral
 tools for an explicitly selected private workspace. The collector collects,
-normalizes, deduplicates, and exports broad public opportunity leads. A separate
-private review workflow consumes selected leads and owns all applicant-specific
-work: verification on official pages, eligibility analysis, ranking, the "Do now" /
-"Prepare next" action view, and drafting.
+normalizes, deduplicates, and exports broad public opportunity leads. Personal
+screening, eligibility and the shared recommendations that Home and
+Opportunities show run only against the selected private workspace. Applications
+and drafting belong to the core.
 
 It is a Student Workspace tool: the separate `student-workspace` package owns
 workspace setup, shared state helpers, the source registry, backup/restore/audit,
@@ -58,8 +58,9 @@ checkout; it never belongs in public exports or fixtures.
 
 ## Non-negotiable design invariants
 
-- Two-layer data contract: this repo may record what a *public source says*;
-  it must never determine personal eligibility or priority. See
+- Two-layer data contract: the collector, its SQLite and public exports record
+  only what a *public source says*. Personal eligibility and priority are
+  computed only against the private workspace and never written to them. See
   `docs/INTEGRATION_CONTRACT.md`.
 - Missing information is `unknown`, never invented.
 - All collected candidates stay in SQLite; filtering controls review/export

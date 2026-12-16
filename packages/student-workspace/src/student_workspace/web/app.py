@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import diagnostics
+from .. import diagnostics, preparation
 from ..agent import runs
 from ..application_browser import browser_for
 from ..applications import FolderTaken
@@ -33,6 +33,7 @@ from .agent_api import agent_router
 from .applications_api import applications_router
 from .drafting_api import drafting_router
 from .personal_details_api import personal_details_router
+from .preparation_api import preparation_router
 from .security import LocalGuard
 from .studio_api import studio_router
 from .tool_routes import mount_tools
@@ -131,6 +132,8 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
 
         pruner = threading.Thread(target=daily_prune, name="diagnostics-prune", daemon=True)
         pruner.start()
+        # Jobs a closed app left running become interrupted; nothing is re-run.
+        preparation.recover_in_background(root)
         try:
             yield
         finally:
@@ -162,6 +165,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(agent_router(root))
     app.include_router(personal_details_router(root))
     app.include_router(drafting_router(root))
+    app.include_router(preparation_router(root))
     tools = mount_tools(app, root)
 
     def section_error(tool: str | None) -> str | None:

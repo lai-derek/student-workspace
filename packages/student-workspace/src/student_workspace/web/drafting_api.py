@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .. import application_drafts, diagnostics, drafting
+from .. import application_drafts, diagnostics, drafting, preparation
 from ..agent.provider import OpenAI
 from ..agent.runner import Source
 from ..agent.runs import Run
@@ -114,6 +114,13 @@ def drafting_router(root: Path) -> APIRouter:
     @router.post("/resume-pdf")
     def attach_resume(application_id: str, body: ResumeBody) -> dict[str, Any]:
         return drafting.attach_resume(root, application_id, body.version_id)
+
+    @router.post("/resume-choice/reset")
+    def reset_resume_choice(application_id: str, body: PackageHash) -> dict[str, Any]:
+        manager = preparation.manager_for(root)
+        return drafting.reset_resume_choice(
+            root, application_id, body.binding, guard=lambda: manager.write_lock(application_id)
+        )
 
     @router.post("/confirm")
     def confirm(application_id: str, body: PackageHash) -> dict[str, Any]:

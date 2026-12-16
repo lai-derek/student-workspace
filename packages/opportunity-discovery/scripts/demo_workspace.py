@@ -44,6 +44,7 @@ def create_demo(root: Path) -> dict[str, object]:
     )
 
     scenario = json.loads((DEMO / "phase7-dashboard-candidates.json").read_text(encoding="utf-8"))
+    generated_at = datetime.now(UTC).isoformat()
     candidates = []
     for seed in scenario["candidates"]:
         identifier = seed["opportunity_id"]
@@ -51,6 +52,9 @@ def create_demo(root: Path) -> dict[str, object]:
         candidates.append(
             {
                 **seed,
+                "active": True,
+                "first_seen": generated_at,
+                "last_changed": generated_at,
                 "lead_state": "unverified-lead",
                 "canonical_url": url,
                 "provenance": [{"source_id": "synthetic-demo", "source_url": url}],
@@ -68,7 +72,7 @@ def create_demo(root: Path) -> dict[str, object]:
     manifest = {
         "schema_version": "1.0",
         "generation_id": GENERATION_ID,
-        "generated_at": datetime.now(UTC).isoformat(),
+        "generated_at": generated_at,
         "files": [
             {"filename": name, "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
             for name in ("candidates.jsonl", "review_queue.jsonl")

@@ -11,19 +11,22 @@ export default function PdfView({ url }: { url: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    let task: ReturnType<typeof pdfjs.getDocument> | null = null;
     setError(null);
     (async () => {
-      const response = await fetch(url, { credentials: "same-origin" });
+      const response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as { detail?: string };
         throw new Error(data.detail ?? `${response.status} ${response.statusText}`);
       }
-      const task = pdfjs.getDocument({ data: new Uint8Array(await response.arrayBuffer()) });
+      task = pdfjs.getDocument({ data: new Uint8Array(await response.arrayBuffer()) });
       const doc = await task.promise;
       const width = Math.max((container.current?.clientWidth ?? 600) - 4, 200);
       const ratio = window.devicePixelRatio || 1;
       const canvases: HTMLCanvasElement[] = [];
       for (let n = 1; n <= doc.numPages; n++) {
+        if (cancelled) break;
         const page = await doc.getPage(n);
         const scale = width / page.getViewport({ scale: 1 }).width;
         const viewport = page.getViewport({ scale: scale * ratio });
@@ -38,10 +41,15 @@ export default function PdfView({ url }: { url: string }) {
       await task.destroy();
       if (!cancelled) container.current?.replaceChildren(...canvases);
     })().catch((e: Error) => {
-      if (!cancelled) setError(e.message);
+      if (!cancelled && e.name !== "AbortError") {
+        container.current?.replaceChildren();
+        setError(e.message);
+      }
     });
     return () => {
       cancelled = true;
+      controller.abort();
+      void task?.destroy().catch(() => {});
     };
   }, [url]);
 

@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import type { Deadline } from "../api";
 import { words } from "../kit";
+import { reliablePay, workSummary } from "./cardFormat";
 import type { Candidate, Overlap, Screening } from "./client";
 
 /** Label and value rows; a missing value is shown as Unknown, never left out. */
@@ -102,7 +104,7 @@ export function ScreeningDetails({ screening, saved, research, reasons }: {
   );
 }
 
-export function SourceSays({ candidate }: { candidate: Candidate }) {
+export function SourceSays({ candidate }: { candidate: Candidate & { raw_compensation_text?: string | null } }) {
   return (
     <>
       <h3>What the source says</h3>
@@ -114,9 +116,38 @@ export function SourceSays({ candidate }: { candidate: Candidate }) {
           ["Location", candidate.location_text],
           ["Graduation rule", candidate.graduation_window_language],
           ["Major language", candidate.major_language],
-          ["Compensation", candidate.compensation_text],
+          ["Compensation", candidate.raw_compensation_text ?? candidate.compensation_text],
         ]}
       />
+    </>
+  );
+}
+
+export function CardSummary({
+  organization,
+  location_text,
+  compensation_text,
+  deadline,
+  work_summary,
+  description_excerpt,
+  requirements_text,
+}: {
+  organization?: string | null;
+  location_text?: string | null;
+  compensation_text?: string | null;
+  deadline?: Deadline | null;
+  work_summary?: string | null;
+  description_excerpt?: string | null;
+  requirements_text?: string | null;
+}) {
+  const pay = reliablePay(compensation_text);
+  const work = workSummary({ work_summary, description_excerpt, requirements_text });
+  const deadlineText = deadline ? `due ${deadline.date}${deadline.source === "stated" ? " (unverified)" : ""}` : null;
+  const meta = [organization || "Employer unknown", location_text, pay, deadlineText].filter(Boolean).join(" · ");
+  return (
+    <>
+      <span className="muted small">{meta}</span>
+      {work && <span className="small card-work">{work}</span>}
     </>
   );
 }

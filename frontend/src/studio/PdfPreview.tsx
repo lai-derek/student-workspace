@@ -22,6 +22,7 @@ export default function PdfPreview({
   onSelect,
   onEdit,
   renderEditor,
+  onError,
 }: {
   preview: Preview;
   marginIn: number;
@@ -30,9 +31,12 @@ export default function PdfPreview({
   onSelect: (id: string) => void;
   onEdit: (id: string) => void;
   renderEditor: (id: string) => ReactNode;
+  onError?: (message: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const holders = useRef<(HTMLDivElement | null)[]>([]);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const [width, setWidth] = useState(600);
 
   useLayoutEffect(() => {
@@ -53,7 +57,9 @@ export default function PdfPreview({
       const doc = await task.promise;
       const ratio = window.devicePixelRatio || 1;
       for (let n = 1; n <= doc.numPages; n++) {
+        if (cancelled) break;
         const page = await doc.getPage(n);
+        if (cancelled) break;
         const viewport = page.getViewport({ scale: scale * ratio });
         const canvas = document.createElement("canvas");
         canvas.width = Math.floor(viewport.width);
@@ -66,10 +72,14 @@ export default function PdfPreview({
       }
       await task.destroy();
     })().catch((error: Error) => {
-      if (!cancelled) console.error("preview failed", error);
+      if (!cancelled) {
+        if (onErrorRef.current) onErrorRef.current(error.message || "Preview failed");
+        else console.error("preview failed", error);
+      }
     });
     return () => {
       cancelled = true;
+      void task.destroy().catch(() => {});
     };
   }, [preview.pdf_base64, scale]);
 

@@ -503,6 +503,15 @@ def _is_sqlite(path: Path) -> bool:
 _SUBMITTED = re.compile(r"\d{4}-\d{2}-\d{2}-sub_[0-9a-f]{12}")
 
 
+# A staging file `state.atomic_bytes` writes beside its target before publishing it: an unfinished
+# write, never workspace data, so backups leave it out and restores skip it.
+_STAGING = re.compile(r"\.sw-[0-9a-f]{16}\.tmp")
+
+
+def _staging_file(name: str) -> bool:
+    return bool(_STAGING.fullmatch(PurePosixPath(name).name))
+
+
 def _frozen(relative: str) -> bool:
     """A file in a recorded submission, which is copied byte for byte so its hashes stay valid."""
     parts = PurePosixPath(relative).parts
@@ -542,7 +551,9 @@ def _backup_files(root: Path, kind: str, output_path: Path) -> tuple[list[Path],
         if not _archive_path_allowed(relative, kind, roots):
             continue
         if candidate.is_dir():
-            pending.extend(candidate.iterdir())
+            # A folder removed after it was listed holds nothing to back up.
+            with suppress(FileNotFoundError, NotADirectoryError):
+                pending.extend(candidate.iterdir())
         elif (
             candidate.is_file()
             and candidate.absolute() != output_absolute
@@ -559,21 +570,49 @@ def _backup_files(root: Path, kind: str, output_path: Path) -> tuple[list[Path],
     return sorted(set(files), key=lambda item: _safe_relative(root, item)), sorted(skipped_symlinks)
 
 
-def _consistent_copy(path: Path, scratch: Path) -> Path:
-    """Copy a live SQLite database through the backup API; other files are read directly."""
-    if not _is_sqlite(path):
-        return path
-    target = scratch / f"{len(list(scratch.iterdir()))}.sqlite"
-    source = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+def _sqlite_copy(path: Path, target: Path) -> Path | None:
+    """A consistent copy of a live SQLite database through the backup API, written to `target`
+    (replaced). None when the database was removed after it was listed."""
+    target.unlink(missing_ok=True)
     try:
-        destination = sqlite3.connect(target)
+        source = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
         try:
-            source.backup(destination)
+            destination = sqlite3.connect(target)
+            try:
+                source.backup(destination)
+            finally:
+                destination.close()
         finally:
-            destination.close()
-    finally:
-        source.close()
-    return target
+            source.close()
+        return target
+    except sqlite3.OperationalError:
+        if path.exists():
+            raise
+        return None
+
+
+def _archive_file(archive: zipfile.ZipFile, source: Path, name: str) -> dict[str, Any] | None:
+    """Stream `source` into the archive as `name`, hashing the very bytes written, so the
+    manifest and the archive agree even while the file changes. None when it was removed."""
+    try:
+        handle = source.open("rb")
+    except FileNotFoundError:
+        return None
+    with handle:
+        status = os.fstat(handle.fileno())
+        info = zipfile.ZipInfo(
+            name, max(datetime.fromtimestamp(status.st_mtime).timetuple()[:6], (1980, 1, 1, 0, 0, 0))
+        )
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = (status.st_mode & 0xFFFF) << 16
+        digest = hashlib.sha256()
+        size = 0
+        with archive.open(info, "w", force_zip64=True) as entry:
+            while chunk := handle.read(1 << 20):
+                digest.update(chunk)
+                entry.write(chunk)
+                size += len(chunk)
+    return {"path": name, "sha256": digest.hexdigest(), "size": size}
 
 
 def _is_workspace_backup(path: Path) -> bool:
@@ -582,7 +621,7 @@ def _is_workspace_backup(path: Path) -> bool:
     try:
         with zipfile.ZipFile(path) as archive:
             return BACKUP_MANIFEST in archive.namelist()
-    except zipfile.BadZipFile:
+    except zipfile.BadZipFile, FileNotFoundError:
         return False
 
 
@@ -617,41 +656,40 @@ def backup_workspace(
         )
     try:
         files, skipped = _backup_files(root, kind, output_path)
-        scratch_dir = tempfile.TemporaryDirectory(prefix="student-workspace-backup-")
-        scratch = Path(scratch_dir.name)
-        copies = {
-            path: path if _frozen(_safe_relative(root, path)) else _consistent_copy(path, scratch)
-            for path in files
-        }
-        manifest_files = [
-            {
-                "path": _safe_relative(root, path),
-                "sha256": _sha256(copies[path]),
-                "size": copies[path].stat().st_size,
-            }
-            for path in files
-        ]
-        manifest = {
-            "schema_version": STATE_SCHEMA_VERSION,
-            "backup_kind": kind,
-            "created_at": timestamp,
-            "files": manifest_files,
-            "skipped_symlinks": skipped,
-            "custom": {},
-        }
         output_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+        # One scratch file, reused for each live SQLite database; every other file is streamed
+        # straight into the archive. A recorded submission's file is copied byte for byte.
+        scratch_dir = tempfile.TemporaryDirectory(prefix="student-workspace-backup-")
+        scratch = Path(scratch_dir.name) / "database.sqlite"
+        manifest_files: list[dict[str, Any]] = []
         try:
             with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr(BACKUP_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
                 for path in files:
-                    archive.write(copies[path], _safe_relative(root, path))
+                    relative = _safe_relative(root, path)
+                    source: Path | None = path
+                    if not _frozen(relative) and _is_sqlite(path):
+                        source = _sqlite_copy(path, scratch)
+                    entry = None if source is None else _archive_file(archive, source, relative)
+                    if entry is not None:
+                        manifest_files.append(entry)
+                manifest = {
+                    "schema_version": STATE_SCHEMA_VERSION,
+                    "backup_kind": kind,
+                    "created_at": timestamp,
+                    "files": manifest_files,
+                    "skipped_symlinks": skipped,
+                    "custom": {},
+                }
+                archive.writestr(BACKUP_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
             os.replace(temporary, output_path)
         finally:
             with suppress(FileNotFoundError):
                 temporary.unlink()
             scratch_dir.cleanup()
-        result = BackupResult(root, output_path, kind, len(files), _sha256(output_path), tuple(skipped))
+        result = BackupResult(
+            root, output_path, kind, len(manifest_files), _sha256(output_path), tuple(skipped)
+        )
         if record_checkpoint:
             write_checkpoint(
                 root,
@@ -694,7 +732,7 @@ def _archive_path_allowed(name: str, kind: str, state_roots: tuple[str, ...] | N
     """Whether a workspace path belongs in a backup; None skips the state-root scope check."""
     parts = PurePosixPath(name).parts
     folded = tuple(part.casefold() for part in parts)
-    if set(folded) & GENERATED_DIRECTORIES or name.endswith(".restore.tmp"):
+    if set(folded) & GENERATED_DIRECTORIES or name.endswith(".restore.tmp") or _staging_file(name):
         return False
     if folded[0] == BACKUP_MANIFEST:
         return False
@@ -739,6 +777,7 @@ def _validated_backup(archive_path: Path) -> tuple[dict[str, Any], list[dict[str
             if not isinstance(entries, list):
                 raise WorkspaceStateError("backup files must be an array")
             checked_entries: list[dict[str, Any]] = []
+            staged: set[str] = set()
             seen_entries: set[str] = set()
             seen_folded_entries: set[str] = set()
             for raw in entries:
@@ -753,6 +792,10 @@ def _validated_backup(archive_path: Path) -> tuple[dict[str, Any], list[dict[str
                         f"backup manifest has a case-insensitive path collision: {name}"
                     )
                 seen_folded_entries.add(folded_name)
+                if _staging_file(name):
+                    # An unfinished write an older backup captured: it is never restored.
+                    staged.add(name)
+                    continue
                 if not _archive_path_allowed(name, str(manifest["backup_kind"]), None):
                     raise WorkspaceStateError(f"backup path is outside its declared scope: {name}")
                 if name not in names:
@@ -763,7 +806,7 @@ def _validated_backup(archive_path: Path) -> tuple[dict[str, Any], list[dict[str
                 if size != entry.get("size"):
                     raise WorkspaceStateError(f"backup content size mismatch: {name}")
                 checked_entries.append({**entry, "path": name})
-            expected_names = {str(entry["path"]) for entry in checked_entries} | {BACKUP_MANIFEST}
+            expected_names = {str(entry["path"]) for entry in checked_entries} | staged | {BACKUP_MANIFEST}
             if set(names) != expected_names:
                 raise WorkspaceStateError("backup contains files not named by its manifest")
             return manifest, checked_entries
@@ -940,7 +983,7 @@ def remove_files_not_in_backup(root: Path, archive_path: Path) -> list[str]:
         if relative.casefold() in kept:
             continue
         sqlite = _is_sqlite(path)
-        path.unlink()
+        path.unlink(missing_ok=True)
         if sqlite:
             for suffix in SQLITE_SIDECARS:
                 path.with_name(path.name + suffix).unlink(missing_ok=True)

@@ -7,16 +7,23 @@ are changed only through the app's application routes, which use the shared reco
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from concurrent.futures import Future
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
 from student_workspace.agent_requests import ARTIFACT_TYPES
-from student_workspace.state import WorkspaceStateError
+from student_workspace.context import tool_records
+from student_workspace.state import STATE_DIR, WorkspaceStateError, state_file
 
 from . import adding, outreach_web
 from . import collection as collection_job
+from . import home as home_module
 from .actions import (
     change_workspace_opportunity,
     list_workspace_history,
@@ -24,16 +31,18 @@ from .actions import (
     purge_preview,
 )
 from .availability import load_availability
-from .board import APPLICATION_STATUSES, BOARD_VIEWS, list_workspace_board
+from .board import APPLICATION_STATUSES, BOARD_VIEWS, applications_of, list_workspace_board
+from .config import COLLECTOR_STATE
 from .discovery import (
     ENGAGEMENT_TYPES,
     NO_COLLECTION,
     default_manifest_path,
-    list_curated_home,
+    explore_count,
     list_explore,
 )
+from .extraction import reliable_pay, work_summary
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
-from .home import dashboard, mark_visit
+from .home import dashboard, mark_visit, posting_lookup, recommendations
 from .home_settings import HomeSettings, Window, save_settings, settings
 from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
 from .tool_setup import daily_collection_status, set_daily_collection
@@ -41,7 +50,7 @@ from .tool_setup import daily_collection_status, set_daily_collection
 INTERFACE_VERSION = 1
 PAGE_SIZE = 25
 REASON_CODES = ("already-applied", "not-relevant", "timing", "location", "other")
-VIEWS = ("home", "active", "waiting", "dismissed", "history", "explore")
+VIEWS = ("recommended", "active", "waiting", "dismissed", "history", "explore")
 
 
 class ActionBody(BaseModel):
@@ -105,16 +114,194 @@ def _choice(value: str | None, allowed: tuple[str, ...]) -> str | None:
     return value if value in allowed else None
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+def _explore_state_stamp(root: Path, manifest_path: Path) -> tuple[Any, ...]:
+    state_dir = root / STATE_DIR
+    try:
+        rules_path = state_file(root, "opportunity-discovery", "recommendation-rules.json")
+        rules_stamp = _file_stamp(rules_path)
+    except WorkspaceStateError:
+        rules_stamp = None
+    try:
+        tools = tool_records(root)
+        tools_stamp: Any = (
+            tuple(
+                (r["tool"], r["id"], r["kind"], r["status"], r["title"], str(r["details"]))
+                for r in tools["records"]
+            ),
+            tuple((u["tool"], u["error"]) for u in tools["unavailable"]),
+        )
+    except WorkspaceStateError:
+        tools_stamp = None
+    try:
+        apps = applications_of(root)
+        apps_stamp: Any = (
+            tuple(
+                (a["application_id"], a["opportunity_id"], a["archived"], a["status"], a["updated_at"])
+                for a in apps["applications"]
+            ),
+            tuple((p["path"], p["error"], p["opportunity_id"]) for p in apps["problems"]),
+            len(apps["duplicates"]),
+        )
+    except WorkspaceStateError:
+        apps_stamp = None
+    return (
+        _file_stamp(manifest_path),
+        _file_stamp(manifest_path.parent / "candidates.jsonl"),
+        _file_stamp(manifest_path.parent / "review_queue.jsonl"),
+        _file_stamp(state_dir / "screening-profile.json"),
+        _file_stamp(state_dir / "screening.json"),
+        _file_stamp(state_dir / "board.json"),
+        rules_stamp,
+        tools_stamp,
+        apps_stamp,
+        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M"),
+    )
+
+
+_ExploreResult = tuple[dict[str, Any] | None, str | None]
+_DEFAULT_DASHBOARD = dashboard
+_DASHBOARD_KEYS = (
+    "items",
+    "window",
+    "baseline",
+    "as_of",
+    "collection",
+    "evaluation",
+    "auto_evaluate",
+    "errors",
+    "follow_ups",
+    "drafts",
+)
+
+
+def _collector_file_stamp(root: Path, subdir: str, filename: str) -> tuple[int, int, int, int] | None:
+    try:
+        return _file_stamp(state_file(root, subdir, filename))
+    except WorkspaceStateError:
+        return None
+
+
+def _recommendations_state_stamp(root: Path, manifest_path: Path) -> tuple[Any, ...]:
+    return (
+        _explore_state_stamp(root, manifest_path),
+        _collector_file_stamp(root, COLLECTOR_STATE, "home-settings.json"),
+        _collector_file_stamp(root, COLLECTOR_STATE, "home-visit.json"),
+        _collector_file_stamp(root, COLLECTOR_STATE, "home-evaluations.json"),
+        _collector_file_stamp(root, COLLECTOR_STATE, "outreach.json"),
+        _collector_file_stamp(root, f"{COLLECTOR_STATE}/output", "run_summary.json"),
+        _collector_file_stamp(root, f"{COLLECTOR_STATE}/data", "opdisc.sqlite3"),
+        _collector_file_stamp(root, f"{COLLECTOR_STATE}/data", "opdisc.sqlite3-wal"),
+        home_module._default_now().strftime("%Y-%m-%dT%H:%M"),
+    )
+
+
+def _effective_window(root: Path, window: Window | None) -> Window | None:
+    if window is not None:
+        return window
+    try:
+        return settings(root).freshness
+    except WorkspaceStateError:
+        return None
+
+
+def _slice_recommendations(page: dict[str, Any], offset: int, limit: int) -> dict[str, Any]:
+    total = page["total"]
+    rows = page["items"]
+    return {
+        **page,
+        "items": rows[offset : offset + limit],
+        "offset": offset,
+        "limit": limit,
+        "next_offset": offset + limit if offset + limit < total else None,
+    }
+
+
 def router(root: Path) -> APIRouter:
     api = APIRouter()
     api.include_router(outreach_web.router(root))
+    explore_cache: dict[tuple[Any, ...], tuple[float, _ExploreResult]] = {}
+    rec_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+    counts_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+    in_flight: dict[tuple[Any, ...], Future[_ExploreResult]] = {}
+    rec_in_flight: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
+    counts_in_flight: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
+    cache_lock = Lock()
+    _CACHE_TTL_SECONDS = 60.0
+    _CACHE_MAX_ENTRIES = 4
 
-    def explore(**filters: Any) -> tuple[dict[str, Any] | None, str | None]:
-        """Explore's page, or why there is none. Before the first collection it is empty, not broken."""
+    def _cached_call(
+        cache: dict[tuple[Any, ...], tuple[float, Any]],
+        pending_map: dict[tuple[Any, ...], Future[Any]],
+        key: tuple[Any, ...],
+        compute: Callable[[], Any],
+        *,
+        should_cache: Callable[[Any], bool] = lambda _value: True,
+    ) -> Any:
+        with cache_lock:
+            cached = cache.get(key)
+            if cached is not None and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+                return cached[1]
+            pending = pending_map.get(key)
+            if pending is None:
+                future: Future[Any] = Future()
+                pending_map[key] = future
+        if pending is not None:
+            return pending.result()
         try:
-            return list_explore(root, default_manifest_path(root), **filters), None
-        except WorkspaceStateError as exc:
-            return None, str(exc)
+            result = compute()
+            with cache_lock:
+                if should_cache(result):
+                    if len(cache) >= _CACHE_MAX_ENTRIES:
+                        cache.pop(next(iter(cache)))
+                    cache[key] = (time.monotonic(), result)
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with cache_lock:
+                pending_map.pop(key)
+
+    def explore(**filters: Any) -> _ExploreResult:
+        """Explore's page, or why there is none. Before the first collection it is empty, not broken."""
+        manifest_path = default_manifest_path(root)
+        stamp = _explore_state_stamp(root, manifest_path)
+        key = (tuple(sorted(filters.items())), stamp)
+
+        def compute() -> _ExploreResult:
+            try:
+                return (list_explore(root, manifest_path, **filters), None)
+            except WorkspaceStateError as exc:
+                return (None, str(exc))
+
+        return _cached_call(
+            explore_cache,
+            in_flight,
+            key,
+            compute,
+            should_cache=lambda result: result[0] is not None,
+        )
+
+    def cached_recommendations(window: Window | None) -> dict[str, Any]:
+        manifest_path = default_manifest_path(root)
+        resolved = _effective_window(root, window)
+        stamp = _recommendations_state_stamp(root, manifest_path)
+        key = (resolved, stamp)
+        return _cached_call(
+            rec_cache,
+            rec_in_flight,
+            key,
+            lambda: recommendations(root, resolved, offset=0, limit=None, manifest_path=manifest_path),
+        )
 
     def summary(page: dict[str, Any] | None, error: str | None) -> dict[str, Any]:
         if page is None:
@@ -149,20 +336,32 @@ def router(root: Path) -> APIRouter:
         }
 
     @api.get("/counts")
-    def counts() -> dict[str, Any]:
-        result: dict[str, Any] = {
-            view: list_workspace_board(root, view=view, limit=1)["total"]
-            for view in BOARD_VIEWS
-            if view != "all"
-        }
-        result["home"] = list_curated_home(root, limit=1)["total"]
-        page, _error = explore(limit=1)
-        result["explore"] = page["queue_count"] if page else None
-        return result
+    def counts(window: Window | None = None) -> dict[str, Any]:
+        manifest_path = default_manifest_path(root)
+        stamp = _explore_state_stamp(root, manifest_path)
+        base = _cached_call(
+            counts_cache,
+            counts_in_flight,
+            stamp,
+            lambda: {
+                **{
+                    view: list_workspace_board(root, view=view, limit=1)["total"]
+                    for view in BOARD_VIEWS
+                    if view != "all"
+                },
+                "explore": explore_count(root, manifest_path),
+            },
+        )
+        rec_count = cached_recommendations(window)["total"]
+        return {**base, "recommended": rec_count, "home": rec_count}
 
     @api.get("/home")
     def home(window: Window | None = None) -> dict[str, Any]:
-        return dashboard(root, window)
+        if dashboard is not _DEFAULT_DASHBOARD:
+            return dashboard(root, window)
+        limit = settings(root).shortlist_count
+        page = _slice_recommendations(cached_recommendations(window), 0, limit)
+        return {key: page[key] for key in _DASHBOARD_KEYS}
 
     @api.post("/home/visit")
     def home_visit(body: VisitBody) -> dict[str, bool]:
@@ -197,11 +396,24 @@ def router(root: Path) -> APIRouter:
 
     @api.get("/summary")
     def collection() -> dict[str, Any]:
-        return summary(*explore(limit=1))
+        return summary(
+            *explore(
+                search="",
+                route=None,
+                engagement_type=None,
+                review_status=None,
+                screening_state=None,
+                lane=None,
+                uncapped=False,
+                personalized=True,
+                offset=0,
+                limit=PAGE_SIZE,
+            )
+        )
 
     @api.get("/items")
     def items(
-        view: str = "home",
+        view: str = "recommended",
         offset: int = 0,
         search: str = "",
         availability: str | None = None,
@@ -214,6 +426,7 @@ def router(root: Path) -> APIRouter:
         lane: str | None = None,
         uncapped: bool = False,
         personalized: bool = True,
+        window: Window | None = None,
     ) -> dict[str, Any]:
         offset = max(0, offset)
         if view == "explore":
@@ -230,8 +443,8 @@ def router(root: Path) -> APIRouter:
                 limit=PAGE_SIZE,
             )
             return {**(page or _EMPTY), "view": view, "summary": summary(page, error)}
-        if view == "home":
-            page = list_curated_home(root, offset=offset, limit=PAGE_SIZE)
+        if view in {"recommended", "home"}:
+            page = _slice_recommendations(cached_recommendations(window), offset, PAGE_SIZE)
         elif view in BOARD_VIEWS:
             page = list_workspace_board(
                 root,
@@ -247,7 +460,11 @@ def router(root: Path) -> APIRouter:
             plans = load_availability(root)
             records = adding.board_snapshots(root)
             for item in page["items"]:
-                item.update(plans.apply(records.get(item["opportunity_id"], {})))
+                snapshot = records.get(item["opportunity_id"], {})
+                item.update(plans.apply(snapshot))
+                item["card_location"] = snapshot.get("location_text")
+                item["card_pay"] = reliable_pay(snapshot.get("compensation_text"))
+                item["card_work"] = work_summary(snapshot)
             page["availability_notes"] = plans.notes
         else:
             raise WorkspaceStateError(f"view must be one of {', '.join(VIEWS)}")
@@ -261,6 +478,22 @@ def router(root: Path) -> APIRouter:
     @api.get("/items/{identifier}")
     def item(identifier: str) -> dict[str, Any]:
         return detail(identifier)
+
+    @api.get("/posting/{identifier}")
+    def posting(identifier: str, window: Window | None = None) -> dict[str, Any]:
+        detail_item: dict[str, Any] | None = None
+        try:
+            detail_item = detail(identifier)
+        except WorkspaceStateError as exc:
+            if "is not on the private board" not in str(exc):
+                raise
+        return posting_lookup(
+            root,
+            identifier,
+            window=window,
+            manifest_path=default_manifest_path(root),
+            detail_item=detail_item,
+        )
 
     @api.post("/items/{identifier}/actions/{action}")
     def act(identifier: str, action: str, body: ActionBody) -> dict[str, Any]:

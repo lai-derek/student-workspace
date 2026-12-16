@@ -12,7 +12,7 @@ import typst
 
 import test_ai_foundation as foundation
 from conftest import mock_form
-from student_workspace import applications, form_browser, greenhouse, greenhouse_transport
+from student_workspace import applications, drafting, form_browser, greenhouse, greenhouse_transport
 from student_workspace.application_browser import browser_for
 from student_workspace.form_fill import ApplicationForm
 from student_workspace.studio.store import Studio
@@ -186,6 +186,28 @@ def prepared(root, api, site, *, path="/apply", studio=False):
         },
     )
     return app, base, post(api, base + "/confirm", {"binding": edited["hash"]}), data
+
+
+@pytest.mark.parametrize("browser", ["chrome"], indirect=True)
+def test_ambiguous_saved_choice_tells_the_student_to_edit_the_draft(root, browser):
+    api = client(root)
+    html = b"""<form action="/receipt" method="post">
+      <label>Preferred shift <select name="shift"><option value="">Choose</option>
+        <option value="a">Morning</option><option value="b">Morning</option>
+      </select></label><button type="submit">Submit application</button></form>"""
+    with mock_form(html) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scan = post(api, base + "/scan", {"url": url})
+        (field,) = scan["package"]["fields"]
+        edited = post(api, base + "/edit", {"binding": scan["hash"], "answers": {field["id"]: "Morning"}})
+        approved = post(api, base + "/confirm", {"binding": edited["hash"]})
+        outcome = post(api, base + "/browser/start", {"binding": approved["hash"]})
+        assert any(
+            "Fill this in myself" in row["detail"] and "draft" in row["detail"]
+            for row in outcome["differences"]
+        )
 
 
 def helper_call(name, args):
@@ -533,6 +555,40 @@ def test_unchecked_page_cannot_submit_without_a_trusted_browser_click(root, wire
     }"""
     post(api, base + "/browser/recheck", {"binding": binding})
     assert not forms.posts
+
+
+def test_browser_fills_the_reviewed_value_when_two_options_share_a_label(root, wire, browser):
+    switch, _, _ = browser
+    api = client(root)
+    connect(api)
+    html = b"""<form action="/receipt" method="post">
+        <label>Which office do you prefer? <select name="office" required>
+          <option value="">Select...</option>
+          <option value="first">Hybrid</option><option value="second">Hybrid</option>
+        </select></label>
+        <button type="submit">Submit application</button>
+        </form>"""
+    with mock_form(html) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scanned = post(api, base + "/scan", {"url": url})
+        field_id = scanned["package"]["fields"][0]["id"]
+        wire.output.append(message({"answers": [{"id": field_id, "text": "second"}], "warnings": []}))
+        drafted = post(api, base + "/draft", {**MODEL, "binding": scanned["hash"]})
+        assert drafted["package"]["answers"][field_id] == drafting.STUDENT
+        edited = post(api, base + "/edit", {"binding": drafted["hash"], "answers": {field_id: "second"}})
+        reviewed = post(api, base + "/confirm", {"binding": edited["hash"]})
+        binding = reviewed["hash"]
+        assert post(api, base + "/browser/start", {"binding": binding})["state"] == "manual_submit"
+        switch.change = """() => {
+            if (document.querySelector('select').value !== 'second') {
+                throw new Error('Browser selected the wrong Hybrid option');
+            }
+        }"""
+        assert post(api, base + "/browser/recheck", {"binding": binding})["state"] == "manual_submit"
+        assert switch.change is None
+        assert site.posts == []
 
 
 def test_unchecked_scripted_handoff_blocks_a_changed_hidden_field(root, browser, forms):

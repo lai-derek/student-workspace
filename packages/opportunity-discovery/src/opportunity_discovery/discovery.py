@@ -172,6 +172,19 @@ def load_current_queue(
     return manifest, candidates
 
 
+def explore_count(root: Path, manifest_path: Path) -> int | None:
+    """Return the current Explore queue count without running personal screening."""
+    from .adding import with_added
+    from .screening import screening_profile_exists
+
+    try:
+        filename = "candidates.jsonl" if screening_profile_exists(root) else "review_queue.jsonl"
+        _manifest, queue = load_current_queue(manifest_path, filename=filename)
+        return len(with_added(root, queue))
+    except WorkspaceStateError:
+        return None
+
+
 def list_explore(
     root: Path,
     manifest_path: Path,

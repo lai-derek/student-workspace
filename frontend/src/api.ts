@@ -233,6 +233,193 @@ export interface AgentRequest {
   artifacts: string[];
 }
 
+export type PreparationStatus =
+  | "running"
+  | "waiting_for_student"
+  | "paused"
+  | "failed"
+  | "interrupted"
+  | "cancelled"
+  | "ready_for_review";
+
+export type PreparationStepStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "skipped"
+  | "blocked"
+  | "paused"
+  | "failed";
+
+export interface PreparationStep {
+  id: string;
+  title: string;
+  ai: boolean;
+  status: PreparationStepStatus;
+  message: string;
+  needs_review: boolean;
+  produced: Record<string, unknown>;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface PreparationBlocker {
+  id: string;
+  kind: "question" | "resume";
+  field_id: string | null;
+  label: string;
+  message: string;
+  resolved: boolean;
+  resolution: null | "answered" | "do_myself";
+  options?: { label: string }[];
+}
+
+export interface PreparationPaused {
+  reason: "no_provider" | "usage_limit" | "sign_in_expired" | "provider_error";
+  message: string;
+  steps: string[];
+}
+
+export interface PreparationLinks {
+  resume_version: { version_id: string; label?: string | null } | null;
+  resume_pdf: string | null;
+  document: { title?: string | null; origin?: string | null } | null;
+  package_hash: string | null;
+  answers: number;
+  unscanned: boolean;
+}
+
+export interface PreparationSuggestion {
+  step: string;
+  title?: string;
+  text?: string;
+  proposal?: Record<string, unknown>;
+}
+
+export interface PreparationJob {
+  job_id: string;
+  application_id: string;
+  status: PreparationStatus;
+  active: boolean;
+  cancel_requested: boolean;
+  trigger: "automatic" | "student";
+  created_at: string;
+  updated_at: string;
+  based_on: {
+    application_updated_at: string;
+    posting_sha256: string | null;
+    package_hash: string | null;
+  };
+  ai: { source: AiConnection; model: string } | null;
+  resume_choice?: { version_id: string | null; do_myself?: boolean } | null;
+  paused: PreparationPaused | null;
+  error: string | null;
+  progress: { done: number; total: number };
+  steps: PreparationStep[];
+  blockers: PreparationBlocker[];
+  questions: PreparationBlocker[];
+  suggestions?: PreparationSuggestion[];
+  links: PreparationLinks;
+}
+
+export interface PreparationView {
+  job: PreparationJob | null;
+  auto_prepare: boolean;
+  ai_connected: boolean;
+}
+
+export interface PreparationSummary {
+  job_id: string;
+  status: PreparationStatus;
+  progress: { done: number; total: number };
+  questions: number;
+  updated_at: string;
+}
+
+export interface PreparationSettings {
+  auto_prepare: boolean;
+}
+
+export interface DraftingFieldOption {
+  value: string;
+  label: string;
+  disabled: boolean;
+}
+
+export interface DraftingFormField {
+  id: string;
+  identity?: string;
+  descriptor?: string;
+  label: string;
+  action: string;
+  kind: string;
+  options: DraftingFieldOption[];
+  multiple: boolean;
+  required: boolean;
+  hidden: boolean;
+  offscreen: boolean;
+  disabled: boolean;
+  voluntary: boolean;
+  never_held: boolean;
+  attestation: boolean;
+  max_length: number | null;
+  max_words?: number | null;
+  step?: number | null;
+  student_only?: boolean;
+  agreement?: boolean;
+  private: string | null;
+  labelled_by_ai?: boolean;
+}
+
+export interface DraftingAttachment {
+  path: string;
+  name: string;
+  sha256: string;
+}
+
+export interface DraftingResumeMark {
+  path: string | null;
+  name?: string;
+  version_id?: string;
+  label?: string;
+  marked: boolean;
+}
+
+export interface DraftingPackage {
+  url: string;
+  fields: DraftingFormField[];
+  answers: Record<string, string>;
+  files: DraftingAttachment[];
+  uploads?: Record<string, string[]>;
+  resume?: DraftingResumeMark | null;
+  student_resume_choice?: boolean;
+  submit_url?: string;
+  warnings: string[];
+}
+
+export interface DraftingRecoveryItem {
+  field_id: string;
+  identity: string;
+  label: string;
+  kind: string;
+  value: string;
+  reason: string;
+  target_field_id: string | null;
+  target_identity?: string | null;
+  scanned_at: string;
+}
+
+export interface DraftingView {
+  saved_url: string | null;
+  hash: string | null;
+  confirmed: boolean;
+  valid?: boolean;
+  package: DraftingPackage | null;
+  selectable_files: { path: string }[];
+  resume_versions?: { version_id: string; label: string }[];
+  recovery?: DraftingRecoveryItem[];
+}
+
 export interface Application {
   application_id: string;
   title: string;
@@ -253,6 +440,7 @@ export interface Application {
   open: boolean;
   notes: string[];
   updated_at: string;
+  preparation?: PreparationSummary | null;
 }
 
 export interface AppFile {
@@ -564,6 +752,24 @@ export const api = {
   forgetPreview: (id: string) => request<ForgetPlan>("GET", app(id, "/forget")),
   forgetApplication: (id: string, confirm: string) => request<ForgetPlan>("POST", app(id, "/forget"), { confirm }),
 
+  preparation: (id: string, signal?: AbortSignal) =>
+    request<PreparationView>("GET", app(id, "/preparation"), undefined, signal),
+  startPreparation: (id: string, body: { source?: AiConnection; model?: string } = {}) =>
+    request<PreparationView>("POST", app(id, "/preparation/start"), body),
+  cancelPreparation: (id: string, job_id?: string) =>
+    request<PreparationView>("POST", app(id, "/preparation/cancel"), { job_id }),
+  retryPreparation: (id: string, body: { source?: AiConnection; model?: string; job_id?: string } = {}) =>
+    request<PreparationView>("POST", app(id, "/preparation/retry"), body),
+  answerPreparation: (id: string, body: { blocker_id: string; value?: string; do_myself?: boolean; job_id?: string }) =>
+    request<PreparationView>("POST", app(id, "/preparation/answer"), body),
+  choosePreparationResume: (id: string, version_id: string, job_id?: string) =>
+    request<PreparationView>("POST", app(id, "/preparation/resume-choice"), { version_id, job_id }),
+  resetDraftingResumeChoice: (id: string, binding: string) =>
+    request<DraftingView>("POST", app(id, "/drafting/resume-choice/reset"), { binding }),
+  preparationSettings: () => request<PreparationSettings>("GET", "/api/preparation/settings"),
+  setPreparationSettings: (auto_prepare: boolean) =>
+    request<PreparationSettings>("POST", "/api/preparation/settings", { auto_prepare }),
+
   resumes: () => request<ResumeSummary[]>("GET", studio("/resumes")),
   recentResumes: () => request<{ id: string; name: string; version_id: string }[]>("GET", studio("/resumes/recent")),
   renameResume: (id: string, text: string) => request<{ status: string }>("POST", studio(`/resumes/${id}/rename`), { text }),
@@ -578,10 +784,15 @@ export const api = {
     copy_from?: string;
   }) => request<Version>("POST", studio("/resumes"), body),
 
-  version: (id: string) => request<Version>("GET", v(id)),
+  version: (id: string, signal?: AbortSignal) => request<Version>("GET", v(id), undefined, signal),
   preview: (id: string, signal?: AbortSignal) => request<Preview>("GET", v(id, "/preview"), undefined, signal),
-  checks: (id: string, application?: string) =>
-    request<Checks>("GET", v(id, `/checks${application ? `?application=${encodeURIComponent(application)}` : ""}`)),
+  checks: (id: string, application?: string, signal?: AbortSignal) =>
+    request<Checks>(
+      "GET",
+      v(id, `/checks${application ? `?application=${encodeURIComponent(application)}` : ""}`),
+      undefined,
+      signal,
+    ),
   downloadUrl: (id: string, kind: "pdf" | "typ") => v(id, `/download/${kind}`),
 
   editBullet: (id: string, bullet: string, text: string) => request<Version>("POST", v(id, `/bullets/${bullet}/edit`), { text }),

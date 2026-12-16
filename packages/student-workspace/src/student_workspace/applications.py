@@ -20,10 +20,12 @@ import secrets
 import shutil
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from . import diagnostics
 from .context import opportunity_facts
@@ -51,6 +53,30 @@ POSTING_KINDS = ("excerpt", "full")
 MAX_POSTING = 50_000
 _SKIPPED_FOLDERS = frozenset({"requests", "submissions"})
 _OPPORTUNITY_IN_TEXT = re.compile(r'"opportunity_id"\s*:\s*"([A-Za-z0-9._:-]{1,200})"')
+_GENERIC_URL_SEGMENTS = frozenset(
+    {
+        "apply",
+        "application",
+        "applications",
+        "career",
+        "careers",
+        "detail",
+        "details",
+        "en",
+        "job",
+        "jobs",
+        "opening",
+        "openings",
+        "position",
+        "positions",
+        "posting",
+        "postings",
+        "role",
+        "roles",
+        "us",
+        "view",
+    }
+)
 
 
 class ApplicationError(WorkspaceStateError):
@@ -237,9 +263,20 @@ def _record_paths(root: Path) -> Iterator[tuple[Path, str | None]]:
 
 
 def read_record(root: Path, folder: Path) -> dict[str, Any]:
+    record = _read_record(root, folder)
+    assert record is not None
+    return record
+
+
+def _read_record(root: Path, folder: Path, application_id: str | None = None) -> dict[str, Any] | None:
     path = secure_workspace_path(root, root / FOLDER, folder / RECORD, "application record")
     try:
-        return _validate(json.loads(path.read_text(encoding="utf-8-sig")))
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        if application_id is not None and (
+            not isinstance(document, dict) or document.get("application_id") != application_id
+        ):
+            return None
+        return _validate(document)
     except (OSError, ValueError) as exc:  # WorkspaceStateError is a ValueError.
         raise ApplicationError(
             f"{folder.relative_to(root).as_posix()}/{RECORD} can't be read: {exc}. Nothing was changed."
@@ -252,6 +289,26 @@ def slug(*parts: str | None) -> str:
     words = re.sub(r"[^a-z0-9]+", "-", text.encode("ascii", "ignore").decode().lower()).strip("-")
     short = words[:60].rsplit("-", 1)[0] if len(words) > 60 else words
     return short or "application"
+
+
+def _title_from_link(link: str) -> str:
+    """Derive a readable title from a valid HTTP(S) role link."""
+    parsed = urlsplit(link)
+    host = (parsed.hostname or "").removeprefix("www.") or "application"
+    segments = [unquote(part).strip() for part in parsed.path.split("/") if part.strip()]
+    descriptive = [
+        part
+        for part in segments
+        if part.casefold() not in _GENERIC_URL_SEGMENTS
+        and not part.isdigit()
+        and not re.fullmatch(r"[0-9a-f-]{6,}", part, re.I)
+        and re.search(r"[A-Za-z]", part)
+    ]
+    if descriptive:
+        label = re.sub(r"[-_]+", " ", descriptive[-1]).strip()
+        if label:
+            return f"{label} ({host})"[:300]
+    return host[:300]
 
 
 def _numbered(root: Path, folder: str) -> str:
@@ -317,9 +374,17 @@ def find_application(root: Path, application_id: str) -> dict[str, Any]:
     """One application by ID. Refuses while two folders share the ID, because either could be meant."""
     if not isinstance(application_id, str) or not APPLICATION_ID.fullmatch(application_id):
         raise ApplicationError(f"not an application ID: {application_id}")
-    matches = [
-        item for item in list_applications(root)["applications"] if item["application_id"] == application_id
-    ]
+    root, _metadata = require_workspace(root)
+    matches: list[dict[str, Any]] = []
+    for folder, error in _record_paths(root):
+        if error is not None:
+            continue
+        try:
+            record = _read_record(root, folder, application_id)
+        except WorkspaceStateError:
+            continue
+        if record is not None:
+            matches.append(_view(root, folder, record))
     if not matches:
         raise ApplicationError(f"application {application_id} was not found")
     if len(matches) > 1:
@@ -386,14 +451,19 @@ def _save(root: Path, folder: Path, record: dict[str, Any]) -> dict[str, Any]:
     return _view(root, folder, record)
 
 
-def _update(root: Path, application_id: str, change: Any) -> dict[str, Any]:
+# Entered just before a write made for someone else (preparation): it raises to stop the write.
+Guard = Callable[[], AbstractContextManager[None]]
+
+
+def _update(root: Path, application_id: str, change: Any, *, guard: Guard | None = None) -> dict[str, Any]:
     """Read, change and save one record under the lock, keeping fields this version doesn't know."""
     root, _metadata = require_workspace(root)
     with workspace_lock(root, FOLDER):
         folder = root / find_application(root, application_id)["path"]
         record = read_record(root, folder)
         change(record)
-        return _save(root, folder, record)
+        with guard() if guard is not None else nullcontext():
+            return _save(root, folder, record)
 
 
 def _history(status: str, on: str | None, note: str | None, interview_on: str | None) -> dict[str, Any]:
@@ -481,6 +551,11 @@ def start_application(
         )
         title, link = title or info["title"], link or info["link"]
     else:
+        if not (isinstance(title, str) and title.strip()) and isinstance(link, str) and link.strip():
+            valid_link = _link(link)
+            assert valid_link is not None
+            title = _title_from_link(valid_link)
+            link = valid_link
         suggested = f"{FOLDER}/{slug(title)}"
     record = _new_record(
         title or "", status, opportunity_id=opportunity_id, link=link, on=on, note=note, info=info
@@ -551,10 +626,14 @@ def add_existing_folder(
     )
 
 
-def folders_without_record(root: Path) -> list[str]:
+def folders_without_record(root: Path, *, known_paths: Iterable[str] | None = None) -> list[str]:
     """Top-level application folders the student could add. They are never added automatically."""
     root, _metadata = require_workspace(root)
-    known = {item["path"] for item in list_applications(root)["applications"]}
+    known = (
+        {item["path"] for item in list_applications(root)["applications"]}
+        if known_paths is None
+        else set(known_paths)
+    )
     rows = []
     for path in sorted((root / FOLDER).iterdir()) if (root / FOLDER).is_dir() else []:
         relative = f"{FOLDER}/{path.name}"
@@ -692,15 +771,29 @@ def write_agent_details(
         atomic_text(path, replacement)
 
 
-def set_posting(root: Path, application_id: str, text: str, *, kind: str = "full") -> dict[str, Any]:
-    """Replace the one posting copy with text the student pasted."""
+def set_posting(
+    root: Path,
+    application_id: str,
+    text: str,
+    *,
+    kind: str = "full",
+    keep_existing: bool = False,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Replace the one posting copy with text the student pasted.
+
+    With `keep_existing`, a posting copy that is already there stays and this changes nothing.
+    `guard` is entered under the lock, just before the record is saved.
+    """
     t0 = time.monotonic()
 
     def change(record: dict[str, Any]) -> None:
+        if keep_existing and record["posting"] is not None:
+            return
         previous = record["posting"] or {}
         record["posting"] = _posting(text, kind, source_sha256=previous.get("source_sha256"))
 
-    saved = _update(root, application_id, change)
+    saved = _update(root, application_id, change, guard=guard)
     posting_obj = saved.get("posting") or {}
     diagnostics.record(
         root,
@@ -742,8 +835,23 @@ def link_opportunity(root: Path, application_id: str, opportunity_id: str | None
     return saved
 
 
-def link_resume(root: Path, application_id: str, version_id: str | None, label: str = "") -> dict[str, Any]:
-    """Link one specific resume version, or none. The resume itself never changes."""
+_ANY = object()
+
+
+def link_resume(
+    root: Path,
+    application_id: str,
+    version_id: str | None,
+    label: str = "",
+    *,
+    expected: object = _ANY,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Link one specific resume version, or none. The resume itself never changes.
+
+    With `expected` (a version ID or None), the link changes only while it is still that one.
+    `guard` is entered under the lock, just before the record is saved.
+    """
     t0 = time.monotonic()
     value = (
         None
@@ -754,7 +862,13 @@ def link_resume(root: Path, application_id: str, version_id: str | None, label: 
             "linked_at": utc_now(),
         }
     )
-    saved = _update(root, application_id, lambda record: record.update(resume=value))
+
+    def change(record: dict[str, Any]) -> None:
+        if expected is not _ANY and (record["resume"] or {}).get("version_id") != expected:
+            raise ApplicationError("The application's résumé changed meanwhile. Nothing was changed.")
+        record["resume"] = value
+
+    saved = _update(root, application_id, change, guard=guard)
     diagnostics.record(
         root,
         application_id,

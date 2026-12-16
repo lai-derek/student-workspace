@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { discovery, type BoardDetail, type BoardItem, type Options } from "../opportunities/client";
+import { discovery, type BoardDetail, type BoardItem, type Options, type Page, type RecommendedItem } from "../opportunities/client";
 import Opportunities from "./Opportunities";
 
 afterEach(() => {
@@ -94,15 +94,15 @@ it("asks the server again when filters change", async () => {
 });
 
 it("explains an empty board instead of showing nothing", async () => {
-  setup("home");
-  vi.spyOn(discovery, "items").mockResolvedValue({ view: "home", total: 0, next_offset: null, items: [], reviewed_count: 0 });
+  setup("recommended");
+  vi.spyOn(discovery, "items").mockResolvedValue({ view: "recommended", total: 0, next_offset: null, items: [], reviewed_count: 0 });
   cleanup();
   render(
-    <MemoryRouter initialEntries={["/opportunities?view=home"]}>
+    <MemoryRouter initialEntries={["/opportunities?view=recommended"]}>
       <Opportunities />
     </MemoryRouter>,
   );
-  expect(await screen.findByText(/No AI review has been imported yet/)).toBeTruthy();
+  expect(await screen.findByText(/No recommended roles in this freshness window/)).toBeTruthy();
 });
 
 
@@ -119,4 +119,168 @@ it("starts a background collection, refreshes the board, and links AI picks to t
   expect(screen.getByText("Source failures")).toBeTruthy();
   expect(collect).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
+});
+
+it("avoids duplicate counts/progress requests across mount and tab switches", async () => {
+  const { progress } = setup("explore");
+  const counts = vi.spyOn(discovery, "counts");
+  const summary = vi.spyOn(discovery, "summary");
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(counts).toHaveBeenCalledTimes(1);
+  expect(summary).toHaveBeenCalledTimes(0);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Saved (1)" }));
+  await waitFor(() => expect(screen.getByRole("tab", { name: "Saved (1)" }).getAttribute("aria-selected")).toBe("true"));
+  expect(counts).toHaveBeenCalledTimes(1);
+  expect(progress).toHaveBeenCalledTimes(1);
+});
+
+it("does not let obsolete filter reads overwrite newer filter results", async () => {
+  let resolveSlow!: (value: { view: string; total: number; next_offset: null; items: BoardItem[] }) => void;
+  const slowPromise = new Promise<{ view: string; total: number; next_offset: null; items: BoardItem[] }>((resolve) => {
+    resolveSlow = resolve;
+  });
+
+  const { items } = setup("explore");
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+
+  items.mockImplementationOnce(() => slowPromise);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "robotics" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+  const newerItem = { ...item, opportunity_id: "opp_2", title: "Physics Research Role" };
+  items.mockResolvedValueOnce({ view: "explore", total: 1, next_offset: null, items: [newerItem] });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "physics" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+  expect(await screen.findByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
+
+  resolveSlow({
+    view: "explore",
+    total: 1,
+    next_offset: null,
+    items: [{ ...item, opportunity_id: "opp_old", title: "Stale Robotics Role" }],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(screen.queryByRole("button", { name: "View Stale Robotics Role" })).toBeNull();
+  expect(screen.getByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
+});
+
+const recItem: RecommendedItem = {
+  opportunity_id: "opp_rec_1",
+  title: "Robotics Software Intern",
+  organization: "North Labs",
+  canonical_url: "https://jobs.example.invalid/rec-1",
+  location_text: "Boston, MA",
+  engagement_type: "internship",
+  routing_state: "included",
+  generic_score: 7.5,
+  first_seen: "2035-08-10T10:00:00Z",
+  stated_deadline: "2035-09-01",
+  description_excerpt: "Full source description about building perception pipelines and sensor drivers.",
+  requirements_text: "Pursuing a BS in Robotics or CS.",
+  graduation_window_language: null,
+  major_language: null,
+  compensation_text: "$40M Series B funding.\n$35/hr",
+  work_summary: "Build perception pipelines and sensor drivers.",
+  provenance: [{ source_id: "synthetic-demo", url: "https://jobs.example.invalid/rec-1" }],
+  why: "Matches your screening preferences.",
+  deadline: { date: "2035-09-01", time: null, time_zone: null, source: "stated" },
+  urgent: false,
+  posted_on: null,
+  found_at: "2035-08-10T10:00:00Z",
+  changed_at: null,
+  company_id: null,
+  contact_count: 0,
+  watched: false,
+  assessment: null,
+  assessment_state: null,
+  on_board: false,
+  review_status: "unreviewed",
+};
+
+it("opens Recommended by default without imported reviews, shows clean card fields, and opens off-page or moved deep links", async () => {
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 30, active: 1 });
+  vi.spyOn(discovery, "items").mockResolvedValue({
+    view: "recommended",
+    window: "7d",
+    total: 30,
+    next_offset: 25,
+    items: [recItem],
+  });
+  const posting = vi.spyOn(discovery, "posting").mockResolvedValue({
+    source: "board",
+    location: "dismissed",
+    location_label: "Dismissed",
+    item: { ...item, opportunity_id: "opp_off_page", title: "Off-Page Dismissed Role", lane: "dismissed", board_state: "dismissed", requests: [], screening: null, snapshot: null, added_text: null } as BoardDetail,
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=recommended&window=7d&item=opp_off_page"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  // Recommended card renders without imported reviews, with clean pay and work summary
+  const cardBtn = await screen.findByRole("button", { name: "View Robotics Software Intern" });
+  expect(screen.getByRole("tab", { name: "Recommended (30)" }).getAttribute("aria-selected")).toBe("true");
+  expect(cardBtn.textContent).toContain("North Labs · Boston, MA · $35/hr · due 2035-09-01 (unverified)");
+  expect(cardBtn.textContent).not.toContain("$40M");
+  expect(cardBtn.textContent).toContain("Build perception pipelines and sensor drivers.");
+
+  // Off-page role opens via posting lookup and shows where it moved
+  await waitFor(() => expect(posting).toHaveBeenCalledWith("opp_off_page", "7d", expect.any(AbortSignal)));
+  expect(await screen.findByRole("heading", { name: "Off-Page Dismissed Role" })).toBeTruthy();
+  expect(screen.getByText(/Moved to Dismissed\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open in Dismissed" })).toBeTruthy();
+});
+
+it("does not request board detail before the recommended list loads for a deep-linked role not on the board", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let resolveItems!: (value: Page) => void;
+  const pendingItems = new Promise<Page>((resolve) => {
+    resolveItems = resolve;
+  });
+
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  const optionsSpy = vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 1, active: 0 });
+  vi.spyOn(discovery, "items").mockReturnValueOnce(pendingItems);
+  const boardDetailSpy = vi.spyOn(discovery, "item").mockRejectedValue(new Error("400 Not on board"));
+  const postingSpy = vi.spyOn(discovery, "posting").mockResolvedValue({
+    source: "collection",
+    location: "explore",
+    location_label: "Explore",
+    item: { ...recItem, opportunity_id: "opp_explore_only", title: "Explore-Only Role" },
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=recommended&item=opp_explore_only"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  // Even after /options resolves while /items is still pending, /items/{id} must not be called.
+  await waitFor(() => expect(optionsSpy).toHaveBeenCalledTimes(1));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(boardDetailSpy).not.toHaveBeenCalled();
+
+  resolveItems({
+    view: "recommended",
+    window: "3d",
+    total: 1,
+    next_offset: null,
+    items: [recItem],
+  });
+
+  await waitFor(() => expect(postingSpy).toHaveBeenCalledWith("opp_explore_only", "3d", expect.any(AbortSignal)));
+  expect(await screen.findByRole("heading", { name: "Explore-Only Role" })).toBeTruthy();
+  expect(screen.getByText(/Outside this freshness window — available in Explore\./)).toBeTruthy();
+  expect(boardDetailSpy).not.toHaveBeenCalled();
+  expect(consoleError).not.toHaveBeenCalled();
 });

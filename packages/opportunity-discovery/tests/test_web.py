@@ -1,7 +1,10 @@
 """Opportunity Discovery's section of the app: every view and action the old dashboard had."""
 
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import pytest
 from student_workspace.applications import find_application, list_applications, set_archived, set_status
@@ -18,6 +21,31 @@ SCENARIO = json.loads(
 PROMOTED = SCENARIO["opportunity_ids"]["promoted"]
 RESEARCH = SCENARIO["opportunity_ids"]["research"]
 UNREVIEWED = "opp_3cf744c778c9ceccceb50d064383d337"
+
+
+def _freeze_cache_stamps(monkeypatch):
+    """Freeze both minute-resolution stamp clocks to one mutable clock.
+
+    ``web._explore_state_stamp`` reads ``web.datetime.now`` and
+    ``web._recommendations_state_stamp`` reads ``home._default_now``;
+    freezing both keeps a wall-clock minute boundary from spuriously
+    invalidating a cache mid-test. Returns the clock dict; advance
+    ``clock["now"]`` by a minute to prove the minute is part of the key.
+    """
+    from opportunity_discovery import home as home_module
+    from opportunity_discovery import web as section_web
+
+    clock = {"now": datetime.now(UTC)}
+    monkeypatch.setattr(home_module, "_default_now", lambda: clock["now"])
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = clock["now"]
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(section_web, "datetime", FrozenDateTime)
+    return clock
 
 
 @pytest.fixture
@@ -38,9 +66,9 @@ def test_every_view_has_its_list_counts_and_notes(board):
         view: list_workspace_board(root, view=view)["total"]
         for view in ("active", "waiting", "dismissed", "history")
     }
-    home = app.get("/items", view="home")
-    assert home["total"] == counts["home"] and home["reviewed_count"] == 4
-    assert all(item["next_action"] for item in home["items"])
+    recommended = app.get("/items", view="recommended")
+    assert recommended["total"] == counts["recommended"] == counts["home"]
+    assert app.get("/items", view="home")["total"] == recommended["total"]
     saved = app.get("/items", view="active")
     # Saved lists what a review promoted before what still needs research.
     states = [item["board_state"] for item in saved["items"]]
@@ -237,3 +265,133 @@ def test_settings_say_when_daily_collection_runs_for_another_workspace(board, tm
     assert app.get("/daily-collection") == {"enabled": False, "other_workspace": other}
     assert app.post("/daily-collection", {"enabled": True}) == {"enabled": True, "other_workspace": None}
     assert app.get("/daily-collection") == {"enabled": True, "other_workspace": None}
+
+
+def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidation(board, monkeypatch):
+    from opportunity_discovery import web as section_web
+    from opportunity_discovery.screening import set_screening_profile
+
+    _freeze_cache_stamps(monkeypatch)
+    root, app = board
+    profile = json.loads(
+        (Path(__file__).parent / "fixtures" / "demo" / "screening-profile.json").read_text(encoding="utf-8")
+    )
+    set_screening_profile(root, profile)
+
+    calls = 0
+    real_list_explore = section_web.list_explore
+
+    def counted_explore(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_list_explore(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "list_explore", counted_explore)
+
+    # /counts must not invoke list_explore (or personal screening) at all.
+    counts = app.get("/counts")
+    assert counts["explore"] == 5
+    assert calls == 0
+
+    # /summary followed by default /items?view=explore shares the state-stamped result.
+    summary = app.get("/summary")
+    assert summary["queue_count"] == 5
+    assert calls == 1
+    explore = app.get("/items", view="explore")
+    assert explore["summary"]["queue_count"] == 5
+    assert calls == 1
+
+    # An application save during Explore invalidates the cache cleanly.
+    saved_app = app.post("", {"opportunity_id": RESEARCH}, prefix="/api/applications")
+    app.post(f"/{saved_app['application_id']}/status", {"status": "submitted"}, prefix="/api/applications")
+    app.get("/items", view="explore")
+    assert calls == 2
+
+    # A board action also invalidates the cache.
+    app.post(f"/items/{PROMOTED}/actions/done", {"reason_code": "timing"})
+    after_done = app.get("/items", view="explore")
+    assert calls == 3
+    assert PROMOTED not in {item["opportunity_id"] for item in after_done["items"]}
+
+
+def test_concurrent_summary_and_explore_share_work_without_blocking_application_save(board, monkeypatch):
+    from opportunity_discovery import web as section_web
+
+    _freeze_cache_stamps(monkeypatch)
+    _root, app = board
+    started = Event()
+    waiting = Event()
+    release = Event()
+    calls = 0
+    real_list_explore = section_web.list_explore
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            waiting.set()
+            return super().result(timeout)
+
+    def delayed_explore(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        started.set()
+        assert release.wait(5), "Explore did not resume"
+        return real_list_explore(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "Future", ObservedFuture)
+    monkeypatch.setattr(section_web, "list_explore", delayed_explore)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        summary = pool.submit(app.get, "/summary")
+        try:
+            assert started.wait(5)
+            items = pool.submit(app.get, "/items", view="explore")
+            assert waiting.wait(5)
+            saved = pool.submit(app.post, "", {"opportunity_id": RESEARCH}, prefix="/api/applications")
+            assert saved.result(timeout=3)["opportunity_id"] == RESEARCH
+            assert calls == 1 and not summary.done() and not items.done()
+        finally:
+            release.set()
+        assert items.result(timeout=5)["summary"]["queue_count"] == summary.result(timeout=5)["queue_count"]
+    assert calls == 1
+    assert app.get("/items", view="explore")["summary"]["queue_count"] == 5
+    assert calls == 2
+
+
+def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_on_board_change(
+    board, monkeypatch
+):
+    from opportunity_discovery import web as section_web
+
+    clock = _freeze_cache_stamps(monkeypatch)
+    _root, app = board
+    calls = 0
+    real_recommendations = section_web.recommendations
+
+    def counted_recommendations(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_recommendations(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "recommendations", counted_recommendations)
+
+    counts = app.get("/counts")
+    rec_items = app.get("/items", view="recommended")
+    home_data = app.get("/home")
+    assert counts["recommended"] == counts["home"] == rec_items["total"]
+    assert len(home_data["items"]) <= rec_items["total"]
+    assert calls == 1
+
+    # Window change misses once and reuses across endpoints.
+    counts_24h = app.get("/counts", window="24h")
+    assert app.get("/items", view="recommended", window="24h")["total"] == counts_24h["recommended"]
+    assert calls == 2
+
+    # Board action invalidates counts and recommendations.
+    app.post(f"/items/{PROMOTED}/actions/delete", {"reason_code": "timing"})
+    after_delete = app.get("/counts")
+    assert after_delete["dismissed"] == counts["dismissed"] + 1
+    assert calls == 3
+
+    # Advancing the frozen minute invalidates even with no state change.
+    clock["now"] += timedelta(minutes=1)
+    app.get("/counts")
+    assert calls == 4

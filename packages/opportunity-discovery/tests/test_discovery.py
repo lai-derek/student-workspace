@@ -48,14 +48,37 @@ def test_imported_decisions_drive_home_order_and_user_state(tmp_path):
         second["eligibility"]["conclusion"] = "no-known-hard-failure"
 
     apply_workspace_review(root, materialize_review(tmp_path, reverse_priority), manifest_path=manifest)
-    home = list_curated_home(root)
-    assert [item["opportunity_id"] for item in home["items"]] == [RESEARCH, PROMOTED]
-    with section(root, manifest) as app:
-        assert app.ids(view="home") == [RESEARCH, PROMOTED]
-        first, second = app.get("/items", view="home")["items"]
+    curated = list_curated_home(root)
+    assert [item["opportunity_id"] for item in curated["items"]] == [RESEARCH, PROMOTED]
+    first, second = curated["items"]
     assert first["review"]["reason_codes"] == ["profile-relevant", "official-page-current"]
     assert first["next_action"].startswith("Recheck the official page")
     assert "availability or eligibility facts" in second["next_action"]
+
+    # Imported reviews are optional evidence on Recommended, not a gate.
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).isoformat()
+    payload_rows = [
+        json.loads(line) for line in (manifest.parent / "candidates.jsonl").read_text().splitlines()
+    ]
+    for row in payload_rows:
+        row.update(active=True, first_seen=now, last_changed=now, routing_state="included")
+    payload = "".join(json.dumps(row, sort_keys=True) + "\n" for row in payload_rows).encode()
+    (manifest.parent / "candidates.jsonl").write_bytes(payload)
+    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+    next(entry for entry in manifest_data["files"] if entry["filename"] == "candidates.jsonl")["sha256"] = (
+        hashlib.sha256(payload).hexdigest()
+    )
+    manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+    with section(root, manifest) as app:
+        rec = app.get("/items", view="recommended")
+        by_id = {item["opportunity_id"]: item for item in rec["items"]}
+        assert RESEARCH in by_id and PROMOTED in by_id and UNREVIEWED in by_id
+        assert by_id[RESEARCH]["review_status"] == "reviewed"
+        assert by_id[RESEARCH]["next_action"].startswith("Recheck the official page")
+        assert "availability or eligibility facts" in by_id[PROMOTED]["next_action"]
+        assert by_id[UNREVIEWED]["review_status"] == "unreviewed"
 
     mark_workspace_opportunity(root, RESEARCH, "done")
     assert [item["opportunity_id"] for item in list_curated_home(root)["items"]] == [PROMOTED]

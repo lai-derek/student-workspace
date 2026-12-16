@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -200,32 +201,56 @@ def atomic_json(path: Path, document: dict[str, Any]) -> None:
     atomic_bytes(path, (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def _staging(path: Path) -> Path:
+    """A new staging file beside `path`, with a short fixed-length name of its own.
+
+    It is created exclusively, so no writer shares it, and its name never depends on the
+    target's, so a target with a long name still has room for it.
+    """
+    return path.with_name(f".sw-{secrets.token_hex(8)}.tmp")
+
+
+def _publish(temporary: Path, path: Path, write: Callable[[], None]) -> None:
+    """Replace `path` with the staging file once `write` has filled it.
+
+    On failure the staging file is removed when it can be, and the original error is the
+    one raised: a staging file another program still holds is left behind instead.
+    """
+    try:
+        write()
+        _replace_file(temporary, path)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
+
+
 def atomic_bytes(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    try:
-        with open(temporary, "wb") as handle:
+    temporary = _staging(path)
+    handle = open(temporary, "xb")  # noqa: SIM115 - closed in `write`, before the file is replaced
+
+    def write() -> None:
+        with handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_file(temporary, path)
-    finally:
-        with suppress(FileNotFoundError):
-            temporary.unlink()
+
+    _publish(temporary, path, write)
 
 
 def atomic_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    try:
-        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+    temporary = _staging(path)
+    handle = open(temporary, "x", encoding="utf-8", newline="\n")  # noqa: SIM115 - closed in `write`
+
+    def write() -> None:
+        with handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_file(temporary, path)
-    finally:
-        with suppress(FileNotFoundError):
-            temporary.unlink()
+
+    _publish(temporary, path, write)
 
 
 def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:

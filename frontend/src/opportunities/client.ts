@@ -1,5 +1,6 @@
 // Types and routes of Opportunity Discovery's section, served below /api/tools/opportunity-discovery.
 import { request, type AgentRequest, type Deadline, type ForgetPlan, type Status } from "../api";
+import type { HomeWindow } from "./homeClient";
 
 export interface Overlap {
   title: string;
@@ -40,6 +41,8 @@ export interface Candidate {
 export interface ExploreItem extends Candidate {
   review_status: string;
   on_board: boolean;
+  work_summary?: string | null;
+  deadline?: Deadline | null;
   plan_overlaps?: Overlap[];
   excluded_by?: { title: string } | null;
   screening?: Screening;
@@ -49,11 +52,52 @@ export interface ExploreItem extends Candidate {
   review_selection?: { action: string };
 }
 
+export interface RecommendedItem extends Candidate {
+  why: string;
+  deadline: Deadline | null;
+  urgent: boolean;
+  posted_on: string | null;
+  found_at: string | null;
+  changed_at: string | null;
+  company_id: string | null;
+  contact_count: number;
+  watched: boolean;
+  assessment: { assessment: "promising" | "uncertain" | "weak"; reason: string } | null;
+  assessment_state: string | null;
+  work_summary?: string | null;
+  raw_compensation_text?: string | null;
+  plan_overlaps?: Overlap[];
+  excluded_by?: { title: string } | null;
+  screening?: Screening | null;
+  on_board: boolean;
+  review_status: string;
+  board_state?: string | null;
+  availability?: string;
+  official_url?: string | null;
+  verified_facts?: { checked_at?: string; availability?: string };
+  eligibility?: { conclusion?: string; basis_codes?: string[] };
+  review?: {
+    disposition?: string;
+    reviewed_at?: string;
+    reason_codes?: string[];
+    verification?: { source_kind?: string };
+    custom?: { assistant_run?: string; assistant_reason?: string };
+    official_evidence?: { notes_excerpt?: string };
+  };
+  next_action?: string | null;
+}
+
 export interface BoardItem {
   opportunity_id: string;
   lane: string;
   title: string | null;
   organization: string | null;
+  location_text?: string | null;
+  compensation_text?: string | null;
+  work_summary?: string | null;
+  card_location?: string | null;
+  card_pay?: string | null;
+  card_work?: string | null;
   canonical_url: string | null;
   official_url: string | null;
   board_state: string | null;
@@ -129,12 +173,24 @@ export interface Page {
   view: string;
   total: number;
   next_offset: number | null;
-  items: (BoardItem | ExploreItem)[];
+  items: (BoardItem | ExploreItem | RecommendedItem)[];
+  window?: HomeWindow;
+  baseline?: string | null;
+  as_of?: string;
+  evaluation?: string | null;
+  not_collected?: boolean;
   reviewed_count?: number;
   excluded_by_rules?: number;
   availability_notes?: string[];
   personalized?: boolean;
   summary?: CollectionSummary;
+}
+
+export interface PostingLookup {
+  source: "board" | "collection";
+  location: string;
+  location_label: string;
+  item: BoardDetail | RecommendedItem | ExploreItem;
 }
 
 export interface Options {
@@ -182,7 +238,11 @@ const item = (id: string, rest = "") => `${base}/items/${encodeURIComponent(id)}
 
 export const discovery = {
   options: () => request<Options>("GET", `${base}/options`),
-  counts: () => request<Record<string, number>>("GET", `${base}/counts`),
+  counts: (window?: string) =>
+    request<Record<string, number>>(
+      "GET",
+      window ? `${base}/counts?${new URLSearchParams({ window })}` : `${base}/counts`,
+    ),
   collect: () => request<CollectionProgress>("POST", `${base}/collection`, {}),
   collectionProgress: () => request<CollectionProgress>("GET", `${base}/collection`),
   summary: () => request<CollectionSummary>("GET", `${base}/summary`),
@@ -190,6 +250,15 @@ export const discovery = {
     request<Page>("GET", `${base}/items?${params.toString()}`, undefined, signal),
   history: () => request<HistoryEvent[]>("GET", `${base}/history`),
   item: (id: string) => request<BoardDetail>("GET", item(id)),
+  posting: (id: string, window?: string, signal?: AbortSignal) =>
+    request<PostingLookup>(
+      "GET",
+      window
+        ? `${base}/posting/${encodeURIComponent(id)}?${new URLSearchParams({ window })}`
+        : `${base}/posting/${encodeURIComponent(id)}`,
+      undefined,
+      signal,
+    ),
   act: (
     id: string,
     action: string,
@@ -211,4 +280,8 @@ export const discovery = {
   discardDraft: (id: string) => request<{ status: string }>("POST", `${base}/add/drafts/${id}/discard`),
 };
 
-export const isExplore = (value: BoardItem | ExploreItem): value is ExploreItem => "review_status" in value;
+export const isExplore = (value: BoardItem | ExploreItem | RecommendedItem): value is ExploreItem =>
+  "review_status" in value && !("why" in value);
+
+export const isRecommended = (value: BoardItem | ExploreItem | RecommendedItem): value is RecommendedItem =>
+  "why" in value;

@@ -1,70 +1,56 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { request } from "../api";
+import {
+  api,
+  ApiError,
+  request,
+  type DraftingAttachment as Attachment,
+  type DraftingFormField as FormField,
+  type DraftingRecoveryItem as RecoveryItem,
+  type DraftingView as DraftView,
+  type PreparationJob,
+} from "../api";
+import {
+  type DraftEditMeta,
+  type DraftingDraft,
+  getDraftingDraft,
+  getLatestDraftingSeq,
+  nextRequestSeq,
+  sameStringArray,
+  sameStringRecord,
+  setLatestDraftingSeq,
+  updateAppDraft,
+  updateDraftingDraft,
+} from "../draftStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
+import { setPreparationRecord, usePreparationSummary } from "../preparationStore";
 import { CopyDebugContextButton } from "./ApplicationParts";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 
 type Source = "chatgpt" | "api_key";
-interface Option {
-  value: string;
+interface FieldConflict {
+  kind: "field";
+  key: string;
+  priorFieldId: string;
   label: string;
-  disabled: boolean;
+  reason: string;
+  localValue: string;
+  latestValue: string | null;
+  canKeepLocal: boolean;
+  targetField?: FormField;
 }
-interface FormField {
-  id: string;
-  label: string;
-  action: string;
-  kind: string;
-  options: Option[];
-  multiple: boolean;
-  required: boolean;
-  hidden: boolean;
-  offscreen: boolean;
-  disabled: boolean;
-  voluntary: boolean;
-  never_held: boolean;
-  attestation: boolean;
-  max_length: number | null;
-  max_words?: number | null;
-  step?: number | null;
-  student_only?: boolean;
-  agreement?: boolean;
-  private: string | null;
-  labelled_by_ai?: boolean;
+interface FilesConflict {
+  kind: "files";
+  reason: string;
+  localFiles: string[];
+  latestFiles: string[];
+  localFileFields: Record<string, string>;
+  latestFileFields: Record<string, string>;
+  localResumeMark: string | undefined;
+  latestResumeMark: string;
 }
-interface Attachment {
-  path: string;
-  name: string;
-  sha256: string;
-}
-interface ResumeMark {
-  path: string | null;
-  name?: string;
-  version_id?: string;
-  label?: string;
-  marked: boolean;
-}
-interface Package {
-  url: string;
-  fields: FormField[];
-  answers: Record<string, string>;
-  files: Attachment[];
-  uploads?: Record<string, string[]>;
-  resume?: ResumeMark | null;
-  submit_url?: string;
-  warnings: string[];
-}
-interface DraftView {
-  saved_url: string | null;
-  hash: string | null;
-  confirmed: boolean;
-  valid?: boolean;
-  package: Package | null;
-  selectable_files: { path: string }[];
-  resume_versions?: { version_id: string; label: string }[];
-}
+type ConflictItem = FieldConflict | FilesConflict;
 interface CopySheet {
   url: string;
   hash: string;
@@ -80,6 +66,116 @@ interface BrowserRun {
   draft?: DraftView;
 }
 const manual = "[fill this in yourself]";
+
+function isAllowedDraftField(field: FormField): boolean {
+  return !field.attestation && !field.private && !field.never_held && !field.agreement && !field.voluntary && !field.student_only;
+}
+
+function buildFieldMeta(field: FormField, baseValue: string): DraftEditMeta {
+  return {
+    ...(field.identity ? { identity: field.identity } : {}),
+    label: field.label,
+    kind: field.kind,
+    action: field.action,
+    ...(field.descriptor ? { descriptor: field.descriptor } : {}),
+    max_length: field.max_length,
+    ...(field.max_words !== undefined ? { max_words: field.max_words } : {}),
+    multiple: field.multiple,
+    baseValue,
+  };
+}
+
+function findMatchingField(
+  fields: FormField[],
+  fieldId: string,
+  meta?: DraftEditMeta,
+  priorField?: FormField,
+): FormField | undefined {
+  const identity = meta?.identity ?? priorField?.identity;
+  if (identity) {
+    const matches = fields.filter((field) => field.identity === identity);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  return fields.find((field) => field.id === fieldId);
+}
+
+function isSemanticallyCompatible(
+  matched: FormField,
+  meta?: DraftEditMeta,
+  priorField?: FormField,
+  localVal?: string,
+): boolean {
+  if (!isAllowedDraftField(matched) || unavailable(matched)) return false;
+  const expectedKind = priorField?.kind ?? meta?.kind;
+  const expectedAction = priorField?.action ?? meta?.action;
+  const expectedDescriptor = priorField?.descriptor ?? meta?.descriptor;
+  const expectedMultiple = priorField?.multiple ?? meta?.multiple;
+  const expectedMaxLength = priorField ? priorField.max_length : meta?.max_length;
+  const expectedMaxWords = priorField ? priorField.max_words : meta?.max_words;
+  const hasIdentity = !!(meta?.identity ?? priorField?.identity);
+  if (!hasIdentity) {
+    const expectedLabel = priorField?.label ?? meta?.label;
+    if (expectedLabel !== undefined && matched.label !== expectedLabel) return false;
+  }
+  if (expectedKind !== undefined && matched.kind !== expectedKind) return false;
+  if (expectedAction !== undefined && matched.action !== expectedAction) return false;
+  if (expectedDescriptor !== undefined && matched.descriptor !== expectedDescriptor) return false;
+  if (expectedMultiple !== undefined && matched.multiple !== expectedMultiple) return false;
+  if (expectedMaxLength !== undefined && matched.max_length !== expectedMaxLength) return false;
+  if (expectedMaxWords !== undefined && matched.max_words !== expectedMaxWords) return false;
+  if (matched.options.length > 0 && localVal) {
+    const allowedOptions = new Set(matched.options.filter((item) => !item.disabled).map((item) => item.value));
+    const selected = matched.multiple ? localVal.split("\n").filter(Boolean) : [localVal];
+    if (selected.some((item) => !allowedOptions.has(item))) return false;
+  }
+  return true;
+}
+
+function resolveHydratedEdits(value: DraftView, draft: DraftingDraft): {
+  edits: Record<string, string>;
+  editMeta: Record<string, DraftEditMeta>;
+  unmatched: NonNullable<DraftingDraft["unmatched"]>;
+  stale: boolean;
+  changed: boolean;
+} {
+  const fields = value.package?.fields ?? [];
+  const edits: Record<string, string> = {};
+  const editMeta: Record<string, DraftEditMeta> = {};
+  const unmatched = [...(draft.unmatched ?? [])];
+  let stale = false;
+  let changed = false;
+  for (const [key, val] of Object.entries(draft.edits)) {
+    const meta = draft.editMeta?.[key];
+    const matched = findMatchingField(fields, key, meta);
+    if (!matched || !isSemanticallyCompatible(matched, meta, undefined, val)) {
+      if (meta?.label && !unmatched.some((item) => item.label === meta.label && item.value === val)) {
+        unmatched.push({ label: meta.label, value: val });
+      }
+      changed = true;
+      continue;
+    }
+    if (matched.id !== key) changed = true;
+    edits[matched.id] = val;
+    const latest = value.package?.answers?.[matched.id] ?? "";
+    if (meta?.baseValue !== undefined && meta.baseValue !== latest && val !== latest) stale = true;
+    editMeta[matched.id] = meta ?? buildFieldMeta(matched, latest);
+  }
+  return { edits, editMeta, unmatched, stale, changed };
+}
+
+function canReuseRecovery(item: RecoveryItem, fields: FormField[]): FormField | undefined {
+  if (!item.target_field_id || item.reason === "sensitive_changed") return undefined;
+  const target = fields.find((field) => field.id === item.target_field_id);
+  if (!target || !isAllowedDraftField(target) || unavailable(target)) return undefined;
+  if (target.kind === "checkbox" || target.kind === "file" || target.options.length > 0) return undefined;
+  return target;
+}
+
+function serverUploadsMap(value: DraftView): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(value.package?.uploads ?? {}).flatMap(([id, paths]) => paths.map((path) => [path, id])),
+  );
+}
 
 function unavailable(field: FormField) {
   if (field.never_held) return "Fill this in yourself";
@@ -97,40 +193,156 @@ export default function DraftApplication() {
   const base = "/api/applications/" + encodeURIComponent(applicationId) + "/drafting";
   const [view, setView] = useState<DraftView>();
   const [pending, setPending] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => getDraftingDraft(applicationId).saveError ?? null);
+  const [staleSave, setStaleSave] = useState(() => !!getDraftingDraft(applicationId).staleSave);
   const [notice, setNotice] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<string[]>([]);
   const [fileFields, setFileFields] = useState<Record<string, string>>({});
   // The attachment the student marks as the résumé ("" for none); undefined keeps the saved choice.
   const [resumeMark, setResumeMark] = useState<string>();
+  const [unmatchedEdits, setUnmatchedEdits] = useState<NonNullable<DraftingDraft["unmatched"]>>([]);
   const [browser, setBrowser] = useState<BrowserRun>();
   const [sheet, setSheet] = useState<CopySheet>();
   const [sent, setSent] = useState(false);
+  const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
   const [source, setSource] = useState<Source>("chatgpt");
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
+  const prepSummary = usePreparationSummary(applicationId);
+  const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
 
-  function show(value: DraftView) {
+  const mountedRef = useRef(true);
+  const activeAppIdRef = useRef(applicationId);
+  activeAppIdRef.current = applicationId;
+  const editsRef = useRef(edits);
+  editsRef.current = edits;
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const fileFieldsRef = useRef(fileFields);
+  fileFieldsRef.current = fileFields;
+  const resumeMarkRef = useRef(resumeMark);
+  resumeMarkRef.current = resumeMark;
+  const prepSignatureRef = useRef<string | null>(null);
+  const prepSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function show(value: DraftView, targetId = activeAppIdRef.current) {
+    if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+    hydrateFromServer(value, targetId);
+  }
+
+  function hydrateFromServer(value: DraftView, targetId: string) {
+    const draft = getDraftingDraft(targetId);
+    const { edits: preservedEdits, editMeta: preservedMeta, unmatched, stale, changed } = resolveHydratedEdits(value, draft);
+    if (changed) {
+      updateDraftingDraft(targetId, (currentDraft) => ({
+        ...currentDraft,
+        edits: preservedEdits,
+        editMeta: preservedMeta,
+        unmatched,
+      }));
+    }
     setView(value);
-    setEdits({});
-    setFiles(value.package?.files.map((item) => item.path) ?? []);
-    setFileFields(Object.fromEntries(Object.entries(value.package?.uploads ?? {}).flatMap(
-      ([id, paths]) => paths.map((path) => [path, id]),
-    )));
-    setResumeMark(undefined);
+    setEdits(preservedEdits);
+    setUnmatchedEdits(unmatched);
+    setFiles(draft.files ?? (value.package?.files.map((item) => item.path) ?? []));
+    setFileFields(draft.fileFields ?? serverUploadsMap(value));
+    setResumeMark(draft.resumeMark);
+    setError(draft.saveError ?? null);
+    setStaleSave(!!draft.staleSave || stale);
+    setConflicts([]);
     setSheet(undefined);
     setSent(false);
   }
 
+  function refreshFromPreparation(value: DraftView, targetId: string) {
+    const draft = getDraftingDraft(targetId);
+    const { edits: preservedEdits, editMeta: preservedMeta, unmatched, stale, changed } = resolveHydratedEdits(value, draft);
+    if (changed) {
+      updateDraftingDraft(targetId, (currentDraft) => ({
+        ...currentDraft,
+        edits: preservedEdits,
+        editMeta: preservedMeta,
+        unmatched,
+      }));
+    }
+    const mergedEdits: Record<string, string> = { ...preservedEdits };
+    for (const [key, val] of Object.entries(editsRef.current)) {
+      if (!(key in mergedEdits)) mergedEdits[key] = val;
+    }
+    setView(value);
+    setEdits(mergedEdits);
+    setUnmatchedEdits(unmatched);
+    if (draft.files === undefined) {
+      setFiles(value.package?.files.map((item) => item.path) ?? []);
+    }
+    if (draft.fileFields === undefined) {
+      setFileFields(serverUploadsMap(value));
+    }
+    if (stale) {
+      setStaleSave(true);
+      updateDraftingDraft(targetId, (currentDraft) => ({ ...currentDraft, staleSave: true }));
+    }
+  }
+
   useEffect(() => {
-    request<DraftView>("GET", base).then(show, (reason: Error) => setError(reason.message));
-    request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings").then((value) => {
-      setSettings(value);
-      if (!value.chatgpt && value.api_key) setSource("api_key");
-    }, (reason: Error) => setError(reason.message));
-  }, [base]);
+    const targetId = applicationId;
+    if (targetId) {
+      updateAppDraft(targetId, {
+        lastStep: { label: "Prepare application", to: `/applications/${targetId}/drafting` },
+      });
+    }
+    const seq = nextRequestSeq();
+    const initialDraft = getDraftingDraft(targetId);
+    setView(undefined);
+    setEdits({});
+    setUnmatchedEdits([]);
+    setFiles([]);
+    setFileFields({});
+    setResumeMark(undefined);
+    setBrowser(undefined);
+    setSheet(undefined);
+    setSent(false);
+    setNotice("");
+    setPending("");
+    setConflicts([]);
+    setError(initialDraft.saveError ?? null);
+    setStaleSave(!!initialDraft.staleSave);
+    request<DraftView>("GET", base).then(
+      (value) => {
+        if (seq < getLatestDraftingSeq(targetId)) return;
+        setLatestDraftingSeq(targetId, seq);
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          hydrateFromServer(value, targetId);
+        }
+      },
+      (reason: Error) => {
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setError(reason.message);
+        }
+      },
+    );
+    request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings").then(
+      (value) => {
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        setSettings(value);
+        if (!value.chatgpt && value.api_key) setSource("api_key");
+      },
+      (reason: Error) => {
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          setError(reason.message);
+        }
+      },
+    );
+  }, [base, applicationId]);
 
   const connected = !!settings?.[source];
   useEffect(() => {
@@ -148,13 +360,345 @@ export default function DraftApplication() {
     return () => { active = false; };
   }, [connected, source]);
 
-  async function perform(label: string, work: () => Promise<void>) {
+  async function perform(label: string, work: (targetId: string, targetBase: string) => Promise<void>) {
+    const targetId = activeAppIdRef.current;
+    const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
     setPending(label);
     setError(null);
     setNotice("");
-    try { await work(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "The application package could not be updated."); }
-    finally { setPending(""); }
+    try { await work(targetId, targetBase); }
+    catch (reason) {
+      if (mountedRef.current && activeAppIdRef.current === targetId) {
+        setError(reason instanceof Error ? reason.message : "The application package could not be updated.");
+      }
+    }
+    finally {
+      if (mountedRef.current && activeAppIdRef.current === targetId) {
+        setPending("");
+      }
+    }
+  }
+
+  async function letPreparationManageResume() {
+    const binding = view?.hash;
+    if (!binding || view?.confirmed) return;
+    await perform("Letting preparation manage the résumé…", async (targetId, targetBase) => {
+      try {
+        const result = await api.resetDraftingResumeChoice(targetId, binding);
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        show(result, targetId);
+      } catch (reason) {
+        // A stale binding or a package confirmed meanwhile is refused (400; 409 kept
+        // for parity with other stale checks): reload the latest view, never retry.
+        const refused = reason instanceof ApiError && (reason.status === 400 || reason.status === 409);
+        if (refused && mountedRef.current && activeAppIdRef.current === targetId) {
+          try {
+            const seq = nextRequestSeq();
+            const latest = await request<DraftView>("GET", targetBase);
+            if (seq >= getLatestDraftingSeq(targetId) && mountedRef.current && activeAppIdRef.current === targetId) {
+              setLatestDraftingSeq(targetId, seq);
+              show(latest, targetId);
+            }
+          } catch {
+            // Keep the refusal message; perform reports it once this rethrows.
+          }
+        }
+        throw reason;
+      }
+    });
+  }
+
+  function copyText(text: string, label: string) {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => setNotice(`Copied saved text for "${label}".`),
+        () => setNotice(`Select and copy the saved text for "${label}" below.`),
+      );
+      return;
+    }
+    setNotice(`Select and copy the saved text for "${label}" below.`);
+  }
+
+  function updateFieldEdit(field: FormField, text: string) {
+    const targetId = activeAppIdRef.current;
+    const baseAnswer = view?.package?.answers?.[field.id] ?? "";
+    setEdits((prev) => ({ ...prev, [field.id]: text }));
+    if (isAllowedDraftField(field)) {
+      updateDraftingDraft(targetId, (draft) => ({
+        ...draft,
+        edits: { ...draft.edits, [field.id]: text },
+        editMeta: {
+          ...(draft.editMeta ?? {}),
+          [field.id]: draft.editMeta?.[field.id] ?? buildFieldMeta(field, baseAnswer),
+        },
+      }));
+    }
+    setSheet(undefined);
+  }
+
+  function buildUploads(fileList: string[], fieldMap: Record<string, string>) {
+    const map: Record<string, string[]> = {};
+    for (const path of fileList) {
+      const id = fieldMap[path];
+      if (id) (map[id] ??= []).push(path);
+    }
+    return map;
+  }
+
+  async function savePackage(refreshFirst: boolean) {
+    const targetId = activeAppIdRef.current;
+    const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
+    const priorView = view;
+    const capturedEdits = { ...editsRef.current };
+    const capturedFiles = [...filesRef.current];
+    const capturedFileFields = { ...fileFieldsRef.current };
+    const capturedResumeMark = resumeMarkRef.current;
+    const capturedMeta = { ...(getDraftingDraft(targetId).editMeta ?? {}) };
+
+    setPending("Saving package…");
+    setError(null);
+    setNotice("");
+    setConflicts([]);
+    updateDraftingDraft(targetId, (draft) => ({ ...draft, saveError: undefined }));
+
+    let activeView = priorView;
+    let submittedEdits = capturedEdits;
+    let submittedFiles = capturedFiles;
+    let submittedFileFields = capturedFileFields;
+    try {
+      if (refreshFirst || !activeView?.hash) {
+        const refreshSeq = nextRequestSeq();
+        const latest = await request<DraftView>("GET", targetBase);
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        if (!sameStringRecord(editsRef.current, capturedEdits) ||
+            !sameStringArray(filesRef.current, capturedFiles) ||
+            !sameStringRecord(fileFieldsRef.current, capturedFileFields) ||
+            resumeMarkRef.current !== capturedResumeMark) {
+          setNotice("Your newer edits are still here. Retry when you’re ready to save them.");
+          return;
+        }
+        if (refreshSeq >= getLatestDraftingSeq(targetId)) {
+          setLatestDraftingSeq(targetId, refreshSeq);
+          activeView = latest;
+          setView(latest);
+        }
+        if (refreshFirst && priorView && activeView) {
+          const latestFields = activeView.package?.fields ?? [];
+          const priorFields = priorView.package?.fields ?? [];
+          const nextConflicts: ConflictItem[] = [];
+          const resolvedEdits: Record<string, string> = {};
+          const resolvedMeta: Record<string, DraftEditMeta> = {};
+
+          for (const [fieldId, localVal] of Object.entries(capturedEdits)) {
+            const meta = capturedMeta[fieldId];
+            const priorField = priorFields.find((field) => field.id === fieldId);
+            const baseVal = meta?.baseValue ?? priorView.package?.answers?.[fieldId] ?? "";
+            const matched = findMatchingField(latestFields, fieldId, meta, priorField);
+
+            if (!matched || !isSemanticallyCompatible(matched, meta, priorField, localVal)) {
+              nextConflicts.push({
+                kind: "field",
+                key: matched?.id ?? fieldId,
+                priorFieldId: fieldId,
+                label: priorField?.label ?? meta?.label ?? fieldId,
+                reason: matched
+                  ? "This question changed since you started editing."
+                  : "This question is no longer on the form.",
+                localValue: localVal,
+                latestValue: matched ? (activeView.package?.answers?.[matched.id] ?? "") : null,
+                canKeepLocal: false,
+              });
+              continue;
+            }
+
+            const latestVal = activeView.package?.answers?.[matched.id] ?? "";
+            if (latestVal !== baseVal && latestVal !== localVal) {
+              nextConflicts.push({
+                kind: "field",
+                key: matched.id,
+                priorFieldId: fieldId,
+                label: matched.label,
+                reason: "Another window changed this answer.",
+                localValue: localVal,
+                latestValue: latestVal,
+                canKeepLocal: true,
+                targetField: matched,
+              });
+              resolvedEdits[matched.id] = localVal;
+              resolvedMeta[matched.id] = buildFieldMeta(matched, baseVal);
+            } else {
+              resolvedEdits[matched.id] = localVal;
+              resolvedMeta[matched.id] = buildFieldMeta(matched, latestVal);
+            }
+          }
+
+          const baseFiles = priorView.package?.files.map((item) => item.path) ?? [];
+          const latestFiles = activeView.package?.files.map((item) => item.path) ?? [];
+          const baseFileFields = serverUploadsMap(priorView);
+          const latestFileFields = serverUploadsMap(activeView);
+          const baseResumeMark = priorView.package?.resume?.path ?? "";
+          const latestResumeMark = activeView.package?.resume?.path ?? "";
+          const localFilesChanged = !sameStringArray(capturedFiles, baseFiles);
+          const localFileFieldsChanged = !sameStringRecord(capturedFileFields, baseFileFields);
+          if (!localFilesChanged) submittedFiles = latestFiles;
+          if (!localFileFieldsChanged) submittedFileFields = latestFileFields;
+
+          const filesConflict =
+            localFilesChanged &&
+            !sameStringArray(latestFiles, baseFiles) &&
+            !sameStringArray(capturedFiles, latestFiles);
+          const fileFieldsConflict =
+            localFileFieldsChanged &&
+            !sameStringRecord(latestFileFields, baseFileFields) &&
+            !sameStringRecord(capturedFileFields, latestFileFields);
+          const resumeConflict =
+            capturedResumeMark !== undefined &&
+            capturedResumeMark !== baseResumeMark &&
+            latestResumeMark !== baseResumeMark &&
+            capturedResumeMark !== latestResumeMark;
+
+          const uploadFieldsChanged = localFileFieldsChanged && Object.values(capturedFileFields).some((id) => {
+            const before = priorFields.find((field) => field.id === id);
+            const after = latestFields.find((field) => field.id === id);
+            return !before || !after || before.identity !== after.identity ||
+              before.descriptor !== after.descriptor || before.action !== after.action || before.label !== after.label;
+          });
+
+          if (filesConflict || fileFieldsConflict || resumeConflict || uploadFieldsChanged) {
+            if (uploadFieldsChanged) submittedFileFields = latestFileFields;
+            nextConflicts.push({
+              kind: "files",
+              reason: uploadFieldsChanged ? "The upload fields changed. Check the file assignments again."
+                : "Another window changed the attached files or résumé selection.",
+              localFiles: submittedFiles,
+              latestFiles,
+              localFileFields: submittedFileFields,
+              latestFileFields,
+              localResumeMark: capturedResumeMark,
+              latestResumeMark,
+            });
+          }
+
+          if (nextConflicts.length > 0) {
+            const conflictMsg = "Another window updated this package. Review the conflict before saving.";
+            setEdits(resolvedEdits);
+            setFiles(submittedFiles);
+            setFileFields(submittedFileFields);
+            setConflicts(nextConflicts);
+            setStaleSave(false);
+            setError(conflictMsg);
+            updateDraftingDraft(targetId, (draft) => ({
+              ...draft,
+              edits: resolvedEdits,
+              editMeta: resolvedMeta,
+              saveError: conflictMsg,
+              staleSave: undefined,
+            }));
+            return;
+          }
+
+          submittedEdits = resolvedEdits;
+          if (!sameStringRecord(resolvedEdits, capturedEdits)) {
+            setEdits(resolvedEdits);
+            updateDraftingDraft(targetId, (draft) => ({
+              ...draft,
+              edits: resolvedEdits,
+              editMeta: resolvedMeta,
+            }));
+          }
+        }
+      }
+      if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+      const binding = activeView?.hash;
+      if (!binding) {
+        throw new Error("Scan the form before saving this package.");
+      }
+
+      const submittedResumeMark = capturedResumeMark;
+      const submittedUploads = buildUploads(submittedFiles, submittedFileFields);
+      const assignment =
+        Object.keys(submittedUploads).length || Object.keys(activeView?.package?.uploads ?? {}).length
+          ? { uploads: submittedUploads }
+          : {};
+      const seq = nextRequestSeq();
+
+      const result = await request<DraftView>("POST", targetBase + "/edit", {
+        binding,
+        answers: submittedEdits,
+        files: submittedFiles,
+        ...assignment,
+        ...(submittedResumeMark === undefined ? {} : { resume: submittedResumeMark }),
+      });
+
+      // Acknowledge only exact submitted values in the scoped store, even if unmounted or on another screen.
+      updateDraftingDraft(targetId, (draft) => {
+        const nextEdits = { ...draft.edits };
+        const nextMeta = { ...(draft.editMeta ?? {}) };
+        for (const [key, submittedVal] of Object.entries(submittedEdits)) {
+          if (nextEdits[key] === submittedVal) {
+            delete nextEdits[key];
+            delete nextMeta[key];
+          }
+        }
+        const nextFiles =
+          draft.files !== undefined && sameStringArray(draft.files, capturedFiles) ? undefined : draft.files;
+        const nextFileFields =
+          draft.fileFields !== undefined && sameStringRecord(draft.fileFields, capturedFileFields)
+            ? undefined
+            : draft.fileFields;
+        const nextResumeMark =
+          draft.resumeMark !== undefined && draft.resumeMark === submittedResumeMark ? undefined : draft.resumeMark;
+        return {
+          unmatched: draft.unmatched,
+          edits: nextEdits,
+          ...(Object.keys(nextMeta).length > 0 ? { editMeta: nextMeta } : {}),
+          ...(nextFiles !== undefined ? { files: nextFiles } : {}),
+          ...(nextFileFields !== undefined ? { fileFields: nextFileFields } : {}),
+          ...(nextResumeMark !== undefined ? { resumeMark: nextResumeMark } : {}),
+        };
+      });
+
+      if (mountedRef.current && activeAppIdRef.current === targetId) {
+        const currentEdits = editsRef.current;
+        const nextLocalEdits: Record<string, string> = {};
+        for (const [key, val] of Object.entries(currentEdits)) {
+          if (!(key in submittedEdits) || val !== submittedEdits[key]) {
+            nextLocalEdits[key] = val;
+          }
+        }
+        const filesAcknowledged = sameStringArray(filesRef.current, capturedFiles);
+        const fileFieldsAcknowledged = sameStringRecord(fileFieldsRef.current, capturedFileFields);
+        const resumeAcknowledged = resumeMarkRef.current === submittedResumeMark;
+
+        setEdits(nextLocalEdits);
+        if (seq >= getLatestDraftingSeq(targetId)) {
+          setLatestDraftingSeq(targetId, seq);
+          setView(result);
+          if (filesAcknowledged) setFiles(result.package?.files.map((item) => item.path) ?? []);
+          if (fileFieldsAcknowledged) setFileFields(serverUploadsMap(result));
+        }
+        if (resumeAcknowledged) setResumeMark(undefined);
+        setSheet(undefined);
+        setSent(false);
+        setStaleSave(false);
+        setConflicts([]);
+      }
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "The application package could not be updated.";
+      updateDraftingDraft(targetId, (draft) => ({
+        ...draft,
+        saveError: message,
+        staleSave: true,
+      }));
+      if (mountedRef.current && activeAppIdRef.current === targetId) {
+        setError(message);
+        setStaleSave(true);
+      }
+    } finally {
+      if (mountedRef.current && activeAppIdRef.current === targetId) {
+        setPending("");
+      }
+    }
   }
 
   const current = view?.package;
@@ -167,30 +711,199 @@ export default function DraftApplication() {
   }
   const formActions = [...new Set(current?.fields.map((field) => field.action) ?? [])]
     .filter((action) => action && action !== current?.url);
+  const showResumeChoiceReset = current?.student_resume_choice === true && !view?.confirmed;
   const savedResume = current?.resume?.path ?? "";
   const shownResume = resumeMark ?? (files.includes(savedResume) ? savedResume : "");
   const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
     JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {}) ||
     (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
-  const approved = !!view?.confirmed && !dirty && view.valid !== false;
+  const approved = !!view?.confirmed && !dirty && conflicts.length === 0 && view.valid !== false;
+
+  const isPrepRunning = prepSummary?.status === "running" || prepJob?.status === "running";
+
+  const prepSignature = (job: PreparationJob) => {
+    const watched = ["form_scan", "tailor", "documents", "answers", "attach", "package"]
+      .map((stepId) => `${stepId}:${job.steps.find((s) => s.id === stepId)?.status ?? ""}`)
+      .join(",");
+    return `${job.status}|${job.progress.done}|${watched}`;
+  };
+
+  useEffect(() => {
+    prepSignatureRef.current = null;
+    setPrepJob(null);
+  }, [applicationId]);
+
+  // Deep link / reload: the preparation store may be empty, so fetch this
+  // application's preparation once on mount (never POST start/retry). Updating
+  // the store and prepJob lets the polling effect below take over if running.
+  useEffect(() => {
+    if (!applicationId) return;
+    const targetId = applicationId;
+    const seq = nextRequestSeq();
+    const controller = new AbortController();
+    api.preparation(targetId, controller.signal).then(
+      (next) => {
+        if (controller.signal.aborted || seq < prepSeqRef.current) return;
+        prepSeqRef.current = seq;
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        const job = next.job ?? null;
+        setPreparationRecord(targetId, undefined, job);
+        setPrepJob(job);
+        if (job) {
+          prepSignatureRef.current = prepSignature(job);
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [applicationId]);
+
+  const refreshDraftForPrep = (targetId: string) => {
+    const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
+    const seq = nextRequestSeq();
+    request<DraftView>("GET", targetBase).then(
+      (nextDraft) => {
+        if (seq < getLatestDraftingSeq(targetId)) return;
+        setLatestDraftingSeq(targetId, seq);
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          refreshFromPreparation(nextDraft, targetId);
+        }
+      },
+      () => undefined,
+    );
+  };
+
+  useEffect(() => {
+    if (!isPrepRunning || !applicationId) return;
+    const targetId = applicationId;
+    let active = true;
+    let timer: number | undefined;
+    let activeAbort: AbortController | null = null;
+
+    const poll = () => {
+      if (!active) return;
+      const controller = new AbortController();
+      activeAbort = controller;
+      const seq = nextRequestSeq();
+      api.preparation(targetId, controller.signal).then(
+        (next) => {
+          if (!active || controller.signal.aborted) return;
+          if (seq < prepSeqRef.current) return;
+          prepSeqRef.current = seq;
+          const job = next.job;
+          setPreparationRecord(targetId, undefined, job);
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setPrepJob(job);
+          }
+          if (job) {
+            const sig = prepSignature(job);
+            if (prepSignatureRef.current !== null && prepSignatureRef.current !== sig) {
+              refreshDraftForPrep(targetId);
+            }
+            prepSignatureRef.current = sig;
+            if (job.status === "running") {
+              timer = window.setTimeout(poll, 1500);
+            }
+          }
+        },
+        () => undefined,
+      );
+    };
+
+    poll();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      activeAbort?.abort();
+    };
+  }, [applicationId, isPrepRunning]);
 
   useEffect(() => {
     if (browser?.state !== "manual_submit" && browser?.state !== "unverified") return;
+    const targetId = applicationId;
     const timer = window.setInterval(() => {
-      request<BrowserRun>("GET", base + "/browser").then(setBrowser, () => undefined);
+      request<BrowserRun>("GET", base + "/browser").then((result) => {
+        if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+      }, () => undefined);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [base, browser?.state]);
+  }, [applicationId, base, browser?.state]);
 
-  async function browserAction(action: string) {
+  async function browserAction(action: string, targetId: string, targetBase: string) {
     const selection = action === "start" && connected && model ? { source, model } : {};
-    const result = await request<BrowserRun>("POST", base + "/browser/" + action, {
+    const result = await request<BrowserRun>("POST", targetBase + "/browser/" + action, {
       binding: view?.hash, ...selection,
     });
-    if (result.draft) show(result.draft);
+    if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+    if (result.draft) show(result.draft, targetId);
     setBrowser(result);
     if (result.state === "submitted") setSheet(undefined);
+  }
+
+  function resolveFieldConflict(conflict: FieldConflict, choice: "local" | "latest") {
+    const targetId = activeAppIdRef.current;
+    if (choice === "local" && conflict.canKeepLocal && conflict.targetField) {
+      const targetField = conflict.targetField;
+      setEdits((prev) => ({ ...prev, [targetField.id]: conflict.localValue }));
+      updateDraftingDraft(targetId, (draft) => ({
+        ...draft,
+        edits: { ...draft.edits, [targetField.id]: conflict.localValue },
+        editMeta: {
+          ...(draft.editMeta ?? {}),
+          [targetField.id]: buildFieldMeta(targetField, conflict.latestValue ?? ""),
+        },
+      }));
+    } else {
+      setEdits((prev) => {
+        const next = { ...prev };
+        delete next[conflict.priorFieldId];
+        delete next[conflict.key];
+        return next;
+      });
+      updateDraftingDraft(targetId, (draft) => {
+        const nextEdits = { ...draft.edits };
+        const nextMeta = { ...(draft.editMeta ?? {}) };
+        delete nextEdits[conflict.priorFieldId];
+        delete nextEdits[conflict.key];
+        delete nextMeta[conflict.priorFieldId];
+        delete nextMeta[conflict.key];
+        return { ...draft, edits: nextEdits, editMeta: nextMeta };
+      });
+    }
+    setConflicts((prev) => {
+      const remaining = prev.filter((item) => item !== conflict);
+      if (remaining.length === 0) {
+        setError(null);
+        updateDraftingDraft(targetId, (draft) => ({ ...draft, saveError: undefined, staleSave: undefined }));
+      }
+      return remaining;
+    });
+  }
+
+  function resolveFilesConflict(conflict: FilesConflict, choice: "local" | "latest") {
+    const targetId = activeAppIdRef.current;
+    if (choice === "latest") {
+      setFiles(conflict.latestFiles);
+      setFileFields(conflict.latestFileFields);
+      setResumeMark(undefined);
+      updateDraftingDraft(targetId, (draft) => ({
+        ...draft,
+        files: undefined,
+        fileFields: undefined,
+        resumeMark: undefined,
+      }));
+    }
+    setConflicts((prev) => {
+      const remaining = prev.filter((item) => item !== conflict);
+      if (remaining.length === 0) {
+        setError(null);
+        updateDraftingDraft(targetId, (draft) => ({ ...draft, saveError: undefined, staleSave: undefined }));
+      }
+      return remaining;
+    });
   }
 
   return (
@@ -198,49 +911,172 @@ export default function DraftApplication() {
       <h1>Prepare application</h1>
       <div className="row" style={{ marginBottom: 12 }}>
         <Link to={"/applications/" + applicationId}>Back to the application</Link>
-        <CopyDebugContextButton applicationId={applicationId} />
       </div>
-      <ErrorNote error={error} />
+      {(prepJob || prepSummary?.status === "running") && (
+        <div className="prep-notice" role="status">
+          {prepJob ? (
+            <>
+              <strong>Preparation {words(prepJob.status)}</strong> ({prepJob.progress.done}/{prepJob.progress.total} steps).{" "}
+              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
+            </>
+          ) : (
+            <>
+              <strong>Preparation running</strong> ({prepSummary!.progress.done}/{prepSummary!.progress.total} steps).{" "}
+              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
+            </>
+          )}
+        </div>
+      )}
+      <ErrorNote
+        error={error}
+        onClose={() => {
+          setError(null);
+          setStaleSave(false);
+          updateDraftingDraft(applicationId, (draft) => ({
+            ...draft,
+            saveError: undefined,
+            staleSave: undefined,
+          }));
+        }}
+      />
+      {staleSave && conflicts.length === 0 && (
+        <div className="row" style={{ marginBottom: 12 }}>
+          <Button size="small" variant="primary" disabled={busy || !view?.saved_url} onClick={() => void savePackage(true)}>
+            Retry save
+          </Button>
+        </div>
+      )}
       {pending && <p role="status">{pending}</p>}
       {notice && <p role="status">{notice}</p>}
+      {conflicts.length > 0 && (
+        <Card title="Save conflict">
+          <p className="small muted">Choose whether to keep your unsaved changes or use the latest saved package.</p>
+          {conflicts.map((conflict, index) => (
+            <section key={conflict.kind === "field" ? conflict.key + ":" + index : "files"} className="comment">
+              {conflict.kind === "field" ? (
+                <>
+                  <p><strong>{conflict.label}</strong> · {conflict.reason}</p>
+                  <p className="small muted">Your unsaved text</p>
+                  <blockquote>{conflict.localValue || "(empty)"}</blockquote>
+                  <p className="small muted">Latest saved value</p>
+                  <blockquote>{conflict.latestValue === null ? "(removed)" : (conflict.latestValue || "(empty)")}</blockquote>
+                  <div className="row">
+                    {conflict.canKeepLocal && (
+                      <Button size="small" variant="primary" onClick={() => resolveFieldConflict(conflict, "local")}>
+                        Keep my text
+                      </Button>
+                    )}
+                    <Button size="small" onClick={() => resolveFieldConflict(conflict, "latest")}>
+                      Use latest saved
+                    </Button>
+                    <Button size="small" variant="ghost" onClick={() => copyText(conflict.localValue, conflict.label)}>
+                      Copy my text
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p><strong>Attachments</strong> · {conflict.reason}</p>
+                  <p className="small">Your selection: {conflict.localFiles.join(", ") || "none"}{conflict.localResumeMark !== undefined ? ` (résumé: ${conflict.localResumeMark || "none"})` : ""}</p>
+                  <p className="small">Latest saved: {conflict.latestFiles.join(", ") || "none"}{conflict.latestResumeMark ? ` (résumé: ${conflict.latestResumeMark})` : ""}</p>
+                  <div className="row">
+                    <Button size="small" variant="primary" onClick={() => resolveFilesConflict(conflict, "local")}>
+                      Keep my file selection
+                    </Button>
+                    <Button size="small" onClick={() => resolveFilesConflict(conflict, "latest")}>
+                      Use latest saved files
+                    </Button>
+                  </div>
+                </>
+              )}
+            </section>
+          ))}
+        </Card>
+      )}
       <Card title="Form">
         {view?.saved_url ? <p style={{ overflowWrap: "anywhere" }}>{view.saved_url}</p>
           : <p>Save the application’s form URL in Details first.</p>}
-        <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Scanning form…", async () => {
-          show(await request<DraftView>("POST", base + "/scan", { url: view!.saved_url }));
-        })}>Scan this URL</Button>
-        <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async () => {
-          setBrowser(await request<BrowserRun>("POST", base + "/browser/open"));
-        })}>Open to sign in</Button>
+        {current ? (
+          <details className="inline-disclosure">
+            <summary className="btn btn-small">Edit</summary>
+            <div className="disclosure-panel row" style={{ flexWrap: "wrap" }}>
+              <Button disabled={!view?.saved_url || busy} onClick={() => {
+                const scanUrl = view!.saved_url;
+                void perform("Scanning form…", async (targetId, targetBase) => {
+                  show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+                });
+              }}>Scan this URL</Button>
+              <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
+                const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
+                if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+              })}>Open to sign in</Button>
+            </div>
+          </details>
+        ) : (
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <Button disabled={!view?.saved_url || busy} onClick={() => {
+              const scanUrl = view!.saved_url;
+              void perform("Scanning form…", async (targetId, targetBase) => {
+                show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+              });
+            }}>Scan this URL</Button>
+            <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
+              const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
+              if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+            })}>Open to sign in</Button>
+          </div>
+        )}
         {browser?.state === "sign_in" && <>
           <p role="status">{browser.message ?? "Sign in yourself in the application browser if the site asks."}</p>
-          <Button disabled={busy} onClick={() => void perform("Scanning the open form…", async () => {
-            show(await request<DraftView>("POST", base + "/scan", { url: view!.saved_url, browser: true }));
-          })}>Scan the open form</Button>
+          <Button disabled={busy} onClick={() => {
+            const scanUrl = view!.saved_url;
+            void perform("Scanning the open form…", async (targetId, targetBase) => {
+              show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl, browser: true }), targetId);
+            });
+          }}>Scan the open form</Button>
         </>}
       </Card>
-      {settings?.chatgpt && settings.api_key && (
-        <Field label="AI connection">
-          <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
-            <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
-          </select>
-        </Field>
+      {!!view?.recovery?.length && (
+        <Card title="Saved recovery">
+          <p className="small muted">Saved answers from an earlier scan that were not automatically placed into changed or removed questions.</p>
+          {view.recovery.map((item, index) => {
+            const reuseTarget = canReuseRecovery(item, current?.fields ?? []);
+            return (
+              <section key={item.field_id + ":" + item.scanned_at + ":" + index} className="comment">
+                <div className="row">
+                  <strong>{item.label}</strong>
+                  <Badge tone="neutral">{words(item.reason)}</Badge>
+                </div>
+                <blockquote>{item.value}</blockquote>
+                <div className="row">
+                  <Button size="small" onClick={() => copyText(item.value, item.label)}>
+                    Copy
+                  </Button>
+                  {reuseTarget && (
+                    <Button size="small" onClick={() => {
+                      updateFieldEdit(reuseTarget, item.value);
+                      setNotice(`Inserted saved text into "${reuseTarget.label}". Review before saving.`);
+                    }}>
+                      Use in {reuseTarget.label}
+                    </Button>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </Card>
       )}
-      {connected && <Field label="Model">
-        <select value={model} onChange={(event) => setModel(event.target.value)}>
-          {models.map((item) => <option key={item}>{item}</option>)}
-        </select>
-      </Field>}
-      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
-        request<DraftView>("GET", base + "?refresh=1").then((updated) => setView((previous) => previous && ({
-          ...previous, resume_versions: updated.resume_versions,
-        })), (reason: Error) => setError(reason.message));
-      }} />
-      <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
-        request<DraftView>("GET", base + "?refresh=1").then((updated) => setView((previous) => previous && ({
-          ...previous, selectable_files: updated.selectable_files,
-        })), (reason: Error) => setError(reason.message));
-      }} />
+      {unmatchedEdits.length > 0 && (
+        <Card title="Unsaved answers from an earlier form">
+          {unmatchedEdits.map(({ label, value }, index) => (
+            <section key={index} className="comment">
+              <strong>{label}</strong>
+              <blockquote>{value}</blockquote>
+              <Button size="small" onClick={() => copyText(value, label)}>Copy</Button>
+            </section>
+          ))}
+        </Card>
+      )}
       {current && (
         <>
           <Card title="Review answers">
@@ -248,16 +1084,31 @@ export default function DraftApplication() {
             {view?.valid === false && <p role="status">The saved link or personal details changed. Scan the current form or save the updated package before confirming.</p>}
             <div className="row">
               {connected ? (
-                <Button disabled={!model || !view?.hash || dirty || busy} onClick={() => void perform("Drafting answers…", async () => {
-                  show(await request<DraftView>("POST", base + "/draft", { source, model, binding: view!.hash }));
-                })}>Draft answers</Button>
+                <Button disabled={!model || !view?.hash || dirty || busy} onClick={() => {
+                  const draftBinding = view!.hash;
+                  void perform("Drafting answers…", async (targetId, targetBase) => {
+                    show(await request<DraftView>("POST", targetBase + "/draft", { source, model, binding: draftBinding }), targetId);
+                  });
+                }}>Draft answers</Button>
               ) : <Link to="/assistant">Connect AI to draft answers</Link>}
             </div>
             {current.fields.map((field) => {
               const value = edits[field.id] ?? current.answers[field.id] ?? "";
               const blocked = unavailable(field);
-              const update = (text: string) => { setEdits({ ...edits, [field.id]: text }); setSheet(undefined); };
+              const update = (text: string) => updateFieldEdit(field, text);
               const options = field.options.filter((item) => !item.disabled);
+              const visibleOptions = options.filter((item) => item.value);
+              // Drafted choice answers may be stored as labels; map them to the matching
+              // option value for display only, leaving the stored answer untouched.
+              const displayOptionValue = (stored: string) => {
+                if (visibleOptions.some((item) => item.value === stored)) return stored;
+                return visibleOptions.find((item) => (item.label || item.value) === stored)?.value ?? stored;
+              };
+              const displayValue = field.multiple
+                ? value.split("\n").filter(Boolean).map(displayOptionValue)
+                : displayOptionValue(value);
+              const hasMatchingOption = (stored: string) =>
+                visibleOptions.some((item) => item.value === stored || (item.label || item.value) === stored);
               return (
                 <section key={field.id} className="comment">
                   <div className="row">
@@ -280,15 +1131,15 @@ export default function DraftApplication() {
                           <option value={manual}>Fill this in myself</option>
                         </select>
                       ) : options.length ? (
-                        <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
+                        <select multiple={field.multiple} value={displayValue}
                           onChange={(event) => update(field.multiple
                             ? Array.from(event.target.selectedOptions, (option) => option.value).join("\n")
                             : event.target.value)}>
                           {!field.multiple && <option value="">Leave empty</option>}
-                          {options.filter((item) => item.value).map((item, index) => (
+                          {visibleOptions.map((item, index) => (
                             <option key={index} value={item.value}>{item.label || item.value}</option>
                           ))}
-                          {!field.multiple && value && !options.some((item) => item.value === value) &&
+                          {!field.multiple && value && !hasMatchingOption(value) &&
                             <option value={value}>{value}</option>}
                         </select>
                       ) : field.kind === "checkbox" ? (
@@ -311,13 +1162,17 @@ export default function DraftApplication() {
             {view?.selectable_files.map(({ path }) => (
               <div key={path}>
                 <label><input type="checkbox" checked={files.includes(path)} onChange={(event) => {
-                  setFiles(event.target.checked ? [...files, path] : files.filter((item) => item !== path));
+                  const nextFiles = event.target.checked ? [...files, path] : files.filter((item) => item !== path);
+                  setFiles(nextFiles);
+                  updateDraftingDraft(applicationId, (draft) => ({ ...draft, files: nextFiles }));
                   setSheet(undefined);
                 }} /> {path === "{{transcript}}" ? "Authorized transcript" : path}</label>
                 {files.includes(path) && uploadFields.length > 0 && (
                   <Field label={"Upload field for " + (path === "{{transcript}}" ? "transcript" : path)}>
                     <select value={fileFields[path] ?? ""} onChange={(event) => {
-                      setFileFields({ ...fileFields, [path]: event.target.value });
+                      const nextFileFields = { ...fileFields, [path]: event.target.value };
+                      setFileFields(nextFileFields);
+                      updateDraftingDraft(applicationId, (draft) => ({ ...draft, fileFields: nextFileFields }));
                       setSheet(undefined);
                     }}>
                       <option value="">Choose a field</option>
@@ -333,14 +1188,22 @@ export default function DraftApplication() {
             {view?.selectable_files.length === 0 && <p>No application files available to attach.</p>}
             {view?.resume_versions?.map((version) => (
               <Button key={version.version_id} disabled={busy}
-                onClick={() => void perform("Saving the résumé PDF…", async () => {
-                  const result = await request<DraftView & { attached: string }>("POST", base + "/resume-pdf", {
+                onClick={() => void perform("Saving the résumé PDF…", async (targetId, targetBase) => {
+                  const result = await request<DraftView & { attached: string }>("POST", targetBase + "/resume-pdf", {
                     version_id: version.version_id,
                   });
+                  const currentFiles = filesRef.current;
+                  const nextFiles = currentFiles.includes(result.attached) ? currentFiles : [...currentFiles, result.attached];
+                  if (!currentFiles.includes(result.attached)) {
+                    updateDraftingDraft(targetId, (draft) => ({ ...draft, files: nextFiles }));
+                  }
+                  if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
                   setView((previous) => previous && ({
                     ...previous, selectable_files: result.selectable_files, resume_versions: result.resume_versions,
                   }));
-                  if (!files.includes(result.attached)) setFiles([...files, result.attached]);
+                  if (!currentFiles.includes(result.attached)) {
+                    setFiles(nextFiles);
+                  }
                   setSheet(undefined);
                 })}>Attach PDF of {version.label}</Button>
             ))}
@@ -348,7 +1211,9 @@ export default function DraftApplication() {
               <Field label="Résumé in this package"
                 hint={current.resume && !current.resume.marked && resumeMark === undefined ? "Chosen by the app" : undefined}>
                 <select value={shownResume} onChange={(event) => {
-                  setResumeMark(event.target.value);
+                  const value = event.target.value;
+                  setResumeMark(value);
+                  updateDraftingDraft(applicationId, (draft) => ({ ...draft, resumeMark: value }));
                   setSheet(undefined);
                 }}>
                   <option value="">No résumé</option>
@@ -357,6 +1222,16 @@ export default function DraftApplication() {
                   ))}
                 </select>
               </Field>
+            )}
+            {showResumeChoiceReset && (
+              <div style={{ marginTop: 12 }}>
+                <p className="small muted" style={{ margin: "0 0 8px" }} role="status">
+                  You chose the résumé attachment yourself, so preparation leaves it alone.
+                </p>
+                <Button size="small" disabled={busy || !view?.hash} onClick={() => void letPreparationManageResume()}>
+                  Let preparation manage the résumé
+                </Button>
+              </div>
             )}
           </Card>
           <Card title="Confirm package">
@@ -368,21 +1243,18 @@ export default function DraftApplication() {
             <p>{"Résumé: " + (current.resume?.name ?? "none") +
               (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
-            <Button disabled={busy || !view?.hash} onClick={() => void perform("Saving package…", async () => {
-              const assignment = Object.keys(uploads).length || Object.keys(current.uploads ?? {}).length
-                ? { uploads } : {};
-              show(await request<DraftView>("POST", base + "/edit", {
-                binding: view!.hash, answers: edits, files, ...assignment,
-                ...(resumeMark === undefined ? {} : { resume: resumeMark }),
-              }));
-            })}>Save package</Button>
-            <Button disabled={busy || dirty || !view?.hash || view.valid === false || view.confirmed}
-              onClick={() => void perform("Confirming package…", async () => {
-                show(await request<DraftView>("POST", base + "/confirm", { binding: view!.hash }));
-              })}>Confirm this package</Button>
-            {view?.confirmed && <Button disabled={busy || dirty || view.valid === false}
-              onClick={() => void perform("Opening copy sheet…", async () => {
-                setSheet(await request<CopySheet>("GET", base + "/copy-sheet"));
+            <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save package</Button>
+            <Button disabled={busy || dirty || conflicts.length > 0 || !view?.hash || view.valid === false || view.confirmed}
+              onClick={() => {
+                const confirmBinding = view!.hash;
+                void perform("Confirming package…", async (targetId, targetBase) => {
+                  show(await request<DraftView>("POST", targetBase + "/confirm", { binding: confirmBinding }), targetId);
+                });
+              }}>Confirm this package</Button>
+            {view?.confirmed && <Button disabled={busy || dirty || conflicts.length > 0 || view.valid === false}
+              onClick={() => void perform("Opening copy sheet…", async (targetId, targetBase) => {
+                const nextSheet = await request<CopySheet>("GET", targetBase + "/copy-sheet");
+                if (mountedRef.current && activeAppIdRef.current === targetId) setSheet(nextSheet);
               })}>Open copy sheet</Button>}
           </Card>
           {(approved || browser?.message) && <Card title="Application browser">
@@ -393,29 +1265,29 @@ export default function DraftApplication() {
             ))}</ul>}
             {approved && !current.fields.some((field) => field.never_held) && (
               <Button disabled={busy || browser?.state === "submitted"}
-                onClick={() => void perform("Opening the application browser…", () => browserAction("start"))}>
+                onClick={() => void perform("Opening the application browser…", (targetId, targetBase) => browserAction("start", targetId, targetBase))}>
                 Open and fill form
               </Button>
             )}
             {approved && browser?.binding === view.hash &&
               ["blocked", "handoff", "cookies", "captcha"].includes(browser.state) && (
-                <Button disabled={busy} onClick={() => void perform("Comparing the form…", () => browserAction("recheck"))}>
+                <Button disabled={busy} onClick={() => void perform("Comparing the form…", (targetId, targetBase) => browserAction("recheck", targetId, targetBase))}>
                   Recheck the live form
                 </Button>
               )}
             {approved && browser?.binding === view.hash && browser.state === "ready" && (
               <Button disabled={busy} variant="primary"
-                onClick={() => void perform("Submitting the confirmed package…", () => browserAction("submit"))}>
+                onClick={() => void perform("Submitting the confirmed package…", (targetId, targetBase) => browserAction("submit", targetId, targetBase))}>
                 Submit confirmed package
               </Button>
             )}
             {browser?.binding === view.hash && browser.state === "student_control" && (
-              <Button disabled={busy} onClick={() => void perform("Recording receipt…", () => browserAction("record"))}>
+              <Button disabled={busy} onClick={() => void perform("Recording receipt…", (targetId, targetBase) => browserAction("record", targetId, targetBase))}>
                 Confirm that the site accepted my application
               </Button>
             )}
             {browser && browser.state !== "closed" && <Button disabled={busy}
-              onClick={() => void perform("Closing the application browser…", () => browserAction("close"))}>
+              onClick={() => void perform("Closing the application browser…", (targetId, targetBase) => browserAction("close", targetId, targetBase))}>
               Close application browser
             </Button>}
           </Card>}
@@ -433,14 +1305,59 @@ export default function DraftApplication() {
           <label><input type="checkbox" checked={sent} onChange={(event) => setSent(event.target.checked)} />
             I submitted this application myself
           </label>
-          <Button disabled={!sent || busy} onClick={() => void perform("Recording submission…", async () => {
-            await request("POST", base + "/record", { binding: sheet.hash, sent });
-            setNotice("Manual submission recorded.");
-            setSheet(undefined);
-            setSent(false);
-          })}>Record manual submission</Button>
+          <Button disabled={!sent || busy} onClick={() => {
+            const sheetHash = sheet.hash;
+            const sheetSent = sent;
+            void perform("Recording submission…", async (targetId, targetBase) => {
+              await request("POST", targetBase + "/record", { binding: sheetHash, sent: sheetSent });
+              if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+              setNotice("Manual submission recorded.");
+              setSheet(undefined);
+              setSent(false);
+            });
+          }}>Record manual submission</Button>
         </Card>
       )}
+      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
+        const targetId = applicationId;
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setView((previous) => previous && ({ ...previous, resume_versions: updated.resume_versions }));
+          }
+        }, (reason: Error) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+        });
+      }} />
+      <details className="card">
+        <summary className="disclosure-summary">More</summary>
+        <div style={{ marginTop: 12 }}>
+          {settings?.chatgpt && settings.api_key && (
+            <Field label="AI connection">
+              <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
+                <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
+              </select>
+            </Field>
+          )}
+          {connected && <Field label="Model">
+            <select value={model} onChange={(event) => setModel(event.target.value)}>
+              {models.map((item) => <option key={item}>{item}</option>)}
+            </select>
+          </Field>}
+          <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
+            const targetId = applicationId;
+            request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+              if (mountedRef.current && activeAppIdRef.current === targetId) {
+                setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
+              }
+            }, (reason: Error) => {
+              if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+            });
+          }} />
+          <Card title="Diagnostics">
+            <CopyDebugContextButton applicationId={applicationId} />
+          </Card>
+        </div>
+      </details>
     </>
   );
 }

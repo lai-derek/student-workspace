@@ -90,3 +90,78 @@ it("shows urgent deadlines first, then later dated tasks in chronological order"
   ]);
   expect(later.textContent).toContain("source-stated, unverified");
 });
+
+it("carries window and selected role ID in View all and View posting, and keeps cards clean for long text and missing fields", async () => {
+  const dirtyPick: HomePick = {
+    ...pick,
+    opportunity_id: "opp_dirty",
+    title: "Firmware Engineering Intern with a very long title " + "x".repeat(120),
+    organization: null,
+    location_text: null,
+    compensation_text: "Acme raised $50M in Series B funding at a $1B valuation. Wellness stipend: $2,000/yr. Competitive salary.",
+    work_summary: "Responsibilities: Design and test embedded C drivers for low-power sensors and document hardware validation results across prototypes " + "detail ".repeat(40),
+    deadline: null,
+  };
+  const cleanPick: HomePick = {
+    ...pick,
+    opportunity_id: "opp_clean",
+    title: "Controls Intern",
+    organization: "Orbit Labs",
+    location_text: "Seattle, WA",
+    compensation_text: "$50M Series A funding.\n$34/hr",
+    work_summary: "Build closed-loop flight control simulations.",
+    deadline: { date: "2035-09-01", time: null, time_zone: null, source: "stated" },
+  };
+  vi.mocked(home.dashboard).mockResolvedValue({ ...empty, window: "7d", items: [dirtyPick, cleanPick] });
+  render(<MemoryRouter><Home /></MemoryRouter>);
+
+  const dirtyRow = (await screen.findByRole("heading", { name: dirtyPick.title })).closest("article")!;
+  expect(dirtyRow.textContent).toContain("Employer unknown");
+  expect(dirtyRow.textContent).not.toContain("Series B");
+  expect(dirtyRow.textContent).not.toContain("$50M");
+  expect(dirtyRow.textContent).not.toContain("Wellness");
+  expect(dirtyRow.textContent).not.toContain("Competitive");
+  expect(dirtyRow.textContent).not.toContain("null");
+  expect(dirtyRow.textContent).toContain("Design and test embedded C drivers");
+  expect(within(dirtyRow).getByRole("link", { name: "View posting" }).getAttribute("href")).toBe(
+    "/opportunities?view=recommended&window=7d&item=opp_dirty",
+  );
+
+  const cleanRow = screen.getByRole("heading", { name: cleanPick.title }).closest("article")!;
+  expect(cleanRow.textContent).toContain("Orbit Labs · Seattle, WA · $34/hr");
+  expect(cleanRow.textContent).not.toContain("Series A");
+  expect(cleanRow.textContent).toContain("Deadline 2035-09-01");
+
+  const viewAll = screen.getByRole("link", { name: "View all" });
+  expect(viewAll.getAttribute("href")).toBe("/opportunities?view=recommended&window=7d&item=opp_dirty");
+  fireEvent.focus(cleanRow);
+  expect(viewAll.getAttribute("href")).toBe("/opportunities?view=recommended&window=7d&item=opp_clean");
+});
+
+it("keeps reopening Home read-only with unseen roles and drafts intact", async () => {
+  const unseenDashboard: HomeDashboard = {
+    ...empty,
+    window: "visit",
+    baseline: "2035-08-10T06:00:00Z",
+    items: [pick],
+    drafts: [{ id: "co_1", name: "Draft Company" }],
+  };
+  vi.mocked(home.dashboard).mockResolvedValue(unseenDashboard);
+  const mark = vi.spyOn(home, "markVisit").mockResolvedValue({ saved: true });
+  const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "idle" });
+  const add = vi.spyOn(discovery, "addCollected").mockResolvedValue({ status: "added", opportunity_id: pick.opportunity_id, reason: null });
+  const act = vi.spyOn(discovery, "act");
+
+  const first = render(<MemoryRouter><Home /></MemoryRouter>);
+  await screen.findByRole("heading", { name: pick.title });
+  expect(screen.getByText("Draft Company")).toBeTruthy();
+  first.unmount();
+
+  render(<MemoryRouter><Home /></MemoryRouter>);
+  await screen.findByRole("heading", { name: pick.title });
+  expect(screen.getByText("Draft Company")).toBeTruthy();
+  expect(mark).not.toHaveBeenCalled();
+  expect(collect).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+  expect(act).not.toHaveBeenCalled();
+});

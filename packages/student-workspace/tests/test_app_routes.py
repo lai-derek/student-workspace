@@ -152,6 +152,90 @@ def test_damaged_and_duplicate_records_are_listed(root: Path) -> None:
     assert session.get("/api/applications").json()["duplicates"] == []
 
 
+def test_applications_list_batches_studio_and_reuses_scan(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Studio(root) as studio:
+        _r1, live_ver = studio.create_resume("Live Resume", header={"name": "Student"})
+        deleted_ver = studio.new_version(live_ver)
+        studio.delete_version(deleted_ver)
+
+    app_live = records.start_application(root, title="Live App")
+    app_deleted = records.start_application(root, title="Deleted App")
+    app_plain = records.start_application(root, title="Plain App")
+    records.link_resume(root, app_live["application_id"], live_ver, "Stale Label")
+    records.link_resume(root, app_deleted["application_id"], deleted_ver, "Old Resume · Kept")
+    (root / "applications" / "loose-dir").mkdir()
+
+    counts = {"list_applications": 0, "studio_enter": 0}
+    orig_list = records.list_applications
+    orig_enter = Studio.__enter__
+
+    def count_list(*args: object, **kwargs: object) -> dict:
+        counts["list_applications"] += 1
+        return orig_list(*args, **kwargs)  # type: ignore[arg-type]
+
+    def count_enter(self: Studio) -> Studio:
+        counts["studio_enter"] += 1
+        return orig_enter(self)
+
+    monkeypatch.setattr(records, "list_applications", count_list)
+    monkeypatch.setattr(Studio, "__enter__", count_enter)
+
+    session = client(root)
+    response = session.get("/api/applications")
+    assert response.status_code == 200
+    data = response.json()
+
+    assert counts == {"list_applications": 1, "studio_enter": 1}
+    assert data["folders"] == ["applications/loose-dir"]
+    by_id = {item["application_id"]: item for item in data["applications"]}
+    assert by_id[app_live["application_id"]]["resume"]["deleted"] is False
+    assert by_id[app_live["application_id"]]["resume"]["label"].startswith("Live Resume")
+    assert by_id[app_deleted["application_id"]]["resume"]["deleted"] is True
+    assert by_id[app_deleted["application_id"]]["resume"]["label"] == "Old Resume · Kept"
+    assert by_id[app_plain["application_id"]]["resume"] is None
+
+
+def test_application_detail_avoids_full_scan_and_checks_duplicates(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = records.start_application(root, title="Target")
+    for idx in range(4):
+        records.start_application(root, title=f"Other {idx}")
+
+    counts = {"list_applications": 0, "validate": 0}
+    orig_list = records.list_applications
+    orig_validate = records._validate
+
+    def count_list(*args: object, **kwargs: object) -> dict:
+        counts["list_applications"] += 1
+        return orig_list(*args, **kwargs)  # type: ignore[arg-type]
+
+    def count_validate(document: object) -> dict:
+        counts["validate"] += 1
+        return orig_validate(document)
+
+    monkeypatch.setattr(records, "list_applications", count_list)
+    monkeypatch.setattr(records, "_validate", count_validate)
+
+    session = client(root)
+    detail = session.get(f"/api/applications/{target['application_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["application_id"] == target["application_id"]
+    assert counts == {"list_applications": 0, "validate": 1}
+
+    copy_dir = root / "applications" / "target-copy"
+    copy_dir.mkdir()
+    copied = (root / target["path"] / "application.json").read_text(encoding="utf-8")
+    identifier = target["application_id"]
+    escaped = copied.replace(f'"{identifier}"', r'"\u0061' + identifier[1:] + '"')
+    (copy_dir / "application.json").write_text(escaped, encoding="utf-8")
+    dup = session.get(f"/api/applications/{target['application_id']}")
+    assert dup.status_code == 400
+    assert "share the ID" in dup.json()["detail"]
+
+
 # ---------- tool routes ----------
 
 
@@ -277,3 +361,11 @@ def test_home_reads_recent_resumes_without_initializing_or_rewriting_studio(root
     assert {
         path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
     } == before_content
+
+
+def test_start_application_from_valid_role_link_without_title_or_folder(root: Path) -> None:
+    session = client(root)
+    made = post(session, "/api/applications", {"link": "https://synthetic.example/jobs/firmware-intern"})
+    assert made["title"] == "firmware intern (synthetic.example)"
+    assert made["link"] == "https://synthetic.example/jobs/firmware-intern"
+    assert made["path"] == "applications/firmware-intern-synthetic-example"

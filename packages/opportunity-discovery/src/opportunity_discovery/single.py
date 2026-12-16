@@ -24,7 +24,7 @@ from .adapters.greenhouse import GreenhouseAdapter
 from .adapters.lever import LeverAdapter
 from .adapters.programpage import _select_jsonld
 from .adapters.smartrecruiters import SmartRecruitersAdapter
-from .extraction import description_location, extract_description
+from .extraction import description_location, extract_description, extract_work_excerpt
 from .http_client import Fetcher, FetchOutcome
 from .identity import identity_key
 from .models import RawOpportunity
@@ -254,6 +254,7 @@ def _workday(fetcher: Fetcher, url: str, link: PostingLink) -> tuple[RawOpportun
     content = str(job.get("jobDescription") or "")
     facts = extract_description(content)
     title, location = str(job["title"]), str(job.get("location") or "") or description_location(content)
+    work = extract_work_excerpt(content, limit=DEFAULT_EXCERPT_CHARS)
     return (
         RawOpportunity(
             title=title.strip(),
@@ -265,7 +266,7 @@ def _workday(fetcher: Fetcher, url: str, link: PostingLink) -> tuple[RawOpportun
             remote_signal="remote" if "remote" in str(location or "").lower() else None,
             posted_date=str(job.get("startDate") or "")[:10] or None,
             employment_type="internship" if re.search(r"\bintern(?:ship)?\b", title, re.I) else None,
-            description_excerpt=bounded_excerpt(facts["requirements_text"] or content),
+            description_excerpt=work or bounded_excerpt(facts["requirements_text"] or content),
             **facts,
         ),
         "",
@@ -331,6 +332,7 @@ def read_page(html: str, url: str, link: PostingLink) -> RawOpportunity | None:
     content = _text(data.get("description")) or main.get_text("\n", strip=True)
     facts = extract_description(content)
     deadline = re.match(r"\d{4}-\d{2}-\d{2}", str(data.get("validThrough") or ""))
+    work = extract_work_excerpt(content, limit=DEFAULT_EXCERPT_CHARS)
     raw = RawOpportunity(
         title=title[:300],
         canonical_url=url,
@@ -340,7 +342,7 @@ def read_page(html: str, url: str, link: PostingLink) -> RawOpportunity | None:
         location_text=_address(data.get("jobLocation")) or description_location(content),
         posted_date=str(data.get("datePosted") or "")[:10] or None,
         employment_type="internship" if re.search(r"\bintern(?:ship)?\b", title, re.I) else None,
-        description_excerpt=bounded_excerpt(content),
+        description_excerpt=work or bounded_excerpt(content),
         **facts,
     )
     if deadline:

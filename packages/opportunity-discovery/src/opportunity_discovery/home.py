@@ -32,7 +32,15 @@ from .constants import (
     CHANGE_REOPENED,
     CHANGE_REQUIREMENTS,
 )
-from .discovery import NO_COLLECTION, _board_records, default_manifest_path, load_current_queue
+from .discovery import (
+    NO_COLLECTION,
+    _board_records,
+    _has_imported_decision,
+    _next_action,
+    default_manifest_path,
+    load_current_queue,
+)
+from .extraction import reliable_pay, work_summary
 from .home_settings import Window, settings
 
 WINDOW_HOURS = {"visit": 72, "24h": 24, "3d": 72, "7d": 168}
@@ -46,6 +54,10 @@ FRESH_CHANGES = {
     CHANGE_REOPENED,
     CHANGE_REQUIREMENTS,
 }
+
+
+def _default_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def instant(value: Any) -> datetime | None:
@@ -89,16 +101,46 @@ def freshness_window(root: Path, window: Window, now: datetime) -> tuple[datetim
     return now - timedelta(hours=WINDOW_HOURS[window]), None
 
 
+def _assessment_info(
+    candidate: dict[str, Any],
+    profile: dict[str, Any],
+    ledger: dict[str, Any],
+    now: datetime,
+) -> tuple[dict[str, Any] | None, str | None, int]:
+    from .auto_evaluation import fingerprint
+
+    identifier = candidate["opportunity_id"]
+    current = ledger.get("attempts", {})
+    history = current.get(identifier, {})
+    ticket = history.get(fingerprint(candidate, profile), {})
+    state = ticket.get("status") if ticket else "stale" if history else None
+    updated = instant(ledger.get("updated_at"))
+    if state == "running" and updated and now - updated > timedelta(minutes=10):
+        state = "interrupted"
+    result = ticket.get("result") if state == "completed" else None
+    tier = 1
+    if isinstance(result, dict):
+        assessment = result.get("assessment")
+        if isinstance(assessment, str):
+            tier = {"promising": 0, "uncertain": 1, "weak": 2}.get(assessment, 1)
+    return result, state, tier
+
+
 def shortlist(
     root: Path,
     *,
     now: datetime,
     since: datetime,
-    count: int,
+    count: int | None,
     companies: list[outreach.Company],
+    manifest_path: Path | None = None,
+    ledger: dict[str, Any] | None = None,
+    urgent_cap: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Select the visible shortlist before any evaluation or cache lookup."""
-    _, candidates = load_current_queue(default_manifest_path(root), filename="candidates.jsonl")
+    """Select the visible shortlist with local signals and any current AI assessments."""
+    _, candidates = load_current_queue(
+        manifest_path or default_manifest_path(root), filename="candidates.jsonl"
+    )
     records = _board_records(root)
     listing = list_applications(root)
     blocked = {
@@ -126,6 +168,13 @@ def shortlist(
     availability = load_availability(root)
     profile = screening.load_profile(root) if screening.screening_profile_exists(root) else {}
     cached = screening._state(root)["records"] if profile else {}
+    if ledger is None:
+        from .auto_evaluation import evaluations
+
+        try:
+            ledger = evaluations(root)
+        except WorkspaceStateError:
+            ledger = {}
     names, linked = _company_index(companies)
     today = now.astimezone().date()
     results: list[dict[str, Any]] = []
@@ -138,13 +187,14 @@ def shortlist(
         freshness = update or found
         if freshness is None or not since <= freshness <= now:
             continue
+        fit = availability.apply(candidate)
         if (
             identifier in blocked
             or blocked.intersection(candidate.get("possible_duplicate_ids") or [])
             or candidate.get("canonical_url") in blocked_urls
             or not candidate.get("active")
             or candidate.get("application_state") in CLOSED
-            or availability.apply(candidate)["excluded_by"]
+            or fit["excluded_by"]
         ):
             continue
         record = records.get(identifier, {})
@@ -160,7 +210,7 @@ def shortlist(
         priority = 1
         public_score = candidate.get("generic_score")
         signals = min(8.0, max(0.0, float(public_score))) if isinstance(public_score, (int, float)) else 0.0
-        fit = (13 if route == "included" else 0) + signals
+        fit_score = (13 if route == "included" else 0) + signals
         why = "Matches the collection’s student opportunity criteria."
         if profile:
             previous = cached.get(identifier, {})
@@ -180,21 +230,25 @@ def shortlist(
             strong = finding["state"] == "worth-investigating"
             if not (strong or interest or priority == 0 or watched or route == "included"):
                 continue
-            fit += 18 * strong + 12 * interest + 8 * (2 - priority)
+            fit_score += 18 * strong + 12 * interest + 8 * (2 - priority)
             if strong or priority == 0 or interest:
                 why = "Matches your screening preferences."
         if watched:
             why = "You watch this company in Outreach." if not profile else f"You watch this company. {why}"
         urgency = bool(deadline and deadline["date"] <= (today + timedelta(days=1)).isoformat())
         age = (now - freshness).total_seconds() / 3600
-        score = fit + 25 * watched + max(0.0, 18 - age / 7)
+        score = fit_score + 25 * watched + max(0.0, 18 - age / 7)
         posted = _day(candidate.get("posted_date"))
         # Older exports used Greenhouse's updated_at as posted_date.
         if candidate.get("provider") not in {"ashby", "smartrecruiters"} or (posted and posted > today):
             posted = None
+        assessment, assessment_state, assessment_tier = _assessment_info(candidate, profile, ledger, now)
         results.append(
             {
                 "candidate": candidate,
+                "record": record,
+                "fit": fit,
+                "finding": finding or None,
                 "score": score,
                 "why": why,
                 "deadline": deadline,
@@ -206,10 +260,18 @@ def shortlist(
                 "company_id": str(company.id) if company else None,
                 "contact_count": len(company.contacts) if company else 0,
                 "watched": watched,
+                "assessment": assessment,
+                "assessment_state": assessment_state,
+                "assessment_tier": assessment_tier,
             }
         )
     results.sort(
-        key=lambda row: (-row["score"], -row["freshness"].timestamp(), row["candidate"]["opportunity_id"])
+        key=lambda row: (
+            row["assessment_tier"],
+            -row["score"],
+            -row["freshness"].timestamp(),
+            row["candidate"]["opportunity_id"],
+        )
     )
     used_ids: set[str] = set()
     used_urls: set[str] = set()
@@ -225,9 +287,11 @@ def shortlist(
         if url:
             used_urls.add(url)
         unique.append(row)
-    urgent = [row for row in unique if row["urgent"]][: min(3, count)]
+    urgent_limit = urgent_cap if urgent_cap is not None else (min(3, count) if count is not None else 3)
+    urgent = [row for row in unique if row["urgent"] and row["assessment_tier"] < 2][:urgent_limit]
     remaining = [row for row in unique if row not in urgent]
-    return urgent + remaining[: count - len(urgent)], profile
+    ordered = urgent + remaining
+    return (ordered[:count] if count is not None else ordered), profile
 
 
 def collection_health(root: Path) -> dict[str, Any]:
@@ -279,26 +343,116 @@ def mark_visit(root: Path, as_of: str, *, now: datetime | None = None) -> None:
             atomic_json(path, {"as_of": seen.isoformat()})
 
 
-def dashboard(root: Path, window: Window | None, *, now: datetime | None = None) -> dict[str, Any]:
-    from .auto_evaluation import evaluations, fingerprint
+def _serialize_recommendation(row: dict[str, Any]) -> dict[str, Any]:
+    candidate = row["candidate"]
+    record = row.get("record") or {}
+    facts = record.get("verified_facts") or {}
+    imported = _has_imported_decision(record)
+    board_state = record.get("board_state")
+    availability = facts.get("availability", "unknown")
+    next_action = (
+        _next_action({"board_state": board_state, "availability": availability}) if imported else None
+    )
+    fit = row.get("fit") or {}
+    return {
+        **{
+            key: row[key]
+            for key in (
+                "why",
+                "deadline",
+                "urgent",
+                "posted_on",
+                "found_at",
+                "changed_at",
+                "company_id",
+                "contact_count",
+                "watched",
+                "assessment",
+                "assessment_state",
+            )
+        },
+        **{
+            key: candidate.get(key)
+            for key in (
+                "title",
+                "organization",
+                "location_text",
+                "canonical_url",
+                "opportunity_id",
+                "description_excerpt",
+                "requirements_text",
+                "stated_deadline",
+                "graduation_window_language",
+                "major_language",
+                "engagement_type",
+                "routing_state",
+                "generic_score",
+                "first_seen",
+            )
+        },
+        "compensation_text": reliable_pay(candidate.get("compensation_text")),
+        "raw_compensation_text": candidate.get("compensation_text"),
+        "work_summary": work_summary(candidate),
+        "provenance": candidate.get("provenance") or [],
+        "plan_overlaps": fit.get("plan_overlaps") or [],
+        "excluded_by": fit.get("excluded_by"),
+        "screening": row.get("finding"),
+        "on_board": bool(record),
+        "review_status": "reviewed" if imported else "unreviewed",
+        "board_state": board_state,
+        "availability": availability,
+        "official_url": facts.get("official_url"),
+        "verified_facts": facts,
+        "eligibility": record.get("eligibility") or {},
+        "review": record.get("review") or {},
+        "next_action": next_action,
+    }
 
-    now = now or datetime.now(UTC)
+
+def recommendations(
+    root: Path,
+    window: Window | None = None,
+    *,
+    now: datetime | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+    manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    """Shared ranked picks for both Home and Opportunities' Recommended view."""
+    from .auto_evaluation import evaluations
+
+    now = now or _default_now()
     preferences = settings(root)
     window = window or preferences.freshness
     cutoff, baseline = freshness_window(root, window, now)
     errors: dict[str, str] = {}
+    not_collected = False
     try:
         companies = outreach.load(root).companies
     except WorkspaceStateError:
         companies = []
         errors["outreach"] = "Outreach follow-ups and drafts could not be read."
     try:
-        rows, profile = shortlist(
-            root, now=now, since=cutoff, count=preferences.shortlist_count, companies=companies
+        ledger = evaluations(root)
+    except WorkspaceStateError:
+        ledger = {}
+        errors["assessment"] = "Saved AI evaluations could not be read."
+    try:
+        rows, _profile = shortlist(
+            root,
+            now=now,
+            since=cutoff,
+            count=None,
+            companies=companies,
+            manifest_path=manifest_path,
+            ledger=ledger,
+            urgent_cap=min(3, preferences.shortlist_count),
         )
     except WorkspaceStateError as exc:
-        rows, profile = [], {}
-        if str(exc) != NO_COLLECTION:
+        rows = []
+        if str(exc) == NO_COLLECTION:
+            not_collected = True
+        else:
             errors["opportunities"] = "The collection or screening data could not be read."
     try:
         health = collection_health(root)
@@ -307,53 +461,13 @@ def dashboard(root: Path, window: Window | None, *, now: datetime | None = None)
     except WorkspaceStateError, sqlite3.Error:
         health = {}
         errors["collection"] = "Collection history is temporarily unavailable."
-    try:
-        ledger = evaluations(root)
-    except WorkspaceStateError:
-        ledger = {}
-        errors["assessment"] = "Saved AI evaluations could not be read."
-    current = ledger.get("attempts", {})
-    items = []
-    for row in rows:
-        candidate = row["candidate"]
-        identifier = candidate["opportunity_id"]
-        history = current.get(identifier, {})
-        ticket = history.get(fingerprint(candidate, profile), {})
-        state = ticket.get("status") if ticket else "stale" if history else None
-        updated = instant(ledger.get("updated_at"))
-        if state == "running" and updated and now - updated > timedelta(minutes=10):
-            state = "interrupted"
-        items.append(
-            {
-                **{
-                    key: row[key]
-                    for key in (
-                        "why",
-                        "deadline",
-                        "urgent",
-                        "posted_on",
-                        "found_at",
-                        "changed_at",
-                        "company_id",
-                        "contact_count",
-                        "watched",
-                    )
-                },
-                **{
-                    key: candidate.get(key)
-                    for key in (
-                        "title",
-                        "organization",
-                        "location_text",
-                        "compensation_text",
-                        "canonical_url",
-                        "opportunity_id",
-                    )
-                },
-                "assessment": ticket.get("result"),
-                "assessment_state": state,
-            }
-        )
+
+    availability_notes = load_availability(root).notes
+    total = len(rows)
+    if offset < 0:
+        offset = 0
+    sliced = rows[offset : offset + limit] if limit is not None else rows[offset:]
+    items = [_serialize_recommendation(row) for row in sliced]
     evaluation_status = ledger.get("status")
     evaluation_updated = instant(ledger.get("updated_at"))
     if (
@@ -364,12 +478,146 @@ def dashboard(root: Path, window: Window | None, *, now: datetime | None = None)
         evaluation_status = "interrupted"
     return {
         "items": items,
+        "total": total,
+        "offset": offset,
+        "limit": limit if limit is not None else total,
+        "next_offset": offset + limit if limit is not None and offset + limit < total else None,
         "window": window,
         "baseline": baseline.isoformat() if baseline is not None else None,
         "as_of": now.isoformat(),
         "collection": health,
         "evaluation": evaluation_status,
         "auto_evaluate": preferences.auto_evaluate,
+        "not_collected": not_collected,
+        "reviewed_count": sum(1 for row in rows if _has_imported_decision(row.get("record") or {})),
+        "availability_notes": availability_notes,
         "errors": errors,
         **outreach_home(companies),
+    }
+
+
+def dashboard(
+    root: Path,
+    window: Window | None,
+    *,
+    now: datetime | None = None,
+    manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    preferences = settings(root)
+    page = recommendations(
+        root,
+        window,
+        now=now,
+        offset=0,
+        limit=preferences.shortlist_count,
+        manifest_path=manifest_path,
+    )
+    return {
+        key: page[key]
+        for key in (
+            "items",
+            "window",
+            "baseline",
+            "as_of",
+            "collection",
+            "evaluation",
+            "auto_evaluate",
+            "errors",
+            "follow_ups",
+            "drafts",
+        )
+    }
+
+
+def posting_lookup(
+    root: Path,
+    identifier: str,
+    *,
+    window: Window | None = None,
+    now: datetime | None = None,
+    manifest_path: Path | None = None,
+    detail_item: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Open any collected or board role by ID, reporting where it currently lives."""
+    from .auto_evaluation import evaluations
+    from .review import OPPORTUNITY_ID
+
+    if not OPPORTUNITY_ID.fullmatch(identifier):
+        raise WorkspaceStateError("opportunity_id must be a stable opportunity ID")
+    now = now or _default_now()
+    rec_page = recommendations(root, window, now=now, manifest_path=manifest_path)
+    recommended_ids = {item["opportunity_id"] for item in rec_page["items"]}
+
+    if detail_item is not None:
+        lane = detail_item["lane"]
+        if (
+            lane == "active"
+            and not detail_item.get("added")
+            and detail_item.get("application") is None
+            and identifier in recommended_ids
+        ):
+            location, location_label = "recommended", "Recommended"
+        else:
+            location = lane
+            location_label = {
+                "active": "Saved",
+                "waiting": "Waiting",
+                "dismissed": "Dismissed",
+                "history": "History",
+            }.get(lane, lane.title())
+        return {
+            "source": "board",
+            "location": location,
+            "location_label": location_label,
+            "item": detail_item,
+        }
+
+    manifest = manifest_path or default_manifest_path(root)
+    candidates: list[dict[str, Any]] = []
+    for filename in ("candidates.jsonl", "review_queue.jsonl"):
+        try:
+            _, candidates = load_current_queue(manifest, filename=filename)
+            break
+        except WorkspaceStateError:
+            continue
+    candidate = next((row for row in candidates if row["opportunity_id"] == identifier), None)
+    if candidate is None:
+        raise WorkspaceStateError(f"{identifier} was not found on your board or in the current collection.")
+
+    profile = screening.load_profile(root) if screening.screening_profile_exists(root) else {}
+    finding = None
+    if profile:
+        cached = screening._state(root)["records"]
+        previous = cached.get(identifier, {})
+        finding = (
+            previous
+            if screening._current(previous, candidate, profile)
+            else screening.screen_candidate(candidate, profile)
+        )
+    try:
+        ledger = evaluations(root)
+    except WorkspaceStateError:
+        ledger = {}
+    assessment, assessment_state, _ = _assessment_info(candidate, profile, ledger, now)
+    fit = load_availability(root).apply(candidate)
+    location = "recommended" if identifier in recommended_ids else "explore"
+    location_label = "Recommended" if location == "recommended" else "Explore"
+    enriched = {
+        **candidate,
+        "compensation_text": reliable_pay(candidate.get("compensation_text")),
+        "raw_compensation_text": candidate.get("compensation_text"),
+        "work_summary": work_summary(candidate),
+        "deadline": board_deadline({}, candidate),
+        "screening": finding,
+        "assessment": assessment,
+        "assessment_state": assessment_state,
+        "review_status": "unreviewed",
+        "on_board": False,
+        **fit,
+    }
+    return {
+        "source": "collection",
+        "location": location,
+        "location_label": location_label,
+        "item": enriched,
     }

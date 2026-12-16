@@ -12,6 +12,21 @@ def synthetic_packages(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDENT_WORKSPACE_PACKAGES", str(tmp_path))
 
 
+@pytest.fixture(autouse=True)
+def no_background_preparation(monkeypatch):
+    """Creating an application starts no preparation unless a test turns it on; no job outlives its test."""
+    from student_workspace import preparation
+
+    monkeypatch.setattr(preparation, "AUTO_PREPARE_DEFAULT", False)
+    yield
+    with preparation._MANAGERS_LOCK:
+        managers = list(preparation._MANAGERS.values())
+        preparation._MANAGERS.clear()
+    for manager in managers:
+        for application_id in list(manager._threads):
+            manager.wait(application_id, timeout=60)
+
+
 @contextmanager
 def mock_form(content, *, get=None, post=None, posts=None, cors=False):
     if posts is None:
