@@ -207,6 +207,7 @@ export default function PreparationCard({
   const id = application.application_id;
   const [prepView, setPrepView] = useState<PreparationView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [answersDraft, setAnswersDraft] = useState<Record<string, string>>({});
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
@@ -259,6 +260,7 @@ export default function PreparationCard({
     (next: PreparationView, targetId: string, { refreshApp }: { refreshApp: boolean }) => {
       if (!mountedRef.current || activeIdRef.current !== targetId) return;
       setPrepView(next);
+      setPollError(null);
       setPreparationRecord(targetId, application.title, next.job);
       const snapshot = next.job
         ? `${next.job.job_id}|${next.job.status}|${next.job.progress.done}|${next.job.updated_at}`
@@ -278,6 +280,7 @@ export default function PreparationCard({
     const controller = new AbortController();
     setPrepView(null);
     setError(null);
+    setPollError(null);
     setStaleNotice(null);
     setDocumentDraftOpen(false);
     setAnswersDraft({});
@@ -316,6 +319,7 @@ export default function PreparationCard({
     const targetId = id;
     let active = true;
     let timer: number | undefined;
+    let failures = 0;
 
     const schedule = () => {
       if (!active) return;
@@ -333,6 +337,7 @@ export default function PreparationCard({
               return;
             }
             latestSeqRef.current = seq;
+            failures = 0;
             applyPrepView(next, targetId, { refreshApp: true });
             if (next.job?.status === "running") {
               schedule();
@@ -340,9 +345,14 @@ export default function PreparationCard({
           },
           (err: unknown) => {
             if (!active || controller.signal.aborted) return;
-            if (mountedRef.current && activeIdRef.current === targetId && !isUnmockedFetchUrlError(err)) {
-              setError(err instanceof Error ? err.message : "Could not refresh preparation progress.");
+            if (isUnmockedFetchUrlError(err)) return;
+            failures += 1;
+            // A single failed refresh is usually a file briefly in use; report repeated failures.
+            if (failures >= 3 && mountedRef.current && activeIdRef.current === targetId) {
+              setPollError(err instanceof Error ? err.message : "Could not refresh preparation progress.");
             }
+            // Keep polling: one failed refresh must not leave progress frozen.
+            schedule();
           },
         );
       }, POLL_MS);
@@ -512,6 +522,7 @@ export default function PreparationCard({
       }
     >
       <ErrorNote error={error} onClose={() => setError(null)} />
+      <ErrorNote error={pollError} onClose={() => setPollError(null)} />
 
       {staleNotice && (
         <div className="prep-notice" role="status">
@@ -579,6 +590,18 @@ export default function PreparationCard({
               </span>
             )}
           </div>
+
+          {job.status === "running" && job.links.resume_version && (
+            <div style={{ marginBottom: 10 }}>
+              <Link className="btn btn-small btn-primary" to={`/resumes/${job.links.resume_version.version_id}`}>
+                Open working résumé in Studio
+              </Link>
+            </div>
+          )}
+          {job.status === "running" && !job.links.resume_version &&
+            (tailorStep?.status === "pending" || tailorStep?.status === "running") && (
+              <p className="small muted">Working résumé is being prepared…</p>
+            )}
 
           <ul className="prep-steps">
             {job.steps.map((step) => {
@@ -857,14 +880,18 @@ export default function PreparationCard({
                 </p>
               )}
               <ul className="small prep-links">
-                {job.links.resume_version && (
+                {job.links.resume_version && (job.status !== "running" || wordingReviews.length > 0) && (
                   <li>
-                    Working résumé version:{" "}
-                    <strong>{job.links.resume_version.label ?? job.links.resume_version.version_id}</strong>{" "}
-                    · <Link to={`/resumes/${job.links.resume_version.version_id}`}>Open in Studio</Link>
+                    {job.status !== "running" && (
+                      <>
+                        Working résumé version:{" "}
+                        <strong>{job.links.resume_version.label ?? job.links.resume_version.version_id}</strong>{" "}
+                        · <Link to={`/resumes/${job.links.resume_version.version_id}`}>Open in Studio</Link>
+                      </>
+                    )}
                     {wordingReviews.map((url, idx) => (
                       <span key={url}>
-                        {" · "}
+                        {(job.status !== "running" || idx > 0) && " · "}
                         <Link to={url}>Review wording{wordingReviews.length > 1 ? ` ${idx + 1}` : ""}</Link>
                       </span>
                     ))}

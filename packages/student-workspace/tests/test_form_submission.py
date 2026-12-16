@@ -413,9 +413,14 @@ def test_copy_sheet_record_keeps_the_resume_and_refuses_one_outside_the_package(
     assert package["resume"]["path"] == files[0]
 
 
-def test_drafting_read_flags_a_studio_resume_edited_after_it_was_attached(root, forms):
+@pytest.mark.parametrize("same_bytes", [False, True])
+def test_drafting_read_flags_a_studio_resume_edited_after_it_was_attached(
+    root, forms, monkeypatch, same_bytes
+):
+    from student_workspace.studio import export
+
     api = client(root)
-    _app, base, approved, data = prepared(root, api, forms, studio=True)
+    app, base, approved, data = prepared(root, api, forms, studio=True)
     version_id = approved["package"]["resume"]["version_id"]
     assert api.get(base).json()["resume_stale"] is False
     with Studio(root) as store:
@@ -426,11 +431,33 @@ def test_drafting_read_flags_a_studio_resume_edited_after_it_was_attached(root, 
     current = api.get(base).json()
     assert current["resume_stale"] is True
     assert current["hash"] == approved["hash"]
-    attached = post(api, base + "/resume-pdf", {"version_id": version_id})["attached"]
-    assert attached != approved["package"]["resume"]["path"]
-    assert (root / attached).read_bytes() != data
-    post(api, base + "/edit", {"binding": current["hash"], "files": [attached]})
-    assert api.get(base).json()["resume_stale"] is False
+    if same_bytes:
+        # The application may have changed its linked starting point after this package was saved.
+        applications.link_resume(root, app["application_id"], None)
+        monkeypatch.setattr(export, "build", lambda *_args: data)
+    previous = approved["package"]["resume"]["path"]
+    attached = post(api, base + "/resume-pdf", {"version_id": version_id, "replace_path": previous})[
+        "attached"
+    ]
+    assert attached != previous
+    assert ((root / attached).read_bytes() == data) is same_bytes
+    assert (root / previous).read_bytes() == data
+    (upload,) = current["package"]["uploads"]
+    saved = post(
+        api,
+        base + "/edit",
+        {
+            "binding": current["hash"],
+            "files": [attached],
+            "resume": attached,
+            "uploads": {upload: [attached]},
+        },
+    )
+    assert saved["resume_stale"] is False
+    assert saved["hash"] != current["hash"]
+    assert saved["confirmed"] is False
+    assert saved["package"]["resume"]["path"] == attached
+    assert saved["package"]["uploads"] == {upload: [attached]}
     # A résumé that is not a frozen Studio file is never stale in this sense.
     url = forms.url + "/apply"
     other = post(api, "/api/applications", {"title": "Other synthetic role", "link": url})

@@ -448,7 +448,7 @@ export default function DraftApplication() {
     return map;
   }
 
-  async function savePackage(refreshFirst: boolean) {
+  async function savePackage(refreshFirst: boolean, refreshResume?: { path: string; versionId: string }) {
     const targetId = activeAppIdRef.current;
     const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
     const priorView = view;
@@ -458,7 +458,7 @@ export default function DraftApplication() {
     const capturedResumeMark = resumeMarkRef.current;
     const capturedMeta = { ...(getDraftingDraft(targetId).editMeta ?? {}) };
 
-    setPending("Saving package…");
+    setPending(refreshResume ? "Attaching the current résumé PDF…" : "Saving package…");
     setError(null);
     setNotice("");
     setConflicts([]);
@@ -617,7 +617,22 @@ export default function DraftApplication() {
         throw new Error("Scan the form before saving this package.");
       }
 
-      const submittedResumeMark = capturedResumeMark;
+      let submittedResumeMark = capturedResumeMark;
+      if (refreshResume) {
+        const saved = activeView?.package?.resume;
+        if (saved?.path !== refreshResume.path || saved.version_id !== refreshResume.versionId) {
+          throw new Error("The package's résumé changed. Review the saved attachment before replacing it.");
+        }
+        const { attached } = await request<DraftView & { attached: string }>("POST", targetBase + "/resume-pdf", {
+          version_id: refreshResume.versionId,
+          replace_path: refreshResume.path,
+        });
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        submittedFiles = [...new Set(submittedFiles.map((path) => path === refreshResume.path ? attached : path))];
+        const { [refreshResume.path]: field, [attached]: _previousField, ...otherFields } = submittedFileFields;
+        submittedFileFields = field ? { ...otherFields, [attached]: field } : otherFields;
+        submittedResumeMark = attached;
+      }
       const submittedUploads = buildUploads(submittedFiles, submittedFileFields);
       const assignment =
         Object.keys(submittedUploads).length || Object.keys(activeView?.package?.uploads ?? {}).length
@@ -650,7 +665,7 @@ export default function DraftApplication() {
             ? undefined
             : draft.fileFields;
         const nextResumeMark =
-          draft.resumeMark !== undefined && draft.resumeMark === submittedResumeMark ? undefined : draft.resumeMark;
+          draft.resumeMark !== undefined && draft.resumeMark === capturedResumeMark ? undefined : draft.resumeMark;
         return {
           unmatched: draft.unmatched,
           edits: nextEdits,
@@ -671,7 +686,7 @@ export default function DraftApplication() {
         }
         const filesAcknowledged = sameStringArray(filesRef.current, capturedFiles);
         const fileFieldsAcknowledged = sameStringRecord(fileFieldsRef.current, capturedFileFields);
-        const resumeAcknowledged = resumeMarkRef.current === submittedResumeMark;
+        const resumeAcknowledged = resumeMarkRef.current === capturedResumeMark;
 
         setEdits(nextLocalEdits);
         if (seq >= getLatestDraftingSeq(targetId)) {
@@ -682,6 +697,7 @@ export default function DraftApplication() {
         }
         if (resumeAcknowledged) setResumeMark(undefined);
         setSheet(undefined);
+        if (refreshResume) setBrowser(undefined);
         setSent(false);
         setStaleSave(false);
         setConflicts([]);
@@ -718,6 +734,7 @@ export default function DraftApplication() {
   const showResumeChoiceReset = current?.student_resume_choice === true && !view?.confirmed;
   const savedResume = current?.resume?.path ?? "";
   const shownResume = resumeMark ?? (files.includes(savedResume) ? savedResume : "");
+  const staleResumeVersion = view?.resume_stale ? current?.resume?.version_id : undefined;
   const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
     JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {}) ||
     (resumeMark !== undefined && resumeMark !== savedResume);
@@ -730,7 +747,7 @@ export default function DraftApplication() {
   if (current) {
     if (view?.resume_stale) {
       blockers.push(
-        "The attached résumé PDF no longer matches the working Studio version. Attach the current PDF above and save again.",
+        "The attached résumé PDF no longer matches the working Studio version.",
       );
     }
     for (const question of (prepJob?.questions ?? []).filter((row) => row.kind === "question" && !row.resolved)) {
@@ -842,7 +859,10 @@ export default function DraftApplication() {
             }
           }
         },
-        () => undefined,
+        () => {
+          // A failed refresh (such as a file briefly in use on Windows) must not stop progress.
+          if (active && !controller.signal.aborted) timer = window.setTimeout(poll, 3000);
+        },
       );
     };
 
@@ -1277,10 +1297,16 @@ export default function DraftApplication() {
             <p>{"Résumé: " + (current.resume?.name ?? "none") +
               (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
             {view?.resume_stale && (
-              <p role="status">
-                The working Studio version has changed since this PDF was attached. The preview below is the
-                attached file that would be sent. Attach the current PDF and save again to confirm it instead.
-              </p>
+              <div>
+                <p role="status">The working Studio version has changed since this PDF was attached.</p>
+                {staleResumeVersion && savedResume && (
+                  <Button variant="primary"
+                    disabled={busy || !view.hash || conflicts.length > 0 || shownResume !== savedResume}
+                    onClick={() => void savePackage(staleSave, { path: savedResume, versionId: staleResumeVersion })}>
+                    Attach current PDF
+                  </Button>
+                )}
+              </div>
             )}
             {current.resume?.path && current.resume.path !== "{{transcript}}" && /\.pdf$/i.test(current.resume.path) && (
               <Suspense fallback={<p className="muted">Loading résumé preview…</p>}>

@@ -257,9 +257,22 @@ def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     if not path.exists():
         return default
     try:
-        return require_object(json.loads(path.read_text(encoding="utf-8")), str(path))
+        return require_object(json.loads(_read_text(path)), str(path))
     except (OSError, json.JSONDecodeError) as exc:
         raise WorkspaceStateError(f"could not read {path}: {exc}") from exc
+
+
+def _read_text(path: Path) -> str:
+    # On Windows a file being replaced refuses readers for a moment, so wait for it briefly,
+    # as writers do in _replace_file.
+    for attempt in range(20):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+    raise AssertionError("unreachable")
 
 
 def require_workspace(root: Path) -> tuple[Path, dict[str, Any]]:

@@ -42,6 +42,7 @@ class EditBody(PackageHash):
 
 class ResumeBody(BaseModel):
     version_id: str = Field(min_length=1, max_length=80)
+    replace_path: str | None = Field(default=None, max_length=4096)
 
 
 class BrowserStart(PackageHash):
@@ -113,7 +114,7 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/resume-pdf")
     def attach_resume(application_id: str, body: ResumeBody) -> dict[str, Any]:
-        return drafting.attach_resume(root, application_id, body.version_id)
+        return drafting.attach_resume(root, application_id, body.version_id, replace_path=body.replace_path)
 
     @router.post("/resume-choice/reset")
     def reset_resume_choice(application_id: str, body: PackageHash) -> dict[str, Any]:

@@ -784,3 +784,26 @@ def test_start_application_with_link_only_derives_title_and_folder(root: Path) -
     jsonschema.validate(record, SCHEMA, format_checker=jsonschema.FormatChecker())
     with pytest.raises(ApplicationError, match="http"):
         records.start_application(root, link="not-a-link")
+
+
+def test_a_read_waits_briefly_for_a_file_being_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses readers for a moment while a file is replaced; a read retries like a write."""
+    path = tmp_path / "record.json"
+    state.atomic_json(path, {"saved": True})
+    real_read = Path.read_text
+    refusals = iter([True, True])
+
+    def busy(self: Path, *args: object, **kwargs: object) -> str:
+        if self == path and next(refusals, False):
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(state.time, "sleep", lambda _seconds: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", busy)
+        assert state.read_json(path, {}) == {"saved": True}
+        refusals = iter([True] * 20)
+        with pytest.raises(state.WorkspaceStateError, match="Permission denied"):
+            state.read_json(path, {})
