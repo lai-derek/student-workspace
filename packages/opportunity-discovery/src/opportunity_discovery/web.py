@@ -8,20 +8,23 @@ are changed only through the app's application routes, which use the shared reco
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
 from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.context import tool_records
 from student_workspace.state import STATE_DIR, WorkspaceStateError, state_file
 
-from . import adding, outreach_web
+from . import adding, outreach_web, screening_worker
 from . import collection as collection_job
 from . import home as home_module
 from .actions import (
@@ -33,16 +36,10 @@ from .actions import (
 from .availability import load_availability
 from .board import APPLICATION_STATUSES, BOARD_VIEWS, applications_of, list_workspace_board
 from .config import COLLECTOR_STATE
-from .discovery import (
-    ENGAGEMENT_TYPES,
-    NO_COLLECTION,
-    default_manifest_path,
-    explore_count,
-    list_explore,
-)
+from .discovery import ENGAGEMENT_TYPES, NO_COLLECTION, default_manifest_path
 from .extraction import reliable_pay, work_summary
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
-from .home import dashboard, mark_visit, posting_lookup, recommendations
+from .home import dashboard, mark_visit
 from .home_settings import HomeSettings, Window, save_settings, settings
 from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
 from .tool_setup import daily_collection_status, set_daily_collection
@@ -175,6 +172,7 @@ _DASHBOARD_KEYS = (
     "as_of",
     "collection",
     "evaluation",
+    "evaluation_failure",
     "auto_evaluate",
     "errors",
     "follow_ups",
@@ -225,8 +223,17 @@ def _slice_recommendations(page: dict[str, Any], offset: int, limit: int) -> dic
 
 
 def router(root: Path) -> APIRouter:
-    api = APIRouter()
+    @asynccontextmanager
+    async def lifespan(_app: object) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            collection_job.cancel(root)
+
+    api = APIRouter(lifespan=lifespan)
     api.include_router(outreach_web.router(root))
+    # Waiting for screening or its cache must not consume the workers serving ordinary saves.
+    screening_reads = CapacityLimiter(4)
     explore_cache: dict[tuple[Any, ...], tuple[float, _ExploreResult]] = {}
     rec_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
     counts_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
@@ -279,7 +286,10 @@ def router(root: Path) -> APIRouter:
 
         def compute() -> _ExploreResult:
             try:
-                return (list_explore(root, manifest_path, **filters), None)
+                return (
+                    screening_worker.run("explore", root, manifest_path=str(manifest_path), **filters),
+                    None,
+                )
             except WorkspaceStateError as exc:
                 return (None, str(exc))
 
@@ -300,7 +310,13 @@ def router(root: Path) -> APIRouter:
             rec_cache,
             rec_in_flight,
             key,
-            lambda: recommendations(root, resolved, offset=0, limit=None, manifest_path=manifest_path),
+            lambda: screening_worker.run(
+                "recommendations",
+                root,
+                window=resolved,
+                now=home_module._default_now().isoformat(),
+                manifest_path=str(manifest_path),
+            ),
         )
 
     def summary(page: dict[str, Any] | None, error: str | None) -> dict[str, Any]:
@@ -335,8 +351,7 @@ def router(root: Path) -> APIRouter:
             "board_states": ("active", "research_needed", "dismissed", "duplicate"),
         }
 
-    @api.get("/counts")
-    def counts(window: Window | None = None) -> dict[str, Any]:
+    def read_counts(window: Window | None) -> dict[str, Any]:
         manifest_path = default_manifest_path(root)
         stamp = _explore_state_stamp(root, manifest_path)
         base = _cached_call(
@@ -349,19 +364,26 @@ def router(root: Path) -> APIRouter:
                     for view in BOARD_VIEWS
                     if view != "all"
                 },
-                "explore": explore_count(root, manifest_path),
+                "explore": screening_worker.run("explore_count", root, manifest_path=str(manifest_path)),
             },
         )
         rec_count = cached_recommendations(window)["total"]
         return {**base, "recommended": rec_count, "home": rec_count}
 
-    @api.get("/home")
-    def home(window: Window | None = None) -> dict[str, Any]:
+    @api.get("/counts")
+    async def counts(window: Window | None = None) -> dict[str, Any]:
+        return await to_thread.run_sync(read_counts, window, limiter=screening_reads)
+
+    def read_home(window: Window | None) -> dict[str, Any]:
         if dashboard is not _DEFAULT_DASHBOARD:
             return dashboard(root, window)
         limit = settings(root).shortlist_count
         page = _slice_recommendations(cached_recommendations(window), 0, limit)
         return {key: page[key] for key in _DASHBOARD_KEYS}
+
+    @api.get("/home")
+    async def home(window: Window | None = None) -> dict[str, Any]:
+        return await to_thread.run_sync(read_home, window, limiter=screening_reads)
 
     @api.post("/home/visit")
     def home_visit(body: VisitBody) -> dict[str, bool]:
@@ -385,6 +407,11 @@ def router(root: Path) -> APIRouter:
     def collection_progress() -> dict[str, Any]:
         return collection_job.status(root)
 
+    @api.post("/collection/cancel")
+    def cancel_collection() -> dict[str, Any]:
+        collection_job.cancel(root)
+        return collection_job.status(root)
+
     @api.get("/daily-collection")
     def daily() -> dict[str, Any]:
         return daily_collection_status(root)
@@ -394,8 +421,7 @@ def router(root: Path) -> APIRouter:
         set_daily_collection(root, body.enabled)
         return daily_collection_status(root)
 
-    @api.get("/summary")
-    def collection() -> dict[str, Any]:
+    def read_summary() -> dict[str, Any]:
         return summary(
             *explore(
                 search="",
@@ -411,8 +437,12 @@ def router(root: Path) -> APIRouter:
             )
         )
 
+    @api.get("/summary")
+    async def collection() -> dict[str, Any]:
+        return await to_thread.run_sync(read_summary, limiter=screening_reads)
+
     @api.get("/items")
-    def items(
+    async def items(
         view: str = "recommended",
         offset: int = 0,
         search: str = "",
@@ -430,7 +460,8 @@ def router(root: Path) -> APIRouter:
     ) -> dict[str, Any]:
         offset = max(0, offset)
         if view == "explore":
-            page, error = explore(
+            read_explore = partial(
+                explore,
                 search=search.strip(),
                 route=_choice(route, ("included", "research_needed", "excluded")),
                 engagement_type=_choice(engagement_type, ENGAGEMENT_TYPES),
@@ -442,30 +473,38 @@ def router(root: Path) -> APIRouter:
                 offset=offset,
                 limit=PAGE_SIZE,
             )
+            page, error = await to_thread.run_sync(read_explore, limiter=screening_reads)
             return {**(page or _EMPTY), "view": view, "summary": summary(page, error)}
         if view in {"recommended", "home"}:
-            page = _slice_recommendations(cached_recommendations(window), offset, PAGE_SIZE)
-        elif view in BOARD_VIEWS:
-            page = list_workspace_board(
-                root,
-                view=view,
-                search=search.strip() or None,
-                availability=availability or None,
-                application_status=application_status or None,
-                board_state=board_state or None,
-                offset=offset,
-                limit=PAGE_SIZE,
+            recommendations = await to_thread.run_sync(
+                cached_recommendations, window, limiter=screening_reads
             )
-            # Every view marks what overlaps a plan, as Home and Explore do.
-            plans = load_availability(root)
-            records = adding.board_snapshots(root)
-            for item in page["items"]:
-                snapshot = records.get(item["opportunity_id"], {})
-                item.update(plans.apply(snapshot))
-                item["card_location"] = snapshot.get("location_text")
-                item["card_pay"] = reliable_pay(snapshot.get("compensation_text"))
-                item["card_work"] = work_summary(snapshot)
-            page["availability_notes"] = plans.notes
+            page = _slice_recommendations(recommendations, offset, PAGE_SIZE)
+        elif view in BOARD_VIEWS:
+
+            def read_board() -> dict[str, Any]:
+                result = list_workspace_board(
+                    root,
+                    view=view,
+                    search=search.strip() or None,
+                    availability=availability or None,
+                    application_status=application_status or None,
+                    board_state=board_state or None,
+                    offset=offset,
+                    limit=PAGE_SIZE,
+                )
+                plans = load_availability(root)
+                records = adding.board_snapshots(root)
+                for item in result["items"]:
+                    snapshot = records.get(item["opportunity_id"], {})
+                    item.update(plans.apply(snapshot))
+                    item["card_location"] = snapshot.get("location_text")
+                    item["card_pay"] = reliable_pay(snapshot.get("compensation_text"))
+                    item["card_work"] = work_summary(snapshot)
+                result["availability_notes"] = plans.notes
+                return result
+
+            page = await to_thread.run_sync(read_board)
         else:
             raise WorkspaceStateError(f"view must be one of {', '.join(VIEWS)}")
         return {**page, "view": view}
@@ -479,21 +518,27 @@ def router(root: Path) -> APIRouter:
     def item(identifier: str) -> dict[str, Any]:
         return detail(identifier)
 
-    @api.get("/posting/{identifier}")
-    def posting(identifier: str, window: Window | None = None) -> dict[str, Any]:
+    def read_posting(identifier: str, window: Window | None) -> dict[str, Any]:
         detail_item: dict[str, Any] | None = None
         try:
             detail_item = detail(identifier)
         except WorkspaceStateError as exc:
             if "is not on the private board" not in str(exc):
                 raise
-        return posting_lookup(
+        result: dict[str, Any] = screening_worker.run(
+            "posting",
             root,
-            identifier,
+            identifier=identifier,
             window=window,
-            manifest_path=default_manifest_path(root),
+            now=home_module._default_now().isoformat(),
+            manifest_path=str(default_manifest_path(root)),
             detail_item=detail_item,
         )
+        return result
+
+    @api.get("/posting/{identifier}")
+    async def posting(identifier: str, window: Window | None = None) -> dict[str, Any]:
+        return await to_thread.run_sync(read_posting, identifier, window, limiter=screening_reads)
 
     @api.post("/items/{identifier}/actions/{action}")
     def act(identifier: str, action: str, body: ActionBody) -> dict[str, Any]:

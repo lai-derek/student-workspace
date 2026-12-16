@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, type Application, type Deadline } from "../api";
+import { api, normalizeFailure, type Application, type Deadline, type Failure } from "../api";
 import { Button, Card, ErrorNote, StatusBadge } from "../kit";
 import { reliablePay, workSummary } from "../opportunities/cardFormat";
 import { discovery, type CollectionProgress } from "../opportunities/client";
 import { home, homeWindows, type HomeDashboard, type HomePick, type HomeWindow } from "../opportunities/homeClient";
 import { useFolderChoice } from "./Applications";
+import { FailureNotice } from "./PreparationCard";
 
 const outreach = "/opportunities?view=outreach";
 const companyLink = (id: string) => outreach + "&company=" + encodeURIComponent(id);
@@ -142,6 +143,23 @@ function useDashboardPicks() {
     });
   }
 
+  function collectNow() {
+    return run(async () => { setProgress(await discovery.collect()); });
+  }
+
+  const homeFailures: Failure[] = [];
+  {
+    const seen = new Set<string>();
+    for (const raw of [data?.evaluation_failure, progress?.failure, progress?.evaluation?.failure]) {
+      const failure = normalizeFailure(raw as unknown);
+      if (!failure) continue;
+      const key = `${failure.reason}|${failure.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      homeFailures.push(failure);
+    }
+  }
+
   return { data, render: (urgentTasks: Task[]) => (
     <>
       {(urgentTasks.length > 0 || data?.items.some((item) => item.urgent)) && (
@@ -168,7 +186,7 @@ function useDashboardPicks() {
               {Object.entries(homeWindows).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
-          <Button disabled={busy || running} onClick={() => run(async () => { setProgress(await discovery.collect()); })}>
+          <Button disabled={busy || running} onClick={() => void collectNow()}>
             {running ? "Collecting…" : "Refresh collection"}
           </Button>
           <Link to="/workspace#settings">Settings</Link>
@@ -190,6 +208,17 @@ function useDashboardPicks() {
             : data?.evaluation === "partial" ? "AI evaluation paused after a provider failure. Local picks are available."
             : data?.auto_evaluate ? "With AI connected, evaluation starts after collection and may use plan limits or incur API charges." : ""}
         </p>
+        {homeFailures.map((failure) => (
+          <FailureNotice
+            key={`${failure.reason}|${failure.message}`}
+            failure={failure}
+            onRetry={() => void collectNow()}
+            retryDisabled={busy || running}
+            countdownKey={`home|${failure.reason}|${failure.message}|${failure.retry_after ?? ""}`}
+            fillMyselfHref="/opportunities?view=explore"
+            editSourceHref="/workspace#settings"
+          />
+        ))}
         {data && (window ?? data.window) === "visit" && (
           <div className="row home-actions">
             <p className="muted small">{data.baseline

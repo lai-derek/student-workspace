@@ -1124,10 +1124,12 @@ def draft(
         _set_label(provider, run, package["fields"])
         ai_labelled_count = sum(1 for f in package["fields"] if f.get("labelled_by_ai"))
         warnings = [*package["warnings"], *_warnings(package["fields"], package["url"])]
+        existing = original["answers"]
+        occupied = set(existing) if keep_newer else {key for key, value in existing.items() if value}
         offered = {
             field["id"]: _offered(field, run.privacy)
             for field in package["fields"]
-            if _draftable(field) and not original["answers"].get(field["id"])
+            if _draftable(field) and field["id"] not in occupied
         }
         form = [plain for plain in offered.values() if plain is not None]
         draftable_count = len(form)
@@ -1197,10 +1199,8 @@ def draft(
             elif _available(field) and field["private"]:
                 key = field["private"]
                 if key in authorized:
-                    answers[field["id"]] = "{{" + key + "}}"
                     private_count += 1
                 else:
-                    answers[field["id"]] = STUDENT
                     manual_count += 1
             elif _available(field) and field.get("needs_label"):
                 answers[field["id"]] = STUDENT  # Its purpose is unknown, so the student fills it.
@@ -1208,10 +1208,9 @@ def draft(
             elif field["id"] in offered and offered[field["id"]] is None:
                 answers[field["id"]] = STUDENT  # No question was left to send, so the student fills it.
                 manual_count += 1
-        existing = package["answers"]
         package["answers"] = {
             **existing,
-            **{key: val for key, val in answers.items() if not existing.get(key)},
+            **{key: val for key, val in answers.items() if key not in occupied and (val or not keep_newer)},
         }
         package["warnings"] = list(dict.fromkeys(warnings))
         package["details_revision"] = enabled.revision
@@ -1232,6 +1231,7 @@ def draft(
             if conflict:
                 suggested = _keep_newer(root, identifier, original, package, answers, receipt)
             else:
+                _refresh_local_answers(package, personal_details.load(root))
                 document = _package_doc(package, recovery=current.get("recovery"))
                 atomic_json(path, {**document, "drafted": receipt})
         new_hash = None if conflict else digest(package)
@@ -1298,6 +1298,32 @@ def draft(
     return result
 
 
+def _refresh_local_answers(package: dict[str, Any], details: personal_details.Details) -> None:
+    """Bind untouched local answer placeholders to the current authorization."""
+    authorized = details.authorized()
+    answers = package["answers"]
+    for row in package["fields"]:
+        key = row["private"]
+        if not key or not _available(row) or student_entry(row) or _manual_choice(row):
+            continue
+        field_id = row["id"]
+        placeholder = "{{" + key + "}}"
+        if field_id not in answers or answers[field_id] == placeholder:
+            answers[field_id] = placeholder if key in authorized else STUDENT
+    package["details_revision"] = details.revision
+
+
+def refresh_local_answers(root: Path, identifier: str, expected: str, *, guard: Guard) -> dict[str, Any]:
+    """Apply local placeholders to an unchanged, unconfirmed package without a provider."""
+    with workspace_lock(root, "application-drafting"), _guarded(guard):
+        current, path = _read_for_update(root, identifier, expected)
+        if _is_confirmed(current):
+            raise PackageConfirmed
+        _refresh_local_answers(current["package"], personal_details.load(root))
+        atomic_json(path, current)
+    return read(root, identifier)
+
+
 def _keep_newer(
     root: Path,
     identifier: str,
@@ -1321,18 +1347,15 @@ def _keep_newer(
     )
     merged = package["answers"]
     if same_scan:
-        current_revision = personal_details.load(root).revision
         for index, field in enumerate(drafted["fields"]):
             field_id = field["id"]
-            before = original["answers"].get(field_id)
-            if before or merged.get(field_id) != before:
+            if field_id in original["answers"] or field_id in merged:
                 continue
             package["fields"][index] = field
             value = answers.get(field_id)
-            if value and (not _PLACEHOLDERS.search(value) or drafted["details_revision"] == current_revision):
+            if value:
                 merged[field_id] = value
-        if drafted["details_revision"] == current_revision:
-            package["details_revision"] = current_revision
+        _refresh_local_answers(package, personal_details.load(root))
         package["warnings"] = list(dict.fromkeys([*package["warnings"], *drafted["warnings"]]))
 
     counts = Counter(_field_match_key(field) for field in package["fields"])

@@ -11,7 +11,10 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from math import ceil
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 from urllib.error import HTTPError, URLError
@@ -36,9 +39,10 @@ REGISTRATION = "registration.bin"
 
 
 class ProviderError(WorkspaceStateError):
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, *, retry_after: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -57,7 +61,7 @@ def _error(value: Any, status: int = 0) -> ProviderError:
     if isinstance(value, dict):
         err = value.get("error", value)
         code = err.get("code") if isinstance(err, dict) else err
-        if code == "subscription_sharing_usage_limit_exceeded":
+        if code in ("subscription_sharing_usage_limit_exceeded", "insufficient_quota"):
             return ProviderError(
                 "Your ChatGPT plan has reached its usage limit. Try again later or use an API key."
             )
@@ -66,9 +70,21 @@ def _error(value: Any, status: int = 0) -> ProviderError:
             "OpenAI refused the connection. Reconnect ChatGPT or check your API key.", status
         )
     if status == 429:
-        return ProviderError("OpenAI limited the request. Try again later or check your API billing.")
+        return ProviderError("OpenAI rate limited the request. Try again later.", status)
     suffix = f" (HTTP {status})" if status else ""
     return ProviderError(f"OpenAI could not complete the request{suffix}.", status)
+
+
+def _retry_after(value: str | None) -> int | None:
+    if not value:
+        return None
+    try:
+        if value.isascii() and value.isdigit():
+            return int(value)
+        date = parsedate_to_datetime(value)
+        return max(0, ceil((date.replace(tzinfo=date.tzinfo or UTC) - datetime.now(UTC)).total_seconds()))
+    except ValueError, OverflowError:
+        return None
 
 
 def _open(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None) -> Any:
@@ -80,7 +96,9 @@ def _open(url: str, *, data: bytes | None = None, headers: dict[str, str] | None
                 detail = json.loads(exc.read(16384))
             except ValueError, OSError:
                 detail = {}
-        raise _error(detail, exc.code) from None
+        error = _error(detail, exc.code)
+        error.retry_after = _retry_after(exc.headers.get("Retry-After")) if exc.headers else None
+        raise error from None
     except URLError, OSError:
         raise ProviderError("Could not reach OpenAI. Check your connection and try again.") from None
 

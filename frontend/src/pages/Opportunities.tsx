@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { normalizeFailure, type Failure } from "../api";
+import { FailureNotice } from "./PreparationCard";
 import AddPosting from "../opportunities/AddPosting";
 import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
@@ -240,6 +242,18 @@ function OpportunityBoard() {
   const open = selected ?? current?.items[0]?.opportunity_id ?? null;
   const listedItem = current?.items.find((i) => i.opportunity_id === open);
   const offPageOrMoved = Boolean(selected && current && !listedItem);
+  const collectionFailures: Failure[] = [];
+  {
+    const seen = new Set<string>();
+    for (const raw of [progress?.failure, progress?.evaluation?.failure, current?.evaluation_failure, current?.failure]) {
+      const failure = normalizeFailure(raw as unknown);
+      if (!failure) continue;
+      const key = `${failure.reason}|${failure.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      collectionFailures.push(failure);
+    }
+  }
 
   return (
     <>
@@ -259,7 +273,10 @@ function OpportunityBoard() {
       {progress && progress.status !== "idle" && (
         <div className="small" role="status">
           <p>{progress.status === "running" ? "Collecting opportunities…" :
-            progress.status === "completed" ? "Collection complete." : progress.message ?? "Collection finished with errors."}
+            progress.status === "completed" ? "Collection complete." :
+            progress.message && !collectionFailures.some((failure) => failure.message === progress.message)
+              ? progress.message
+              : "Collection finished with errors."}
             {progress.total !== undefined && ` ${progress.checked ?? 0} of ${progress.total} sources checked.`}
             {!!progress.failed && ` ${progress.failed} failed.`}
           </p>
@@ -271,6 +288,17 @@ function OpportunityBoard() {
           )}
         </div>
       )}
+      {collectionFailures.map((failure) => (
+        <FailureNotice
+          key={`${failure.reason}|${failure.message}`}
+          failure={failure}
+          onRetry={() => void collect()}
+          retryDisabled={startingCollection || progress?.status === "running"}
+          countdownKey={`collection|${failure.reason}|${failure.message}|${failure.retry_after ?? ""}`}
+          fillMyselfHref="/opportunities?view=explore"
+          editSourceHref="/workspace#settings"
+        />
+      ))}
       {adding && (
         <AddPosting
           options={options}

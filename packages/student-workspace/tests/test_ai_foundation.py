@@ -1215,14 +1215,18 @@ OPPORTUNITIES = "/api/tools/opportunity-discovery"
 
 @pytest.fixture
 def opportunity_workspace(root, tmp_path, monkeypatch):
-    from opportunity_discovery import collection
-    from opportunity_discovery.config import load_workspace_config
-
     register_tool(root, "opportunity-discovery", run_setup=False)
-    config, errors = load_workspace_config(root)
-    assert not errors
-    config.fetch.max_retries = 0
-    config.fetch.per_domain_min_interval_seconds = 0
+    packages = tmp_path / "packages"
+    shadow = packages / "opportunity-discovery"
+    config = shadow / "config"
+    config.mkdir(parents=True)
+    manifest = "student-workspace-tool.json"
+    (shadow / manifest).write_bytes((PACKAGES / "opportunity-discovery" / manifest).read_bytes())
+    (config / "default.toml").write_text(
+        "[fetch]\nmax_retries = 0\nper_domain_min_interval_seconds = 0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("STUDENT_WORKSPACE_PACKAGES", str(packages))
     feed = tmp_path / "fictional-jobs.json"
     rows = [
         {
@@ -1235,8 +1239,7 @@ def opportunity_workspace(root, tmp_path, monkeypatch):
         for key in ("public", "redirect", "account", "missing", "verify", "robots", "another")
     ]
     feed.write_text(json.dumps({"jobs": rows}), encoding="utf-8")
-    config.sources_file = tmp_path / "sources.toml"
-    config.sources_file.write_text(
+    (config / "sources.toml").write_text(
         "\n".join(
             "\n".join(
                 (
@@ -1254,7 +1257,6 @@ def opportunity_workspace(root, tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(collection, "load_workspace_config", lambda _root: (config, []))
     return root
 
 
@@ -1340,14 +1342,14 @@ def test_collect_now_shares_background_job_with_assistant(opportunity_workspace,
     connect(api)
     launched = threading.Event()
     resume = threading.Event()
-    original = collection.run_full_workflow
+    original = collection._collect
 
     def work(*args, **kwargs):
         launched.set()
         assert resume.wait(10)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(collection, "run_full_workflow", work)
+    monkeypatch.setattr(collection, "_collect", work)
     url = OPPORTUNITIES + "/collection"
     assert api.post(url, json={}).status_code == 403
     assert post(api, url)["status"] == "running"

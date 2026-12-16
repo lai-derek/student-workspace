@@ -284,3 +284,83 @@ it("does not request board detail before the recommended list loads for a deep-l
   expect(boardDetailSpy).not.toHaveBeenCalled();
   expect(consoleError).not.toHaveBeenCalled();
 });
+
+it("shows collection and evaluation failures while keeping collected results listed", async () => {
+  const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "completed", checked: 2, total: 2 });
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({
+    status: "completed",
+    checked: 2,
+    total: 2,
+    failed: 1,
+    failure: {
+      reason: "bad_source",
+      message: "Synthetic collection source could not be read.",
+      actions: ["retry", "open_workspace"],
+      retry_after: null,
+    },
+    evaluation: {
+      status: "failed",
+      failure: {
+        reason: "usage_limit",
+        message: "Synthetic evaluation usage limit reached.",
+        actions: ["retry", "open_workspace"],
+        retry_after: null,
+      },
+    },
+  });
+  vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ active: 1, home: 0 });
+  vi.spyOn(discovery, "items").mockResolvedValue({ view: "active", total: 1, next_offset: null, items: [item] });
+  vi.spyOn(discovery, "item").mockResolvedValue({
+    ...item,
+    requests: [],
+    screening: null,
+    snapshot: null,
+    added_text: null,
+  } as BoardDetail);
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=active"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  // The collected result stays listed underneath the failure notices.
+  expect(await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" })).toBeTruthy();
+  expect(screen.getByText("Synthetic collection source could not be read.")).toBeTruthy();
+  expect(screen.getByText("Synthetic evaluation usage limit reached.")).toBeTruthy();
+  expect(screen.getAllByRole("link", { name: "Open Workspace" }).length).toBeGreaterThan(0);
+  expect(collect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+  await waitFor(() => expect(collect).toHaveBeenCalledTimes(1));
+});
+
+it("shows a page evaluation_failure while keeping recommended results listed", async () => {
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 1, active: 0 });
+  vi.spyOn(discovery, "items").mockResolvedValue({
+    view: "recommended",
+    window: "7d",
+    total: 1,
+    next_offset: null,
+    items: [recItem],
+    evaluation_failure: {
+      reason: "empty_result",
+      message: "Synthetic page evaluation returned no results.",
+      actions: ["retry"],
+      retry_after: null,
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=recommended&window=7d"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole("button", { name: "View Robotics Software Intern" })).toBeTruthy();
+  expect(screen.getByText("Synthetic page evaluation returned no results.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});

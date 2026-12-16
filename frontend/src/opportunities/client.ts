@@ -1,5 +1,5 @@
 // Types and routes of Opportunity Discovery's section, served below /api/tools/opportunity-discovery.
-import { request, type AgentRequest, type Deadline, type ForgetPlan, type Status } from "../api";
+import { request, type AgentRequest, type Deadline, type Failure, type ForgetPlan, type Status } from "../api";
 import type { HomeWindow } from "./homeClient";
 
 export interface Overlap {
@@ -140,6 +140,8 @@ export interface BoardDetail extends BoardItem {
 export interface CollectionProgress {
   status: "idle" | "running" | "completed" | "failed";
   evaluating?: boolean;
+  evaluation?: { status: string | null; failure: Failure | null } | null;
+  failure?: Failure | null;
   checked?: number;
   total?: number;
   failed?: number;
@@ -178,6 +180,8 @@ export interface Page {
   baseline?: string | null;
   as_of?: string;
   evaluation?: string | null;
+  evaluation_failure?: Failure | null;
+  failure?: Failure | null;
   not_collected?: boolean;
   reviewed_count?: number;
   excluded_by_rules?: number;

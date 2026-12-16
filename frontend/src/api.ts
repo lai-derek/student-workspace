@@ -242,6 +242,88 @@ export type PreparationStatus =
   | "cancelled"
   | "ready_for_review";
 
+export type FailureReason =
+  | "provider_error"
+  | "usage_limit"
+  | "sign_in_expired"
+  | "disconnected"
+  | "bad_source"
+  | "empty_result"
+  | "workspace_error";
+
+export type FailureAction = "retry" | "reconnect" | "open_workspace" | "fill_myself" | "edit_source";
+
+/** A shared backend failure: why it stopped, what to say, and what the student can do next. */
+export interface Failure {
+  reason: FailureReason | "no_provider";
+  message: string;
+  actions: FailureAction[];
+  retry_after: number | null;
+}
+
+const FAILURE_DEFAULTS: Record<string, { message: string; actions: FailureAction[] }> = {
+  provider_error: {
+    message: "The AI service couldn't finish the request. Try again shortly.",
+    actions: ["retry", "open_workspace"],
+  },
+  usage_limit: {
+    message: "The AI usage limit was reached. Try again when usage resets.",
+    actions: ["retry", "open_workspace"],
+  },
+  sign_in_expired: {
+    message: "The AI sign-in expired or was refused. Reconnect your account.",
+    actions: ["reconnect", "open_workspace"],
+  },
+  disconnected: {
+    message: "AI isn't connected. Connect ChatGPT or an API key to continue.",
+    actions: ["reconnect", "open_workspace"],
+  },
+  bad_source: {
+    message: "The source couldn't be read. Check the link or add the information yourself.",
+    actions: ["edit_source", "fill_myself", "retry"],
+  },
+  empty_result: {
+    message: "The check succeeded but returned no results.",
+    actions: ["edit_source", "retry"],
+  },
+  workspace_error: {
+    message: "This workspace step couldn't finish.",
+    actions: ["open_workspace", "retry"],
+  },
+};
+
+const FAILURE_ACTIONS: FailureAction[] = ["retry", "reconnect", "open_workspace", "fill_myself", "edit_source"];
+
+/**
+ * Normalize a backend failure (or a legacy string error) into the shared shape.
+ * Missing actions fall back to the backend defaults for the reason, so older
+ * paused records without `actions`/`retry_after` still render their actions.
+ */
+export function normalizeFailure(raw: unknown): Failure | null {
+  if (raw == null) return null;
+  if (typeof raw === "string") {
+    return raw
+      ? { reason: "workspace_error", message: raw, actions: [...FAILURE_DEFAULTS.workspace_error.actions], retry_after: null }
+      : null;
+  }
+  if (typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const reason = typeof record.reason === "string" && record.reason ? record.reason : "workspace_error";
+  const canonical = reason === "no_provider" ? "disconnected" : reason;
+  const defaults = FAILURE_DEFAULTS[canonical] ?? FAILURE_DEFAULTS.workspace_error;
+  const rawActions = record.actions;
+  const actions = Array.isArray(rawActions)
+    ? rawActions.filter((a): a is FailureAction => typeof a === "string" && FAILURE_ACTIONS.includes(a as FailureAction))
+    : [];
+  const retryAfter = record.retry_after;
+  return {
+    reason: reason as Failure["reason"],
+    message: typeof record.message === "string" && record.message ? record.message : defaults.message,
+    actions: actions.length ? actions : [...defaults.actions],
+    retry_after: typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+  };
+}
+
 export type PreparationStepStatus =
   | "pending"
   | "running"
@@ -249,7 +331,8 @@ export type PreparationStepStatus =
   | "skipped"
   | "blocked"
   | "paused"
-  | "failed";
+  | "failed"
+  | "stale";
 
 export interface PreparationStep {
   id: string;
@@ -259,6 +342,8 @@ export interface PreparationStep {
   message: string;
   needs_review: boolean;
   produced: Record<string, unknown>;
+  input_revision?: Record<string, unknown> | null;
+  failure?: Failure | null;
   started_at: string | null;
   finished_at: string | null;
 }
@@ -274,10 +359,21 @@ export interface PreparationBlocker {
   options?: { label: string }[];
 }
 
-export interface PreparationPaused {
-  reason: "no_provider" | "usage_limit" | "sign_in_expired" | "provider_error";
-  message: string;
+export interface PreparationPaused extends Failure {
   steps: string[];
+}
+
+export interface PreparationError extends Failure {
+  step?: string;
+}
+
+/** Work left when the job is read again: finishing it goes through the existing Retry route. */
+export interface PreparationResume {
+  available: boolean;
+  steps: string[];
+  count: number;
+  paid_calls_expected: number;
+  reason: string | null;
 }
 
 export interface PreparationLinks {
@@ -303,6 +399,7 @@ export interface PreparationJob {
   active: boolean;
   cancel_requested: boolean;
   trigger: "automatic" | "student";
+  run_trigger?: "automatic" | "student" | "retry" | "answer" | "resume_choice";
   created_at: string;
   updated_at: string;
   based_on: {
@@ -313,7 +410,8 @@ export interface PreparationJob {
   ai: { source: AiConnection; model: string } | null;
   resume_choice?: { version_id: string | null; do_myself?: boolean } | null;
   paused: PreparationPaused | null;
-  error: string | null;
+  error: PreparationError | null;
+  resume?: PreparationResume | null;
   progress: { done: number; total: number };
   steps: PreparationStep[];
   blockers: PreparationBlocker[];

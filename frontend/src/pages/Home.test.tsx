@@ -138,6 +138,30 @@ it("carries window and selected role ID in View all and View posting, and keeps 
   expect(viewAll.getAttribute("href")).toBe("/opportunities?view=recommended&window=7d&item=opp_clean");
 });
 
+it("shows an evaluation failure notice while keeping the local picks listed", async () => {
+  vi.mocked(home.dashboard).mockResolvedValue({
+    ...empty,
+    items: [pick],
+    evaluation: "partial",
+    evaluation_failure: {
+      reason: "provider_error",
+      message: "Synthetic evaluation provider failed.",
+      actions: ["retry", "open_workspace"],
+      retry_after: null,
+    },
+  });
+  const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "completed" });
+  render(<MemoryRouter><Home /></MemoryRouter>);
+
+  expect(await screen.findByRole("heading", { name: pick.title })).toBeTruthy();
+  expect(screen.getByText("Synthetic evaluation provider failed.")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
+  expect(collect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(collect).toHaveBeenCalledTimes(1);
+});
+
 it("keeps reopening Home read-only with unseen roles and drafts intact", async () => {
   const unseenDashboard: HomeDashboard = {
     ...empty,

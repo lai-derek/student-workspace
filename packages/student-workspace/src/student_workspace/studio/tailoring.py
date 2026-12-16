@@ -922,6 +922,9 @@ def tailor(
             prior = read_json(proposal_path, {})
             if keep_newer and (_binding(prior) if prior else None) != expected:
                 raise ProposalChanged(saved)
+            if keep_newer:
+                with Studio(root) as studio, studio.transaction(write=False):
+                    _current_sources(studio, saved)
             if prior:
                 superseded_ref = diagnostics.preserve_superseded_draft(
                     root, identifier, "tailored-resume", prior
@@ -1013,10 +1016,10 @@ def _check_posting(root: Path, identifier: str, proposal: dict[str, Any]) -> Non
             raise WorkspaceStateError("The posting changed. Create a new résumé proposal.")
 
 
-def read(root: Path, identifier: str) -> dict[str, Any]:
+def read(root: Path, identifier: str, *, include_starting_points: bool = True) -> dict[str, Any]:
     proposal = read_json(_path(root, identifier), {})
     return {
-        "starting_points": options(root),
+        "starting_points": options(root) if include_starting_points else [],
         "proposal": proposal or None,
         "binding": _binding(proposal) if proposal else None,
     }

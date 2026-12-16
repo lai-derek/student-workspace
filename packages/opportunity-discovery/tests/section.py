@@ -60,10 +60,14 @@ class Section:
 def section(root, manifest=None):
     """The section reading `manifest` instead of the workspace's own collection."""
     if manifest is None:
-        yield Section(root)
+        app = Section(root)
+        with app.client:
+            yield app
         return
     with (
         patch.object(web, "default_manifest_path", lambda _root: manifest),
         patch.object(adding, "default_manifest_path", lambda _root: manifest),
     ):
-        yield Section(root)
+        app = Section(root)
+        with app.client:
+            yield app

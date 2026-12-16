@@ -19,6 +19,10 @@ from .registry import collectable, due_sources, load_sources, sync_sources_to_db
 log = logging.getLogger(__name__)
 
 
+class CollectionCancelled(Exception):
+    """The app requested a stop before publishing this collection."""
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -228,6 +232,8 @@ def run_full_workflow(
                 ),
             )
             conn.commit()
+    except CollectionCancelled:
+        raise
     except Exception as exc:
         log.exception("workflow failed")
         summary.exit_code = 2

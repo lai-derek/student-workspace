@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import Counter
 
 import pytest
+from pypdf import PdfReader
 
 import test_ai_foundation as foundation
 from conftest import mock_form
-from student_workspace import applications, drafting, form_fill, form_scan, preparation, state, submissions
+from student_workspace import (
+    applications,
+    drafting,
+    form_fill,
+    form_scan,
+    personal_details,
+    preparation,
+    state,
+    submissions,
+)
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json
 from student_workspace.studio import tailoring
 from student_workspace.studio.store import Studio
@@ -245,6 +256,38 @@ def test_reading_never_starts_and_writes_need_the_request_header(root, setup):
     assert api.get(route(done["application_id"])).json()["job"] is None
 
 
+def test_job_view_waits_for_an_application_record_write(root, setup, monkeypatch):
+    api, _model, site, _version_id, _original = setup
+    app_id = create(api, site)["application_id"]
+    manager = jobs(root)
+    status = manager.provider.status
+    read_record = applications._read_record
+    started = threading.Event()
+    reading = threading.Event()
+    result = []
+
+    def observed_status():
+        started.set()
+        return status()
+
+    def observed_read(*args):
+        reading.set()
+        return read_record(*args)
+
+    monkeypatch.setattr(manager.provider, "status", observed_status)
+    monkeypatch.setattr(applications, "_read_record", observed_read)
+    request = threading.Thread(target=lambda: result.append(api.get(route(app_id))))
+    try:
+        with state.workspace_lock(root, applications.FOLDER):
+            request.start()
+            assert started.wait(5)
+            assert not reading.wait(0.2)
+    finally:
+        request.join(10)
+    assert reading.is_set()
+    assert result[0].status_code == 200 and result[0].json()["job"] is None
+
+
 def test_without_ai_nothing_starts_and_a_started_job_pauses_only_the_ai_steps(root, setup):
     api, model, site, _version_id, _original = setup
     post(api, "/api/preparation/settings", {"auto_prepare": True})
@@ -253,7 +296,8 @@ def test_without_ai_nothing_starts_and_a_started_job_pauses_only_the_ai_steps(ro
     started = post(api, route(app_id, "start"))
     assert started["ai_connected"] is False
     job = finished(api, root, app_id)
-    assert job["status"] == "paused" and job["paused"]["reason"] == "no_provider"
+    assert job["status"] == "paused" and job["paused"]["reason"] == "disconnected"
+    assert job["paused"]["actions"] == ["reconnect", "open_workspace"]
     assert {step(job, key)["status"] for key in ("posting", "form_scan", "resume_choice")} == {"done"}
     assert job["paused"]["steps"] == ["tailor", "documents", "answers", "attach", "package"]
     assert drafting.read(root, app_id)["package"] is not None
@@ -274,6 +318,13 @@ def test_required_unknowns_are_asked_together_and_answering_resumes(root, setup)
         "Which project would you bring to the team",
     }
     assert step(job, "package")["status"] == "blocked"
+    assert job["resume"] == {
+        "available": False,
+        "count": 1,
+        "steps": ["package"],
+        "paid_calls_expected": 0,
+        "reason": "missing_answer",
+    }
     instrument, project = sorted(job["questions"], key=lambda row: row["label"])
     view = post(
         api, route(app_id, "answer"), {"blocker_id": instrument["id"], "value": "A bench multimeter."}
@@ -317,7 +368,10 @@ def test_student_edit_during_drafting_is_kept_and_the_draft_is_recoverable(root,
     assert job["links"]["resume_pdf"] in [row["path"] for row in after["package"]["files"]]
 
 
-def test_unrelated_edit_during_drafting_keeps_the_local_address_placeholder(root, setup):
+@pytest.mark.parametrize("authorization", [None, True, False])
+def test_unrelated_edit_during_drafting_keeps_the_local_address_placeholder(
+    root, setup, monkeypatch, authorization
+):
     api, model, site, _version_id, _original = setup
     connect(api)
     post(api, "/api/personal-details/home_address", {"revision": None, "value": ADDRESS, "may_include": True})
@@ -329,11 +383,205 @@ def test_unrelated_edit_during_drafting_keeps_the_local_address_placeholder(root
     current = api.get(base).json()
     fields = {row["name"]: row["id"] for row in current["package"]["fields"]}
     post(api, base + "/edit", {"binding": current["hash"], "answers": {fields["extra"]: "My note."}})
+    if authorization is not None:
+        merge = drafting._keep_newer
+
+        def changed_details(*args):
+            details = personal_details.load(root)
+            personal_details.save(
+                root,
+                "home_address",
+                {
+                    "revision": details.revision,
+                    "value": "15 Synthetic Meadow Road",
+                    "may_include": authorization,
+                },
+            )
+            return merge(*args)
+
+        monkeypatch.setattr(drafting, "_keep_newer", changed_details)
     release.set()
     assert finished(api, root, app_id)["status"] == "ready_for_review"
     after = drafting.read(root, app_id)
-    assert after["package"]["answers"][fields["address"]] == "{{home_address}}"
+    expected = drafting.STUDENT if authorization is False else "{{home_address}}"
+    assert after["package"]["answers"][fields["address"]] == expected
+    assert after["package"]["details_revision"] == personal_details.load(root).revision
     assert not after["recovery"]
+
+
+@pytest.mark.parametrize("replace_job", [False, True])
+def test_stalled_answers_pause_and_late_response_cannot_write(root, setup, monkeypatch, replace_job):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    held, release = model.held("application_answers")
+    provider = jobs(root).provider
+    respond = provider.respond
+    returned = threading.Event()
+
+    def observed(source, body):
+        stalled = body["text"]["format"]["name"] in model.hold
+        result = respond(source, body)
+        if stalled:
+            returned.set()
+        return result
+
+    monkeypatch.setattr(provider, "respond", observed)
+    monkeypatch.setattr(preparation, "PROVIDER_TIMEOUT", 2, raising=False)
+    post(api, route(app_id, "start"))
+    assert held.wait(30)
+    # All write locks must be available while the provider is waiting.
+    for lock in (f"preparation-write-{app_id}", "application-drafting", preparation.STATE_LOCK):
+        with state.workspace_lock(root, lock, wait=0):
+            pass
+    jobs(root).wait(app_id, timeout=5)
+    assert not jobs(root).active(app_id)
+    job = finished(api, root, app_id)
+    assert job["paused"]["reason"] == "provider_error"
+    assert job["resume"] == {
+        "available": True,
+        "count": 2,
+        "steps": ["answers", "package"],
+        "paid_calls_expected": 1,
+        "reason": "provider_error",
+    }
+    current = drafting.read(root, app_id)
+    why = next(row["id"] for row in current["package"]["fields"] if row["name"] == "why")
+    post(
+        api,
+        f"/api/applications/{app_id}/drafting/edit",
+        {"binding": current["hash"], "answers": {why: "My answer after the timeout."}},
+    )
+    before = drafting.read(root, app_id)
+    old_attempt = job_file(root, app_id).read_bytes()
+    model.hold.clear()
+    if replace_job:
+        post(api, route(app_id, "cancel"), {"job_id": job["job_id"]})
+        new_job = post(api, route(app_id, "start"))["job"]
+        assert new_job["job_id"] != job["job_id"]
+        assert finished(api, root, app_id)["status"] == "ready_for_review"
+        before = drafting.read(root, app_id)
+        old_attempt = job_file(root, app_id).read_bytes()
+    release.set()
+    assert returned.wait(5)
+    reopened = post(api, route(app_id, "start"))["job"]
+    assert reopened["job_id"] == (new_job if replace_job else job)["job_id"]
+    assert drafting.read(root, app_id)["hash"] == before["hash"]
+    assert job_file(root, app_id).read_bytes() == old_attempt
+    if not replace_job:
+        post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
+    assert finished(api, root, app_id)["status"] == "ready_for_review"
+    assert drafting.read(root, app_id)["package"]["answers"][why] == "My answer after the timeout."
+    assert model.count["application_answers"] == 2
+    assert model.count["resume_author"] == model.count["application_document"] == 1
+
+
+def test_resume_refreshes_the_pdf_after_a_student_edits_the_tailored_version(root, setup):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    spent = model.count.copy()
+    version_id = job["links"]["resume_version"]["version_id"]
+    with Studio(root) as studio:
+        studio.set_header(version_id, {"name": "Edited Synthetic Applicant", "contact": []})
+    view = api.get(route(app_id)).json()["job"]
+    assert view["resume"]["steps"] == ["attach", "package"]
+    assert view["resume"]["paid_calls_expected"] == 0
+    assert step(view, "attach")["status"] == "stale"
+    assert step(view, "attach")["input_revision"]["version_sha256"]
+    assert model.count == spent
+    post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
+    refreshed = finished(api, root, app_id)
+    assert not refreshed["resume"]["available"]
+    assert refreshed["links"]["resume_pdf"] != job["links"]["resume_pdf"]
+    text = " ".join(page.extract_text() for page in PdfReader(root / refreshed["links"]["resume_pdf"]).pages)
+    assert "Edited Synthetic Applicant" in text
+    assert model.count == spent
+
+
+def test_resume_rechecks_only_the_package_when_an_existing_answer_is_edited(root, setup):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    spent = model.count.copy()
+    current = drafting.read(root, app_id)
+    field_id = next(row["id"] for row in current["package"]["fields"] if row["name"] == "why")
+    mine = "My revised answer about this synthetic project."
+    post(
+        api,
+        f"/api/applications/{app_id}/drafting/edit",
+        {"binding": current["hash"], "answers": {field_id: mine}},
+    )
+    view = api.get(route(app_id)).json()["job"]
+    assert view["resume"]["steps"] == ["package"]
+    assert view["resume"]["paid_calls_expected"] == 0
+    assert mine not in json.dumps(view)
+    post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
+    assert finished(api, root, app_id)["status"] == "ready_for_review"
+    assert drafting.read(root, app_id)["package"]["answers"][field_id] == mine
+    assert model.count == spent
+
+
+def test_resume_asks_about_a_required_answer_the_student_cleared(root, setup):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    spent = model.count.copy()
+    current = drafting.read(root, app_id)
+    field_id = next(row["id"] for row in current["package"]["fields"] if row["name"] == "why")
+    post(
+        api,
+        f"/api/applications/{app_id}/drafting/edit",
+        {"binding": current["hash"], "answers": {field_id: ""}},
+    )
+    view = api.get(route(app_id)).json()["job"]
+    assert view["resume"]["steps"] == ["answers", "package"]
+    assert view["resume"]["paid_calls_expected"] == 0
+    post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
+    waiting = finished(api, root, app_id)
+    assert waiting["status"] == "waiting_for_student"
+    assert waiting["questions"][0]["field_id"] == field_id
+    assert drafting.read(root, app_id)["package"]["answers"][field_id] == ""
+    assert model.count == spent
+
+
+def test_unreadable_posting_reports_source_action_and_keeps_form_work(root, setup, monkeypatch):
+    api, _model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+
+    def unreadable(*_args):
+        raise WorkspaceStateError("Synthetic source is unreachable.")
+
+    monkeypatch.setattr(preparation, "_fetch_posting", unreadable)
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    assert job["error"]["reason"] == "bad_source"
+    assert job["error"]["step"] == "posting"
+    assert job["error"]["actions"] == ["edit_source", "fill_myself", "retry"]
+    assert step(job, "form_scan")["status"] == "done"
+    assert drafting.read(root, app_id)["package"]
+
+
+def test_a_model_answer_for_a_replaced_posting_is_not_saved(root, setup):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    held, release = model.held("application_answers")
+    post(api, route(app_id, "start"))
+    assert held.wait(30)
+    post(api, f"/api/applications/{app_id}/posting", {"text": "A new synthetic research posting."})
+    release.set()
+    job = finished(api, root, app_id)
+    assert job["error"]["step"] == "answers"
+    assert not drafting.read(root, app_id)["package"]["answers"]
+    assert "posting" in job["resume"]["steps"]
 
 
 def test_cancel_mid_run_leaves_no_later_writes(root, setup):
@@ -600,6 +848,8 @@ def scanner(monkeypatch, which):
 def assert_choices_vetted(model, package):
     by_name = {row["name"]: row for row in package["fields"]}
     payloads = json.dumps([body for _auth, body in model.wire.calls], ensure_ascii=False)
+    # Short numeric options can occur by chance inside a random application identifier.
+    payloads = re.sub(r"\bapp_[0-9a-f]{16}\b", "<application id>", payloads)
     for text in WITHHELD:
         at = payloads.find(text)
         assert at == -1, (text, payloads[max(0, at - 400) : at + 100])

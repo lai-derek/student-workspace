@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import logging
-from contextlib import closing
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any
 
+from student_workspace.agent.failures import failure
 from student_workspace.state import WorkspaceStateError, parse_timestamp, read_json
+from student_workspace.tools import hidden_window, python_command
 
-from .auto_evaluation import after_collection
-from .config import EngineConfig, load_workspace_config
+from .auto_evaluation import after_collection, evaluations
+from .config import EngineConfig
 from .discovery import default_manifest_path, load_current_queue
-from .lock import RunLock
 from .models import RunSummary
-from .runner import ensure_ready, run_full_workflow
 
 log = logging.getLogger(__name__)
 FRESH_FOR = timedelta(hours=24)
@@ -29,6 +30,8 @@ _jobs: dict[Path, CollectionJob] = {}
 class CollectionJob:
     result: dict[str, Any] = field(default_factory=lambda: {"status": "running", "checked": 0})
     finished: Event = field(default_factory=Event)
+    process: subprocess.Popen[str] | None = None
+    cancel_requested: bool = False
 
 
 def _fresh(root: Path) -> bool:
@@ -58,38 +61,87 @@ def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
         "total": summary.detail.get("due_sources", 0),
         "failed": summary.sources_failed,
         "failures": messages,
+        "failure": failure("bad_source") if summary.sources_failed else None,
     }
 
 
-def _collect(
-    job: CollectionJob,
-    cfg: EngineConfig,
-    lock: RunLock,
-    force: bool,
-    root: Path,
-    auto_evaluate: bool,
-) -> None:
+def _failed(message: str | None = None) -> dict[str, Any]:
+    problem = failure("workspace_error")
+    return {"status": "failed", "message": message or problem["message"], "failure": problem}
+
+
+def _result(cfg: EngineConfig, code: int, summary: RunSummary) -> dict[str, Any]:
+    if code == 2:
+        return _failed()
+    result = _progress(summary, "completed" if not code else "failed")
+    if not code and not summary.sources_failed:
+        try:
+            written = read_json(cfg.paths.output_dir / "run_summary.json", {})
+        except WorkspaceStateError, OSError:
+            written = {}
+        if (
+            written.get("run_id") == summary.run_id
+            and written.get("artifacts", {}).get("candidates", {}).get("count") == 0
+        ):
+            result["failure"] = failure("empty_result")
+    return result
+
+
+def _collect(job: CollectionJob, force: bool, root: Path, auto_evaluate: bool) -> None:
+    command = [
+        *python_command(),
+        "-I",
+        "-X",
+        "utf8",
+        "-m",
+        "opportunity_discovery.cli",
+        "--quiet",
+        "--workspace",
+        str(root),
+        "run",
+        "--app-progress",
+    ]
+    if force:
+        command.append("--force")
     evaluate = False
     try:
-
-        def progress(summary: RunSummary) -> None:
-            job.result = _progress(summary, "running")
-
-        with closing(ensure_ready(cfg)) as conn:
-            code, summary = run_full_workflow(conn, cfg, force=force, progress=progress)
-        job.result = _progress(summary, "completed" if not code else "failed")
-        evaluate = auto_evaluate and not code and summary.sources_succeeded > 0
-        if evaluate:
-            job.result["evaluating"] = True
+        with subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", **hidden_window()
+        ) as process:
+            assert process.stdin is not None and process.stdout is not None
+            with _guard:
+                job.process = process
+                if job.cancel_requested:
+                    process.stdin.close()
+            final = {}
+            for line in process.stdout:
+                event = json.loads(line)
+                if "progress" in event:
+                    job.result = event["progress"]
+                else:
+                    final = event
+            code = process.wait()
+            if code == 4 and job.cancel_requested:
+                job.result = {**job.result, "status": "cancelled", "failure": None}
+            elif code == 3:
+                job.result = _failed("Collection is already running outside the app.")
+            elif code in {0, 1, 2} and "result" in final:
+                evaluate = auto_evaluate and not code and final["collected"]
+                job.result = final["result"]
+                if evaluate:
+                    job.result["evaluating"] = True
+            else:
+                job.result = _failed()
     except Exception:
         log.exception("Could not complete opportunity collection")
-        job.result = {"status": "failed", "message": "Collection could not finish. See the collector log."}
+        job.result = _failed()
     finally:
-        lock.release()
-        job.finished.set()
+        with _guard:
+            job.process = None
+            job.finished.set()
     if evaluate:
         try:
-            after_collection(root)
+            after_collection(root, screen_in_worker=True)
         finally:
             job.result = {**job.result, "evaluating": False}
 
@@ -97,30 +149,43 @@ def _collect(
 def start(root: Path, *, force: bool, auto_evaluate: bool = False) -> CollectionJob | None:
     """Join an active app job or start the normal collector under its CLI lock."""
     root = root.resolve()
+    current_data = not force and _fresh(root)
     with _guard:
         current = _jobs.get(root)
         if current is not None and not current.finished.is_set():
             return current
-        if not force and _fresh(root):
+        if current_data:
             return None
-        cfg, errors = load_workspace_config(root)
-        if errors:
-            raise WorkspaceStateError("Collection configuration could not be loaded: " + errors[0])
-        lock = RunLock(cfg.paths.data_dir / "run.lock")
-        if not lock.acquire():
-            raise WorkspaceStateError("Collection is already running outside the app.")
+        if any(not job.finished.is_set() for job in _jobs.values()):
+            raise WorkspaceStateError("Collection is already running in another workspace.")
         job = CollectionJob()
         _jobs[root] = job
         try:
-            Thread(target=_collect, args=(job, cfg, lock, force, root, auto_evaluate), daemon=True).start()
+            Thread(
+                target=_collect, args=(job, force, root, auto_evaluate), name="collection", daemon=True
+            ).start()
         except RuntimeError:
             _jobs.pop(root)
-            lock.release()
             raise WorkspaceStateError("Collection could not be started.") from None
         return job
+
+
+def cancel(root: Path) -> None:
+    with _guard:
+        job = _jobs.get(root.resolve())
+        if job is not None and not job.finished.is_set():
+            job.cancel_requested = True
+            if job.process is not None and job.process.stdin is not None:
+                job.process.stdin.close()
 
 
 def status(root: Path) -> dict[str, Any]:
     with _guard:
         job = _jobs.get(root.resolve())
-        return dict(job.result) if job else {"status": "idle"}
+        result: dict[str, Any] = dict(job.result) if job else {"status": "idle", "failure": None}
+    try:
+        ledger = evaluations(root)
+    except WorkspaceStateError:
+        ledger = {"failure": failure("workspace_error")}
+    result["evaluation"] = {"status": ledger.get("status"), "failure": ledger.get("failure")}
+    return result
