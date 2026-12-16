@@ -489,3 +489,118 @@ def test_manual_and_scheduled_collection_use_persisted_results(
     assert main(["--workspace", str(root), "run", "--force"]) == 1
     assert len(observed) == 2
     assert home.collection_health(root)["last_success"] == observed[1]["last_success"]
+
+
+def test_home_and_opportunities_recommended_reconcile_without_reviews_and_deeplink(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "_default_now", lambda: NOW)
+    # 60 fresh synthetic postings, zero imported reviews
+    items = [
+        candidate(
+            i,
+            ago=(i % 48) + 1,
+            title=f"Hardware Engineering Intern {i}",
+            description_excerpt=f"Responsibilities: Build and test board {i}.",
+            compensation_text="$50M Series B funding.\n$32/hr",
+        )
+        for i in range(60)
+    ]
+    publish(root, items)
+    with section(root) as app:
+        home_data = app.get("/home")
+        rec_page = app.get("/items", view="recommended", window=home_data["window"])
+        counts = app.get("/counts", window=home_data["window"])
+        assert len(home_data["items"]) == 8
+        assert rec_page["total"] == counts["recommended"] == 60
+        assert [row["opportunity_id"] for row in rec_page["items"][:8]] == [
+            row["opportunity_id"] for row in home_data["items"]
+        ]
+        # Dirty compensation on stored candidate is sanitized on cards
+        assert home_data["items"][0]["compensation_text"] == "$32/hr"
+        assert rec_page["items"][0]["compensation_text"] == "$32/hr"
+
+        # Deep link to a role outside page 1 (beyond offset 0..24) still opens
+        page2 = app.get("/items", view="recommended", window=home_data["window"], offset=25)
+        off_page_id = page2["items"][5]["opportunity_id"]
+        assert off_page_id not in {row["opportunity_id"] for row in rec_page["items"]}
+        opened = app.get(f"/posting/{off_page_id}", window=home_data["window"])
+        assert opened["item"]["opportunity_id"] == off_page_id
+        assert opened["location"] == "recommended"
+
+        # State change shows where the role went
+        app.post("/add/collected", {"opportunity_id": off_page_id})
+        saved_lookup = app.get(f"/posting/{off_page_id}", window=home_data["window"])
+        assert saved_lookup["location"] == "active"
+
+        app.post(f"/items/{off_page_id}/actions/wait", {"wait_reason": "Next cycle"})
+        waiting_lookup = app.get(f"/posting/{off_page_id}", window=home_data["window"])
+        assert waiting_lookup["location"] == "waiting"
+
+        app.post(f"/items/{off_page_id}/actions/delete", {"reason_code": "timing"})
+        dismissed_lookup = app.get(f"/posting/{off_page_id}", window=home_data["window"])
+        assert dismissed_lookup["location"] == "dismissed"
+
+
+def test_ai_assessments_apply_to_shared_recommendation_order_keeping_local_visible(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "_default_now", lambda: NOW)
+    first = candidate(1, ago=1, generic_score=8.0, title="First Local Pick")
+    second = candidate(2, ago=2, generic_score=5.0, title="Second Local Pick")
+    third = candidate(3, ago=3, generic_score=2.0, title="Third Local Pick")
+    publish(root, [first, second, third])
+
+    class RankedEvaluator:
+        def available(self):
+            return True
+
+        def evaluate(self, evidence):
+            title = evidence["public_posting"]["title"]
+            if title == "First Local Pick":
+                return Evaluation(assessment="weak", reason="Weak fit for focus.")
+            if title == "Third Local Pick":
+                return Evaluation(assessment="promising", reason="Strong fit.")
+            return Evaluation(assessment="uncertain", reason="Needs official check.")
+
+    auto_evaluation.after_collection(root, evaluator=RankedEvaluator(), now=NOW)
+    with section(root) as app:
+        home_ids = [row["opportunity_id"] for row in app.get("/home")["items"]]
+        rec_ids = [row["opportunity_id"] for row in app.get("/items", view="recommended")["items"]]
+    expected = [third["opportunity_id"], second["opportunity_id"], first["opportunity_id"]]
+    assert home_ids == expected
+    assert rec_ids == expected
+
+
+def test_reopening_home_is_read_only_with_unseen_roles_and_drafts(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "_default_now", lambda: NOW)
+    save_settings(root, HomeSettings(freshness="visit"))
+    baseline = (NOW - timedelta(hours=12)).isoformat()
+    home.mark_visit(root, baseline, now=NOW)
+    unseen = candidate(1, ago=2, title="Unseen Synthetic Role")
+    publish(root, [unseen])
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("Home visit must not trigger side effects")
+
+    monkeypatch.setattr(collection, "start", fail)
+    monkeypatch.setattr(auto_evaluation, "after_collection", fail)
+
+    with section(root) as app:
+        company = app.post("/outreach", {"name": "Outreach Org", "watched": True})
+        contact = (
+            company["contacts"][0]["id"]
+            if company.get("contacts")
+            else app.post(f"/outreach/{company['id']}/contacts", {"name": "Recruiter"})["contacts"][0]["id"]
+        )
+        app.post(f"/outreach/{company['id']}/contacts/{contact}/draft", {"body": "Draft text"})
+        app.post("/add/drafts", {"text": "Saved posting draft text"})
+
+        before = files(root)
+        first_open = app.get("/home")
+        second_open = app.get("/home")
+        assert files(root) == before
+        assert first_open == second_open
+        assert [row["opportunity_id"] for row in first_open["items"]] == [unseen["opportunity_id"]]
+        assert first_open["baseline"] == baseline
+        assert first_open["drafts"] == [{"id": company["id"], "name": "Outreach Org"}]
+        assert len(app.get("/add/drafts")) == 1

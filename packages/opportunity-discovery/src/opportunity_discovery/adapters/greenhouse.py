@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..extraction import description_location, extract_description
+from ..extraction import description_location, extract_description, extract_work_excerpt
 from ..models import AdapterResult, RawOpportunity
 from .base import bounded_excerpt, outcome_to_result, parse_json_body, register_adapter
 
@@ -111,8 +111,9 @@ class GreenhouseAdapter:
         content = job.get("content") or ""
         facts = extract_description(content)
         loc_text = loc_text or description_location(content)
-        # Inspect all content first; the displayed excerpt prioritizes requirements.
-        excerpt = bounded_excerpt(facts["requirements_text"] or content, excerpt_chars)
+        # Inspect all content first; prefer a work/responsibilities excerpt for display.
+        work = extract_work_excerpt(content, limit=excerpt_chars)
+        excerpt = work or bounded_excerpt(facts["requirements_text"] or content, excerpt_chars)
         title_l = (job.get("title") or "").lower()
         return RawOpportunity(
             title=(job.get("title") or "").strip(),

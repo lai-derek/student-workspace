@@ -10,6 +10,7 @@ import {
   sameStringArray,
   sameStringRecord,
   setLatestDraftingSeq,
+  updateAppDraft,
   updateDraftingDraft,
 } from "../draftStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
@@ -322,6 +323,11 @@ export default function DraftApplication() {
 
   useEffect(() => {
     const targetId = applicationId;
+    if (targetId) {
+      updateAppDraft(targetId, {
+        lastStep: { label: "Prepare application", to: `/applications/${targetId}/drafting` },
+      });
+    }
     const seq = nextRequestSeq();
     const initialDraft = getDraftingDraft(targetId);
     setView(undefined);
@@ -802,7 +808,6 @@ export default function DraftApplication() {
       <h1>Prepare application</h1>
       <div className="row" style={{ marginBottom: 12 }}>
         <Link to={"/applications/" + applicationId}>Back to the application</Link>
-        <CopyDebugContextButton applicationId={applicationId} />
       </div>
       <ErrorNote
         error={error}
@@ -873,16 +878,36 @@ export default function DraftApplication() {
       <Card title="Form">
         {view?.saved_url ? <p style={{ overflowWrap: "anywhere" }}>{view.saved_url}</p>
           : <p>Save the application’s form URL in Details first.</p>}
-        <Button disabled={!view?.saved_url || busy} onClick={() => {
-          const scanUrl = view!.saved_url;
-          void perform("Scanning form…", async (targetId, targetBase) => {
-            show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
-          });
-        }}>Scan this URL</Button>
-        <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
-          const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
-          if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
-        })}>Open to sign in</Button>
+        {current ? (
+          <details className="inline-disclosure">
+            <summary className="btn btn-small">Edit</summary>
+            <div className="disclosure-panel row" style={{ flexWrap: "wrap" }}>
+              <Button disabled={!view?.saved_url || busy} onClick={() => {
+                const scanUrl = view!.saved_url;
+                void perform("Scanning form…", async (targetId, targetBase) => {
+                  show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+                });
+              }}>Scan this URL</Button>
+              <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
+                const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
+                if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+              })}>Open to sign in</Button>
+            </div>
+          </details>
+        ) : (
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <Button disabled={!view?.saved_url || busy} onClick={() => {
+              const scanUrl = view!.saved_url;
+              void perform("Scanning form…", async (targetId, targetBase) => {
+                show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+              });
+            }}>Scan this URL</Button>
+            <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
+              const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
+              if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+            })}>Open to sign in</Button>
+          </div>
+        )}
         {browser?.state === "sign_in" && <>
           <p role="status">{browser.message ?? "Sign in yourself in the application browser if the site asks."}</p>
           <Button disabled={busy} onClick={() => {
@@ -893,38 +918,6 @@ export default function DraftApplication() {
           }}>Scan the open form</Button>
         </>}
       </Card>
-      {settings?.chatgpt && settings.api_key && (
-        <Field label="AI connection">
-          <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
-            <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
-          </select>
-        </Field>
-      )}
-      {connected && <Field label="Model">
-        <select value={model} onChange={(event) => setModel(event.target.value)}>
-          {models.map((item) => <option key={item}>{item}</option>)}
-        </select>
-      </Field>}
-      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
-        const targetId = applicationId;
-        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) {
-            setView((previous) => previous && ({ ...previous, resume_versions: updated.resume_versions }));
-          }
-        }, (reason: Error) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
-        });
-      }} />
-      <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
-        const targetId = applicationId;
-        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) {
-            setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
-          }
-        }, (reason: Error) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
-        });
-      }} />
       {!!view?.recovery?.length && (
         <Card title="Saved recovery">
           <p className="small muted">Saved answers from an earlier scan that were not automatically placed into changed or removed questions.</p>
@@ -1185,6 +1178,46 @@ export default function DraftApplication() {
           }}>Record manual submission</Button>
         </Card>
       )}
+      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
+        const targetId = applicationId;
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setView((previous) => previous && ({ ...previous, resume_versions: updated.resume_versions }));
+          }
+        }, (reason: Error) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+        });
+      }} />
+      <details className="card">
+        <summary className="disclosure-summary">More</summary>
+        <div style={{ marginTop: 12 }}>
+          {settings?.chatgpt && settings.api_key && (
+            <Field label="AI connection">
+              <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
+                <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
+              </select>
+            </Field>
+          )}
+          {connected && <Field label="Model">
+            <select value={model} onChange={(event) => setModel(event.target.value)}>
+              {models.map((item) => <option key={item}>{item}</option>)}
+            </select>
+          </Field>}
+          <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
+            const targetId = applicationId;
+            request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+              if (mountedRef.current && activeAppIdRef.current === targetId) {
+                setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
+              }
+            }, (reason: Error) => {
+              if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+            });
+          }} />
+          <Card title="Diagnostics">
+            <CopyDebugContextButton applicationId={applicationId} />
+          </Card>
+        </div>
+      </details>
     </>
   );
 }

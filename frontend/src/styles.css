@@ -209,5 +209,20 @@ a.btn-primary { color: #fff; }
 .home-pick h3 { margin: 0 0 .4rem; }
 .home-pick p { margin: .35rem 0; }
 .home-pick .home-actions { margin-top: .7rem; }
+.card-work { margin: .25rem 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .home-task-list li { padding: .45rem 0; }
 .home-settings-fields { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+
+/* Applications tracker & streamlined application page */
+.tracker-toolbar { justify-content: space-between; }
+.tracker-search { min-width: 220px; flex: 0 1 280px; }
+.app-meta { justify-content: space-between; gap: 12px; }
+.app-overview { align-items: center; gap: 12px; }
+.inline-disclosure { display: inline-block; vertical-align: middle; }
+.inline-disclosure[open] { display: block; margin-top: 8px; }
+.inline-disclosure summary { list-style: none; cursor: pointer; display: inline-block; }
+.inline-disclosure summary::-webkit-details-marker { display: none; }
+.disclosure-panel { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: #fafbfc; }
+.disclosure-summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+.warning-banner { margin: 0 0 6px; padding: 8px 12px; border-radius: 6px; background: #fdf1dc; color: var(--warn); }
+.warning-list { margin: 0; padding-left: 18px; color: var(--warn); }

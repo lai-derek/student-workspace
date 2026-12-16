@@ -1,6 +1,6 @@
 {
   "name": "student-workspace-desktop",
-  "version": "0.7.6",
+  "version": "0.7.8",
   "private": true,
   "description": "The Student Workspace desktop shell: the Tauri command line, pinned.",
   "scripts": {

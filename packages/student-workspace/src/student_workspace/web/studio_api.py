@@ -7,6 +7,8 @@ response; the preview route returns the PDF and where each bullet landed.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -154,26 +156,31 @@ class EvidenceImportBody(BaseModel):
 
 
 class _PreviewCache:
-    """The last few renders, keyed by version, template and last change, so repeat requests are free."""
+    """The last few renders, keyed by template and rendered content digest, so repeat requests are free."""
 
     def __init__(self, size: int = 16) -> None:
-        self._items: OrderedDict[tuple[str, str, str], Rendered] = OrderedDict()
+        self._items: OrderedDict[tuple[str, str], Rendered] = OrderedDict()
         self._size = size
         self._lock = threading.Lock()
 
-    def get(self, key: tuple[str, str, str]) -> Rendered | None:
+    def get(self, key: tuple[str, str]) -> Rendered | None:
         with self._lock:
             item = self._items.get(key)
             if item is not None:
                 self._items.move_to_end(key)
             return item
 
-    def put(self, key: tuple[str, str, str], value: Rendered) -> None:
+    def put(self, key: tuple[str, str], value: Rendered) -> None:
         with self._lock:
             self._items[key] = value
             self._items.move_to_end(key)
             while len(self._items) > self._size:
                 self._items.popitem(last=False)
+
+
+def _render_cache_key(template: str, data: dict[str, Any]) -> tuple[str, str]:
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return template, hashlib.sha256(encoded).hexdigest()
 
 
 def studio_router(root: Path) -> APIRouter:
@@ -202,12 +209,13 @@ def studio_router(root: Path) -> APIRouter:
         return version
 
     def render(studio: Studio, version_id: str) -> tuple[dict[str, Any], Rendered]:
-        version = studio.version(version_id)
-        key = (version_id, version["template"], version["updated_at"])
-        data = studio.render_data(version_id)
+        with studio.transaction(write=False):
+            template = studio.version(version_id)["template"]
+            data = studio.render_data(version_id)
+        key = _render_cache_key(template, data)
         rendered = cache.get(key)
         if rendered is None:
-            rendered = renderer.render(data, version["template"])
+            rendered = renderer.render(data, template)
             cache.put(key, rendered)
         return data, rendered
 
@@ -391,7 +399,7 @@ def studio_router(root: Path) -> APIRouter:
 
     @router.get("/versions/{version_id}/download/{kind}")
     def download(version_id: str, kind: export.Format) -> Response:
-        with opened() as s:
+        with opened() as s, s.transaction(write=False):
             data = export.build(s, version_id, kind)
             name = export.file_name(s, version_id, kind)
         return Response(

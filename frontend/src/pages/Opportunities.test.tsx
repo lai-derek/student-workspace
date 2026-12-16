@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { discovery, type BoardDetail, type BoardItem, type Options } from "../opportunities/client";
+import { discovery, type BoardDetail, type BoardItem, type Options, type RecommendedItem } from "../opportunities/client";
 import Opportunities from "./Opportunities";
 
 afterEach(() => {
@@ -94,15 +94,15 @@ it("asks the server again when filters change", async () => {
 });
 
 it("explains an empty board instead of showing nothing", async () => {
-  setup("home");
-  vi.spyOn(discovery, "items").mockResolvedValue({ view: "home", total: 0, next_offset: null, items: [], reviewed_count: 0 });
+  setup("recommended");
+  vi.spyOn(discovery, "items").mockResolvedValue({ view: "recommended", total: 0, next_offset: null, items: [], reviewed_count: 0 });
   cleanup();
   render(
-    <MemoryRouter initialEntries={["/opportunities?view=home"]}>
+    <MemoryRouter initialEntries={["/opportunities?view=recommended"]}>
       <Opportunities />
     </MemoryRouter>,
   );
-  expect(await screen.findByText(/No AI review has been imported yet/)).toBeTruthy();
+  expect(await screen.findByText(/No recommended roles in this freshness window/)).toBeTruthy();
 });
 
 
@@ -166,4 +166,75 @@ it("does not let obsolete filter reads overwrite newer filter results", async ()
   await Promise.resolve();
   expect(screen.queryByRole("button", { name: "View Stale Robotics Role" })).toBeNull();
   expect(screen.getByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
+});
+
+const recItem: RecommendedItem = {
+  opportunity_id: "opp_rec_1",
+  title: "Robotics Software Intern",
+  organization: "North Labs",
+  canonical_url: "https://jobs.example.invalid/rec-1",
+  location_text: "Boston, MA",
+  engagement_type: "internship",
+  routing_state: "included",
+  generic_score: 7.5,
+  first_seen: "2035-08-10T10:00:00Z",
+  stated_deadline: "2035-09-01",
+  description_excerpt: "Full source description about building perception pipelines and sensor drivers.",
+  requirements_text: "Pursuing a BS in Robotics or CS.",
+  graduation_window_language: null,
+  major_language: null,
+  compensation_text: "$40M Series B funding.\n$35/hr",
+  work_summary: "Build perception pipelines and sensor drivers.",
+  provenance: [{ source_id: "synthetic-demo", url: "https://jobs.example.invalid/rec-1" }],
+  why: "Matches your screening preferences.",
+  deadline: { date: "2035-09-01", time: null, time_zone: null, source: "stated" },
+  urgent: false,
+  posted_on: null,
+  found_at: "2035-08-10T10:00:00Z",
+  changed_at: null,
+  company_id: null,
+  contact_count: 0,
+  watched: false,
+  assessment: null,
+  assessment_state: null,
+  on_board: false,
+  review_status: "unreviewed",
+};
+
+it("opens Recommended by default without imported reviews, shows clean card fields, and opens off-page or moved deep links", async () => {
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 30, active: 1 });
+  vi.spyOn(discovery, "items").mockResolvedValue({
+    view: "recommended",
+    window: "7d",
+    total: 30,
+    next_offset: 25,
+    items: [recItem],
+  });
+  const posting = vi.spyOn(discovery, "posting").mockResolvedValue({
+    source: "board",
+    location: "dismissed",
+    location_label: "Dismissed",
+    item: { ...item, opportunity_id: "opp_off_page", title: "Off-Page Dismissed Role", lane: "dismissed", board_state: "dismissed", requests: [], screening: null, snapshot: null, added_text: null } as BoardDetail,
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=recommended&window=7d&item=opp_off_page"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  // Recommended card renders without imported reviews, with clean pay and work summary
+  const cardBtn = await screen.findByRole("button", { name: "View Robotics Software Intern" });
+  expect(screen.getByRole("tab", { name: "Recommended (30)" }).getAttribute("aria-selected")).toBe("true");
+  expect(cardBtn.textContent).toContain("North Labs · Boston, MA · $35/hr · due 2035-09-01 (unverified)");
+  expect(cardBtn.textContent).not.toContain("$40M");
+  expect(cardBtn.textContent).toContain("Build perception pipelines and sensor drivers.");
+
+  // Off-page role opens via posting lookup and shows where it moved
+  await waitFor(() => expect(posting).toHaveBeenCalledWith("opp_off_page", "7d", expect.any(AbortSignal)));
+  expect(await screen.findByRole("heading", { name: "Off-Page Dismissed Role" })).toBeTruthy();
+  expect(screen.getByText(/Moved to Dismissed\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open in Dismissed" })).toBeTruthy();
 });

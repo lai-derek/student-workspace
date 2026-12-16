@@ -24,13 +24,77 @@ _FACT_PATTERNS = {
     ),
     "graduation_window_language": r"\b(?:graduat\w*|class of)\b",
     "work_auth_language": r"work authoriz|sponsorship|authorized to work|citizen|permanent resident|visa",
-    "compensation_text": r"\$\s*\d|\b(?:USD|salary|stipend|compensation|paid internship|unpaid)\b",
     "relocation_text": r"\brelocat\w*\b|housing (?:provided|support|allowance)",
     "experience_requirement_text": (
         r"\b\d{1,2}(?:\s*[-–]\s*\d{1,2}|\+)?\s+years?\s+(?:of\s+)?"
         r"(?:(?:(?:professional|relevant|related|industry|work)\s+)?experience\b|(?:in|across)\b)"
     ),
 }
+
+_CURRENCY = r"(?:US?\$|\$|€|£|(?:USD|CAD|EUR|GBP)\s*\$?)"
+_AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:\s*k\b)?"
+_PAY_RANGE = (
+    rf"{_CURRENCY}\s*{_AMOUNT}(?:\s*(?:-|–|—|to)\s*(?:{_CURRENCY})?\s*{_AMOUNT})?(?:\s*(?:USD|CAD|EUR|GBP))?"
+)
+_SUFFIX_UNIT = (
+    r"(?:/\s*(?:hr|hour|wk|week|mo|month|yr|year|annum)\b|"
+    r"\b(?:per\s+(?:hour|hr|week|wk|month|mo|year|yr|annum)|an\s+hour|a\s+(?:week|month|year)|"
+    r"hourly|weekly|bi-?weekly|monthly|annually|annual(?:\s+(?:salary|base|pay|rate|stipend))?)\b)"
+)
+_SUFFIX_PAY_RE = re.compile(rf"({_PAY_RANGE}\s*{_SUFFIX_UNIT})", re.I)
+_PREFIX_UNIT_PAY_RE = re.compile(
+    rf"\b(hourly|weekly|bi-?weekly|monthly|annual(?:ly)?)\b"
+    rf"(?:\s+(?:pay|rate|wage|salary|base|stipend))?(?:\s*(?:is|of|:|-|–))?\s*({_PAY_RANGE})",
+    re.I,
+)
+_UNIT_NORMALIZED = {
+    "hourly": "/hr",
+    "weekly": "/week",
+    "biweekly": "/biweekly",
+    "bi-weekly": "/biweekly",
+    "monthly": "/month",
+    "annual": "/year",
+    "annually": "/year",
+}
+_NON_WAGE_CONTEXT_RE = re.compile(
+    r"\b(?:raised|raising|series\s+[a-z]|seed\s+round|pre-?seed|fundrais\w*|venture\s+capital|"
+    r"vc[- ]backed|backed\s+by|valuation|valued\s+at|market\s+cap|arr|revenue|funding|investors?|"
+    r"invested|grant|million|billion|"
+    r"wellness|health\s+(?:insurance|stipend|benefit)|dental|vision|401\(?k\)?|retirement|"
+    r"match(?:ing)?|reimbursement|allowance|tuition|commuter|transit|gym|fitness|meal|food|"
+    r"equipment|home\s+office|wfh|learning|education|professional\s+development|relocation|"
+    r"housing|travel|sign-?on|signing|bonus|equity|stock|rsu|options|prize|award|"
+    r"registration|ticket|fee|per\s+diem)\b|"
+    r"\$\s*\d+(?:\.\d+)?\s*[mb]\b",
+    re.I,
+)
+_UNCERTAIN_PAY_RE = re.compile(
+    r"\b(?:up\s+to|estimated?|approx(?:\.|imately)?|around|targeted|\bote\b|on-?target|"
+    r"commission|potential|could\s+(?:be|earn|pay)|may\s+(?:be|earn|pay)|\btbd\b|"
+    r"to\s+be\s+determined|\bdoe\b|competitive|commensurate|varies|unpaid|volunteer)\b",
+    re.I,
+)
+_BENEFITS_PREFIX_RE = re.compile(r"\bbenefits?\b", re.I)
+_WORK_HEADING_RE = re.compile(
+    r"(?:(?:key|primary|role|your|core)\s+)?responsibilities|"
+    r"what\s+you(?:'|’)ll\s+(?:do|be\s+doing|work\s+on)|"
+    r"what\s+you\s+will\s+(?:do|be\s+doing|work\s+on)|"
+    r"about\s+the\s+(?:role|position|internship|job)|the\s+role|"
+    r"(?:role|position|job)\s+(?:overview|summary|description)|"
+    r"in\s+this\s+role|day\s+to\s+day|your\s+impact|duties|projects|what\s+the\s+team\s+does",
+    re.I,
+)
+_NON_WORK_HEADING_RE = re.compile(
+    r"about\s+(?:us|the\s+company|[\w\s]{1,30})|who\s+we\s+are|our\s+(?:mission|story|company)|"
+    r"company\s+overview|benefits(?:\s+(?:and|&)\s+(?:perks|compensation))?|perks|"
+    r"compensation|salary|equal\s+opportunity(?:\s+employer)?|eeo|accommodations?",
+    re.I,
+)
+_WORK_ACTION_RE = re.compile(
+    r"\b(?:you\s+(?:will|['’]ll)|in\s+this\s+role|as\s+an?\s+(?:\w+\s+)?intern|the\s+intern\s+will|"
+    r"you\s+are\s+responsible|responsibilities\s+include)\b",
+    re.I,
+)
 _REQUIREMENT = re.compile(
     r"qualifications?|requirements?|must|minimum|eligible|eligibility|enrolled|pursuing|"
     r"graduat|degree|major|field(?:s)? of study|experience|GPA|coursework|citizen|"
@@ -193,6 +257,140 @@ def extract_description(content: str | None, *, qualification_sections: str = ""
     return facts
 
 
+def _nonzero_pay(span: str) -> bool:
+    numbers = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", span)
+    return any(float(value.replace(",", "")) > 0 for value in numbers)
+
+
+def _clean_pay_context(before: str, span: str, after: str) -> bool:
+    if re.search(r"\b(?:million|billion)\b|\d\s*[mb]\b", span + " " + after, re.I):
+        return False
+    immediate_after = re.split(r"\b(?:plus|and|with)\b|,", after, maxsplit=1, flags=re.I)[0]
+    if _NON_WAGE_CONTEXT_RE.search(before) or _NON_WAGE_CONTEXT_RE.search(immediate_after):
+        return False
+    if _UNCERTAIN_PAY_RE.search(before) or _UNCERTAIN_PAY_RE.search(immediate_after):
+        return False
+    wage_label = re.search(r"\b(?:salary|wage|hourly|base\s+pay|compensation)\b", before, re.I)
+    if (_BENEFITS_PREFIX_RE.search(before) and not wage_label) or _BENEFITS_PREFIX_RE.search(immediate_after):
+        return False
+    return _nonzero_pay(span)
+
+
+def reliable_pay(text: str | None) -> str | None:
+    """Return a single reliable wage/stipend with its unit, omitting uncertain pay and non-wage amounts."""
+    if not text or not text.strip():
+        return None
+    cleaned = decoded_text(text)
+    for sentence in re.split(r"[\n;]+|(?<!\d)\.(?!\d)", cleaned):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if _BENEFITS_PREFIX_RE.match(sentence) and not re.search(
+            r"\b(?:salary|wage|hourly|base\s+pay|compensation)\b", sentence, re.I
+        ):
+            continue
+        for clause in re.split(r",\s+(?=[A-Za-z])", sentence):
+            clause = clause.strip()
+            if not clause:
+                continue
+            match = _SUFFIX_PAY_RE.search(clause)
+            if match:
+                span = " ".join(match.group(1).split())
+                if _clean_pay_context(clause[: match.start()], span, clause[match.end() :]):
+                    return span
+            prefix_match = _PREFIX_UNIT_PAY_RE.search(clause)
+            if prefix_match:
+                unit_key = prefix_match.group(1).casefold()
+                amount = " ".join(prefix_match.group(2).split())
+                unit = _UNIT_NORMALIZED.get(unit_key)
+                if unit and _clean_pay_context(
+                    clause[: prefix_match.start()], amount, clause[prefix_match.end() :]
+                ):
+                    return f"{amount}{unit}"
+    return None
+
+
+def _clean_bound_text(text: str, limit: int) -> str | None:
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if not normalized:
+        return None
+    if len(normalized) <= limit:
+        return normalized
+    clipped = normalized[: limit - 3].rstrip()
+    if " " in clipped:
+        clipped = clipped.rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (clipped or normalized[: limit - 3].rstrip()) + "..."
+
+
+def extract_work_excerpt(
+    content: str | None, *, responsibility_sections: str = "", limit: int = 600
+) -> str | None:
+    """Prefer a source excerpt about responsibilities and the actual work."""
+    combined = "\n".join(
+        part for part in (decoded_text(responsibility_sections), decoded_text(content)) if part
+    )
+    if not combined:
+        return None
+    in_work_section = bool(responsibility_sections.strip())
+    work_lines: list[str] = []
+    for part in source_statements(combined):
+        part = part.strip()
+        if not part:
+            continue
+        if qualification_heading(part) or _NON_WORK_HEADING_RE.fullmatch(part.rstrip(":")):
+            in_work_section = False
+            continue
+        if _WORK_HEADING_RE.fullmatch(part.rstrip(":")):
+            in_work_section = True
+            continue
+        inline = re.match(rf"^({_WORK_HEADING_RE.pattern})\s*:\s*(.+)$", part, re.I)
+        if inline:
+            in_work_section = True
+            body = inline.group(2).strip()
+            if body and not _NON_WAGE_CONTEXT_RE.search(body):
+                work_lines.append(body)
+            continue
+        if (
+            in_work_section
+            and not _NON_WAGE_CONTEXT_RE.search(part)
+            and not re.search(r"\bequal opportunity\b|\baccommodation\b", part, re.I)
+        ):
+            work_lines.append(part)
+    if work_lines:
+        return _clean_bound_text(" ".join(dict.fromkeys(work_lines)), limit)
+
+    fallback_lines: list[str] = []
+    for part in source_statements(combined):
+        part = part.strip()
+        if not part or qualification_heading(part) or _NON_WORK_HEADING_RE.fullmatch(part.rstrip(":")):
+            continue
+        if _NON_WAGE_CONTEXT_RE.search(part) or _REQUIREMENT.search(part):
+            continue
+        if _WORK_ACTION_RE.search(part):
+            fallback_lines.append(part)
+    if fallback_lines:
+        return _clean_bound_text(" ".join(dict.fromkeys(fallback_lines)), limit)
+    return None
+
+
+def work_summary(candidate: dict[str, Any], *, limit: int = 240) -> str | None:
+    """Concise summary of the actual work for opportunity cards."""
+    explicit = candidate.get("work_summary")
+    if isinstance(explicit, str) and explicit.strip():
+        return _clean_bound_text(decoded_text(explicit), limit)
+    excerpt = candidate.get("description_excerpt")
+    if isinstance(excerpt, str) and excerpt.strip():
+        focused = extract_work_excerpt(excerpt, limit=limit)
+        if focused:
+            return focused
+        stripped = re.sub(rf"^({_WORK_HEADING_RE.pattern})\s*:\s*", "", decoded_text(excerpt), flags=re.I)
+        return _clean_bound_text(stripped, limit)
+    requirements = candidate.get("requirements_text")
+    if isinstance(requirements, str) and requirements.strip():
+        return _clean_bound_text(decoded_text(requirements), limit)
+    return None
+
+
 def _extract_description(content: str | None, *, qualification_sections: str = "") -> DescriptionFacts:
     full = decoded_text(content)
     qualifications = decoded_text(qualification_sections)
@@ -219,6 +417,7 @@ def _extract_description(content: str | None, *, qualification_sections: str = "
             # Optional experience is not a minimum requirement.
             matches = [statement for statement in matches if not _optional_statement(statement)]
         result[field] = _bounded_statements(matches)
+    result["compensation_text"] = reliable_pay("\n".join(statements))
     result["requirements_text"] = _bounded_statements(requirement_statements, 2400)
     result["major_language"] = academic_major_language("\n".join(requirement_statements))
     # Degree statements at the end of long qualification lists must survive the

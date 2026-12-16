@@ -1,5 +1,5 @@
 // Studio side panels for screening checks, agent handoffs, and the header and skills.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
@@ -28,23 +28,36 @@ function ApplicationChoice({ version, value, onChange }: { version: Version; val
   );
 }
 
-export function ChecksPanel({ version, run }: { version: Version; run: Run }) {
+export function ChecksPanel({ version, run, active = true }: { version: Version; run: Run; active?: boolean }) {
   const [checks, setChecks] = useState<Checks | null>(null);
   const [posting, setPosting] = useState(version.posting_text);
   const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
   const load = useCallback(() => {
+    const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     api
       .checks(version.id, application || undefined)
-      .then(setChecks, (e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .then(
+        (next) => {
+          if (seq === seqRef.current) setChecks(next);
+        },
+        (e: Error) => {
+          if (seq === seqRef.current) setError(e.message);
+        },
+      )
+      .finally(() => {
+        if (seq === seqRef.current) setLoading(false);
+      });
   }, [version.id, application]);
 
-  useEffect(load, [load, version.updated_at]);
+  useEffect(() => {
+    if (active) load();
+  }, [active, load, version]);
 
   return (
     <div>

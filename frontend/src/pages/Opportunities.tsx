@@ -6,10 +6,14 @@ import AddPosting from "../opportunities/AddPosting";
 import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
 import Outreach from "../opportunities/Outreach";
-import { Facts, FitNotes } from "../opportunities/parts";
+import RecommendedDetail from "../opportunities/RecommendedDetail";
+import { homeWindows, type HomeWindow } from "../opportunities/homeClient";
+import { CardSummary, FitNotes } from "../opportunities/parts";
 import {
   discovery,
   isExplore,
+  isRecommended,
+  type BoardDetail,
   type BoardItem,
   type CollectionProgress,
   type CollectionSummary,
@@ -17,10 +21,12 @@ import {
   type HistoryEvent,
   type Options,
   type Page,
+  type PostingLookup,
+  type RecommendedItem,
 } from "../opportunities/client";
 
 const VIEWS = [
-  ["home", "Consider first"],
+  ["recommended", "Recommended"],
   ["active", "Saved"],
   ["waiting", "Waiting"],
   ["dismissed", "Dismissed"],
@@ -33,18 +39,21 @@ function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<
   const [, setParams] = useSearchParams();
   return (
     <div className="tabs" role="tablist" aria-label="Opportunity views">
-      {VIEWS.map(([key, label]) => (
-        <button
-          key={key}
-          role="tab"
-          aria-selected={view === key}
-          className={`tab ${view === key ? "active" : ""}`}
-          onClick={() => setParams({ view: key })}
-        >
-          {label}
-          {counts[key] != null ? ` (${counts[key]})` : ""}
-        </button>
-      ))}
+      {VIEWS.map(([key, label]) => {
+        const count = counts[key] ?? (key === "recommended" ? counts.home : undefined);
+        return (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={view === key}
+            className={`tab ${view === key ? "active" : ""}`}
+            onClick={() => setParams({ view: key })}
+          >
+            {label}
+            {count != null ? ` (${count})` : ""}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -70,11 +79,12 @@ export default function Opportunities() {
 
 function OpportunityBoard() {
   const [params, setParams] = useSearchParams();
-  const view = params.get("view") ?? "home";
+  const rawView = params.get("view");
+  const view = !rawView || rawView === "home" ? "recommended" : rawView;
+  const windowParam = params.get("window") ?? "";
   const selected = params.get("item");
   const [pageState, setPageState] = useState<{ query: string; page: Page } | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [summary, setSummary] = useState<CollectionSummary | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +101,7 @@ function OpportunityBoard() {
   const listParams = new URLSearchParams(params);
   listParams.delete("item");
   listParams.delete("add");
+  if (view !== "recommended") listParams.delete("window");
   listParams.set("view", view);
   const query = listParams.toString();
 
@@ -128,7 +139,7 @@ function OpportunityBoard() {
 
   useEffect(() => {
     let active = true;
-    discovery.counts().then(
+    discovery.counts(windowParam || undefined).then(
       (next) => {
         if (active) setCounts(next);
       },
@@ -139,20 +150,10 @@ function OpportunityBoard() {
     return () => {
       active = false;
     };
-  }, [generation]);
+  }, [generation, windowParam]);
 
   useEffect(() => {
     let active = true;
-    if (view === "home") {
-      discovery.summary().then(
-        (next) => {
-          if (active) setSummary(next);
-        },
-        () => {
-          if (active) setSummary(null);
-        },
-      );
-    }
     if (view === "history") {
       discovery.history().then(
         (next) => {
@@ -227,11 +228,18 @@ function OpportunityBoard() {
     setParams(next);
   };
 
-  const current = pageState && pageState.query === query && pageState.page.view === view ? pageState.page : null;
-  const collection = view === "explore" ? (current?.summary ?? null) : summary;
+  const current =
+    pageState &&
+    pageState.query === query &&
+    (pageState.page.view === view || (view === "recommended" && pageState.page.view === "home"))
+      ? pageState.page
+      : null;
+  const collection = view === "explore" ? (current?.summary ?? null) : null;
+  const activeWindow = (windowParam || current?.window || "3d") as HomeWindow;
   const offset = Number(params.get("offset") ?? 0);
   const open = selected ?? current?.items[0]?.opportunity_id ?? null;
-  const exploreItem = view === "explore" ? current?.items.find((i) => i.opportunity_id === open) : undefined;
+  const listedItem = current?.items.find((i) => i.opportunity_id === open);
+  const offPageOrMoved = Boolean(selected && current && !listedItem);
 
   return (
     <>
@@ -277,7 +285,25 @@ function OpportunityBoard() {
       <Notes page={current} summary={collection} view={view} />
       <div className="studio">
         <div className="studio-left card">
-          {view !== "home" && options && (
+          {view === "recommended" && (
+            <div className="row home-actions" style={{ marginBottom: 10 }}>
+              <label className="small">
+                Freshness{" "}
+                <select
+                  value={activeWindow}
+                  style={{ width: "auto" }}
+                  onChange={(e) => go({ window: e.target.value, offset: null, item: null })}
+                >
+                  {Object.entries(homeWindows).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+          {view !== "recommended" && options && (
             <Filters key={view} view={view} options={options} params={params} onApply={(next) => setParams({ view, ...next })} />
           )}
           {!current && !error && <p className="muted">Loading opportunities…</p>}
@@ -289,7 +315,13 @@ function OpportunityBoard() {
               aria-label={`View ${item.title ?? "untitled opportunity"}`}
               onClick={() => go({ item: item.opportunity_id })}
             >
-              {isExplore(item) ? <ExploreCard item={item} /> : <BoardCard item={item} home={view === "home"} />}
+              {isRecommended(item) ? (
+                <RecommendedCard item={item} />
+              ) : isExplore(item) ? (
+                <ExploreCard item={item} />
+              ) : (
+                <BoardCard item={item} home={view === "recommended"} />
+              )}
             </button>
           ))}
           {current && (
@@ -324,11 +356,25 @@ function OpportunityBoard() {
           )}
         </div>
         <div className="card">
-          {view === "explore" ? (
-            exploreItem && isExplore(exploreItem) ? (
+          {offPageOrMoved && selected ? (
+            <DeepLinkDetail
+              key={`${selected}:${view}:${activeWindow}`}
+              id={selected}
+              view={view}
+              window={activeWindow}
+              options={options}
+              onOpenLocation={(loc, id) => setParams({ view: loc, item: id })}
+              onChanged={reload}
+              onForgotten={() => {
+                go({ item: null });
+                reload();
+              }}
+            />
+          ) : view === "explore" ? (
+            listedItem && isExplore(listedItem) ? (
               <ExploreDetail
-                key={exploreItem.opportunity_id}
-                item={exploreItem}
+                key={listedItem.opportunity_id}
+                item={listedItem}
                 onBoard={(id) => {
                   setParams({ view: "all", item: id });
                   reload();
@@ -337,11 +383,37 @@ function OpportunityBoard() {
             ) : (
               <p className="muted">Select a lead. Public source text appears here.</p>
             )
+          ) : view === "recommended" && listedItem && isRecommended(listedItem) ? (
+            listedItem.on_board && options ? (
+              <BoardDetailView
+                key={listedItem.opportunity_id}
+                id={listedItem.opportunity_id}
+                options={options}
+                currentView="recommended"
+                onOpenLocation={(loc, id) => setParams({ view: loc, item: id })}
+                onChanged={reload}
+                onForgotten={() => {
+                  go({ item: null });
+                  reload();
+                }}
+              />
+            ) : (
+              <RecommendedDetail
+                key={listedItem.opportunity_id}
+                item={listedItem}
+                onChanged={(next) => {
+                  if (next === null) go({ item: null });
+                  reload();
+                }}
+              />
+            )
           ) : open && options ? (
             <BoardDetailView
               key={open}
               id={open}
               options={options}
+              currentView={view}
+              onOpenLocation={(loc, id) => setParams({ view: loc, item: id })}
               onChanged={reload}
               onForgotten={() => {
                 go({ item: null });
@@ -349,7 +421,7 @@ function OpportunityBoard() {
               }}
             />
           ) : (
-            <p className="muted">Select an opportunity. Imported review facts and actions appear here.</p>
+            <p className="muted">Select an opportunity. Full source text and actions appear here.</p>
           )}
         </div>
       </div>
@@ -357,9 +429,74 @@ function OpportunityBoard() {
   );
 }
 
+function DeepLinkDetail({
+  id,
+  view,
+  window: activeWindow,
+  options,
+  onOpenLocation,
+  onChanged,
+  onForgotten,
+}: {
+  id: string;
+  view: string;
+  window: HomeWindow;
+  options: Options | null;
+  onOpenLocation: (location: string, id: string) => void;
+  onChanged: () => void;
+  onForgotten: () => void;
+}) {
+  const [lookup, setLookup] = useState<PostingLookup | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLookup(null);
+    setError(null);
+    discovery.posting(id, activeWindow, controller.signal).then(setLookup, (e: Error) => {
+      if (!controller.signal.aborted && e.name !== "AbortError") setError(e.message);
+    });
+    return () => controller.abort();
+  }, [id, activeWindow]);
+
+  if (error) return <ErrorNote error={error} />;
+  if (!lookup) return <p className="muted">Loading opportunity…</p>;
+
+  if (lookup.source === "board" && options) {
+    return (
+      <BoardDetailView
+        id={id}
+        options={options}
+        initialItem={lookup.item as BoardDetail}
+        currentView={view}
+        onOpenLocation={onOpenLocation}
+        onChanged={onChanged}
+        onForgotten={onForgotten}
+      />
+    );
+  }
+  const movedNote =
+    lookup.location !== view
+      ? lookup.location === "explore"
+        ? "Outside this freshness window — available in Explore."
+        : `Currently in ${lookup.location_label}.`
+      : undefined;
+  return (
+    <RecommendedDetail
+      item={lookup.item as RecommendedItem}
+      locationNote={movedNote}
+      locationTarget={
+        lookup.location !== view ? { location: lookup.location, label: lookup.location_label } : undefined
+      }
+      onOpenLocation={onOpenLocation}
+      onChanged={() => onChanged()}
+    />
+  );
+}
+
 function Notes({ page, summary, view }: { page: Page | null; summary: CollectionSummary | null; view: string }) {
   const notes: string[] = [];
-  if ((view === "home" || view === "explore") && summary) {
+  if (view === "explore" && summary) {
     if (summary.error) notes.push(summary.not_collected ? summary.error : `Explore unavailable: ${summary.error}`);
     else if (summary.coverage) {
       const c = summary.coverage;
@@ -379,10 +516,9 @@ function Notes({ page, summary, view }: { page: Page | null; summary: Collection
       );
     }
   }
-  if (view === "home") {
+  if (view === "recommended" && page && !page.not_collected) {
     notes.push(
-      "Only successfully imported review decisions appear here. A failed or absent review never means the queue has " +
-        "nothing worth doing. Collected leads and preliminary screening are in Explore.",
+      "Ranked from collected leads using local fit and any completed AI evaluations. Imported reviews are shown as optional evidence when present.",
     );
   }
   if (page?.excluded_by_rules) {
@@ -403,11 +539,10 @@ function Notes({ page, summary, view }: { page: Page | null; summary: Collection
 
 function EmptyList({ view, page }: { view: string; page: Page }) {
   let message = "Try another board view or clear your filters.";
-  if (view === "home") {
-    message =
-      page.reviewed_count === 0
-        ? "No AI review has been imported yet. Explore the full queue; no reviewed items does not mean there is nothing worth doing. If review import failed, correct it and retry."
-        : "No imported review currently calls for action. Explore still shows unreviewed leads.";
+  if (view === "recommended") {
+    message = page.not_collected
+      ? "No leads collected yet. Use Collect now to gather opportunities."
+      : "No recommended roles in this freshness window. Try a wider window or check Explore.";
   } else if (view === "explore") {
     if (page.summary?.not_collected) message = "Explore fills in after the first collection.";
     else if (page.summary?.error) message = "Explore is unavailable until a valid current export is selected.";
@@ -416,24 +551,45 @@ function EmptyList({ view, page }: { view: string; page: Page }) {
   return <p className="empty">{message}</p>;
 }
 
+function RecommendedCard({ item }: { item: RecommendedItem }) {
+  return (
+    <>
+      <strong>{item.title ?? "Untitled opportunity"}</strong>
+      <CardSummary
+        organization={item.organization}
+        location_text={item.location_text}
+        compensation_text={item.compensation_text}
+        deadline={item.deadline}
+        work_summary={item.work_summary}
+        description_excerpt={item.description_excerpt}
+        requirements_text={item.requirements_text}
+      />
+      <span>
+        {item.urgent && <Badge tone="warning">due soon</Badge>}{" "}
+        {item.assessment && <Badge tone="neutral">AI: {item.assessment.assessment}</Badge>}{" "}
+        {item.watched && <Badge tone="neutral">watched</Badge>}{" "}
+        {item.review_status === "reviewed" && <Badge tone="neutral">reviewed</Badge>}{" "}
+        {item.on_board && <Badge tone="neutral">on board</Badge>}
+      </span>
+      <FitNotes item={item} />
+    </>
+  );
+}
+
 function BoardCard({ item, home }: { item: BoardItem; home: boolean }) {
-  const unknowns = [
-    ["availability", item.availability],
-    ["eligibility", item.eligibility?.conclusion],
-    ["exact deadline", item.exact_deadline],
-  ]
-    .filter(([, value]) => !value || value === "unknown")
-    .map(([label]) => label);
   return (
     <>
       <span className="muted small">
         {item.lane} / {words(item.board_state ?? "unknown")}
       </span>
       <strong>{item.title ?? "Untitled opportunity"}</strong>
-      <span className="muted small">
-        {item.organization ?? "Organization unknown"}
-        {item.deadline && ` · due ${item.deadline.date}${item.deadline.source === "stated" ? " (unverified)" : ""}`}
-      </span>
+      <CardSummary
+        organization={item.organization}
+        location_text={item.card_location ?? item.location_text}
+        compensation_text={item.card_pay ?? item.compensation_text}
+        deadline={item.deadline}
+        work_summary={item.card_work ?? item.work_summary}
+      />
       <span>
         <Badge tone="neutral">{words(item.availability)}</Badge> <StatusBadge status={item.application_status} />
         {item.review.custom?.assistant_run && <Badge tone="neutral">{item.board_state === "active" ? "AI pick" : "AI deferral"}</Badge>}
@@ -445,24 +601,15 @@ function BoardCard({ item, home }: { item: BoardItem; home: boolean }) {
         )}
       </span>
       <FitNotes item={item} />
-      {home && (
-        <>
-          <span className="small">
-            Why selected: {item.review.custom?.assistant_reason ?? ((item.review.reason_codes ?? []).map(words).join(", ") || "reviewer reason not recorded")}
-          </span>
-          <span className="small muted">
-            AI-reported official-page check: {item.verified_facts.checked_at ?? "Unknown"}; availability {item.availability};
-            eligibility {item.eligibility?.conclusion ?? "unknown"}. Unknown:{" "}
-            {unknowns.length ? unknowns.join(", ") : "none of these fields"}.
-          </span>
-          <span className="small">Next: {item.next_action}</span>
-        </>
-      )}
+      {home && item.next_action && <span className="small">Next: {item.next_action}</span>}
     </>
   );
 }
 
 function ExploreCard({ item }: { item: ExploreItem }) {
+  const deadline =
+    item.deadline ??
+    (item.stated_deadline ? { date: item.stated_deadline, time: null, time_zone: null, source: "stated" as const } : null);
   return (
     <>
       <span className="muted small">
@@ -470,23 +617,26 @@ function ExploreCard({ item }: { item: ExploreItem }) {
         {item.on_board && " / on your board"}
       </span>
       <strong>{item.title ?? "Untitled opportunity"}</strong>
-      <span className="muted small">{item.organization ?? "Unknown"}</span>
-      <span className="muted small">First found: {item.first_seen?.slice(0, 10) ?? "Unknown"}</span>
+      <CardSummary
+        organization={item.organization}
+        location_text={item.location_text}
+        compensation_text={item.compensation_text}
+        deadline={deadline}
+        work_summary={item.work_summary}
+        description_excerpt={item.description_excerpt}
+        requirements_text={item.requirements_text}
+      />
       <span>
         <Badge tone="neutral">{words(item.routing_state ?? "unknown")}</Badge>{" "}
         <Badge tone="neutral">{words(item.engagement_type ?? "unknown")}</Badge>
+        {item.screening && (
+          <>
+            {" "}
+            <Badge tone="neutral">{words(item.screening.state)}</Badge>
+          </>
+        )}
       </span>
       <FitNotes item={item} />
-      {item.screening && (
-        <Facts
-          rows={[
-            ["Screening", `${words(item.screening.state)} · ${words(item.screening.lane)}`],
-            ["Research", item.research_status],
-            ["Opportunity focus", item.screening.focus.match],
-            ["Next review", item.review_selection?.action],
-          ]}
-        />
-      )}
     </>
   );
 }

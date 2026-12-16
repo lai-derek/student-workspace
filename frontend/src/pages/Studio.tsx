@@ -32,66 +32,141 @@ export default function Studio() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("edit");
+  const [visitedTabs, setVisitedTabs] = useState<Record<Tab, boolean>>({
+    edit: true,
+    header: false,
+    checks: false,
+    ai: false,
+  });
   const [error, setError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [renderTick, setRenderTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const settingsTimer = useRef<number | undefined>(undefined);
+  const currentVersionIdRef = useRef(versionId);
+  currentVersionIdRef.current = versionId;
+  const saveSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const pendingSavesRef = useRef(0);
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
+    window.clearTimeout(settingsTimer.current);
+    saveSeqRef.current += 1;
+    previewSeqRef.current += 1;
+    pendingSavesRef.current = 0;
+    setBusy(false);
     setError(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
     setVersion(null);
     setPreview(null);
-    api.version(versionId).then(
+    setSelected(null);
+    setEditing(null);
+    setEditingEntry(null);
+    setTab("edit");
+    setVisitedTabs({ edit: true, header: false, checks: false, ai: false });
+    api.version(versionId, controller.signal).then(
       (v) => {
         if (!active) return;
         setVersion(v);
         setSettings(v.settings);
       },
       (e: Error) => {
-        if (active) setError(e.message);
+        if (active && e.name !== "AbortError") setError(e.message);
       },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(settingsTimer.current);
+    };
   }, [versionId]);
 
   // Recompile the preview whenever the version changes; a newer request cancels an older one.
   useEffect(() => {
     if (!version) return;
+    const seq = ++previewSeqRef.current;
     const controller = new AbortController();
+    setPreviewLoading(true);
+    setPreviewError(null);
     api.preview(version.id, controller.signal).then(
-      setPreview,
+      (nextPreview) => {
+        if (seq !== previewSeqRef.current) return;
+        setPreview(nextPreview);
+        setPreviewError(null);
+        setPreviewLoading(false);
+      },
       (e: Error) => {
-        if (e.name !== "AbortError") setError(e.message);
+        if (e.name === "AbortError" || seq !== previewSeqRef.current) return;
+        setPreview(null);
+        setPreviewError(e.message || "Preview failed");
+        setPreviewLoading(false);
       },
     );
-    return () => controller.abort();
-  }, [version?.id, version?.updated_at, version?.template]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      previewSeqRef.current += 1;
+      controller.abort();
+    };
+  }, [version, renderTick]);
+
+  const refreshPreview = useCallback(() => {
+    setPreviewError(null);
+    setRenderTick((t) => t + 1);
+  }, []);
+
+  const onPreviewError = useCallback((message: string) => {
+    setPreview(null);
+    setPreviewError(message || "Preview failed");
+    setPreviewLoading(false);
+  }, []);
+
+  const openTab = useCallback((nextTab: Tab) => {
+    setTab(nextTab);
+    setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+  }, []);
 
   const run = useCallback(async (action: () => Promise<Version>) => {
+    const targetVersionId = currentVersionIdRef.current;
+    const seq = ++saveSeqRef.current;
+    pendingSavesRef.current += 1;
     setBusy(true);
     setError(null);
     try {
       const next = await action();
-      setVersion(next);
-      setSettings(next.settings);
+      if (currentVersionIdRef.current === targetVersionId && seq === saveSeqRef.current) {
+        setVersion(next);
+        setSettings(next.settings);
+        setRenderTick((t) => t + 1);
+      }
     } catch (e) {
-      setError((e as Error).message);
+      if (currentVersionIdRef.current === targetVersionId && seq === saveSeqRef.current) {
+        setError((e as Error).message);
+      }
     } finally {
-      setBusy(false);
+      pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+      if (pendingSavesRef.current === 0) setBusy(false);
     }
   }, []);
 
   function changeSetting(key: keyof Settings, value: number) {
     if (!settings || !version) return;
-    setSettings({ ...settings, [key]: value });
+    const nextSettings = { ...settings, [key]: value };
+    const targetVersionId = version.id;
+    setSettings(nextSettings);
     window.clearTimeout(settingsTimer.current);
-    settingsTimer.current = window.setTimeout(() => run(() => api.setSettings(version.id, { [key]: value })), 250);
+    settingsTimer.current = window.setTimeout(
+      () => void run(() => api.setSettings(targetVersionId, nextSettings)),
+      250,
+    );
   }
 
   function onPreviewSelect(id: string) {
     setSelected(id);
-    setTab("edit");
+    openTab("edit");
     const row = document.querySelector(`[data-bullet="${id}"], [data-entry="${id}"]`);
     row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
@@ -102,7 +177,7 @@ export default function Studio() {
       setSelected(id);
       setEditing(id);
     } else if (isEntry(version, id)) {
-      setTab("edit");
+      openTab("edit");
       setSelected(id);
       setEditingEntry(id);
     }
@@ -239,13 +314,14 @@ export default function Studio() {
                 ["ai", "Agent handoff"],
               ] as const
             ).map(([key, label]) => (
-              <button key={key} className={`tab ${tab === key ? "active" : ""}`} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}>
+              <button key={key} className={`tab ${tab === key ? "active" : ""}`} role="tab" aria-selected={tab === key} onClick={() => openTab(key)}>
                 {label}
               </button>
             ))}
           </div>
-          {tab === "edit" && (
+          <div role="tabpanel" hidden={tab !== "edit"}>
             <Outline
+              key={version.id}
               version={version}
               selected={selected}
               onSelect={setSelected}
@@ -253,26 +329,50 @@ export default function Studio() {
               editingEntry={editingEntry}
               setEditingEntry={setEditingEntry}
             />
+          </div>
+          {visitedTabs.header && (
+            <div role="tabpanel" hidden={tab !== "header"}>
+              <HeaderPanel key={version.id} version={version} run={run} />
+            </div>
           )}
-          {tab === "header" && <HeaderPanel key={version.id} version={version} run={run} />}
-          {tab === "checks" && <ChecksPanel key={version.id} version={version} run={run} />}
-          {tab === "ai" && <AskAiPanel key={version.id} version={version} run={run} />}
+          {visitedTabs.checks && (
+            <div role="tabpanel" hidden={tab !== "checks"}>
+              <ChecksPanel key={version.id} version={version} run={run} active={tab === "checks"} />
+            </div>
+          )}
+          {visitedTabs.ai && (
+            <div role="tabpanel" hidden={tab !== "ai"}>
+              <AskAiPanel key={version.id} version={version} run={run} />
+            </div>
+          )}
         </div>
-        <div className="studio-right">
+        <div className="studio-right" aria-busy={previewLoading}>
           <div className="preview-status">
-            {preview && fillLabel && (
+            {preview && !previewError && fillLabel && (
               <Meter value={preview.pages > 1 ? 1 : preview.fill} label={fillLabel} warnAbove={preview.pages > 1 ? 1 : 1.01} />
             )}
             {busy && <span className="small muted" role="status">Saving…</span>}
-            {!preview && !error && <span className="small muted">Preparing preview…</span>}
+            {!busy && previewLoading && (
+              <span className="small muted" role="status">
+                {preview ? "Updating preview…" : "Preparing preview…"}
+              </span>
+            )}
           </div>
-          {!!preview?.warnings.length && (
+          {previewError && (
+            <div className="error-note" role="alert">
+              <span>Preview failed: {previewError}</span>
+              <Button size="small" onClick={refreshPreview} disabled={previewLoading}>
+                Retry preview
+              </Button>
+            </div>
+          )}
+          {!!preview?.warnings.length && !previewError && (
             <details className="small">
               <summary>Preview warnings</summary>
               <ul>{[...new Set(preview.warnings)].map((warning) => <li key={warning}>{warning}</li>)}</ul>
             </details>
           )}
-          {preview && (
+          {preview && !previewError && (
             <PdfPreview
               preview={preview}
               marginIn={version.settings.margin}
@@ -280,6 +380,7 @@ export default function Studio() {
               editing={editing}
               onSelect={onPreviewSelect}
               onEdit={onPreviewEdit}
+              onError={onPreviewError}
               renderEditor={(id) => {
                 const bullet = findBullet(version, id);
                 return bullet ? (
@@ -292,7 +393,7 @@ export default function Studio() {
               }}
             />
           )}
-          {preview && <p className="small muted">Double-click a bullet or entry in the preview to edit it.</p>}
+          {preview && !previewError && <p className="small muted">Double-click a bullet or entry in the preview to edit it.</p>}
         </div>
       </div>
     </>

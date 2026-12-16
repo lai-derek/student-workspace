@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, type Application, type Deadline } from "../api";
 import { Button, Card, ErrorNote, StatusBadge } from "../kit";
+import { reliablePay, workSummary } from "../opportunities/cardFormat";
 import { discovery, type CollectionProgress } from "../opportunities/client";
 import { home, homeWindows, type HomeDashboard, type HomePick, type HomeWindow } from "../opportunities/homeClient";
-import { SafeLink } from "../opportunities/parts";
 import { useFolderChoice } from "./Applications";
 
-const explore = "/opportunities?view=explore";
 const outreach = "/opportunities?view=outreach";
 const companyLink = (id: string) => outreach + "&company=" + encodeURIComponent(id);
 const boardLink = (id: string) => "/opportunities?view=active&item=" + encodeURIComponent(id);
+const recommendedLink = (win: HomeWindow, id?: string) =>
+  "/opportunities?view=recommended&window=" + encodeURIComponent(win) + (id ? "&item=" + encodeURIComponent(id) : "");
 
 function localDay(date = new Date()) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
@@ -21,18 +22,22 @@ function deadlineDetail(deadline: Deadline) {
   return [deadline.time ?? "time unknown", deadline.time_zone ?? "time zone unknown", source].join(" · ");
 }
 
-function Pick({ item, busy, act }: {
+function Pick({ item, busy, postingUrl, onSelect, act }: {
   item: HomePick;
   busy: boolean;
+  postingUrl: string;
+  onSelect: (id: string) => void;
   act: (item: HomePick, action: "save" | "dismiss" | "start") => void;
 }) {
+  const pay = reliablePay(item.compensation_text);
+  const work = workSummary(item);
+  const meta = [item.organization || "Employer unknown", item.location_text, pay].filter(Boolean).join(" · ");
   return (
-    <li className="home-pick">
+    <li className="home-pick" onMouseDown={() => onSelect(item.opportunity_id)} onFocus={() => onSelect(item.opportunity_id)}>
       <article>
-        <h3>{item.canonical_url && /^https?:\/\/[^\s]+$/i.test(item.canonical_url)
-          ? <SafeLink href={item.canonical_url}>{item.title || "Untitled opportunity"}</SafeLink>
-          : item.title || "Untitled opportunity"}</h3>
-        <p>{[item.organization, item.location_text, item.compensation_text].filter(Boolean).join(" · ")}</p>
+        <h3>{item.title || "Untitled opportunity"}</h3>
+        <p>{meta}</p>
+        {work && <p className="card-work small">{work}</p>}
         <p>{item.why}</p>
         {item.assessment && <p className="small">AI found {item.assessment.assessment} fit. {item.assessment.reason}</p>}
         {item.assessment_state === "stale" && <p className="muted small">Local fit shown. Earlier AI evaluation is out of date.</p>}
@@ -50,6 +55,7 @@ function Pick({ item, busy, act }: {
           <Button size="small" disabled={busy} onClick={() => act(item, "save")}>Save</Button>
           <Button size="small" disabled={busy} onClick={() => act(item, "dismiss")}>Dismiss</Button>
           <Button size="small" variant="primary" disabled={busy} onClick={() => act(item, "start")}>Start application</Button>
+          <Link className="btn btn-small" to={postingUrl} onClick={() => onSelect(item.opportunity_id)}>View posting</Link>
         </div>
       </article>
     </li>
@@ -59,6 +65,7 @@ function Pick({ item, busy, act }: {
 function useDashboardPicks() {
   const [data, setData] = useState<HomeDashboard>();
   const [window, setWindow] = useState<HomeWindow>();
+  const [selectedId, setSelectedId] = useState<string>();
   const [progress, setProgress] = useState<CollectionProgress>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -69,6 +76,10 @@ function useDashboardPicks() {
   const folder = useFolderChoice((application) => navigate(`/applications/${application.application_id}`));
   const running = progress?.status === "running";
   const evaluating = progress?.evaluating;
+  const activeWindow: HomeWindow = window ?? data?.window ?? "3d";
+  const targetId = selectedId && data?.items.some((item) => item.opportunity_id === selectedId)
+    ? selectedId
+    : data?.items[0]?.opportunity_id;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,11 +148,20 @@ function useDashboardPicks() {
         <Card title="Due by tomorrow">
           <TaskList tasks={urgentTasks} />
           <ul className="home-picks">
-            {data?.items.filter((item) => item.urgent).map((item) => <Pick key={item.opportunity_id} item={item} busy={busy} act={act} />)}
+            {data?.items.filter((item) => item.urgent).map((item) => (
+              <Pick
+                key={item.opportunity_id}
+                item={item}
+                busy={busy}
+                postingUrl={recommendedLink(activeWindow, item.opportunity_id)}
+                onSelect={setSelectedId}
+                act={act}
+              />
+            ))}
           </ul>
         </Card>
       )}
-      <Card title="New opportunities" actions={<Link to={explore}>View all in Explore</Link>}>
+      <Card title="New opportunities" actions={<Link to={recommendedLink(activeWindow, targetId)}>View all</Link>}>
         <div className="row home-actions">
           <label>Freshness{" "}
             <select value={window ?? data?.window ?? "3d"} onChange={(event) => setWindow(event.target.value as HomeWindow)}>
@@ -187,7 +207,16 @@ function useDashboardPicks() {
         {!data && !error && <p className="muted">Loading opportunities…</p>}
         {data && !data.items.length && !data.errors.opportunities && <p>{data.collection.last_success ? "No worthwhile new leads in this window." : "Refresh the collection to look for opportunities."}</p>}
         <ul className="home-picks">
-          {data?.items.filter((item) => !item.urgent).map((item) => <Pick key={item.opportunity_id} item={item} busy={busy} act={act} />)}
+          {data?.items.filter((item) => !item.urgent).map((item) => (
+            <Pick
+              key={item.opportunity_id}
+              item={item}
+              busy={busy}
+              postingUrl={recommendedLink(activeWindow, item.opportunity_id)}
+              onSelect={setSelectedId}
+              act={act}
+            />
+          ))}
         </ul>
       </Card>
     </>

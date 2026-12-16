@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
 from student_workspace.studio.store import Studio
 from student_workspace.web.app import create_app
@@ -291,3 +293,129 @@ def test_evidence_import_and_links(api) -> None:
     linked = project_bullets(client.get(f"/versions/{version['id']}"))[1]["evidence"]  # type: ignore[arg-type]
     assert linked[0]["title"] == "Nine models"
     client.post("/evidence/import", {"path": "../outside.md"}, status=400)
+
+
+def _pdf_text(pdf: bytes) -> str:
+    reader = PdfReader(io.BytesIO(pdf))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def test_shared_entry_edit_invalidates_preview_across_versions(api) -> None:
+    client, _root = api
+    v1 = client.post("/resumes", {"resume_name": "Acme", "name": "Alex Rivera"})
+    v1_id = v1["id"]  # type: ignore[index]
+    v1 = client.post(f"/versions/{v1_id}/sections", {"title": "Education", "kind": "education"})
+    sec_id = v1["sections"][0]["id"]  # type: ignore[index]
+    v1 = client.post(
+        f"/versions/{v1_id}/sections/{sec_id}/entries",
+        {"kind": "education", "title": "Old College", "subtitle": "B.S. Computer Science", "dates": "2026"},
+    )
+    entry_id = v1["sections"][0]["entries"][0]["id"]  # type: ignore[index]
+    v2 = client.post("/resumes", {"resume_name": "Globex", "name": "Alex Rivera", "copy_from": v1_id})
+    v2_id = v2["id"]  # type: ignore[index]
+
+    for vid in (v1_id, v2_id):
+        preview = client.get(f"/versions/{vid}/preview")
+        text = _pdf_text(base64.b64decode(preview["pdf_base64"]))  # type: ignore[index]
+        assert "Old College" in text
+
+    client.post(f"/versions/{v1_id}/entries/{entry_id}", {"title": "New College"})
+
+    for vid in (v1_id, v2_id):
+        preview = client.get(f"/versions/{vid}/preview")
+        text = _pdf_text(base64.b64decode(preview["pdf_base64"]))  # type: ignore[index]
+        assert "New College" in text
+        assert "Old College" not in text
+
+
+def test_render_cache_covers_all_inputs_and_matches_download_and_attachment(api) -> None:
+    client, root = api
+    v1 = imported(client)
+    vid = v1["id"]  # type: ignore[index]
+    v2 = client.post("/resumes", {"resume_name": "Globex", "name": "Alex Rivera", "copy_from": vid})
+    v2_id = v2["id"]  # type: ignore[index]
+
+    # Warm the cache for both versions before editing.
+    client.get(f"/versions/{vid}/preview")
+    client.get(f"/versions/{v2_id}/preview")
+
+    edu_entry = v1["sections"][0]["entries"][0]  # type: ignore[index]
+    proj_sec = v1["sections"][1]  # type: ignore[index]
+    proj_entry = proj_sec["entries"][0]  # type: ignore[index]
+    b1, b2 = proj_entry["bullets"]
+
+    # Edit education, dates, header, skills, bullets (local + save-to-library),
+    # order, visibility, template, and settings.
+    client.post(
+        f"/versions/{vid}/entries/{edu_entry['id']}",
+        {"title": "Updated Institute", "dates": "Expected May 2029"},
+    )
+    client.post(
+        f"/versions/{vid}/header",
+        {
+            "name": "Jordan Taylor",
+            "contact": [{"text": "jordan@example.edu", "url": "mailto:jordan@example.edu"}],
+        },
+    )
+    client.post(f"/versions/{vid}/skills", [{"label": "Languages", "value": "Python, Typst"}])
+    client.post(f"/versions/{vid}/bullets/{b1['id']}/edit", {"text": "Shipped shared library bullet."})
+    client.post(f"/versions/{vid}/bullets/{b1['id']}/save-to-library")
+    client.post(f"/versions/{vid}/move", {"kind": "bullet", "id": b2["id"], "position": 0})
+    client.post(f"/versions/{vid}/hide", {"kind": "bullet", "id": b2["id"], "hidden": True})
+    client.post(f"/versions/{vid}/template", {"template": "modern"})
+    client.post(f"/versions/{vid}/settings", {"font_size": 11.0, "margin": 0.6})
+
+    preview = client.get(f"/versions/{vid}/preview")
+    preview_pdf = base64.b64decode(preview["pdf_base64"])  # type: ignore[index]
+    preview_text = _pdf_text(preview_pdf)
+    for expected in (
+        "Updated Institute",
+        "Expected May 2029",
+        "Jordan Taylor",
+        "Python, Typst",
+        "Shipped shared library bullet.",
+    ):
+        assert expected in preview_text
+    assert b2["text"] not in preview_text
+
+    # Shared entry & library bullet edits must also invalidate the other version's cached preview.
+    v2_preview_text = _pdf_text(base64.b64decode(client.get(f"/versions/{v2_id}/preview")["pdf_base64"]))  # type: ignore[index]
+    assert "Updated Institute" in v2_preview_text
+    assert "Shipped shared library bullet." in v2_preview_text
+
+    # Checks must inspect the same updated PDF.
+    client.post(f"/versions/{vid}/posting", {"text": "Updated Institute Typst"})
+    checks = client.get(f"/versions/{vid}/checks")
+    assert checks["parse"]["result"] == "ok"  # type: ignore[index]
+    terms = {t["term"]: t["covered"] for t in checks["keywords"]["terms"]}  # type: ignore[index]
+    assert terms["Typst"]
+
+    # Download PDF and attached application PDF must match the preview bytes & extracted text.
+    download_resp = client.client.get(f"/api/studio/versions/{vid}/download/pdf")
+    assert download_resp.status_code == 200
+    download_pdf = download_resp.content
+
+    app_resp = client.client.post(
+        "/api/applications",
+        json={"title": "Acme Internship"},
+        headers={"origin": BASE, CSRF_HEADER: "1"},
+    )
+    assert app_resp.status_code == 200, app_resp.text
+    app_id = app_resp.json()["application_id"]
+    link_resp = client.client.post(
+        f"/api/applications/{app_id}/resume",
+        json={"version_id": vid},
+        headers={"origin": BASE, CSRF_HEADER: "1"},
+    )
+    assert link_resp.status_code == 200, link_resp.text
+    attach_resp = client.client.post(
+        f"/api/applications/{app_id}/drafting/resume-pdf",
+        json={"version_id": vid},
+        headers={"origin": BASE, CSRF_HEADER: "1"},
+    )
+    assert attach_resp.status_code == 200, attach_resp.text
+    attached_path = root / attach_resp.json()["attached"]
+    attached_pdf = attached_path.read_bytes()
+
+    assert preview_pdf == download_pdf == attached_pdf
+    assert _pdf_text(preview_pdf) == _pdf_text(download_pdf) == _pdf_text(attached_pdf)

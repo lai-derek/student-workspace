@@ -7,23 +7,42 @@ import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
 import { useFolderChoice } from "../pages/Applications";
 import { Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
 
+const VIEW_LABELS: Record<string, string> = {
+  recommended: "Recommended",
+  active: "Saved",
+  waiting: "Waiting",
+  dismissed: "Dismissed",
+  history: "History",
+  explore: "Explore",
+};
+
 export default function BoardDetailView({
   id,
   options,
+  initialItem,
+  currentView,
+  onOpenLocation,
   onChanged,
   onForgotten,
 }: {
   id: string;
   options: Options;
+  initialItem?: BoardDetail | null;
+  currentView?: string;
+  onOpenLocation?: (location: string, id: string) => void;
   onChanged: () => void;
   onForgotten: () => void;
 }) {
   const navigate = useNavigate();
-  const [item, setItem] = useState<BoardDetail | null>(null);
+  const [item, setItem] = useState<BoardDetail | null>(initialItem ?? null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const load = useCallback(() => discovery.item(id).then(setItem, (e: Error) => setError(e.message)), [id]);
   useEffect(() => {
+    if (initialItem && initialItem.opportunity_id === id) {
+      setItem(initialItem);
+      return;
+    }
     let active = true;
     discovery.item(id).then(
       (next) => {
@@ -36,7 +55,7 @@ export default function BoardDetailView({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, initialItem]);
 
   const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
     navigate(`/applications/${application.application_id}`),
@@ -58,9 +77,27 @@ export default function BoardDetailView({
   const evidence = item.review.official_evidence ?? {};
   const aiRun = item.review.custom?.assistant_run;
   const open = item.application?.open ? item.application : null;
+  const movedElsewhere =
+    currentView &&
+    ["active", "waiting", "dismissed", "history", "recommended", "explore"].includes(currentView) &&
+    item.lane !== currentView &&
+    !(currentView === "recommended" && item.lane === "active" && !item.added && !item.application);
+  const locationLabel = VIEW_LABELS[item.lane] ?? words(item.lane);
 
   return (
     <section aria-label="Opportunity detail">
+      {movedElsewhere && (
+        <div className="row small" role="status" style={{ marginBottom: 8 }}>
+          <span>
+            {item.lane === "active" ? "Saved on your board (Saved)." : `Moved to ${locationLabel}.`}
+          </span>
+          {onOpenLocation && (
+            <Button size="small" onClick={() => onOpenLocation(item.lane, item.opportunity_id)}>
+              Open in {locationLabel}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="row">
         <h2 className="grow">{item.title ?? "Untitled opportunity"}</h2>
         {aiRun && <Link to={`/assistant/runs/${aiRun}`}>
@@ -136,6 +173,12 @@ export default function BoardDetailView({
       </p>
       <h3>Collected from</h3>
       <Sources rows={item.provenance} />
+      {item.snapshot && !item.added_text && (
+        <details style={{ marginTop: 8 }}>
+          <summary>View posting</summary>
+          <SourceSays candidate={item.snapshot} />
+        </details>
+      )}
       {item.added && (
         <>
           <h3>Added by you</h3>
@@ -149,7 +192,6 @@ export default function BoardDetailView({
           </p>
           {item.added_text && <p className="small prewrap">{item.added_text}</p>}
           {item.screening && <ScreeningDetails screening={item.screening} />}
-          {item.snapshot && !item.added_text && <SourceSays candidate={item.snapshot} />}
         </>
       )}
 

@@ -40,9 +40,9 @@ def test_every_view_has_its_list_counts_and_notes(board):
         view: list_workspace_board(root, view=view)["total"]
         for view in ("active", "waiting", "dismissed", "history")
     }
-    home = app.get("/items", view="home")
-    assert home["total"] == counts["home"] and home["reviewed_count"] == 4
-    assert all(item["next_action"] for item in home["items"])
+    recommended = app.get("/items", view="recommended")
+    assert recommended["total"] == counts["recommended"] == counts["home"]
+    assert app.get("/items", view="home")["total"] == recommended["total"]
     saved = app.get("/items", view="active")
     # Saved lists what a review promoted before what still needs research.
     states = [item["board_state"] for item in saved["items"]]

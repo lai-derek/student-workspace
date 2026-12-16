@@ -725,3 +725,14 @@ def test_commands_use_the_same_record(root: Path, capsys: pytest.CaptureFixture[
     request = json.loads(capsys.readouterr().out)
     assert request["links"] == [{"kind": "application", "id": identifier}]
     assert main(["apply", "request", str(root), "essay", "Draft it"]) == 1
+
+
+def test_start_application_with_link_only_derives_title_and_folder(root: Path) -> None:
+    application = records.start_application(root, link="https://synthetic.example/roles/hardware-intern")
+    assert application["link"] == "https://synthetic.example/roles/hardware-intern"
+    assert application["title"] == "hardware intern (synthetic.example)"
+    assert application["path"] == "applications/hardware-intern-synthetic-example"
+    record = stored(root, application)
+    jsonschema.validate(record, SCHEMA, format_checker=jsonschema.FormatChecker())
+    with pytest.raises(ApplicationError, match="http"):
+        records.start_application(root, link="not-a-link")

@@ -239,3 +239,46 @@ def test_successful_full_refresh_clears_removed_constraints_but_missing_text_pre
     assert after["required_degree"] == "unknown"
     assert "requirements-changed" in after["last_change_events_json"]
     conn.close()
+
+
+def test_compensation_excludes_funding_valuation_benefits_and_uncertain_pay():
+    from opportunity_discovery.extraction import reliable_pay
+
+    funding_and_salary = (
+        "<p>Acme raised $50M in Series B funding at a $1.2B valuation.</p>"
+        "<p>Benefits include a $2,000/year wellness stipend and $5,000 401(k) match.</p>"
+        "<p>Compensation: $32-$38 per hour.</p>"
+    )
+    facts = extract_description(funding_and_salary)
+    assert facts["compensation_text"] == "$32-$38 per hour"
+    assert reliable_pay(funding_and_salary) == "$32-$38 per hour"
+
+    non_wage_only = (
+        "<p>Backed by $120M in venture capital at a $3B company valuation.</p>"
+        "<p>We offer $1,500 home office benefits, $500/mo commuter reimbursement, and competitive salary.</p>"
+        "<p>Up to $45/hr or $30 depending on location.</p>"
+    )
+    assert extract_description(non_wage_only)["compensation_text"] is None
+    assert reliable_pay(non_wage_only) is None
+    assert reliable_pay("$30") is None
+    assert reliable_pay("fully funded; travel grant") is None
+    assert reliable_pay("$40/hr plus relocation support") == "$40/hr"
+
+
+def test_responsibilities_excerpt_prefers_actual_work_over_intro_and_requirements():
+    from opportunity_discovery.extraction import extract_work_excerpt
+
+    content = (
+        "<h2>About Us</h2><p>Acme raised $50M to transform industry.</p>"
+        "<h2>Responsibilities</h2><ul>"
+        "<li>Design and test embedded C firmware for sensor nodes.</li>"
+        "<li>Analyze telemetry data in Python and document bench results.</li>"
+        "</ul>"
+        "<h2>Minimum Qualifications</h2><p>Enrolled in Electrical Engineering.</p>"
+    )
+    excerpt = extract_work_excerpt(content)
+    assert excerpt is not None
+    assert "embedded C firmware" in excerpt
+    assert "raised $50M" not in excerpt
+    assert "Enrolled in Electrical Engineering" not in excerpt
+    assert extract_work_excerpt(None) is None

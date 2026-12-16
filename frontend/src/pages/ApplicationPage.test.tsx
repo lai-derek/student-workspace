@@ -534,3 +534,104 @@ it("scopes next action drafts by application across route changes and preserves 
   expect(await screen.findByText("Save next action failed.")).toBeTruthy();
   expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("Follow up v2");
 });
+
+it("chooses Prepare, Continue, or Review as the primary action and remembers the last step", async () => {
+  const fresh: FullApplication = {
+    ...application,
+    opportunity: { id: "opp_1", title: "Example Lab", organization: "Acme Labs", link: "https://acme.example" },
+    resume: null,
+    files: [],
+    submissions: [],
+    requests: [],
+  };
+  const withProgress: FullApplication = {
+    ...fresh,
+    resume: { version_id: "ver_2", label: "Hardware · v2", deleted: false },
+  };
+  const submittedApp: FullApplication = {
+    ...withProgress,
+    status: "submitted",
+  };
+
+  const getApp = vi.spyOn(api, "application").mockResolvedValueOnce(fresh);
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+
+  render(
+    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
+      <Routes>
+        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        <Route path="/applications/:applicationId/drafting" element={<div>Drafting Page</div>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  // Fresh open application shows company, role, and Prepare primary action.
+  const prepare = await screen.findByRole("link", { name: "Prepare" });
+  expect(screen.getByText(/Acme Labs/)).toBeTruthy();
+  expect(prepare.getAttribute("href")).toBe("/applications/app_0123456789abcdef/drafting");
+
+  // Clicking Prepare remembers the last step across navigation.
+  fireEvent.click(prepare);
+  expect(await screen.findByText("Drafting Page")).toBeTruthy();
+
+  cleanup();
+  getApp.mockResolvedValueOnce(withProgress);
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  render(
+    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
+      <Routes>
+        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const cont = await screen.findByRole("link", { name: "Continue" });
+  expect(cont.getAttribute("href")).toBe("/applications/app_0123456789abcdef/drafting");
+  expect(screen.getByText(/Last step: Prepare/)).toBeTruthy();
+
+  cleanup();
+  getApp.mockResolvedValueOnce(submittedApp);
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  render(
+    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
+      <Routes>
+        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole("link", { name: "Review" })).toBeTruthy();
+});
+
+it("collapses View posting and hides history, linking, diagnostics and management under More", async () => {
+  setup({
+    ...application,
+    opportunity_id: "opp_1",
+    opportunity: { id: "opp_1", title: "Sensor Role", organization: "Acme Labs", link: "https://acme.example" },
+  });
+
+  await screen.findByRole("heading", { name: "Example Lab" });
+
+  // View posting starts collapsed and opens on click.
+  const postingSummary = screen.getByText(/View posting/);
+  const postingDetails = postingSummary.closest("details") as HTMLDetailsElement;
+  expect(postingDetails.open).toBe(false);
+  fireEvent.click(postingSummary);
+  expect(postingDetails.open).toBe(true);
+  expect(within(postingDetails).getByText("We build sensors.")).toBeTruthy();
+  expect(within(postingDetails).getByRole("button", { name: "Paste the full posting" })).toBeTruthy();
+
+  // More starts collapsed and contains history, diagnostics, requests, linking, and management.
+  const moreSummary = screen.getByText("More");
+  const moreDetails = moreSummary.closest("details") as HTMLDetailsElement;
+  expect(moreDetails.open).toBe(false);
+  fireEvent.click(moreSummary);
+  expect(moreDetails.open).toBe(true);
+  expect(within(moreDetails).getByRole("heading", { name: "Status history" })).toBeTruthy();
+  expect(within(moreDetails).getByRole("button", { name: "Copy debug context" })).toBeTruthy();
+  expect(within(moreDetails).getByRole("heading", { name: "Agent requests" })).toBeTruthy();
+  expect(within(moreDetails).getByRole("textbox", { name: /Linked opportunity/ })).toBeTruthy();
+  expect(within(moreDetails).getByRole("button", { name: "Archive" })).toBeTruthy();
+  expect(within(moreDetails).getByRole("button", { name: "Open folder" })).toBeTruthy();
+  expect(within(moreDetails).getByText("Forget Completely")).toBeTruthy();
+});
