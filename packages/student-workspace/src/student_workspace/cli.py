@@ -712,8 +712,8 @@ def build_parser() -> argparse.ArgumentParser:
         return command
 
     p = change_cmd("propose", "prepare a change and report whether it was saved or needs confirmation")
-    p.add_argument("tool", help="registered tool that owns the record, e.g. academic-planning")
-    p.add_argument("kind", help="change kind, e.g. save-plan")
+    p.add_argument("tool", help="registered tool that owns the record, e.g. opportunity-discovery")
+    p.add_argument("kind", help="change kind, e.g. exclude-window")
     p.add_argument("payload", help="JSON file describing the change, or - for standard input")
     p = change_cmd("confirm", "apply a proposed change after the student's explicit reply", "change_id")
     p.add_argument("--reply", required=True, help="the student's explicit Yes or Confirm reply")

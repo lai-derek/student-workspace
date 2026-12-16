@@ -60,7 +60,6 @@ _SECTIONS: tuple[tuple[str, str, str | None], ...] = (
     ("applications", "Applications", None),
     ("resumes", "Resumes", None),
     ("opportunities", "Opportunities", "opportunity-discovery"),
-    ("courses", "Courses", "academic-planning"),
     ("workspace", "Workspace", None),
 )
 # Sections made of their tool's own routes, so they can't work without them.

@@ -1,4 +1,3 @@
-# The app payload: the three packages. Their dependencies are locked in requirements.lock.
+# The app payload: both packages. Their dependencies are locked in requirements.lock.
 ./packages/student-workspace
 ./packages/opportunity-discovery
-./packages/academic-planning

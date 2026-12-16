@@ -53,7 +53,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e "packages/student-workspace[dev]" \
-            -e "packages/opportunity-discovery[dev]" -e "packages/academic-planning[test]"
+            -e "packages/opportunity-discovery[dev]"
 
       - name: student-workspace
         working-directory: packages/student-workspace
@@ -73,10 +73,6 @@ jobs:
           mypy
           python -m pytest -q -m "not live" --cov=opportunity_discovery --cov-report=term-missing
           opdisc audit .
-
-      - name: academic-planning
-        working-directory: packages/academic-planning
-        run: python -m unittest discover -s tests -v
 
   frontend:
     name: frontend (typecheck, test, build)

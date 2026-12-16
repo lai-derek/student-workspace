@@ -5,7 +5,6 @@ collects postings from about 250 public job boards and program pages, keeps
 resumes and applications in one private folder, and uses AI to tailor resumes,
 draft answers and fill in application forms. Before anything is submitted, it
 checks every field on the live form against the answers the student approved.
-It also plans UCLA courses.
 
 Your files stay on your computer. AI is optional: sign in with ChatGPT or use an
 OpenAI API key in the app, or open the folder in your own AI agent, such as
@@ -102,12 +101,12 @@ date. Older history entries leave the current status and follow-up in place.
 
 ### Use your own agent
 
-You can also use Claude Code, Codex or another agent for opportunity recommendations and course planning. In **Workspace**, select **Set up for outside AI agents**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships or plan courses. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
+You can also use Claude Code, Codex or another agent for opportunity recommendations. In **Workspace**, select **Set up for outside AI agents**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
 
 ## How it works
 
 - **A desktop app:** a small Tauri window around a Python (FastAPI) server on
-  127.0.0.1 with a React and TypeScript interface, built from three packages
+  127.0.0.1 with a React and TypeScript interface, built from two packages
   joined through entry points. The app brings its own Python.
 - **AI with limited reach:** the model that reads web pages gets no tools or
   personal data, and the agent that drafts answers never sees the page.
@@ -166,8 +165,7 @@ ChatGPT sign-in revoked, select **Disconnect ChatGPT** in **Assistant** first
   submissions, reviews and agent requests.
 - [Troubleshooting](packages/student-workspace/docs/troubleshooting.md).
 - [Backup and recovery](packages/student-workspace/docs/recovery.md).
-- [Opportunity Discovery](packages/opportunity-discovery) and
-  [Academic Planning](packages/academic-planning).
+- [Opportunity Discovery](packages/opportunity-discovery).
 
 ## Development
 

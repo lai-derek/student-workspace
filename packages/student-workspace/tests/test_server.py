@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from student_workspace import __version__
+from student_workspace.tools import register_tool
 from student_workspace.web import app as app_module
 from student_workspace.web import serve as serve_module
 from student_workspace.web.security import CSRF_HEADER, SESSION_START_PATH, cookie_name
@@ -134,10 +135,15 @@ def test_sections_follow_registered_tools(workspace: Path) -> None:
         "workspace",
     ]
 
-    register_name(workspace, "academic-planning")
-    sections = client.get("/api/sections").json()
-    assert [s["id"] for s in sections] == ["home", "applications", "resumes", "courses", "workspace"]
-    assert sections[3] == {"id": "courses", "label": "Courses", "path": "/courses", "error": None}
+    register_tool(workspace, "opportunity-discovery", run_setup=False)
+    client = signed_in(make_app(workspace))
+    assert [s["id"] for s in client.get("/api/sections").json()] == [
+        "home",
+        "applications",
+        "resumes",
+        "opportunities",
+        "workspace",
+    ]
 
 
 def test_workspace_status_reports_the_check(workspace: Path) -> None:

@@ -228,6 +228,26 @@ def test_a_package_the_app_lacks_asks_for_a_repair_not_a_newer_app(tmp_path):
     assert "backup" not in failure
 
 
+def test_a_0_9_2_workspace_with_courses_starts_after_its_migration(tmp_path):
+    from tests.test_migration import COURSES, workspace_from_0_9_2
+
+    root = workspace_from_0_9_2(tmp_path)
+    process = start(root)
+    try:
+        marker, ready = first_line(process)
+        assert marker == READY, ready
+        sections = get(ready["port"], ready["token"], "/api/sections")
+        assert "courses" not in {row["id"] for row in sections}  # type: ignore[union-attr]
+        assert process.stdin is not None
+        process.stdin.close()
+        assert process.wait(timeout=40) == 0
+    finally:
+        process.kill()
+    metadata = json.loads((root / STATE_DIR / "workspace.json").read_text(encoding="utf-8"))
+    assert COURSES not in {record["name"] for record in metadata["tools"]}
+    assert metadata["migration_backup"]
+
+
 def test_busy_while_an_ai_run_is_in_progress(tmp_path):
     from fastapi.testclient import TestClient
 

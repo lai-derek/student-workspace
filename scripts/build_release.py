@@ -6,7 +6,7 @@ r"""Build the Student Workspace desktop app: its Python payload, then Setup.exe.
 The payload is what the installer puts beside the shell:
 
 - python\: python-build-standalone (pinned below by URL and SHA-256), the dependencies from
-  desktop/requirements.lock installed with --require-hashes, then the three packages with
+  desktop/requirements.lock installed with --require-hashes, then both packages with
   --no-deps. The interface (frontend/) is built first so the core package includes it. Bytecode
   is precompiled (unchecked-hash, so Python never rewrites it); pip, the standard library's
   tests and the Scripts\*.exe launchers are removed.
@@ -54,8 +54,8 @@ BUILD = ROOT / "build"
 CACHE = BUILD / "cache"
 PAYLOAD = BUILD / "payload"
 OWNER = "lai-derek"
-APP_PACKAGES = ("student-workspace", "opportunity-discovery", "academic-planning")
-CLIS = ("student_workspace.cli", "opportunity_discovery.cli", "academic_planning.cli")
+APP_PACKAGES = ("student-workspace", "opportunity-discovery")
+CLIS = ("student_workspace.cli", "opportunity_discovery.cli")
 # What packages\<name>\ holds: the files the app reads from a package at run time.
 PACKAGE_FILES = ("student-workspace-tool.json", "LICENSE")
 PACKAGE_FOLDERS = ("skills", "docs", "schemas", "config", "scripts")

@@ -23,7 +23,7 @@ Open the demo folder in your agent to try the chat workflow.
 
 ```powershell
 & $sw context $workspace
-& $sw context $workspace "academic-planning/record"
+& $sw context $workspace "internship search"
 & $sw find $workspace "academic goals"
 ```
 
@@ -85,11 +85,10 @@ records and continue showing readable records.
 
 | Tool | Kind | Fields |
 | --- | --- | --- |
-| `academic-planning` | `save-plan` | `id`, `title`, `kind` (study-abroad, leave, internship, research, courses, other), `status` (tentative, committed, cancelled), `statement` (the student's words), and `term` or `start` and `end`; optional `aliases`, `source_refs`, `notes` |
 | `opportunity-discovery` | `exclude-window` | `id`, `title`, `statement`, and `term` or `start` and `end`; optional `engagement_types` |
 | `opportunity-discovery` | `remove-exclusion` | `id` |
 
-A plan marks opportunities that overlap it. A confirmed `exclude-window` leaves
+A confirmed `exclude-window` leaves
 out a role if its full event dates fit entirely within the rule or its title
 names only the rule's term. A role with a known start date and unknown end stays
 visible. A role with only a term in its title stays visible under an exact-date rule.

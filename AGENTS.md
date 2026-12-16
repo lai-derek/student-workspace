@@ -9,9 +9,9 @@ backbone of a private student workspace: workspace setup and data migrations, wo
 registry, knowledge snapshots, backup/restore/audit, a workspace-wide check,
 tool registration, application handoffs, and the shared application-writing
 skills, the shared application record and agent requests. The app always includes
-the core and both tools, with its own Python, in a Tauri desktop shell (`desktop/`). The tools
-(opportunity-discovery, academic-planning) depend on the core and join a workspace
-through their `student-workspace-tool.json`. The hard rules below apply to the core; each tool's own rules add to them.
+the core and Opportunity Discovery, with its own Python, in a Tauri desktop shell (`desktop/`).
+Opportunity Discovery depends on the core and joins a workspace through its
+`student-workspace-tool.json`. Its own rules add to the core rules below.
 
 ## Hard rules
 
@@ -95,7 +95,7 @@ has its own `AGENTS.md` with rules for that tool.
     desktop app's handshake), `tool_routes.py` (each tool's section, mounted
     behind the same checks).
   - `schemas/`, `skills/`, `docs/`, `tests/`.
-- `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.
+- `packages/opportunity-discovery/`: the Opportunity Discovery tool.
 - `desktop/`: the Tauri shell (`src/`), its status page (`ui/`), the locked
   payload dependencies (`requirements.lock`) and the installer's NSIS template
   and hooks (`nsis/`).
