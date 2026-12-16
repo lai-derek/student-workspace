@@ -7,6 +7,32 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-16: The assistant edits one selected bullet in place
+
+**Problem.** Improving one résumé bullet meant saving a section request,
+handing `HANDOFF.md` to an outside agent, refreshing, and reviewing variants.
+The wording rarely used the project's own files, and nothing showed which
+passage supported it.
+
+**Choice.** Replaces the "Ask the AI" part of
+[Editing in the studio is direct, not by AI](#2026-11-20-editing-in-the-studio-is-direct-not-by-ai).
+In Studio the student selects one bullet and asks the built-in assistant
+(Improve wording, Shorten, Check against role, or their own request). The
+assistant changes only that bullet and saves the result as a new working
+revision of it, with Compare and Undo. It cites a passage (with its page,
+slide or section) from the saved files linked to that bullet's project. A
+project's files are linked as evidence notes on its entry, so removing a link
+never touches the file. A response that arrives after the bullet changed is
+kept as a variant, and Undo works only while the bullet still shows that edit.
+Section requests for outside agents stay available from the command line, and
+earlier requests stay readable.
+
+**How we'll know.** A manual edit to one bullet survives an assistant edit and
+its Undo on another, and every applied edit shows the source it used or says
+none was cited.
+
+---
+
 ## 2026-12-15: Starting an application starts its preparation
 
 **Problem.** Requiring the student to start each AI run means a new application

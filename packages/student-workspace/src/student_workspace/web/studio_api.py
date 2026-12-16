@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -20,8 +21,12 @@ from urllib.parse import quote
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from ..state import secure_workspace_path
-from ..studio import ats, export, handoff, importer, review, usage
+from .. import source_passages
+from ..agent.provider import OpenAI
+from ..preparation import PREFERRED_MODELS
+from ..sources import read_source_manifest
+from ..state import WorkspaceStateError, secure_workspace_path
+from ..studio import ats, bullet_edits, export, handoff, importer, review, usage
 from ..studio.render import Rendered, Renderer
 from ..studio.store import ENTRY_KINDS, Studio, StudioError, recent_resumes
 
@@ -155,6 +160,75 @@ class EvidenceImportBody(BaseModel):
     path: str  # workspace-relative, e.g. applications/acme/evidence-matrix.md
 
 
+class ProjectSourceBody(BaseModel):
+    path: str = Field(max_length=1000)  # a workspace file such as sources/projects/report.pdf, or a web link
+    label: str = Field(max_length=120)
+
+
+class AssistantEditBody(BaseModel):
+    action: bullet_edits.Action
+    request: str = Field(default="", max_length=1500)
+    base_text: str = Field(max_length=4000)
+    sources: list[str] = Field(default_factory=list, max_length=12)
+    application_id: str | None = None
+    use_role: bool = False
+    source: Literal["chatgpt", "api_key"] | None = None
+    model: str | None = Field(default=None, max_length=128)
+
+
+MAX_SOURCE_FILES = 400
+MAX_WALK_ENTRIES = 20_000
+
+
+def _readable_files(root: Path, base: Path) -> Iterator[Path]:
+    """Readable files below `base`, without following links or junctions or leaving the workspace."""
+    workspace = root.resolve()
+    stack, seen = [base], 0
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as scan:
+                entries = sorted(scan, key=lambda item: item.name, reverse=True)
+        except OSError:
+            continue
+        for item in entries:
+            seen += 1
+            if seen > MAX_WALK_ENTRIES:
+                return
+            path = Path(item.path)
+            if item.name.startswith(".") or item.is_symlink() or path.is_junction():
+                continue
+            try:
+                inside = path.resolve().is_relative_to(workspace)
+            except OSError:
+                continue
+            if not inside:
+                continue
+            if item.is_dir(follow_symlinks=False):
+                stack.append(path)
+            elif item.is_file(follow_symlinks=False) and path.suffix.casefold() in source_passages.READABLE:
+                yield path
+
+
+def _source_files(root: Path) -> list[dict[str, str]]:
+    """Saved files a project can cite: registered sources, then readable files in sources/ and knowledge/."""
+    found: dict[str, str] = {}
+    try:
+        for row in read_source_manifest(root)["imports"]:
+            found.setdefault(row["stored_path"], row["original_name"])
+    except WorkspaceStateError:
+        pass
+    for folder in ("sources", "knowledge"):
+        base = root / folder
+        if not base.is_dir() or base.is_symlink() or base.is_junction():
+            continue
+        for path in _readable_files(root, base):
+            if len(found) >= MAX_SOURCE_FILES:
+                break
+            found.setdefault(path.relative_to(root).as_posix(), path.name)
+    return [{"path": path, "name": name} for path, name in found.items()]
+
+
 class _PreviewCache:
     """The last few renders, keyed by template and rendered content digest, so repeat requests are free."""
 
@@ -186,6 +260,7 @@ def _render_cache_key(template: str, data: dict[str, Any]) -> tuple[str, str]:
 def studio_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/studio", tags=["studio"])
     renderer = Renderer()
+    provider = OpenAI(root)
     cache = _PreviewCache()
 
     @contextmanager
@@ -429,6 +504,94 @@ def studio_router(root: Path) -> APIRouter:
     def choose(body: ChoiceBody) -> dict[str, Any]:
         with opened() as s:
             return review.choose(s, body.request_path, body.key, body.choice, body.version_id)
+
+    # ---------- a project's sources and the assistant's bullet edits ----------
+
+    def sources_of(s: Studio, entry_id: str) -> list[dict[str, Any]]:
+        rows = []
+        for note in s.project_sources(entry_id):
+            found = source_passages.read_passages(root, note["source_path"])
+            rows.append(
+                {
+                    "id": note["id"],
+                    "label": note["title"],
+                    "path": note["source_path"],
+                    "link": source_passages.is_link(note["source_path"]),
+                    "readable": found["readable"],
+                    "reason": found["reason"],
+                    "passages": len(found["passages"]),
+                }
+            )
+        return rows
+
+    @router.get("/source-files")
+    def source_files() -> list[dict[str, str]]:
+        return _source_files(root)
+
+    @router.get("/entries/{entry_id}/sources")
+    def project_sources(entry_id: str) -> list[dict[str, Any]]:
+        with opened() as s:
+            return sources_of(s, entry_id)
+
+    @router.post("/entries/{entry_id}/sources")
+    def link_project_source(entry_id: str, body: ProjectSourceBody) -> list[dict[str, Any]]:
+        with opened() as s:
+            s.link_project_source(entry_id, body.path, body.label)
+            return sources_of(s, entry_id)
+
+    @router.post("/entries/{entry_id}/sources/{note_id}/remove")
+    def unlink_project_source(entry_id: str, note_id: str) -> list[dict[str, Any]]:
+        with opened() as s:
+            s.unlink_project_source(entry_id, note_id)
+            return sources_of(s, entry_id)
+
+    @router.post("/entries/{entry_id}/contribution")
+    def set_contribution(entry_id: str, body: TextBody) -> dict[str, str]:
+        with opened() as s:
+            s.set_contribution(entry_id, body.text)
+        return {"status": "ok"}
+
+    @router.get("/versions/{version_id}/bullets/{bullet_id}/edits")
+    def bullet_edit_history(version_id: str, bullet_id: str) -> list[dict[str, Any]]:
+        with opened() as s:
+            return bullet_edits.edits(s, version_id, bullet_id)
+
+    @router.post("/versions/{version_id}/bullets/{bullet_id}/assistant")
+    def assistant_edit(version_id: str, bullet_id: str, body: AssistantEditBody) -> dict[str, Any]:
+        status = provider.status()
+        source = body.source if body.source and status.get(body.source) else None
+        source = source or ("chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None)
+        if source is None:
+            raise WorkspaceStateError("Connect AI in Assistant to edit with it.")
+        model = body.model if body.model and body.source == source else None
+        if not model:
+            models = provider.models(source)
+            model = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
+        if not model:
+            raise WorkspaceStateError("The AI connection offers no model to edit with.")
+        result = bullet_edits.request_edit(
+            root,
+            provider,
+            source=source,
+            model=model,
+            version_id=version_id,
+            bullet_id=bullet_id,
+            action=body.action,
+            request=body.request,
+            base_text=body.base_text,
+            source_ids=body.sources,
+            application_id=body.application_id or None,
+            use_role=body.use_role,
+        )
+        with opened() as s:
+            result["version"] = full(s, version_id)
+        return result
+
+    @router.post("/edits/{edit_id}/undo")
+    def undo_edit(edit_id: str) -> dict[str, Any]:
+        with opened() as s:
+            edit = bullet_edits.undo(s, edit_id)
+            return {"edit": edit, "version": full(s, edit["version_id"])}
 
     # ---------- evidence ----------
 

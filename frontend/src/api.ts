@@ -75,6 +75,7 @@ export interface Bullet {
   override_text: string | null;
   variant_id: string | null;
   raw_typst: string | null;
+  keep_wording?: boolean;
   hidden: boolean;
   variants: Variant[];
   evidence: Evidence[];
@@ -91,6 +92,8 @@ export interface Entry {
   location: string;
   dates: string;
   note: string;
+  /** What the student did themselves, apart from the team's result. */
+  contribution?: string;
   hidden: boolean;
   evidence: Evidence[];
   bullets: Bullet[];
@@ -193,6 +196,45 @@ export interface ResumeSummary {
     pinned: boolean;
     used_by: ResumeUse[];
   }[];
+}
+
+/** A saved file or link attached to one project, and whether its text can be cited. */
+export interface ProjectSource {
+  id: string;
+  label: string;
+  path: string;
+  link: boolean;
+  readable: boolean;
+  reason: string;
+  passages: number;
+}
+
+export type BulletAction = "improve" | "shorten" | "role" | "ask";
+
+/** One assistant edit of one bullet: a working revision with its source, Compare and Undo. */
+export interface BulletEdit {
+  id: string;
+  version_id: string;
+  bullet_id: string;
+  action: BulletAction;
+  label: string;
+  request: string;
+  before_text: string;
+  after_text: string;
+  comment: string;
+  source: (Evidence & { quote: string | null }) | null;
+  created_at: string;
+  undone: boolean;
+  can_undo: boolean;
+}
+
+export interface AssistantEditResult {
+  status: "applied" | "unchanged" | "stale" | "needs_source" | "refused";
+  message: string;
+  edit?: BulletEdit;
+  suggestion?: string;
+  unreadable: { id: string; label: string; reason: string }[];
+  version?: Version;
 }
 
 export interface HandoffRequest {
@@ -917,12 +959,29 @@ export const api = {
   newVersion: (id: string) => request<Version>("POST", v(id, "/new-version")),
   deleteVersion: (id: string, confirmed: boolean) => request<Version>("POST", v(id, "/delete"), { confirmed }),
   requests: (id: string) => request<HandoffRequest[]>("GET", v(id, "/requests")),
-  askAi: (id: string, section_id: string, text: string, application_id?: string) =>
-    request<{ request_path: string; request_id: string }>("POST", v(id, "/ask-ai"), {
-      section_id,
-      request: text,
-      application_id: application_id || null,
-    }),
+  assistantEdit: (
+    id: string,
+    bullet: string,
+    body: {
+      action: BulletAction;
+      request: string;
+      base_text: string;
+      sources: string[];
+      application_id: string | null;
+      use_role: boolean;
+    },
+  ) => request<AssistantEditResult>("POST", v(id, `/bullets/${bullet}/assistant`), body),
+  bulletEdits: (id: string, bullet: string) => request<BulletEdit[]>("GET", v(id, `/bullets/${bullet}/edits`)),
+  undoEdit: (edit: string) =>
+    request<{ edit: BulletEdit; version: Version }>("POST", studio(`/edits/${encodeURIComponent(edit)}/undo`)),
+  projectSources: (entry: string) => request<ProjectSource[]>("GET", studio(`/entries/${encodeURIComponent(entry)}/sources`)),
+  linkProjectSource: (entry: string, path: string, label: string) =>
+    request<ProjectSource[]>("POST", studio(`/entries/${encodeURIComponent(entry)}/sources`), { path, label }),
+  unlinkProjectSource: (entry: string, note: string) =>
+    request<ProjectSource[]>("POST", studio(`/entries/${encodeURIComponent(entry)}/sources/${encodeURIComponent(note)}/remove`)),
+  setContribution: (entry: string, text: string) =>
+    request<{ status: string }>("POST", studio(`/entries/${encodeURIComponent(entry)}/contribution`), { text }),
+  sourceFiles: () => request<{ path: string; name: string }[]>("GET", studio("/source-files")),
   wordingReview: (request_path: string, version_id?: string) =>
     request<WordingReview>(
       "GET",

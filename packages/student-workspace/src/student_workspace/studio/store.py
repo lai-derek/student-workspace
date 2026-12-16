@@ -355,6 +355,39 @@ class Studio:
             )
         ]
 
+    # ---------- a project's sources and the student's own part ----------
+
+    def set_contribution(self, entry_id: str, text: str) -> None:
+        """What the student did themselves, kept apart from what the team achieved."""
+        text = _text(text, "contribution", allow_empty=True, limit=1000, multiline=True)
+        with self.transaction() as c:
+            if c.execute("UPDATE entries SET contribution = ? WHERE id = ?", (text, entry_id)).rowcount == 0:
+                raise StudioError("entry not found")
+
+    def project_sources(self, entry_id: str) -> list[dict[str, Any]]:
+        """Saved files and links attached to one entry (a project or experience)."""
+        self._one("SELECT id FROM entries WHERE id = ?", [entry_id], "entry")
+        return [note for note in self._linked_evidence("entry", entry_id) if note["source_path"] is not None]
+
+    def link_project_source(self, entry_id: str, reference: str, label: str) -> str:
+        """Attach a saved file or link to an entry. The file itself is never copied or changed."""
+        from ..source_passages import check_reference
+
+        reference = check_reference(self.root, reference)
+        label = _text(label, "source label", limit=120)
+        self._one("SELECT id FROM entries WHERE id = ?", [entry_id], "entry")
+        with self.transaction():
+            row = self.conn.execute(
+                "SELECT id FROM evidence_notes WHERE source_path = ? AND title = ?", (reference, label)
+            ).fetchone()
+            note_id = str(row["id"]) if row else self.add_evidence(label, "", reference)
+            self.link_evidence(note_id, "entry", entry_id)
+        return note_id
+
+    def unlink_project_source(self, entry_id: str, note_id: str) -> None:
+        """Detach a source from the entry. The file and any passages cited from it stay."""
+        self.link_evidence(note_id, "entry", entry_id, linked=False)
+
     # ---------- resumes and versions ----------
 
     def create_resume(
@@ -961,6 +994,7 @@ class Studio:
                         "kind": entry["kind"],
                         **{field: entry[field] for field in ENTRY_FIELDS},
                         **json.loads(entry["overrides"] or "{}"),
+                        "contribution": entry["contribution"],
                         "hidden": bool(entry["hidden"]),
                         "evidence": self._linked_evidence("entry", entry["id"]),
                         "bullets": bullets,

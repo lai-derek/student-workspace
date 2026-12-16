@@ -8,7 +8,8 @@ import { saveFile } from "../download";
 import { Button, ErrorNote, Meter, Toolbar } from "../kit";
 import MarkupEditor from "../studio/MarkupEditor";
 import Outline from "../studio/Outline";
-import { AskAiPanel, ChecksPanel, HeaderPanel } from "../studio/Panels";
+import AssistantPanel from "../studio/AssistantPanel";
+import { ChecksPanel, EarlierRequests, HeaderPanel } from "../studio/Panels";
 import PdfPreview from "../studio/PdfPreview";
 
 type Tab = "edit" | "header" | "checks" | "ai";
@@ -164,9 +165,18 @@ export default function Studio() {
     );
   }
 
+  // After the server changed this version (an assistant edit or Undo), show its latest state.
+  const reload = useCallback(
+    (targetVersionId: string) => {
+      if (targetVersionId === currentVersionIdRef.current) void run(() => api.version(targetVersionId));
+    },
+    [run],
+  );
+
   function onPreviewSelect(id: string) {
     setSelected(id);
-    openTab("edit");
+    // Selecting in the preview keeps the Assistant open; it shows the new selection for the next request.
+    if (tab !== "ai") openTab("edit");
     const row = document.querySelector(`[data-bullet="${id}"], [data-entry="${id}"]`);
     row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
@@ -311,7 +321,7 @@ export default function Studio() {
                 ["edit", "Edit"],
                 ["header", "Header & skills"],
                 ["checks", "Screening checks"],
-                ["ai", "Agent handoff"],
+                ["ai", "Assistant"],
               ] as const
             ).map(([key, label]) => (
               <button key={key} className={`tab ${tab === key ? "active" : ""}`} role="tab" aria-selected={tab === key} onClick={() => openTab(key)}>
@@ -342,7 +352,8 @@ export default function Studio() {
           )}
           {visitedTabs.ai && (
             <div role="tabpanel" hidden={tab !== "ai"}>
-              <AskAiPanel key={version.id} version={version} run={run} />
+              <AssistantPanel key={version.id} version={version} selected={selected} onChanged={reload} />
+              <EarlierRequests key={`requests-${version.id}`} version={version} />
             </div>
           )}
         </div>
