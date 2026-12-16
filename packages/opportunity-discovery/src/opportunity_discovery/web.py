@@ -7,13 +7,18 @@ are changed only through the app's application routes, which use the shared reco
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import Future
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
 from student_workspace.agent_requests import ARTIFACT_TYPES
-from student_workspace.state import WorkspaceStateError
+from student_workspace.context import tool_records
+from student_workspace.state import STATE_DIR, WorkspaceStateError, state_file
 
 from . import adding, outreach_web
 from . import collection as collection_job
@@ -24,11 +29,12 @@ from .actions import (
     purge_preview,
 )
 from .availability import load_availability
-from .board import APPLICATION_STATUSES, BOARD_VIEWS, list_workspace_board
+from .board import APPLICATION_STATUSES, BOARD_VIEWS, applications_of, list_workspace_board
 from .discovery import (
     ENGAGEMENT_TYPES,
     NO_COLLECTION,
     default_manifest_path,
+    explore_count,
     list_curated_home,
     list_explore,
 )
@@ -105,16 +111,103 @@ def _choice(value: str | None, allowed: tuple[str, ...]) -> str | None:
     return value if value in allowed else None
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+def _explore_state_stamp(root: Path, manifest_path: Path) -> tuple[Any, ...]:
+    state_dir = root / STATE_DIR
+    try:
+        rules_path = state_file(root, "opportunity-discovery", "recommendation-rules.json")
+        rules_stamp = _file_stamp(rules_path)
+    except WorkspaceStateError:
+        rules_stamp = None
+    try:
+        tools = tool_records(root)
+        tools_stamp: Any = (
+            tuple(
+                (r["tool"], r["id"], r["kind"], r["status"], r["title"], str(r["details"]))
+                for r in tools["records"]
+            ),
+            tuple((u["tool"], u["error"]) for u in tools["unavailable"]),
+        )
+    except WorkspaceStateError:
+        tools_stamp = None
+    try:
+        apps = applications_of(root)
+        apps_stamp: Any = (
+            tuple(
+                (a["application_id"], a["opportunity_id"], a["archived"], a["status"], a["updated_at"])
+                for a in apps["applications"]
+            ),
+            tuple((p["path"], p["error"], p["opportunity_id"]) for p in apps["problems"]),
+            len(apps["duplicates"]),
+        )
+    except WorkspaceStateError:
+        apps_stamp = None
+    return (
+        _file_stamp(manifest_path),
+        _file_stamp(manifest_path.parent / "candidates.jsonl"),
+        _file_stamp(manifest_path.parent / "review_queue.jsonl"),
+        _file_stamp(state_dir / "screening-profile.json"),
+        _file_stamp(state_dir / "screening.json"),
+        _file_stamp(state_dir / "board.json"),
+        rules_stamp,
+        tools_stamp,
+        apps_stamp,
+        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M"),
+    )
+
+
+_ExploreResult = tuple[dict[str, Any] | None, str | None]
+
+
 def router(root: Path) -> APIRouter:
     api = APIRouter()
     api.include_router(outreach_web.router(root))
+    explore_cache: dict[tuple[Any, ...], tuple[float, _ExploreResult]] = {}
+    in_flight: dict[tuple[Any, ...], Future[_ExploreResult]] = {}
+    cache_lock = Lock()
+    _CACHE_TTL_SECONDS = 60.0
+    _CACHE_MAX_ENTRIES = 4
 
-    def explore(**filters: Any) -> tuple[dict[str, Any] | None, str | None]:
+    def explore(**filters: Any) -> _ExploreResult:
         """Explore's page, or why there is none. Before the first collection it is empty, not broken."""
+        manifest_path = default_manifest_path(root)
+        stamp = _explore_state_stamp(root, manifest_path)
+        key = (tuple(sorted(filters.items())), stamp)
+        with cache_lock:
+            cached = explore_cache.get(key)
+            if cached is not None and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+                return cached[1]
+            pending = in_flight.get(key)
+            if pending is None:
+                future: Future[_ExploreResult] = Future()
+                in_flight[key] = future
+        if pending is not None:
+            return pending.result()
         try:
-            return list_explore(root, default_manifest_path(root), **filters), None
-        except WorkspaceStateError as exc:
-            return None, str(exc)
+            try:
+                result: _ExploreResult = (list_explore(root, manifest_path, **filters), None)
+            except WorkspaceStateError as exc:
+                result = (None, str(exc))
+            with cache_lock:
+                if result[0] is not None:
+                    if len(explore_cache) >= _CACHE_MAX_ENTRIES:
+                        explore_cache.pop(next(iter(explore_cache)))
+                    explore_cache[key] = (time.monotonic(), result)
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with cache_lock:
+                in_flight.pop(key)
 
     def summary(page: dict[str, Any] | None, error: str | None) -> dict[str, Any]:
         if page is None:
@@ -156,8 +249,7 @@ def router(root: Path) -> APIRouter:
             if view != "all"
         }
         result["home"] = list_curated_home(root, limit=1)["total"]
-        page, _error = explore(limit=1)
-        result["explore"] = page["queue_count"] if page else None
+        result["explore"] = explore_count(root, default_manifest_path(root))
         return result
 
     @api.get("/home")
@@ -197,7 +289,20 @@ def router(root: Path) -> APIRouter:
 
     @api.get("/summary")
     def collection() -> dict[str, Any]:
-        return summary(*explore(limit=1))
+        return summary(
+            *explore(
+                search="",
+                route=None,
+                engagement_type=None,
+                review_status=None,
+                screening_state=None,
+                lane=None,
+                uncapped=False,
+                personalized=True,
+                offset=0,
+                limit=PAGE_SIZE,
+            )
+        )
 
     @api.get("/items")
     def items(

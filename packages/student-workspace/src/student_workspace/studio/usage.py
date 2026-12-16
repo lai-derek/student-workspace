@@ -6,6 +6,7 @@ only read both sides.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -36,23 +37,43 @@ def use_version(studio: Studio, application_id: str, version_id: str | None) -> 
     return link_resume(studio.root, application_id, version_id, resume_label(studio.version(version_id)))
 
 
-def linked_resume(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
+def version_labels(root: Path, version_ids: Iterable[str]) -> dict[str, str]:
+    """Current `resume · version` labels for any of `version_ids` that still exist in Studio."""
+    unique = list(dict.fromkeys(vid for vid in version_ids if vid))
+    if not unique or not (root / DB_RELATIVE).is_file():
+        return {}
+    labels: dict[str, str] = {}
+    with Studio(root) as studio:
+        for start in range(0, len(unique), 500):
+            chunk = unique[start : start + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = studio.conn.execute(
+                "SELECT v.id, r.name AS resume_name, v.name"
+                " FROM versions v JOIN resumes r ON r.id = v.resume_id"
+                f" WHERE v.id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                labels[row["id"]] = resume_label(dict(row))
+    return labels
+
+
+def linked_resume(
+    root: Path,
+    application: dict[str, Any],
+    *,
+    labels: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     """The application's resume link, and whether that version was deleted since."""
     link = application["resume"]
     if link is None:
         return None
-    deleted = True
-    label = link["label"]
-    if (root / DB_RELATIVE).is_file():
-        with Studio(root) as studio:
-            row = studio.conn.execute(
-                "SELECT r.name AS resume_name, v.name FROM versions v JOIN resumes r ON r.id = v.resume_id"
-                " WHERE v.id = ?",
-                (link["version_id"],),
-            ).fetchone()
-            if row is not None:
-                deleted, label = False, resume_label(dict(row))
-    return {**link, "label": label, "deleted": deleted}
+    if labels is None:
+        labels = version_labels(root, [link["version_id"]])
+    live = labels.get(link["version_id"])
+    if live is not None:
+        return {**link, "label": live, "deleted": False}
+    return {**link, "label": link["label"], "deleted": True}
 
 
 def delete_version(studio: Studio, version_id: str, *, confirmed: bool = False) -> None:

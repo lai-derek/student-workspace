@@ -120,3 +120,50 @@ it("starts a background collection, refreshes the board, and links AI picks to t
   expect(collect).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
 });
+
+it("avoids duplicate counts/progress requests across mount and tab switches", async () => {
+  const { progress } = setup("explore");
+  const counts = vi.spyOn(discovery, "counts");
+  const summary = vi.spyOn(discovery, "summary");
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(counts).toHaveBeenCalledTimes(1);
+  expect(summary).toHaveBeenCalledTimes(0);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Saved (1)" }));
+  await waitFor(() => expect(screen.getByRole("tab", { name: "Saved (1)" }).getAttribute("aria-selected")).toBe("true"));
+  expect(counts).toHaveBeenCalledTimes(1);
+  expect(progress).toHaveBeenCalledTimes(1);
+});
+
+it("does not let obsolete filter reads overwrite newer filter results", async () => {
+  let resolveSlow!: (value: { view: string; total: number; next_offset: null; items: BoardItem[] }) => void;
+  const slowPromise = new Promise<{ view: string; total: number; next_offset: null; items: BoardItem[] }>((resolve) => {
+    resolveSlow = resolve;
+  });
+
+  const { items } = setup("explore");
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+
+  items.mockImplementationOnce(() => slowPromise);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "robotics" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+  const newerItem = { ...item, opportunity_id: "opp_2", title: "Physics Research Role" };
+  items.mockResolvedValueOnce({ view: "explore", total: 1, next_offset: null, items: [newerItem] });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "physics" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+  expect(await screen.findByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
+
+  resolveSlow({
+    view: "explore",
+    total: 1,
+    next_offset: null,
+    items: [{ ...item, opportunity_id: "opp_old", title: "Stale Robotics Role" }],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(screen.queryByRole("button", { name: "View Stale Robotics Role" })).toBeNull();
+  expect(screen.getByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
+});

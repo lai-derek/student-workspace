@@ -16,7 +16,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from student_workspace.applications import for_opportunity
 from student_workspace.state import (
     STATE_DIR,
     WorkspaceStateError,
@@ -637,12 +636,33 @@ _COUNTRIES = {
 }
 
 
+_LOCATION_STATE_ALT = "|".join(re.escape(value) for pair in _US_STATES.items() for value in pair)
+_LOCATION_STATE_SPLIT_RE = re.compile(r"(\b(?:" + _LOCATION_STATE_ALT + r")),\s*(?=[^,]+,)", re.I)
+_LOCATION_DELIM_RE = re.compile(r"[;|\n]|\s+and\s+|\s*/\s*")
+_US_STATE_TERM_TO_CODE = {
+    term: code for code, name in _US_STATES.items() for term in (code.casefold(), name.casefold())
+}
+_COUNTRY_ALIAS_TO_COUNTRY = {
+    alias.casefold(): country for country, aliases in _COUNTRIES.items() for alias in aliases
+}
+_STATE_CODE_RE = re.compile(r",\s*(" + "|".join(re.escape(code) for code in _US_STATES) + r")\b")
+_STATE_NAME_PATTERNS = {
+    code: re.compile(r"(?:,\s*|^|\s)" + re.escape(name) + r"\s*(?:,\s*(?:USA|US|United States))?\s*$", re.I)
+    for code, name in _US_STATES.items()
+}
+
+
 def _location_parts(location: str) -> list[str]:
     # Boards often join distinct city/state pairs with commas. Keep each city's
     # context together instead of borrowing a state from another listed office.
-    states = "|".join(re.escape(value) for pair in _US_STATES.items() for value in pair)
-    separated = re.sub(r"(\b(?:" + states + r")),\s*(?=[^,]+,)", r"\1;", location, flags=re.I)
-    return re.split(r"[;|\n]|\s+and\s+|\s*/\s*", separated)
+    separated = _LOCATION_STATE_SPLIT_RE.sub(r"\1;", location)
+    return _LOCATION_DELIM_RE.split(separated)
+
+
+@lru_cache(maxsize=1024)
+def _listed_states(location_part: str) -> frozenset[str]:
+    names = (code for code, pattern in _STATE_NAME_PATTERNS.items() if pattern.search(location_part))
+    return frozenset((*_STATE_CODE_RE.findall(location_part), *names))
 
 
 def _region_matches(part: str, region: dict[str, Any]) -> bool:
@@ -650,22 +670,18 @@ def _region_matches(part: str, region: dict[str, Any]) -> bool:
         return False
     # Never borrow context from another office or accept a known namesake city
     # in another state/country, even when the configured country also matches.
-    if _outside_region_context(part, [region]):
+    if _outside_region_context(part, [region], parts=[part]):
         return False
     explicit_countries = {
         country for country, aliases in _COUNTRIES.items() if any(_contains(part, alias) for alias in aliases)
     }
-    configured_countries = {
-        country
-        for country, aliases in _COUNTRIES.items()
-        if any(term.casefold() == alias.casefold() for term in region["context_terms"] for alias in aliases)
-    }
-    if any(
-        term.casefold() in {code.casefold(), name.casefold()}
-        for term in region["context_terms"]
-        for code, name in _US_STATES.items()
-    ):
-        configured_countries.add("US")
+    configured_countries = set()
+    for term in region["context_terms"]:
+        folded = term.casefold()
+        if folded in _COUNTRY_ALIAS_TO_COUNTRY:
+            configured_countries.add(_COUNTRY_ALIAS_TO_COUNTRY[folded])
+        if folded in _US_STATE_TERM_TO_CODE:
+            configured_countries.add("US")
     if configured_countries and explicit_countries - configured_countries:
         return False
     if not region["context_terms"] or any(_contains(part, term) for term in region["context_terms"]):
@@ -747,7 +763,9 @@ def _academic_standing_language(student: str) -> str:
     )
 
 
-def _outside_region_context(location: str, regions: list[dict[str, Any]]) -> bool:
+def _outside_region_context(
+    location: str, regions: list[dict[str, Any]], *, parts: list[str] | None = None
+) -> bool:
     """Explicit disjoint states/countries prove exclusion; missing aliases do not.
 
     All configured regions must have known state context. Mixed or incomplete
@@ -756,38 +774,28 @@ def _outside_region_context(location: str, regions: list[dict[str, Any]]) -> boo
     configured: set[str] = set()
     configured_countries: set[str] = set()
     for region in regions:
-        states = {
-            code
-            for code, name in _US_STATES.items()
-            if any(term.casefold() in {code.casefold(), name.casefold()} for term in region["context_terms"])
-        }
-        countries = {
-            country
-            for country, aliases in _COUNTRIES.items()
-            if any(
-                term.casefold() == alias.casefold() for term in region["context_terms"] for alias in aliases
-            )
-        }
+        states: set[str] = set()
+        countries: set[str] = set()
+        for term in region["context_terms"]:
+            folded = term.casefold()
+            if folded in _US_STATE_TERM_TO_CODE:
+                states.add(_US_STATE_TERM_TO_CODE[folded])
+            if folded in _COUNTRY_ALIAS_TO_COUNTRY:
+                countries.add(_COUNTRY_ALIAS_TO_COUNTRY[folded])
         if states:
             countries.add("US")
         if not countries:
             return False
         configured.update(states)
         configured_countries.update(countries)
-    parts = _location_parts(location)
+    if parts is None:
+        parts = _location_parts(location)
     located: set[str] = set()
     for part in parts:
-        states = {
-            code
-            for code, name in _US_STATES.items()
-            if re.search(r",\s*" + code + r"\b", part)
-            or re.search(
-                r"(?:,\s*|^|\s)" + re.escape(name) + r"\s*(?:,\s*(?:USA|US|United States))?\s*$", part, re.I
-            )
-        }
+        explicit_states = _listed_states(part)
         countries = (
             {"US"}
-            if states
+            if explicit_states
             else {
                 country
                 for country, aliases in _COUNTRIES.items()
@@ -801,7 +809,7 @@ def _outside_region_context(location: str, regions: list[dict[str, Any]]) -> boo
             continue
         if not states or not configured or not countries <= configured_countries:
             return False
-        located.update(states)
+        located.update(explicit_states)
     return bool(located) and located.isdisjoint(configured)
 
 
@@ -890,7 +898,13 @@ def _interest_rank(candidate: dict[str, Any], profile: dict[str, Any]) -> int:
     return keywords.index(matched[0]) if matched else len(keywords)
 
 
-def screen_candidate(candidate: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+def screen_candidate(
+    candidate: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    profile_hash: str | None = None,
+    candidate_hash: str | None = None,
+) -> dict[str, Any]:
     reasons: list[dict[str, str]] = []
     questions: list[str] = []
     mismatches: list[str] = []
@@ -1052,15 +1066,16 @@ def screen_candidate(candidate: dict[str, Any], profile: dict[str, Any]) -> dict
     elif candidate.get("remote_signal") == "remote":
         questions.append("Confirm geographic and work-authorization restrictions for remote work.")
     elif profile["location_regions"] and location:
+        parts = _location_parts(location)
         region_matches = [
             region["label"]
             for region in profile["location_regions"]
-            if any(_region_matches(part, region) for part in _location_parts(location))
+            if any(_region_matches(part, region) for part in parts)
         ]
         if region_matches:
             reason("location-match", "location_text", location, "Source lists a configured location.")
         elif profile["location_policy"] != "prefer-local":
-            outside = _outside_region_context(location, profile["location_regions"])
+            outside = _outside_region_context(location, profile["location_regions"], parts=parts)
             program_exception = (
                 profile["location_policy"] == "local-jobs-funded-programs"
                 and focus["program"]
@@ -1165,8 +1180,8 @@ def screen_candidate(candidate: dict[str, Any], profile: dict[str, Any]) -> dict
         "lane": _lane(candidate),
         "reasons": reasons,
         "questions": list(dict.fromkeys(q if len(q) <= 1000 else q[:997] + "..." for q in questions)),
-        "candidate_hash": candidate_fingerprint(candidate),
-        "profile_hash": _hash(profile),
+        "candidate_hash": candidate_hash if candidate_hash is not None else candidate_fingerprint(candidate),
+        "profile_hash": profile_hash if profile_hash is not None else _hash(profile),
         "screening_version": SCREENING_VERSION,
         "focus": focus,
     }
@@ -1616,9 +1631,16 @@ def list_personal_feed(
     if review_action not in (None, *REVIEW_ACTIONS):
         raise WorkspaceStateError("invalid review action filter")
     profile = load_profile(root)
+    profile_hash = _hash(profile)
     manifest, candidates = _candidates(root, manifest_path)
     availability = load_availability(root)
     applications = applications_of(root)
+    app_by_opp: dict[str, dict[str, Any]] = {}
+    for app in applications["applications"]:
+        opp_id = app["opportunity_id"]
+        existing = app_by_opp.get(opp_id)
+        if existing is None or (app["open"] and not existing["open"]):
+            app_by_opp[opp_id] = app
     cached = _state(root)["records"]
     board = _board_records(root)
     now = now or datetime.now(UTC)
@@ -1633,8 +1655,17 @@ def list_personal_feed(
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         saved = cached.get(identifier, {})
-        current = _current(saved, candidate, profile)
-        finding = saved if current else screen_candidate(candidate, profile)
+        cand_hash = candidate_fingerprint(candidate)
+        current = (
+            saved.get("candidate_hash") == cand_hash
+            and saved.get("profile_hash") == profile_hash
+            and saved.get("screening_version") == SCREENING_VERSION
+        )
+        finding = (
+            saved
+            if current
+            else screen_candidate(candidate, profile, profile_hash=profile_hash, candidate_hash=cand_hash)
+        )
         screened += current
         plausible += current and finding["state"] == "worth-investigating"
         evaluated_plausible += finding["state"] == "worth-investigating"
@@ -1652,10 +1683,10 @@ def list_personal_feed(
                     continue
                 if timedelta(0) <= age <= timedelta(days=7):
                     priorities.append(code)
-            if saved and saved.get("candidate_hash") != candidate_fingerprint(candidate):
+            if saved and saved.get("candidate_hash") != cand_hash:
                 priorities.append("source-facts-changed")
         user_state = record.get("user_state") or {}
-        application = for_opportunity(applications, identifier)["application"]
+        application = app_by_opp.get(identifier)
         actionable = board_lane(record, user_state, application) == "active"
         role_conflict = _review_role_conflict(candidate, profile)
         selection = _review_selection(finding, research, priorities, actionable, role_conflict)
@@ -1731,7 +1762,6 @@ def list_personal_feed(
                 "investigation_reasons": priorities,
                 "review_selection": selection,
                 "on_board": identifier in board,
-                "ai_evidence_packet": evidence_packet(candidate, finding, profile),
                 "interest_rank": _interest_rank(candidate, profile),
                 **fit,
             }
@@ -1799,8 +1829,11 @@ def list_personal_feed(
                 if bucket:
                     sampled.append(bucket.popleft())
         balanced = sampled
+    page = _page(balanced, offset, limit)
+    for item in page["items"]:
+        item["ai_evidence_packet"] = evidence_packet(item, item["screening"], profile)
     return {
-        **_page(balanced, offset, limit),
+        **page,
         "collection_count": len(candidates),
         "queue_count": len(candidates),
         "reviewed_count": reviewed,
@@ -1811,7 +1844,7 @@ def list_personal_feed(
         "employer_cap": profile["employer_cap"],
         "opportunity_focus": profile["opportunity_focus"],
         "cap_exempt_programs": cap_exempt,
-        "profile_hash": _hash(profile),
+        "profile_hash": profile_hash,
         "personalized": True,
         "overlapping_plans": overlapping,
         "excluded_by_rules": excluded,

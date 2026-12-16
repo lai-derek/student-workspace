@@ -157,9 +157,14 @@ def applications_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications", tags=["applications"])
     provider = OpenAI(root)
 
-    def shown(application: dict[str, Any], facts: dict[str, Any] | None = None) -> dict[str, Any]:
+    def shown(
+        application: dict[str, Any],
+        facts: dict[str, Any] | None = None,
+        *,
+        labels: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         result = records.describe(root, application, facts)
-        result["resume"] = usage.linked_resume(root, application)
+        result["resume"] = usage.linked_resume(root, application, labels=labels)
         return result
 
     def full(application_id: str) -> dict[str, Any]:
@@ -179,7 +184,7 @@ def applications_router(root: Path) -> APIRouter:
             **result,
             "requests": related,
             "request_problems": requests["problems"],
-            "files": application_files.list_files(root, application),
+            "files": application_files.list_files(root, application, requests=related),
             "submissions": sent,
             "suggested_action": application_files.suggested_next_action(
                 result, related, sent, reviewed=reviewed
@@ -191,17 +196,28 @@ def applications_router(root: Path) -> APIRouter:
         found = records.list_applications(root)
         ids = [item["opportunity_id"] for item in found["applications"] if item["opportunity_id"]]
         facts = opportunity_facts(root, list(dict.fromkeys(ids)))
+        labels = (
+            {}
+            if for_home
+            else usage.version_labels(
+                root,
+                (item["resume"]["version_id"] for item in found["applications"] if item["resume"]),
+            )
+        )
+        known_paths = {item["path"] for item in found["applications"]}
         return {
             **found,
             "applications": [
                 {
-                    **(records.describe(root, item, facts) if for_home else shown(item, facts)),
+                    **(
+                        records.describe(root, item, facts) if for_home else shown(item, facts, labels=labels)
+                    ),
                     "has_recorded_submission": bool(item.get("submissions")),
                 }
                 for item in found["applications"]
                 if not for_home or item["open"]
             ],
-            "folders": [] if for_home else records.folders_without_record(root),
+            "folders": [] if for_home else records.folders_without_record(root, known_paths=known_paths),
             "statuses": records.STATUSES,
             "unavailable": facts["unavailable"],
         }
