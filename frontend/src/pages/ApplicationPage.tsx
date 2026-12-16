@@ -10,7 +10,9 @@ import {
   updateAppDraft,
 } from "../draftStore";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { setPreparationRecord } from "../preparationStore";
 import { CopyDebugContextButton, FilesCard, SubmissionsCard } from "./ApplicationParts";
+import PreparationCard from "./PreparationCard";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
 
@@ -70,6 +72,7 @@ export default function ApplicationPage() {
   const { applicationId = "" } = useParams();
   const navigate = useNavigate();
   const [application, setApplication] = useState<FullApplication | null>(null);
+  const [resumes, setResumes] = useState<ResumeSummary[]>([]);
   const [error, setError] = useState<string | null>(() => getAppDraft(applicationId).saveError ?? null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
@@ -93,6 +96,9 @@ export default function ApplicationPage() {
         setLatestAppSeq(targetId, seq);
         if (mountedRef.current && activeAppIdRef.current === targetId) {
           setApplication(data);
+          if (data.preparation !== undefined) {
+            setPreparationRecord(data.application_id, data.title, data.preparation);
+          }
         }
       },
       (e: Error) => {
@@ -106,6 +112,21 @@ export default function ApplicationPage() {
     setApplication(null);
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    api.resumes().then(
+      (list) => {
+        if (active) setResumes(list);
+      },
+      () => {
+        if (active) setResumes([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const run: Run = useCallback(
     async (action, onSuccess) => {
@@ -184,7 +205,21 @@ export default function ApplicationPage() {
         </div>
       )}
       <OverviewCard key={`overview-${application.application_id}`} application={application} run={run} />
-      <ResumeCard application={application} run={run} />
+      <PreparationCard
+        key={`preparation-${application.application_id}`}
+        application={application}
+        resumes={resumes}
+        onRefreshApplication={() => {
+          void load();
+          api.resumes().then(
+            (list) => {
+              if (mountedRef.current) setResumes(list);
+            },
+            () => undefined,
+          );
+        }}
+      />
+      <ResumeCard application={application} resumes={resumes} run={run} />
       <FilesCard application={application} />
       <div id="submissions">
         <SubmissionsCard key={`submissions-${application.application_id}`} application={application} run={run} />
@@ -493,13 +528,9 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
   );
 }
 
-function ResumeCard({ application, run }: { application: FullApplication; run: Run }) {
+function ResumeCard({ application, resumes, run }: { application: FullApplication; resumes: ResumeSummary[]; run: Run }) {
   const id = application.application_id;
-  const [resumes, setResumes] = useState<ResumeSummary[]>([]);
   const [choice, setChoice] = useState("");
-  useEffect(() => {
-    api.resumes().then(setResumes, () => setResumes([]));
-  }, []);
   const resume = application.resume;
   const query = (copy?: string) =>
     `/resumes?application=${id}&name=${encodeURIComponent(application.title)}${copy ? `&copy=${copy}` : ""}`;

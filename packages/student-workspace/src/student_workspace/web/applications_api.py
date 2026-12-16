@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +19,14 @@ from .. import (
     guided_practice,
     interview_prep,
     practice_notes,
+    preparation,
     submissions,
 )
 from .. import applications as records
 from ..agent.provider import OpenAI
 from ..agent_requests import create_request, list_requests, request_folder
 from ..context import opportunity_facts
+from ..state import WorkspaceStateError
 from ..studio import usage
 from ..studio.store import Studio
 
@@ -186,6 +189,7 @@ def applications_router(root: Path) -> APIRouter:
             "request_problems": requests["problems"],
             "files": application_files.list_files(root, application, requests=related),
             "submissions": sent,
+            "preparation": preparation.summary(root, application),
             "suggested_action": application_files.suggested_next_action(
                 result, related, sent, reviewed=reviewed
             ),
@@ -213,6 +217,7 @@ def applications_router(root: Path) -> APIRouter:
                         records.describe(root, item, facts) if for_home else shown(item, facts, labels=labels)
                     ),
                     "has_recorded_submission": bool(item.get("submissions")),
+                    "preparation": preparation.summary(root, item),
                 }
                 for item in found["applications"]
                 if not for_home or item["open"]
@@ -233,6 +238,11 @@ def applications_router(root: Path) -> APIRouter:
             status="submitted" if body.applied_on else "in-progress",
             on=body.applied_on,
         )
+        if not body.applied_on:
+            # Starting an application prepares it in the background when AI is connected and
+            # the student hasn't turned this off. A failure to start never fails the creation.
+            with suppress(WorkspaceStateError, OSError):
+                preparation.manager_for(root).auto_start(application["application_id"])
         return full(application["application_id"])
 
     @router.post("/add-folder")

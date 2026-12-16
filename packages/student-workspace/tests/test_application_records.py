@@ -465,6 +465,54 @@ def test_an_interrupted_write_keeps_the_previous_record(root: Path, monkeypatch:
     assert records.set_status(root, application["application_id"], "submitted")["status"] == "submitted"
 
 
+def test_a_write_stages_in_a_new_file_of_its_own(tmp_path: Path) -> None:
+    """A file already at a predictable staging name, perhaps another writer's, is never written through."""
+    path = tmp_path / "record.json"
+    other = tmp_path / "other.txt"
+    other.write_text("another writer's data", encoding="utf-8")
+    staged = path.with_suffix(".json.tmp")
+    try:
+        os.link(other, staged)
+    except OSError:
+        staged.write_text("another writer's data", encoding="utf-8")
+    state.atomic_json(path, {"saved": True})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"saved": True}
+    assert other.read_text(encoding="utf-8") == "another writer's data"
+    assert staged.read_text(encoding="utf-8") == "another writer's data"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other.txt", "record.json", "record.json.tmp"]
+
+
+def test_a_long_file_name_leaves_room_for_its_staging_file(tmp_path: Path) -> None:
+    record = tmp_path / ("r" * 235 + ".json")
+    notes = tmp_path / ("n" * 236 + ".txt")
+    assert len(record.name) == len(notes.name) == 240
+    state.atomic_json(record, {"saved": True})
+    state.atomic_text(notes, "saved")
+    assert json.loads(record.read_text(encoding="utf-8")) == {"saved": True}
+    assert notes.read_text(encoding="utf-8") == "saved"
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([record.name, notes.name])
+
+
+def test_a_failed_replace_reports_its_own_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program holding the staging file must not hide why the write failed."""
+    path = tmp_path / "record.json"
+    real_unlink = Path.unlink
+
+    def held(self: Path, missing_ok: bool = False) -> None:
+        if self.suffix == ".tmp":
+            raise PermissionError("the staging file is in use")
+        real_unlink(self, missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "_replace_file", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+        patch.setattr(Path, "unlink", held)
+        with pytest.raises(OSError, match="disk full"):
+            state.atomic_json(path, {"saved": True})
+    assert not path.exists()
+
+
 def test_a_start_interrupted_before_the_record_can_be_repeated(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

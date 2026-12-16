@@ -370,6 +370,8 @@ function OpportunityBoard() {
                 reload();
               }}
             />
+          ) : selected && !current && !error ? (
+            <p className="muted">Loading opportunity…</p>
           ) : view === "explore" ? (
             listedItem && isExplore(listedItem) ? (
               <ExploreDetail
@@ -407,7 +409,7 @@ function OpportunityBoard() {
                 }}
               />
             )
-          ) : open && options ? (
+          ) : open && listedItem && options ? (
             <BoardDetailView
               key={open}
               id={open}

@@ -400,7 +400,10 @@ def test_rescan_on_different_saved_destination_does_not_merge(tmp_path: Path) ->
         root, app_id, url1, scanned=lambda: ([_field("f1", "id-why", "Why?", action=url1)], False)
     )
     v1 = drafting.read(root, app_id)
-    drafting.edit(root, app_id, v1["hash"], {"f1": "Old destination answer"}, [resume_rel])
+    chosen = drafting.edit(
+        root, app_id, v1["hash"], {"f1": "Old destination answer"}, [resume_rel], resume=resume_rel
+    )
+    assert chosen["package"]["student_resume_choice"]
 
     applications.set_details(root, app_id, link=url2)
     v2 = drafting.snapshot(
@@ -408,7 +411,61 @@ def test_rescan_on_different_saved_destination_does_not_merge(tmp_path: Path) ->
     )
     assert v2["package"]["answers"] == {}
     assert v2["package"]["files"] == []
+    assert "student_resume_choice" not in v2["package"]
     assert v2["recovery"] == []
+
+
+def test_a_current_and_legacy_identity_cannot_overwrite_the_same_field(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    prior = [
+        _field("f1", "current", "Preferred track"),
+        _field("f2", "legacy", "Preferred track A"),
+        _field("f3", "duplicate", "Schedule"),
+        _field("f4", "duplicate", "Schedule"),
+    ]
+    scanned = drafting.snapshot(root, app_id, url, scanned=lambda: (prior, False))
+    drafting.edit(
+        root,
+        app_id,
+        scanned["hash"],
+        {"f1": "First draft", "f2": "Second draft", "f3": "Flexible", "f4": "Flexible"},
+        [],
+    )
+    field = _field("f1", "current", "Preferred track")
+    field["legacy"] = {"identity": "legacy", "label": "Preferred track A", "descriptor": "old"}
+    rescanned = drafting.snapshot(
+        root, app_id, url, scanned=lambda: ([field, _field("f2", "duplicate", "Schedule")], False)
+    )
+    assert rescanned["package"]["answers"] == {}
+    assert {
+        (item["field_id"], item["value"], item["reason"], item["target_field_id"])
+        for item in rescanned["recovery"]
+    } == {
+        ("f1", "First draft", "ambiguous_identity", None),
+        ("f2", "Second draft", "ambiguous_identity", None),
+        ("f3", "Flexible", "ambiguous_identity", None),
+        ("f4", "Flexible", "ambiguous_identity", None),
+    }
+
+
+def test_resume_choice_is_cleared_when_the_form_action_changes(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    first = drafting.snapshot(
+        root, app_id, url, scanned=lambda: ([_field("f1", "why", "Why?", action=url)], False)
+    )
+    chosen = drafting.edit(root, app_id, first["hash"], {}, [], resume="")
+    assert chosen["package"]["student_resume_choice"]
+    same = drafting.snapshot(
+        root, app_id, url, scanned=lambda: ([_field("f1", "why", "Why?", action=url)], False)
+    )
+    assert same["package"]["student_resume_choice"]
+    changed = drafting.snapshot(
+        root, app_id, url, scanned=lambda: ([_field("f1", "why", "Why?", action=url + "/different")], False)
+    )
+    assert "student_resume_choice" not in changed["package"]
+    assert changed["package"]["resume"] is None
 
 
 def test_slow_scan_cannot_replace_a_newer_form(tmp_path: Path) -> None:
@@ -463,3 +520,33 @@ def test_rescan_validates_carried_answers(tmp_path: Path) -> None:
     rescanned = drafting.snapshot(root, app_id, url, scanned=lambda: (fields, False))
     assert rescanned["package"]["answers"] == {}
     assert rescanned["recovery"] == []
+
+
+def test_a_sensitive_answer_that_cannot_be_kept_is_named_in_a_warning(tmp_path: Path) -> None:
+    root, app_id, _folder = _setup_app(tmp_path)
+    url = "https://company.example/apply"
+    question = "Are you authorized to work in the United States?"
+    yes_no = [
+        {"value": "Yes", "label": "Yes", "disabled": False},
+        {"value": "No", "label": "No", "disabled": False},
+    ]
+
+    def scan(label: str) -> tuple[list[dict[str, Any]], bool]:
+        return [_field("field-1", "id-auth", label, kind="select-one", options=yes_no)], False
+
+    v1 = drafting.snapshot(root, app_id, url, scanned=lambda: scan(question))
+    assert v1["package"]["fields"][0]["private"] == "work_authorization"
+    drafting.edit(root, app_id, v1["hash"], {"field-1": "{{work_authorization}}"}, [])
+    unchanged = drafting.snapshot(root, app_id, url, scanned=lambda: scan(question))
+    assert unchanged["package"]["answers"] == {"field-1": "{{work_authorization}}"}
+    assert not [text for text in unchanged["package"]["warnings"] if text.startswith("Answer again")]
+
+    changed = drafting.snapshot(
+        root, app_id, url, scanned=lambda: scan("Are you authorized to work in Canada?")
+    )
+    # It is never a recoverable suggestion, and never dropped without a word.
+    assert changed["package"]["answers"] == {} and changed["recovery"] == []
+    assert [text for text in changed["package"]["warnings"] if text.startswith("Answer again")] == [
+        "Answer again after the form changed (an earlier answer could not be kept): "
+        "Are you authorized to work in Canada?"
+    ]

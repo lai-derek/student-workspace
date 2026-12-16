@@ -1,6 +1,15 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { request } from "../api";
+import {
+  api,
+  ApiError,
+  request,
+  type DraftingAttachment as Attachment,
+  type DraftingFormField as FormField,
+  type DraftingRecoveryItem as RecoveryItem,
+  type DraftingView as DraftView,
+  type PreparationJob,
+} from "../api";
 import {
   type DraftEditMeta,
   type DraftingDraft,
@@ -14,83 +23,12 @@ import {
   updateDraftingDraft,
 } from "../draftStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
+import { setPreparationRecord, usePreparationSummary } from "../preparationStore";
 import { CopyDebugContextButton } from "./ApplicationParts";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 
 type Source = "chatgpt" | "api_key";
-interface Option {
-  value: string;
-  label: string;
-  disabled: boolean;
-}
-interface FormField {
-  id: string;
-  identity?: string;
-  descriptor?: string;
-  label: string;
-  action: string;
-  kind: string;
-  options: Option[];
-  multiple: boolean;
-  required: boolean;
-  hidden: boolean;
-  offscreen: boolean;
-  disabled: boolean;
-  voluntary: boolean;
-  never_held: boolean;
-  attestation: boolean;
-  max_length: number | null;
-  max_words?: number | null;
-  step?: number | null;
-  student_only?: boolean;
-  agreement?: boolean;
-  private: string | null;
-  labelled_by_ai?: boolean;
-}
-interface Attachment {
-  path: string;
-  name: string;
-  sha256: string;
-}
-interface ResumeMark {
-  path: string | null;
-  name?: string;
-  version_id?: string;
-  label?: string;
-  marked: boolean;
-}
-interface Package {
-  url: string;
-  fields: FormField[];
-  answers: Record<string, string>;
-  files: Attachment[];
-  uploads?: Record<string, string[]>;
-  resume?: ResumeMark | null;
-  submit_url?: string;
-  warnings: string[];
-}
-interface RecoveryItem {
-  field_id: string;
-  identity: string;
-  label: string;
-  kind: string;
-  value: string;
-  reason: string;
-  target_field_id: string | null;
-  target_identity?: string | null;
-  scanned_at: string;
-}
-interface DraftView {
-  saved_url: string | null;
-  hash: string | null;
-  confirmed: boolean;
-  valid?: boolean;
-  package: Package | null;
-  selectable_files: { path: string }[];
-  resume_versions?: { version_id: string; label: string }[];
-  recovery?: RecoveryItem[];
-}
 interface FieldConflict {
   kind: "field";
   key: string;
@@ -272,6 +210,8 @@ export default function DraftApplication() {
   const [source, setSource] = useState<Source>("chatgpt");
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
+  const prepSummary = usePreparationSummary(applicationId);
+  const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
 
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
@@ -284,6 +224,8 @@ export default function DraftApplication() {
   fileFieldsRef.current = fileFields;
   const resumeMarkRef = useRef(resumeMark);
   resumeMarkRef.current = resumeMark;
+  const prepSignatureRef = useRef<string | null>(null);
+  const prepSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -319,6 +261,36 @@ export default function DraftApplication() {
     setConflicts([]);
     setSheet(undefined);
     setSent(false);
+  }
+
+  function refreshFromPreparation(value: DraftView, targetId: string) {
+    const draft = getDraftingDraft(targetId);
+    const { edits: preservedEdits, editMeta: preservedMeta, unmatched, stale, changed } = resolveHydratedEdits(value, draft);
+    if (changed) {
+      updateDraftingDraft(targetId, (currentDraft) => ({
+        ...currentDraft,
+        edits: preservedEdits,
+        editMeta: preservedMeta,
+        unmatched,
+      }));
+    }
+    const mergedEdits: Record<string, string> = { ...preservedEdits };
+    for (const [key, val] of Object.entries(editsRef.current)) {
+      if (!(key in mergedEdits)) mergedEdits[key] = val;
+    }
+    setView(value);
+    setEdits(mergedEdits);
+    setUnmatchedEdits(unmatched);
+    if (draft.files === undefined) {
+      setFiles(value.package?.files.map((item) => item.path) ?? []);
+    }
+    if (draft.fileFields === undefined) {
+      setFileFields(serverUploadsMap(value));
+    }
+    if (stale) {
+      setStaleSave(true);
+      updateDraftingDraft(targetId, (currentDraft) => ({ ...currentDraft, staleSave: true }));
+    }
   }
 
   useEffect(() => {
@@ -405,6 +377,35 @@ export default function DraftApplication() {
         setPending("");
       }
     }
+  }
+
+  async function letPreparationManageResume() {
+    const binding = view?.hash;
+    if (!binding || view?.confirmed) return;
+    await perform("Letting preparation manage the résumé…", async (targetId, targetBase) => {
+      try {
+        const result = await api.resetDraftingResumeChoice(targetId, binding);
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        show(result, targetId);
+      } catch (reason) {
+        // A stale binding or a package confirmed meanwhile is refused (400; 409 kept
+        // for parity with other stale checks): reload the latest view, never retry.
+        const refused = reason instanceof ApiError && (reason.status === 400 || reason.status === 409);
+        if (refused && mountedRef.current && activeAppIdRef.current === targetId) {
+          try {
+            const seq = nextRequestSeq();
+            const latest = await request<DraftView>("GET", targetBase);
+            if (seq >= getLatestDraftingSeq(targetId) && mountedRef.current && activeAppIdRef.current === targetId) {
+              setLatestDraftingSeq(targetId, seq);
+              show(latest, targetId);
+            }
+          } catch {
+            // Keep the refusal message; perform reports it once this rethrows.
+          }
+        }
+        throw reason;
+      }
+    });
   }
 
   function copyText(text: string, label: string) {
@@ -710,6 +711,7 @@ export default function DraftApplication() {
   }
   const formActions = [...new Set(current?.fields.map((field) => field.action) ?? [])]
     .filter((action) => action && action !== current?.url);
+  const showResumeChoiceReset = current?.student_resume_choice === true && !view?.confirmed;
   const savedResume = current?.resume?.path ?? "";
   const shownResume = resumeMark ?? (files.includes(savedResume) ? savedResume : "");
   const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
@@ -717,6 +719,107 @@ export default function DraftApplication() {
     (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
   const approved = !!view?.confirmed && !dirty && conflicts.length === 0 && view.valid !== false;
+
+  const isPrepRunning = prepSummary?.status === "running" || prepJob?.status === "running";
+
+  const prepSignature = (job: PreparationJob) => {
+    const watched = ["form_scan", "tailor", "documents", "answers", "attach", "package"]
+      .map((stepId) => `${stepId}:${job.steps.find((s) => s.id === stepId)?.status ?? ""}`)
+      .join(",");
+    return `${job.status}|${job.progress.done}|${watched}`;
+  };
+
+  useEffect(() => {
+    prepSignatureRef.current = null;
+    setPrepJob(null);
+  }, [applicationId]);
+
+  // Deep link / reload: the preparation store may be empty, so fetch this
+  // application's preparation once on mount (never POST start/retry). Updating
+  // the store and prepJob lets the polling effect below take over if running.
+  useEffect(() => {
+    if (!applicationId) return;
+    const targetId = applicationId;
+    const seq = nextRequestSeq();
+    const controller = new AbortController();
+    api.preparation(targetId, controller.signal).then(
+      (next) => {
+        if (controller.signal.aborted || seq < prepSeqRef.current) return;
+        prepSeqRef.current = seq;
+        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+        const job = next.job ?? null;
+        setPreparationRecord(targetId, undefined, job);
+        setPrepJob(job);
+        if (job) {
+          prepSignatureRef.current = prepSignature(job);
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [applicationId]);
+
+  const refreshDraftForPrep = (targetId: string) => {
+    const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
+    const seq = nextRequestSeq();
+    request<DraftView>("GET", targetBase).then(
+      (nextDraft) => {
+        if (seq < getLatestDraftingSeq(targetId)) return;
+        setLatestDraftingSeq(targetId, seq);
+        if (mountedRef.current && activeAppIdRef.current === targetId) {
+          refreshFromPreparation(nextDraft, targetId);
+        }
+      },
+      () => undefined,
+    );
+  };
+
+  useEffect(() => {
+    if (!isPrepRunning || !applicationId) return;
+    const targetId = applicationId;
+    let active = true;
+    let timer: number | undefined;
+    let activeAbort: AbortController | null = null;
+
+    const poll = () => {
+      if (!active) return;
+      const controller = new AbortController();
+      activeAbort = controller;
+      const seq = nextRequestSeq();
+      api.preparation(targetId, controller.signal).then(
+        (next) => {
+          if (!active || controller.signal.aborted) return;
+          if (seq < prepSeqRef.current) return;
+          prepSeqRef.current = seq;
+          const job = next.job;
+          setPreparationRecord(targetId, undefined, job);
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setPrepJob(job);
+          }
+          if (job) {
+            const sig = prepSignature(job);
+            if (prepSignatureRef.current !== null && prepSignatureRef.current !== sig) {
+              refreshDraftForPrep(targetId);
+            }
+            prepSignatureRef.current = sig;
+            if (job.status === "running") {
+              timer = window.setTimeout(poll, 1500);
+            }
+          }
+        },
+        () => undefined,
+      );
+    };
+
+    poll();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      activeAbort?.abort();
+    };
+  }, [applicationId, isPrepRunning]);
 
   useEffect(() => {
     if (browser?.state !== "manual_submit" && browser?.state !== "unverified") return;
@@ -809,6 +912,21 @@ export default function DraftApplication() {
       <div className="row" style={{ marginBottom: 12 }}>
         <Link to={"/applications/" + applicationId}>Back to the application</Link>
       </div>
+      {(prepJob || prepSummary?.status === "running") && (
+        <div className="prep-notice" role="status">
+          {prepJob ? (
+            <>
+              <strong>Preparation {words(prepJob.status)}</strong> ({prepJob.progress.done}/{prepJob.progress.total} steps).{" "}
+              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
+            </>
+          ) : (
+            <>
+              <strong>Preparation running</strong> ({prepSummary!.progress.done}/{prepSummary!.progress.total} steps).{" "}
+              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
+            </>
+          )}
+        </div>
+      )}
       <ErrorNote
         error={error}
         onClose={() => {
@@ -979,6 +1097,18 @@ export default function DraftApplication() {
               const blocked = unavailable(field);
               const update = (text: string) => updateFieldEdit(field, text);
               const options = field.options.filter((item) => !item.disabled);
+              const visibleOptions = options.filter((item) => item.value);
+              // Drafted choice answers may be stored as labels; map them to the matching
+              // option value for display only, leaving the stored answer untouched.
+              const displayOptionValue = (stored: string) => {
+                if (visibleOptions.some((item) => item.value === stored)) return stored;
+                return visibleOptions.find((item) => (item.label || item.value) === stored)?.value ?? stored;
+              };
+              const displayValue = field.multiple
+                ? value.split("\n").filter(Boolean).map(displayOptionValue)
+                : displayOptionValue(value);
+              const hasMatchingOption = (stored: string) =>
+                visibleOptions.some((item) => item.value === stored || (item.label || item.value) === stored);
               return (
                 <section key={field.id} className="comment">
                   <div className="row">
@@ -1001,15 +1131,15 @@ export default function DraftApplication() {
                           <option value={manual}>Fill this in myself</option>
                         </select>
                       ) : options.length ? (
-                        <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
+                        <select multiple={field.multiple} value={displayValue}
                           onChange={(event) => update(field.multiple
                             ? Array.from(event.target.selectedOptions, (option) => option.value).join("\n")
                             : event.target.value)}>
                           {!field.multiple && <option value="">Leave empty</option>}
-                          {options.filter((item) => item.value).map((item, index) => (
+                          {visibleOptions.map((item, index) => (
                             <option key={index} value={item.value}>{item.label || item.value}</option>
                           ))}
-                          {!field.multiple && value && !options.some((item) => item.value === value) &&
+                          {!field.multiple && value && !hasMatchingOption(value) &&
                             <option value={value}>{value}</option>}
                         </select>
                       ) : field.kind === "checkbox" ? (
@@ -1092,6 +1222,16 @@ export default function DraftApplication() {
                   ))}
                 </select>
               </Field>
+            )}
+            {showResumeChoiceReset && (
+              <div style={{ marginTop: 12 }}>
+                <p className="small muted" style={{ margin: "0 0 8px" }} role="status">
+                  You chose the résumé attachment yourself, so preparation leaves it alone.
+                </p>
+                <Button size="small" disabled={busy || !view?.hash} onClick={() => void letPreparationManageResume()}>
+                  Let preparation manage the résumé
+                </Button>
+              </div>
             )}
           </Card>
           <Card title="Confirm package">

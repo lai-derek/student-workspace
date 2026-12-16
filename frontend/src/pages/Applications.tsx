@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
-import { Button, Card, EmptyState, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
 
 type TrackerView = "open" | "follow-up" | "history";
 type MoreForm = "manual" | "folder" | null;
@@ -18,6 +19,9 @@ export function useFolderChoice(onStarted: (application: FullApplication) => voi
     try {
       const application = await action(folder);
       setTaken(null);
+      if (application.preparation !== undefined) {
+        setPreparationRecord(application.application_id, application.title, application.preparation);
+      }
       onStarted(application);
     } catch (e) {
       const choice = e instanceof ApiError ? e.data.folder_taken : undefined;
@@ -69,6 +73,15 @@ function isFollowUp(a: Application): boolean {
 function trackerNextAction(a: Application): string {
   if (a.next_action?.text) return a.next_action.text;
   if (a.archived) return "Archived";
+  if (a.preparation) {
+    const { status, progress, questions } = a.preparation;
+    if (status === "running") return `Preparing (${progress.done}/${progress.total})`;
+    if (status === "waiting_for_student") {
+      return questions > 0 ? `Answer ${questions} question${questions === 1 ? "" : "s"}` : "Needs your input";
+    }
+    if (status === "ready_for_review") return "Review prepared package";
+    if (status === "paused" || status === "interrupted" || status === "failed") return "Retry preparation";
+  }
   if (a.resume?.deleted) return "Choose a resume";
   if (a.status === "not-started" || a.status === "in-progress") {
     if (!a.posting) return "Add posting";
@@ -79,6 +92,17 @@ function trackerNextAction(a: Application): string {
   if (a.status === "interview") return a.interview_on ? "Prepare for interview" : "Schedule or prepare";
   if (a.status === "offered") return "Review offer";
   return "Closed";
+}
+
+function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>): { text: string; tone: "ok" | "warning" | "error" | "neutral" } {
+  if (prep.status === "running") return { text: `Preparing ${prep.progress.done}/${prep.progress.total}`, tone: "neutral" };
+  if (prep.status === "waiting_for_student") {
+    return { text: prep.questions > 0 ? `Needs input (${prep.questions})` : "Needs input", tone: "warning" };
+  }
+  if (prep.status === "ready_for_review") return { text: "Ready for review", tone: "ok" };
+  if (prep.status === "failed") return { text: "Prep failed", tone: "error" };
+  if (prep.status === "paused" || prep.status === "interrupted") return { text: words(prep.status), tone: "warning" };
+  return { text: words(prep.status), tone: "neutral" };
 }
 
 function trackerDate(a: Application): { label: string; unverified?: boolean } {
@@ -128,6 +152,15 @@ function Rows({ items }: { items: Application[] }) {
               </td>
               <td>
                 <StatusBadge status={a.status} archived={a.archived} />
+                {a.preparation && (() => {
+                  const badge = preparationSummaryLabel(a.preparation);
+                  return (
+                    <>
+                      {" "}
+                      <Badge tone={badge.tone}>{badge.text}</Badge>
+                    </>
+                  );
+                })()}
               </td>
               <td className="small">{trackerNextAction(a)}</td>
               <td className="small">
@@ -157,7 +190,17 @@ export default function Applications() {
   const [view, setView] = useState<TrackerView>("open");
   const [search, setSearch] = useState("");
 
-  const load = useCallback(() => api.applications().then(setList, (e: Error) => setLoadError(e.message)), []);
+  const load = useCallback(
+    () =>
+      api.applications().then(
+        (next) => {
+          setList(next);
+          syncPreparationsFromList(next.applications);
+        },
+        (e: Error) => setLoadError(e.message),
+      ),
+    [],
+  );
   useEffect(() => {
     void load();
   }, [load]);
@@ -206,6 +249,11 @@ export default function Applications() {
   const history = all.filter((a) => !a.open);
   const scoped = view === "open" ? open : view === "follow-up" ? followUp : history;
   const visible = scoped.filter((a) => matchesSearch(a, search));
+  const activePreparations = open.filter(
+    (a) =>
+      a.preparation &&
+      (a.preparation.status === "running" || a.preparation.status === "waiting_for_student"),
+  );
 
   return (
     <>
@@ -259,6 +307,18 @@ export default function Applications() {
             <Link to="/opportunities">Choose from Opportunities</Link>
           </div>
         </form>
+      )}
+      {activePreparations.length > 0 && (
+        <div className="prep-notice" aria-label="Active preparation">
+          <strong className="small">Preparation activity:</strong>{" "}
+          {activePreparations.map((a, index) => (
+            <span key={a.application_id} className="small">
+              {index > 0 ? " · " : ""}
+              <Link to={`/applications/${a.application_id}`}>{a.title}</Link>{" "}
+              ({preparationSummaryLabel(a.preparation!).text})
+            </span>
+          ))}
+        </div>
       )}
       <Card>
         <div className="toolbar tracker-toolbar" style={{ marginBottom: 12 }}>

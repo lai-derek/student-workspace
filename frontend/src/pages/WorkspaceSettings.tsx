@@ -13,6 +13,8 @@ function formatDiagnosticsSize(bytes: number): string {
 /** Settings kept with the workspace: files for outside AI agents and daily collection. */
 export default function WorkspaceSettings() {
   const [agentFiles, setAgentFiles] = useState<boolean | null>(null);
+  const [autoPrepare, setAutoPrepare] = useState<boolean | null>(null);
+  const [prepNotice, setPrepNotice] = useState<string | null>(null);
   const [daily, setDaily] = useState<DailyCollection | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsStatus | null>(null);
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
@@ -26,6 +28,13 @@ export default function WorkspaceSettings() {
   useEffect(() => {
     const fail = (e: Error) => setError(e.message);
     api.workspaceSettings().then((s) => setAgentFiles(s.agent_files), fail);
+    api.preparationSettings().then(
+      (s) => setAutoPrepare(s.auto_prepare),
+      (e: unknown) => {
+        if (e instanceof TypeError && /URL/i.test(e.message)) return;
+        setError(e instanceof Error ? e.message : "Could not load preparation settings.");
+      },
+    );
     api.diagnostics().then(setDiagnostics, fail);
     api.sections().then((sections) => {
       if (!sections.some((section) => section.id === "opportunities" && !section.error)) return;
@@ -130,6 +139,42 @@ export default function WorkspaceSettings() {
           </div>
         </form>
       )}
+      <section style={{ marginTop: 16 }}>
+        <h3>Application preparation</h3>
+        <p className="small">
+          When enabled, starting an application automatically prepares a tailored résumé, requested cover letter draft,
+          and form answers once AI is connected. Nothing is confirmed or sent without your review.
+        </p>
+        <p>
+          <label>
+            <input
+              type="checkbox"
+              checked={autoPrepare ?? false}
+              disabled={busy || autoPrepare === null}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                setPrepNotice(null);
+                run(() =>
+                  api.setPreparationSettings(enabled).then((next) => {
+                    setAutoPrepare(next.auto_prepare);
+                    setPrepNotice(
+                      next.auto_prepare
+                        ? "Automatic application preparation enabled."
+                        : "Automatic application preparation disabled.",
+                    );
+                  }),
+                );
+              }}
+            />{" "}
+            Automatically prepare new applications
+          </label>
+        </p>
+        {prepNotice && (
+          <p className="small" role="status">
+            {prepNotice}
+          </p>
+        )}
+      </section>
       <section style={{ marginTop: 16 }}>
         <h3>Local application diagnostics</h3>
         <p className="small">

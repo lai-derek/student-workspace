@@ -1,3 +1,5 @@
+import { resetPreparationStore } from "./preparationStore";
+
 // In-memory, application-scoped draft store for the current SPA session.
 // Never writes to localStorage/sessionStorage so workspaces cannot mix and
 // sensitive/attestation/forbidden inputs are never persisted to browser storage.
@@ -147,4 +149,5 @@ export function resetDraftStore(): void {
   appViewSeq.clear();
   draftingDrafts.clear();
   draftingViewSeq.clear();
+  resetPreparationStore();
 }

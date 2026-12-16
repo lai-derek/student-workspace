@@ -7,6 +7,7 @@ import ipaddress
 import json
 import re
 import socket
+from collections import Counter
 from contextlib import suppress
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -112,6 +113,19 @@ READ_FIELDS = r"""
     }
     return false;
   };
+  // A label's own words: a control nested in it, such as a dropdown, adds its choices to the
+  // label's text, and those can be the student's own details.
+  const ownText = node => {
+    const choices = 'select,option,optgroup,datalist,textarea,[role=combobox],[role=listbox],[role=option]';
+    if (!node || node.matches(choices)) return '';
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll(choices).forEach(part => part.remove());
+    return copy.textContent;
+  };
+  const referenceText = (id, control) => {
+    const node = control.getRootNode().getElementById(id);
+    return node?.contains(control) ? '' : ownText(node);
+  };
   return (CONTROLS)(hosted).map((el, slot) => {
       const form = el.form || el.closest('form');
       const root = el.getRootNode();
@@ -120,6 +134,13 @@ READ_FIELDS = r"""
       const uploadName = upload ? el.getAttribute('aria-labelledby').slice('upload-label-'.length) : '';
       const references = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
       const label = (
+        el.getAttribute('aria-label')
+        || references.map(id => referenceText(id, el)).filter(Boolean).join(' ')
+        || Array.from(el.labels || [], ownText).join(' ') || ''
+      ).trim();
+      // The label as scanners before 0.8.0 read it, with any nested control's text: a package
+      // saved then is matched to this form through it.
+      const legacyLabel = (
         el.getAttribute('aria-label')
         || references.map(id => root.getElementById(id)?.textContent).join(' ')
         || Array.from(el.labels || [], part => part.textContent).join(' ') || ''
@@ -149,6 +170,11 @@ READ_FIELDS = r"""
         : el.type === 'file' ? el.accept : '';
       const role = upload ? '' :
         el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
+      const legend = el.closest('fieldset')?.querySelector('legend');
+      const radioGroup = el.type === 'radio' ? el.closest('[role=radiogroup]') : null;
+      const radioLabel = radioGroup?.getAttribute('aria-label') ||
+        (radioGroup?.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+          .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
       let options = [];
       if (el instanceof HTMLSelectElement) {
         options = Array.from(el.options).slice(0, 251).map(option => ({
@@ -167,6 +193,8 @@ READ_FIELDS = r"""
         submit_name: el.name || '',
         stable: el.getAttribute('data-ui') || '',
         label,
+        question: label,
+        legacy_label: legacyLabel,
         description,
         name: trim(uploadName || el.name || el.id, 200),
         hint: trim(el.getAttribute('placeholder'), 200),
@@ -186,7 +214,8 @@ READ_FIELDS = r"""
         step: step ? step.index + 1 : null,
         options,
         ...(el.type === 'radio' || el.type === 'checkbox' ? {option: trim(el.value, 1000)} : {}),
-        group_label: trim(el.closest('fieldset')?.querySelector('legend')?.textContent),
+        group_label: trim(radioLabel || ownText(legend)),
+        legacy_group_label: trim(legend?.textContent),
         action: form?.action || location.href,
         method: form?.method || '',
         enctype: form?.enctype || '',
@@ -288,6 +317,7 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
     fields: list[dict[str, Any]] = []
     radio: dict[tuple[int, int, str], dict[str, Any]] = {}
     seen: dict[tuple[Any, ...], int] = {}
+    seen_legacy: dict[tuple[Any, ...], int] = {}
     fee = False
     hosted = greenhouse.posting(saved) is not None
     for frame_index, frame in enumerate(page.frames, start=1):
@@ -297,7 +327,13 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                 r"""() => /\b(?:application|processing|submission|registration)\s+fees?\b|\bpay to apply\b/i
                        .test(document.body?.innerText.slice(0, 100_000) || '')"""
             )
-        for row in frame.evaluate(READ_FIELDS, hosted):
+        rows = frame.evaluate(READ_FIELDS, hosted)
+        checkboxes = Counter(
+            (row["form"], row["submit_name"])
+            for row in rows
+            if row["kind"] == "checkbox" and row["submit_name"]
+        )
+        for row in rows:
             if (
                 len(fields) >= MAX_FIELDS
                 or len(row["options"]) > MAX_FIELDS
@@ -313,11 +349,18 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
             stable = row.pop("stable")
             name = row.pop("submit_name")
             dom_id = row.pop("dom_id")
-            if row["kind"] == "checkbox" and row["group_label"] and row["group_label"] != row["label"]:
-                # One box of a multi-choice question reads "Question: option".
-                row["label"] = f"{row['group_label']}: {row['label']}"
+            legacy_label = row.pop("legacy_label")
+            legacy_group = row.pop("legacy_group_label")
+            if row["kind"] == "checkbox":
+                if row["group_label"] or checkboxes[row["form"], name] > 1:
+                    # Individual controls still need their option labels for browser review.
+                    row.update(grouped_checkbox=True, question=row["group_label"])
+                if row["group_label"] and row["group_label"] != row["label"]:
+                    row["label"] = f"{row['group_label']}: {row['label']}"
+                if legacy_group and legacy_group != legacy_label:
+                    legacy_label = f"{legacy_group}: {legacy_label}"
             if row["kind"] == "radio" and row["name"]:
-                key = (frame_index, row["form"], row["name"])
+                key = (frame_index, row["form"], name or row["name"])
                 option = {"value": row["option"], "label": row["label"], "disabled": row["disabled"]}
                 if (group := radio.get(key)) is not None:
                     group["options"].append(option)
@@ -333,7 +376,10 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                 radio[key] = row
                 row["options"] = [option]
                 row["label"] = row["group_label"] or row["name"]
+                legacy_label = legacy_group or row["name"]
                 current = row["option"] if current else ""
+            if row["kind"] == "radio":
+                row["question"] = row["group_label"]
             identity = (
                 frame_index,
                 row["form"],
@@ -344,22 +390,31 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
             ordinal = seen.get(identity, 0)
             seen[identity] = ordinal + 1
             row["identity"] = _signature([identity, ordinal])
-            row["descriptor"] = _signature(
-                [
-                    row["label"],
-                    row["description"],
-                    row["required"],
-                    row["hidden"],
-                    row["offscreen"],
-                    row["disabled"],
-                    row["multiple"],
-                    row["max_length"],
-                    row["max_words"],
-                    row["max_bytes"],
-                    row["accept"],
-                    row["step"],
-                ]
-            )
+            legacy_identity = (*identity[:4], name or stable or dom_id or legacy_label)
+            legacy_ordinal = seen_legacy.get(legacy_identity, 0)
+            seen_legacy[legacy_identity] = legacy_ordinal + 1
+            if legacy_label != row["label"]:
+                row["legacy"] = {
+                    "label": legacy_label,
+                    "identity": _signature([legacy_identity, legacy_ordinal]),
+                }
+            descriptor = [
+                row["label"],
+                row["description"],
+                row["required"],
+                row["hidden"],
+                row["offscreen"],
+                row["disabled"],
+                row["multiple"],
+                row["max_length"],
+                row["max_words"],
+                row["max_bytes"],
+                row["accept"],
+                row["step"],
+            ]
+            row["descriptor"] = _signature(descriptor)
+            if "legacy" in row:
+                row["legacy"]["descriptor"] = _signature([legacy_label, *descriptor[1:]])
             if row["hidden"] or row["offscreen"] or row["disabled"]:
                 if row["kind"] == "file" and isinstance(current, int) and current:
                     current = element_at(frame, slot, hosted=hosted).evaluate(FILE_INFO)
@@ -375,6 +430,9 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
     for row in fields:
         if row["kind"] in {"radio", "checkbox", "select-one", "select-multiple"}:
             row["descriptor"] = _signature([row["descriptor"], row["options"], row.get("option")])
+            if "legacy" in row:
+                legacy = row["legacy"]
+                legacy["descriptor"] = _signature([legacy["descriptor"], row["options"], row.get("option")])
         if row["kind"] == "radio":
             if "protected_value" in row:
                 row["protected_value"] = _signature(row["_current"])

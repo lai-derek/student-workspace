@@ -379,6 +379,7 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
     if (init?.method === "POST" && path.endsWith("/resume-pdf")) {
       return Response.json({ detail: "PDF export failed." }, { status: 500 });
     }
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
     draftGetCount += 1;
     if (draftGetCount >= 2) {
       return Response.json({ detail: "Version refresh failed." }, { status: 500 });
@@ -659,6 +660,7 @@ it("surfaces rejected stale saves with a visible retry path that refreshes the b
       }
       return Response.json(makeView("4".repeat(64), "Draft to retry"));
     }
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
     getCount += 1;
     return Response.json(makeView(getCount === 1 ? "1".repeat(64) : "3".repeat(64)));
   });
@@ -784,6 +786,7 @@ it("remaps unsaved edits by stable identity and keeps removed answers available 
         package: { url, files: [], warnings: [], answers: {}, resume: null, fields: [] },
       });
     }
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
     app1ScanCount += 1;
     if (app1ScanCount === 1) {
       return Response.json({
@@ -942,6 +945,7 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
       }
       return Response.json(makeView("4".repeat(64), "My local text"));
     }
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
     getCount += 1;
     return Response.json(getCount === 1 ? makeView("1".repeat(64), "Initial") : makeView("3".repeat(64), "Other window text"));
   });
@@ -976,4 +980,361 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
     answers: { project: "My local text" },
     files: [],
   });
+});
+
+it("deep-links into drafting with an empty preparation store, shows the banner and refreshes without losing unsaved typing or starting preparation", async () => {
+  vi.useFakeTimers();
+  // Empty preparation store, as after a reload or direct link to drafting.
+  resetDraftStore();
+
+  const appId = "app_deeplink12345678";
+  const url = "https://company.example/apply";
+  const fieldBase = {
+    kind: "text",
+    multiple: false,
+    required: true,
+    options: [],
+    disabled: false,
+    hidden: false,
+    offscreen: false,
+    voluntary: false,
+    never_held: false,
+    private: null,
+    action: url,
+    attestation: false,
+    max_length: null,
+  };
+  const draftInitial = {
+    saved_url: url,
+    hash: "1".repeat(64),
+    confirmed: false,
+    valid: true,
+    selectable_files: [],
+    package: {
+      url,
+      files: [],
+      warnings: [],
+      answers: { q_why: "", q_exp: "" },
+      resume: null,
+      fields: [
+        { ...fieldBase, id: "q_why", identity: "id_why", label: "Why this company?" },
+        { ...fieldBase, id: "q_exp", identity: "id_exp", label: "Relevant experience" },
+      ],
+    },
+  };
+  const draftUpdated = {
+    ...draftInitial,
+    hash: "2".repeat(64),
+    selectable_files: [{ path: "applications/acme/Tailored.pdf" }],
+    package: {
+      ...draftInitial.package,
+      files: [{ path: "applications/acme/Tailored.pdf", name: "Tailored.pdf", sha256: "b".repeat(64) }],
+      answers: { q_why: "Student typed value?", q_exp: "AI drafted experience." },
+    },
+  };
+
+  const step = (id: string, status: string) => ({
+    id,
+    title: id,
+    ai: false,
+    status,
+    message: "",
+    needs_review: false,
+    produced: {},
+    started_at: null,
+    finished_at: null,
+  });
+  const stepsFor = (statuses: Record<string, string>) =>
+    ["posting", "form_scan", "resume_choice", "tailor", "documents", "answers", "attach", "package"]
+      .map((id) => step(id, statuses[id] ?? "pending"));
+  const jobBase = {
+    job_id: "prep_deeplink12345678",
+    application_id: appId,
+    active: true,
+    cancel_requested: false,
+    trigger: "automatic" as const,
+    created_at: "2026-12-15T10:00:00Z",
+    based_on: { application_updated_at: "2026-12-15T10:00:00Z", posting_sha256: "abc", package_hash: null },
+    ai: { source: "chatgpt" as const, model: "gpt-5.2" },
+    paused: null,
+    error: null,
+    blockers: [],
+    questions: [],
+    links: {
+      resume_version: null,
+      resume_pdf: null,
+      document: null,
+      package_hash: null,
+      answers: 0,
+      unscanned: false,
+    },
+  };
+  const jobRunning = {
+    ...jobBase,
+    status: "running" as const,
+    updated_at: "2026-12-15T10:00:05Z",
+    progress: { done: 5, total: 8 },
+    steps: stepsFor({
+      posting: "done",
+      form_scan: "done",
+      resume_choice: "done",
+      tailor: "done",
+      documents: "skipped",
+      answers: "running",
+    }),
+  };
+  const jobDone = {
+    ...jobBase,
+    status: "ready_for_review" as const,
+    active: false,
+    updated_at: "2026-12-15T10:00:10Z",
+    progress: { done: 8, total: 8 },
+    steps: stepsFor({
+      posting: "done",
+      form_scan: "done",
+      resume_choice: "done",
+      tailor: "done",
+      documents: "skipped",
+      answers: "done",
+      attach: "done",
+      package: "done",
+    }),
+  };
+
+  let advanced = false;
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) {
+      return Response.json({ job: advanced ? jobDone : jobRunning, auto_prepare: true, ai_connected: true });
+    }
+    return Response.json(advanced ? draftUpdated : draftInitial);
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  const flushPromises = async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  };
+
+  render(
+    <MemoryRouter initialEntries={[`/applications/${appId}/drafting`]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await flushPromises();
+
+  // The mount fetch found the running job even though the store started empty.
+  expect(screen.getByText(/Preparation running/)).toBeTruthy();
+  expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/preparation"))).toBe(true);
+
+  const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
+  const expBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ });
+  fireEvent.change(whyBox, { target: { value: "My unsaved answer" } });
+
+  advanced = true;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1500);
+  });
+  await flushPromises();
+
+  const whyValue = whyBox.value;
+  const expValue = expBox.value;
+  vi.useRealTimers();
+
+  expect(whyValue).toBe("My unsaved answer");
+  expect(expValue).toBe("AI drafted experience.");
+  expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/preparation/start"))).toBe(false);
+});
+
+const RESUME_CHOICE_NOTE = "You chose the résumé attachment yourself, so preparation leaves it alone.";
+
+function resumeChoiceView(hash: string, confirmed: boolean, student: boolean | undefined) {
+  const url = "https://company.example/apply";
+  const file = { path: "applications/example/resume.pdf", name: "resume.pdf", sha256: "a".repeat(64) };
+  return {
+    saved_url: url, hash, confirmed, valid: true,
+    selectable_files: [{ path: file.path }],
+    package: {
+      url, files: [file], warnings: [], answers: {}, fields: [],
+      resume: { path: file.path, name: "resume.pdf", marked: true },
+      ...(student === undefined ? {} : { student_resume_choice: student }),
+    },
+  };
+}
+
+function renderResumeChoiceDrafting(view: ReturnType<typeof resumeChoiceView>, onReset?: () => Response) {
+  const fetch = vi.fn(async (path: string, _init?: RequestInit) => {
+    if (path.endsWith("/resume-choice/reset")) {
+      return onReset ? onReset() : Response.json(view);
+    }
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    return Response.json(view);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+  return fetch;
+}
+
+it("shows the résumé handback note only when the student owns the choice and the package is unconfirmed, without calling reset automatically", async () => {
+  const owned = renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), false, true));
+  expect(await screen.findByText(RESUME_CHOICE_NOTE)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Let preparation manage the résumé" })).toBeTruthy();
+  expect(owned.mock.calls.some(([path]) => path.endsWith("/resume-choice/reset"))).toBe(false);
+  cleanup();
+  resetDraftStore();
+
+  renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), false, false));
+  expect(await screen.findByText("Résumé: resume.pdf")).toBeTruthy();
+  expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Let preparation manage the résumé" })).toBeNull();
+  cleanup();
+  resetDraftStore();
+
+  renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), true, true));
+  expect(await screen.findByText("Résumé: resume.pdf")).toBeTruthy();
+  expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Let preparation manage the résumé" })).toBeNull();
+});
+
+it("posts the current drafting hash to reset the résumé choice and refreshes the view", async () => {
+  const released = resumeChoiceView("2".repeat(64), false, false);
+  const fetch = renderResumeChoiceDrafting(
+    resumeChoiceView("1".repeat(64), false, true),
+    () => Response.json(released),
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Let preparation manage the résumé" }));
+  await waitFor(() => expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull());
+  expect(await screen.findByText("2".repeat(64))).toBeTruthy();
+
+  const resetCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/resume-choice/reset"));
+  expect(resetCalls).toHaveLength(1);
+  expect(resetCalls[0][1]?.method).toBe("POST");
+  expect(JSON.parse(resetCalls[0][1]!.body as string)).toEqual({ binding: "1".repeat(64) });
+});
+
+it("shows a stale reset refusal, reloads the drafting view, and does not retry the reset", async () => {
+  let draftGets = 0;
+  const fresh = resumeChoiceView("3".repeat(64), false, false);
+  const initial = resumeChoiceView("1".repeat(64), false, true);
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/resume-choice/reset")) {
+      return Response.json({ detail: "The package changed. Reload it before continuing." }, { status: 400 });
+    }
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    draftGets += 1;
+    return Response.json(draftGets === 1 ? initial : fresh);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Let preparation manage the résumé" }));
+  expect(await screen.findByText("The package changed. Reload it before continuing.")).toBeTruthy();
+  await waitFor(() => expect(screen.getByText("3".repeat(64))).toBeTruthy());
+  expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
+  expect(draftGets).toBe(2);
+  expect(fetch.mock.calls.filter(([path]) => path.endsWith("/resume-choice/reset"))).toHaveLength(1);
+});
+
+function choiceDraftView(answers: Record<string, string>) {
+  const url = "https://company.example/apply";
+  const field = {
+    kind: "select-one", multiple: false, required: true, disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url,
+    attestation: false, max_length: null,
+    options: [
+      { value: "yes_value", label: "Yes", disabled: false },
+      { value: "no_value", label: "No", disabled: false },
+    ],
+  };
+  return {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+    package: {
+      url, files: [], warnings: [], answers, resume: null,
+      fields: [
+        { ...field, id: "choice_by_label", label: "Authorized to work in this country?" },
+        { ...field, id: "choice_by_value", label: "Available for the internship term?" },
+      ],
+    },
+  };
+}
+
+function renderChoiceDraft(view: ReturnType<typeof choiceDraftView>) {
+  const fetch = vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    return Response.json(view);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+  return fetch;
+}
+
+it("selects the matching option when a drafted answer is stored as its label, without a duplicate option", async () => {
+  const fetch = renderChoiceDraft(
+    choiceDraftView({ choice_by_label: "Yes", choice_by_value: "no_value" }),
+  );
+
+  const labelSelect = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: /Authorized to work in this country\?/,
+  });
+  expect(labelSelect.value).toBe("yes_value");
+  expect(Array.from(labelSelect.options).map((option) => option.textContent)).toEqual(["Leave empty", "Yes", "No"]);
+  expect(Array.from(labelSelect.options).map((option) => option.value)).toEqual(["", "yes_value", "no_value"]);
+
+  const valueSelect = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: /Available for the internship term\?/,
+  });
+  expect(valueSelect.value).toBe("no_value");
+  expect(Array.from(valueSelect.options).map((option) => option.textContent)).toEqual(["Leave empty", "Yes", "No"]);
+
+  // Displaying the mapped option must not change the stored answer by itself.
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  expect(confirm.disabled).toBe(false);
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/edit"))).toBe(false);
+
+  fireEvent.change(labelSelect, { target: { value: "no_value" } });
+  expect(confirm.disabled).toBe(true);
+});
+
+it("still shows an unknown stored choice answer as an extra option", async () => {
+  renderChoiceDraft(choiceDraftView({ choice_by_label: "Maybe", choice_by_value: "" }));
+
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: /Authorized to work in this country\?/,
+  });
+  expect(select.value).toBe("Maybe");
+  expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+    "Leave empty",
+    "Yes",
+    "No",
+    "Maybe",
+  ]);
+  expect(Array.from(select.options).map((option) => option.value)).toEqual(["", "yes_value", "no_value", "Maybe"]);
 });

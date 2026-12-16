@@ -354,6 +354,115 @@ def test_full_backup_skips_generated_files_and_prior_backups_but_keeps_regular_z
         assert saved.read("sources/unusual.zip") == invalid_zip.read_bytes()
 
 
+STAGING = ".sw-0123456789abcdef.tmp"
+
+
+@pytest.mark.parametrize("kind", ["full", "state"])
+def test_backup_leaves_out_unpublished_staging_files(tmp_path, kind):
+    root = make_workspace(tmp_path)
+    for folder in ("knowledge", ".student-workspace"):
+        (root / folder / STAGING).write_bytes(b"an unfinished synthetic write")
+    archive = tmp_path / "backup.zip"
+    backup_workspace(root, archive, kind=kind)
+    with zipfile.ZipFile(archive) as saved:
+        assert not [name for name in saved.namelist() if name.endswith(STAGING)]
+
+
+def test_restore_skips_a_staging_file_an_older_backup_captured(tmp_path):
+    root = make_workspace(tmp_path)
+    (root / "knowledge" / "notes.md").write_text("synthetic notes\n", encoding="utf-8")
+    archive = tmp_path / "backup.zip"
+    backup_workspace(root, archive, kind="full")
+    # An older app archived an unpublished staging file beside its manifest entries.
+    payload = b"an unfinished synthetic write"
+    staged = f"knowledge/{STAGING}"
+    with zipfile.ZipFile(archive) as saved:
+        members = {name: saved.read(name) for name in saved.namelist()}
+    manifest = json.loads(members[".student-workspace-backup.json"])
+    manifest["files"].append(
+        {"path": staged, "sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+    )
+    members[".student-workspace-backup.json"] = json.dumps(manifest).encode()
+    members[staged] = payload
+    with zipfile.ZipFile(archive, "w") as writer:
+        for name, data in members.items():
+            writer.writestr(name, data)
+    (root / "knowledge" / "notes.md").write_text("changed\n", encoding="utf-8")
+
+    restore_workspace_backup(root, archive)
+
+    assert (root / "knowledge" / "notes.md").read_text(encoding="utf-8") == "synthetic notes\n"
+    assert not (root / "knowledge" / STAGING).exists()
+
+
+def test_backup_tolerates_files_removed_after_they_were_listed(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    kept = root / "knowledge" / "kept.md"
+    kept.write_text("synthetic kept\n", encoding="utf-8")
+    gone = root / "knowledge" / "gone.md"
+    gone.write_text("synthetic gone\n", encoding="utf-8")
+    real = recovery._backup_files
+
+    def listed_then_removed(*args, **kwargs):
+        files, skipped = real(*args, **kwargs)
+        # A writer publishes or removes the file just after the backup listed it.
+        gone.unlink()
+        return files, skipped
+
+    monkeypatch.setattr(recovery, "_backup_files", listed_then_removed)
+    archive = tmp_path / "backup.zip"
+    backup_workspace(root, archive, kind="full")
+    with zipfile.ZipFile(archive) as saved:
+        names = set(saved.namelist())
+    assert "knowledge/kept.md" in names and "knowledge/gone.md" not in names
+    monkeypatch.setattr(recovery, "_backup_files", real)
+    restore_workspace_backup(root, archive, pre_restore_path=tmp_path / "pre.zip")
+
+
+def test_backup_streams_files_without_piling_up_scratch_copies(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    notes = root / "knowledge" / "many"
+    notes.mkdir()
+    for index in range(60):
+        (notes / f"note-{index:02d}.md").write_bytes(f"synthetic note {index}\n".encode())
+    changing = notes / "note-07.md"
+    scratch_sizes: list[int] = []
+    real_tempdir = recovery.tempfile.TemporaryDirectory
+    scratch_dirs: list[Path] = []
+
+    def tracked_tempdir(*args, **kwargs):
+        made = real_tempdir(*args, **kwargs)
+        scratch_dirs.append(Path(made.name))
+        return made
+
+    real_archive = recovery._archive_file
+
+    def archive_file(archive, source, name):
+        # Each file goes in before the next one is read; scratch never grows with the file count.
+        scratch_sizes.append(sum(len(list(folder.iterdir())) for folder in scratch_dirs))
+        if name == "knowledge/many/note-07.md":
+            entry = real_archive(archive, source, name)
+            changing.write_bytes(b"synthetic note changed after it was archived\n")
+            return entry
+        return real_archive(archive, source, name)
+
+    monkeypatch.setattr(recovery.tempfile, "TemporaryDirectory", tracked_tempdir)
+    monkeypatch.setattr(recovery, "_archive_file", archive_file)
+    archive = tmp_path / "backup.zip"
+    result = backup_workspace(root, archive, kind="full")
+    assert len(scratch_sizes) == result.file_count >= 60
+    assert max(scratch_sizes) <= 1
+    with zipfile.ZipFile(archive) as saved:
+        manifest = json.loads(saved.read(".student-workspace-backup.json"))
+        for entry in manifest["files"]:
+            data = saved.read(entry["path"])
+            assert hashlib.sha256(data).hexdigest() == entry["sha256"] and len(data) == entry["size"]
+        assert saved.read("knowledge/many/note-07.md") == b"synthetic note 7\n"
+    monkeypatch.undo()
+    restore_workspace_backup(root, archive, pre_restore_path=tmp_path / "pre.zip")
+    assert changing.read_bytes() == b"synthetic note 7\n"
+
+
 def test_full_backup_skips_arbitrary_external_links_and_restore_checks_all_targets_first(tmp_path):
     root = make_workspace(tmp_path)
     notes = root / "notes"

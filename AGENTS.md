@@ -15,16 +15,9 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
 
 ## Hard rules
 
-1. **AI is optional and off until connected.** The core works without a model.
-   AI runs when the student starts it, except for bounded automatic opportunity
-   evaluation after successful collection when a provider is connected. That
-   feature defaults on and is configurable per workspace. There is no telemetry. Before
-   connecting, show what a run may send: the posting, résumé, relevant workspace
-   knowledge and drafts. Keep never-held and semi-sensitive values out of model
-   requests. Add a dependency only when a feature needs it.
-2. **No personal data in this repository.** Skills, fixtures and examples are
+1. **No personal data in this repository.** Skills, fixtures and examples are
    synthetic or generic. Private state lives only in a user-selected workspace.
-3. **App updates never touch the workspace.**
+2. **App updates never touch the workspace.**
    - The app, with its own Python and every package, is installed per user. The
      default is `%LOCALAPPDATA%\Student Workspace\App`.
    - Installing, updating, repairing or uninstalling changes only the program
@@ -35,7 +28,7 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
      existed are reported, not rolled back.
    - Migrations are never deleted.
    - An app never opens a workspace whose data is newer than its own.
-4. **The desktop shell stays thin.**
+3. **The desktop shell stays thin.**
    - The Tauri shell does four things: starts the bundled Python server; shows
      it in one window; keeps one instance; installs updates the student
      approves, after checking their signature.
@@ -45,36 +38,36 @@ through their `student-workspace-tool.json`. The hard rules below apply to the c
      behave the same.
    - Nothing stores the program's path. References outside the app are repaired
      on launch.
-5. **Never overwrite user-owned files.** Outside-agent conventions are optional:
+4. **Never overwrite user-owned files.** Outside-agent conventions are optional:
    WORKSPACE.md blocks, skill pointers, manifest `instructions` and `skills`,
    and handoffs under `requests/`. Preserve existing WORKSPACE.md blocks and
    personal text. Save reviewed document edits as new revisions. The CLI ships
    with the app, and WORKSPACE.md gives the command.
-6. **Windows is the primary platform.** Use `pathlib`, `os.replace` for atomic
+5. **Windows is the primary platform.** Use `pathlib`, `os.replace` for atomic
    writes, and forward slashes in any path written to JSON. WSL/Linux results
    do not verify Windows behavior.
-7. **Application submission requires the student's confirmation of the exact
+6. **Application submission requires the student's confirmation of the exact
    package.** Only the submission feature may send that confirmed package. No
    other sending, uploading or submitting for the student. The browser
    compares all controls and the destination before submitting. The agent's
    Submit action takes the confirmed package ID and works only on checked
    systems.
-8. **Shared information lives in shared records.** An application is one
+7. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
    application links to a version and never contains or controls it. Changes to
    an opportunity never change its application. A recorded submission is never
    edited, and accepting a review suggestion never changes the original.
-9. **The local app listens only on 127.0.0.1**, and every request passes the
+8. **The local app listens only on 127.0.0.1**, and every request passes the
    checks in `web/security.py`: Host, session cookie, and for writes the Origin
    plus the `X-Student-Workspace` header. Don't add routes that bypass them.
    The window opens the app with a per-launch token the shell passes privately.
-10. **Never hold personal secrets in student records.** Do not ask for or store
-    national IDs, identity document numbers or scans, payment details, login
-    credentials, immigration document numbers, tax documents, medical or
-    disability data, background-check consents, or criminal-history details.
-    There is no override. Provider authentication material is handled only by
-    the provider connection, outside the workspace.
+9. **Never hold personal secrets in student records.** Do not ask for or store
+   national IDs, identity document numbers or scans, payment details, login
+   credentials, immigration document numbers, tax documents, medical or
+   disability data, background-check consents, or criminal-history details.
+   There is no override. Provider authentication material is handled only by
+   the provider connection, outside the workspace.
 
 ## Where things live
 

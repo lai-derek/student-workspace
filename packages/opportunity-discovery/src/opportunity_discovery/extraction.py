@@ -69,9 +69,12 @@ _NON_WAGE_CONTEXT_RE = re.compile(
     re.I,
 )
 _UNCERTAIN_PAY_RE = re.compile(
-    r"\b(?:up\s+to|estimated?|approx(?:\.|imately)?|around|targeted|\bote\b|on-?target|"
-    r"commission|potential|could\s+(?:be|earn|pay)|may\s+(?:be|earn|pay)|\btbd\b|"
-    r"to\s+be\s+determined|\bdoe\b|competitive|commensurate|varies|unpaid|volunteer)\b",
+    r"~|"
+    r"\bapprox\.(?!\w)|"
+    r"(?-i:\b(?:est|Est|ca|Ca)\.(?!\w))|"
+    r"\b(?:up\s+to|estimated?|approx(?:imately)?|around|targeted|ote|on-?target|"
+    r"commission|potential|could\s+(?:be|earn|pay)|may\s+(?:be|earn|pay)|tbd|"
+    r"to\s+be\s+determined|doe|competitive|commensurate|varies|unpaid|volunteer)\b",
     re.I,
 )
 _BENEFITS_PREFIX_RE = re.compile(r"\bbenefits?\b", re.I)
@@ -281,7 +284,10 @@ def reliable_pay(text: str | None) -> str | None:
     if not text or not text.strip():
         return None
     cleaned = decoded_text(text)
-    for sentence in re.split(r"[\n;]+|(?<!\d)\.(?!\d)", cleaned):
+    for sentence in re.split(
+        r"[\n;]+|(?<!\d)(?<!\bapprox)(?<!\bApprox)(?<!\bAPPROX)(?<!\best)(?<!\bEst)(?<!\bca)(?<!\bCa)\.(?!\d)",
+        cleaned,
+    ):
         sentence = sentence.strip()
         if not sentence:
             continue

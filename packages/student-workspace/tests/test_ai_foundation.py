@@ -128,11 +128,14 @@ def wire(monkeypatch):
         def do_POST(self):  # noqa: N802
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/v1/responses":
-                wire.calls.append((self.headers.get("Authorization"), json.loads(raw)))
+                body = json.loads(raw)
+                wire.calls.append((self.headers.get("Authorization"), body))
                 if not wire.output:
                     self.reply({}, status=500)
                     return
-                result = wire.output.popleft()
+                # A scripted model answers from this request's own body, not the last one recorded.
+                answer = getattr(wire.output, "reply", None)
+                result = answer(body) if answer is not None else wire.output.popleft()
                 if result == "limit":
                     self.reply({"error": {"code": "subscription_sharing_usage_limit_exceeded"}}, status=429)
                     return

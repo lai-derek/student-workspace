@@ -7,6 +7,21 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-15: Starting an application starts its preparation
+
+**Problem.** Requiring the student to start each AI run means a new application
+needs separate scan, tailor and draft commands before anything useful exists.
+
+**Choice.** Replaces part of
+[AI is optional and runs inside the app](#2026-12-06-ai-is-optional-and-runs-inside-the-app):
+starting an application with AI connected prepares it in the background, from
+the posting to an editable package. Preparation stops at review. Confirming the
+package and submitting stay separate student actions, and automatic preparation
+can be turned off in Workspace settings. Everything still works without AI.
+
+**How we'll know.** One Start application produces a saved, editable review
+while the student keeps working, and opening an application never starts work.
+
 ## 2026-12-10: A version that drops a package unregisters it first
 
 **Problem.** A workspace lists the tools registered in it. If the app opens a

@@ -7,7 +7,8 @@ import os
 import re
 import secrets
 import time
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,15 @@ PDF_LAYOUT = b"""
   else { [#line]; linebreak() }
 }
 """
+
+
+class DraftChanged(WorkspaceStateError):
+    """The working draft changed during generation; the student's draft was kept."""
+
+    def __init__(self, title: str, text: str) -> None:
+        super().__init__("The document draft changed while a new one was being written. Yours was kept.")
+        self.title = title
+        self.text = text
 
 
 def _paths(root: Path, identifier: str) -> tuple[dict[str, Any], Path, Path]:
@@ -65,7 +75,19 @@ def get(root: Path, identifier: str, source: str | None = None) -> dict[str, Any
     return {"document": {"title": path.stem, "text": text, "source": source}, "files": files}
 
 
-def generate(provider: OpenAI, run: Run, identifier: str, instruction: str) -> dict[str, Any]:
+def generate(
+    provider: OpenAI,
+    run: Run,
+    identifier: str,
+    instruction: str,
+    *,
+    expected_state: dict[str, Any] | None = None,
+    guard: Callable[[], AbstractContextManager[None]] | None = None,
+) -> dict[str, Any]:
+    """Write an AI working draft. With `expected_state` ({} for none), a working draft that
+    changed meanwhile is kept and `DraftChanged` carries the new one. `guard` is entered around
+    the write and raises to stop it.
+    """
     t0 = time.monotonic()
     root = run.root
     superseded_ref: str | None = None
@@ -98,9 +120,11 @@ def generate(provider: OpenAI, run: Run, identifier: str, instruction: str) -> d
             read_focus={"application": identifier},
         )
         title, text = _text(result.get("title"), result.get("text"), root)
-        with workspace_lock(root, "application-drafting"):
+        with workspace_lock(root, "application-drafting"), guard() if guard is not None else nullcontext():
             _application, state, _folder = _paths(root, identifier)
             prior = read_json(state, {})
+            if expected_state is not None and prior != expected_state:
+                raise DraftChanged(title, text)
             if prior and prior.get("origin") == "ai" and prior.get("text"):
                 superseded_ref = diagnostics.preserve_superseded_draft(root, identifier, "document", prior)
             atomic_json(
