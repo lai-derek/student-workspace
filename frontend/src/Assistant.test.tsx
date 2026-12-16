@@ -1,10 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import App from "./App";
 import Assistant, { RunReview } from "./Assistant";
+import { resetAssistantStore } from "./assistantStore";
+
+vi.mock("./pages/Studio", () => ({ default: () => null }));
 
 afterEach(() => {
   cleanup();
+  resetAssistantStore();
   vi.unstubAllGlobals();
 });
 
@@ -89,4 +94,105 @@ it("starts the opportunity profile task with an optional follow-up", async () =>
   expect(fetcher).toHaveBeenCalledWith("/api/ai/runs", expect.objectContaining({
     method: "POST", body: expect.stringContaining('"previous_run_id":"airun_old"'),
   }));
+});
+
+it("does not hijack navigation when moving to another screen while Assistant is running, and surfaces a quiet accessible Ready link", async () => {
+  let resolveRun!: (value: Response) => void;
+  const fetcher = vi.fn((url: string, options?: RequestInit) => {
+    if (url === "/api/sections") {
+      return Promise.resolve(Response.json([{ id: "applications", label: "Applications", path: "/applications", error: null }]));
+    }
+    if (url === "/api/applications") {
+      return Promise.resolve(Response.json({ applications: [], problems: [], duplicates: [], folders: [], statuses: [] }));
+    }
+    if (url.endsWith("/settings")) return Promise.resolve(Response.json({ chatgpt: true, api_key: false, autosave: false }));
+    if (url.endsWith("/tools")) return Promise.resolve(Response.json({ tasks: [] }));
+    if (url.endsWith("/models/chatgpt")) return Promise.resolve(Response.json({ models: ["synthetic-model"] }));
+    if (url.endsWith("/runs") && options?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveRun = resolve;
+      });
+    }
+    if (url === "/api/ai/runs/airun_bg_1") {
+      return Promise.resolve(Response.json({ id: "airun_bg_1", kind: "posting", status: "completed", created_at: "2026-12-15", proposals: [] }));
+    }
+    if (url.endsWith("/runs")) return Promise.resolve(Response.json([]));
+    return Promise.resolve(Response.json({}));
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  render(
+    <MemoryRouter initialEntries={["/assistant?task=posting"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("heading", { name: "Assistant" });
+  const startButton = await screen.findByRole("button", { name: "Start run" });
+  await waitFor(() => expect((startButton as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.change(screen.getByRole("textbox", { name: "Posting text" }), { target: { value: "Synthetic posting" } });
+  fireEvent.click(startButton);
+
+  // Move to Applications before the Assistant run finishes.
+  fireEvent.click(await screen.findByRole("link", { name: "Applications" }));
+  await screen.findByRole("heading", { name: "Applications" });
+
+  await act(async () => {
+    resolveRun(Response.json({ id: "airun_bg_1", kind: "posting", status: "completed", created_at: "2026-12-15", proposals: [] }));
+  });
+
+  // Must stay on Applications and show a quiet accessible Ready link in app-level UI.
+  expect(screen.getByRole("heading", { name: "Applications" })).toBeTruthy();
+  const statusRegion = await screen.findByRole("status");
+  const readyLink = within(statusRegion).getByRole("link", { name: /Ready: Read a posting/i });
+  expect(readyLink.getAttribute("href")).toBe("/assistant/runs/airun_bg_1");
+
+  // Following the Ready link opens Run review and clears the notification.
+  fireEvent.click(readyLink);
+  expect(await screen.findByRole("heading", { name: "Run review" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /Ready: Read a posting/i })).toBeNull();
+});
+
+it("does not hijack navigation when switching to another Assistant task while a run is in flight", async () => {
+  let resolveRun!: (value: Response) => void;
+  const fetcher = vi.fn((url: string, options?: RequestInit) => {
+    if (url === "/api/sections") {
+      return Promise.resolve(Response.json([{ id: "applications", label: "Applications", path: "/applications", error: null }]));
+    }
+    if (url.endsWith("/settings")) return Promise.resolve(Response.json({ chatgpt: true, api_key: false, autosave: false }));
+    if (url.endsWith("/tools")) return Promise.resolve(Response.json({ tasks: [] }));
+    if (url.endsWith("/models/chatgpt")) return Promise.resolve(Response.json({ models: ["synthetic-model"] }));
+    if (url.endsWith("/runs") && options?.method === "POST") {
+      return new Promise<Response>((resolve) => {
+        resolveRun = resolve;
+      });
+    }
+    if (url.endsWith("/runs")) return Promise.resolve(Response.json([]));
+    return Promise.resolve(Response.json({}));
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  render(
+    <MemoryRouter initialEntries={["/assistant?task=posting"]}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  await screen.findByRole("heading", { name: "Assistant" });
+  const startButton = await screen.findByRole("button", { name: "Start run" });
+  await waitFor(() => expect((startButton as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.change(screen.getByRole("textbox", { name: "Posting text" }), { target: { value: "Synthetic posting" } });
+  fireEvent.click(startButton);
+
+  // Switch to the main Assistant chat task before the posting run finishes.
+  fireEvent.click(screen.getByRole("link", { name: "Assistant" }));
+  await screen.findByText("Ask the assistant");
+
+  await act(async () => {
+    resolveRun(Response.json({ id: "airun_bg_2", kind: "posting", status: "completed", created_at: "2026-12-15", proposals: [] }));
+  });
+
+  expect(screen.getByText("Ask the assistant")).toBeTruthy();
+  const readyLink = await screen.findByRole("link", { name: /Ready: Read a posting/i });
+  expect(readyLink.getAttribute("href")).toBe("/assistant/runs/airun_bg_2");
 });

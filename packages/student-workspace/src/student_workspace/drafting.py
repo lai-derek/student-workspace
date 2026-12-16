@@ -93,10 +93,29 @@ def _target(root: Path, identifier: str) -> tuple[dict[str, Any], Path]:
 
 def _view(document: dict[str, Any]) -> dict[str, Any]:
     if not document:
-        return {"package": None, "hash": None, "confirmed": False}
+        return {"package": None, "hash": None, "confirmed": False, "recovery": []}
     current = document["package"]
     binding = digest(current)
-    return {"package": current, "hash": binding, "confirmed": document.get("confirmed") == binding}
+    return {
+        "package": current,
+        "hash": binding,
+        "confirmed": document.get("confirmed") == binding,
+        "recovery": list(document.get("recovery") or []),
+    }
+
+
+def _package_doc(
+    package: dict[str, Any],
+    *,
+    confirmed: str | None = None,
+    recovery: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    doc: dict[str, Any] = {"package": package}
+    if confirmed is not None:
+        doc["confirmed"] = confirmed
+    if recovery:
+        doc["recovery"] = recovery
+    return doc
 
 
 def read(root: Path, identifier: str) -> dict[str, Any]:
@@ -297,6 +316,326 @@ def _warnings(fields: list[dict[str, Any]], url: str, *, fee: bool = False) -> l
     return warnings
 
 
+_SENSITIVE_FIELD_KEYS = ("private", "attestation", "agreement", "voluntary", "never_held", "student_only")
+
+
+def _field_match_key(field: dict[str, Any]) -> tuple[str, str]:
+    identity = field.get("identity")
+    if isinstance(identity, str) and identity:
+        return ("identity", identity)
+    return ("id", str(field.get("id", "")))
+
+
+def _is_sensitive_or_attestation(field: dict[str, Any]) -> bool:
+    return field.get("kind") == "password" or any(field.get(k) for k in _SENSITIVE_FIELD_KEYS)
+
+
+def _is_recoverable_answer(field: dict[str, Any], value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip() or value == STUDENT:
+        return False
+    if _PLACEHOLDERS.search(value) or sensitive_patterns.warnings(value):
+        return False
+    return field.get("kind") != "file" and not _is_sensitive_or_attestation(field)
+
+
+def _sensitive_signature(field: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        field.get("label", ""),
+        field.get("description", ""),
+        field.get("kind", ""),
+        field.get("role", ""),
+        bool(field.get("multiple")),
+        bool(field.get("required")),
+        field.get("options") or [],
+        field.get("max_length"),
+        field.get("max_words"),
+        field.get("private"),
+        bool(field.get("attestation")),
+        bool(field.get("agreement")),
+        bool(field.get("voluntary")),
+        bool(field.get("never_held")),
+        bool(field.get("student_only")),
+        field.get("descriptor", ""),
+        field.get("action", ""),
+    )
+
+
+def _options_compatible(prior_field: dict[str, Any], new_field: dict[str, Any], value: str) -> bool:
+    prior_opts = prior_field.get("options") or []
+    new_opts = new_field.get("options") or []
+    if bool(prior_opts) != bool(new_opts):
+        return False
+    if not new_opts or not value or value == STUDENT or _PLACEHOLDERS.fullmatch(value):
+        return True
+
+    def matching(options: list[dict[str, Any]], choice: str) -> list[tuple[Any, Any]]:
+        return [
+            (item.get("value"), item.get("label"))
+            for item in options
+            if not item.get("disabled") and choice in {item.get("value"), item.get("label")}
+        ]
+
+    choices = value.splitlines() if new_field.get("multiple") else [value]
+    for choice in choices:
+        previous = matching(prior_opts, choice)
+        if len(previous) != 1 or previous != matching(new_opts, choice):
+            return False
+    return True
+
+
+def _merge_files(
+    root: Path,
+    identifier: str,
+    prior_files: list[dict[str, Any]],
+    details: personal_details.Details,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    try:
+        authorized = details.authorized()
+    except WorkspaceStateError:
+        authorized = {}
+    for item in prior_files:
+        name = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(name, str) or name in seen:
+            continue
+        if name == TRANSCRIPT:
+            encoded = authorized.get("transcript")
+            if not encoded:
+                continue
+            try:
+                data = base64.b64decode(encoded)
+            except ValueError:
+                continue
+            rows.append(
+                {
+                    "path": name,
+                    "name": "Transcript",
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "bytes": len(data),
+                }
+            )
+            seen.add(name)
+            continue
+        try:
+            path = application_files.application_file(root, identifier, name)
+            with path.open("rb") as handle:
+                sha = hashlib.file_digest(handle, "sha256").hexdigest()
+            size = path.stat().st_size
+        except WorkspaceStateError, OSError:
+            continue
+        rows.append({"path": name, "name": path.name, "sha256": sha, "bytes": size})
+        seen.add(name)
+        if len(rows) >= 30:
+            break
+    return rows
+
+
+def _merge_snapshot(
+    root: Path,
+    identifier: str,
+    package: dict[str, Any],
+    latest_doc: dict[str, Any],
+    details: personal_details.Details,
+) -> list[dict[str, Any]]:
+    prior_pkg = latest_doc.get("package")
+    if (
+        not isinstance(prior_pkg, dict)
+        or prior_pkg.get("url") != package["url"]
+        or prior_pkg.get("submit_url") != package.get("submit_url")
+    ):
+        return []
+
+    package["files"] = _merge_files(root, identifier, prior_pkg.get("files", []), details)
+
+    prior_fields = prior_pkg.get("fields", [])
+    new_fields = package["fields"]
+    prior_counts = Counter(_field_match_key(f) for f in prior_fields)
+    new_counts = Counter(_field_match_key(f) for f in new_fields)
+    unambiguous_new = {_field_match_key(f): f for f in new_fields if new_counts[_field_match_key(f)] == 1}
+    unambiguous_prior = {
+        _field_match_key(f): f for f in prior_fields if prior_counts[_field_match_key(f)] == 1
+    }
+    new_by_id = {f["id"]: f for f in new_fields}
+    redactor = Redactor(root)
+
+    new_recovery: list[dict[str, Any]] = []
+
+    def add_recovery(prior_field: dict[str, Any], value: Any, reason: str, target_id: str | None) -> None:
+        if not _is_recoverable_answer(prior_field, value):
+            return
+        new_recovery.append(
+            {
+                "field_id": prior_field["id"],
+                "identity": prior_field.get("identity", ""),
+                "label": prior_field["label"],
+                "kind": prior_field["kind"],
+                "value": value,
+                "reason": reason,
+                "target_field_id": target_id,
+                "target_identity": new_by_id[target_id].get("identity") if target_id else None,
+                "scanned_at": package["scanned_at"],
+            }
+        )
+
+    def carry_answer(prior_field: dict[str, Any], new_field: dict[str, Any], value: str) -> bool:
+        try:
+            answer = _answer(new_field, value, redactor)
+        except WorkspaceStateError:
+            add_recovery(prior_field, value, "check_failed", new_field["id"])
+            return False
+        package["answers"][new_field["id"]] = answer
+        return True
+
+    prior_answers = prior_pkg.get("answers", {})
+    for prior_field in prior_fields:
+        prior_answer = prior_answers.get(prior_field["id"], "")
+        if not isinstance(prior_answer, str) or not prior_answer:
+            continue
+        key = _field_match_key(prior_field)
+        if prior_counts[key] != 1 or new_counts.get(key, 0) > 1:
+            add_recovery(prior_field, prior_answer, "ambiguous_identity", None)
+            continue
+        new_field = unambiguous_new.get(key)
+        if new_field is None:
+            add_recovery(prior_field, prior_answer, "removed", None)
+            continue
+        if prior_field.get("action") != new_field.get("action"):
+            add_recovery(prior_field, prior_answer, "destination_changed", new_field["id"])
+            continue
+        if not _available(new_field):
+            add_recovery(prior_field, prior_answer, "unavailable", new_field["id"])
+            continue
+        if _is_sensitive_or_attestation(prior_field) or _is_sensitive_or_attestation(new_field):
+            if _sensitive_signature(prior_field) != _sensitive_signature(new_field):
+                add_recovery(prior_field, prior_answer, "sensitive_changed", new_field["id"])
+                continue
+            carry_answer(prior_field, new_field, prior_answer)
+            continue
+        if (
+            prior_field.get("kind"),
+            prior_field.get("role", ""),
+            bool(prior_field.get("multiple")),
+        ) != (
+            new_field.get("kind"),
+            new_field.get("role", ""),
+            bool(new_field.get("multiple")),
+        ):
+            add_recovery(prior_field, prior_answer, "type_changed", new_field["id"])
+            continue
+        same_label = prior_field.get("label") == new_field.get("label") and prior_field.get(
+            "description", ""
+        ) == new_field.get("description", "")
+        ai_label_ok = bool(
+            prior_field.get("labelled_by_ai")
+            and new_field.get("needs_label")
+            and prior_field.get("descriptor")
+            and prior_field.get("descriptor") == new_field.get("descriptor")
+        )
+        if not (same_label or ai_label_ok):
+            add_recovery(prior_field, prior_answer, "question_changed", new_field["id"])
+            continue
+        if not _options_compatible(prior_field, new_field, prior_answer):
+            add_recovery(prior_field, prior_answer, "option_unavailable", new_field["id"])
+            continue
+        if (
+            new_field.get("max_length") is not None
+            and not _PLACEHOLDERS.fullmatch(prior_answer)
+            and len(prior_answer) > new_field["max_length"]
+        ):
+            add_recovery(prior_field, prior_answer, "limit_exceeded", new_field["id"])
+            continue
+        if (
+            new_field.get("max_words")
+            and prior_answer != STUDENT
+            and _words(prior_answer) > new_field["max_words"]
+        ):
+            add_recovery(prior_field, prior_answer, "limit_exceeded", new_field["id"])
+            continue
+        if carry_answer(prior_field, new_field, prior_answer) and ai_label_ok:
+            new_field["label"] = prior_field["label"]
+            new_field["needs_label"] = False
+            new_field["labelled_by_ai"] = True
+
+    prior_by_id = {f["id"]: f for f in prior_fields}
+    valid_file_rows = {item["path"]: item for item in package["files"]}
+    new_file_fields = {
+        f["id"]: f
+        for f in new_fields
+        if f["kind"] == "file" and not any(f[k] for k in ("never_held", "hidden", "offscreen", "disabled"))
+    }
+    assigned_paths: set[str] = set()
+    for prior_fid, paths in prior_pkg.get("uploads", {}).items():
+        prior_field = prior_by_id.get(prior_fid)
+        if prior_field is None:
+            continue
+        key = _field_match_key(prior_field)
+        if key not in unambiguous_prior or key not in unambiguous_new:
+            continue
+        new_field = unambiguous_new[key]
+        if new_field["id"] not in new_file_fields:
+            continue
+        if (
+            prior_field.get("action") != new_field.get("action")
+            or prior_field.get("label") != new_field.get("label")
+            or prior_field.get("description", "") != new_field.get("description", "")
+        ):
+            continue
+        eligible: list[str] = []
+        for path in paths:
+            if path not in valid_file_rows or path in assigned_paths:
+                continue
+            try:
+                _fits(new_field, valid_file_rows[path])
+            except WorkspaceStateError:
+                continue
+            eligible.append(path)
+        if len(eligible) > 1 and not new_field.get("multiple"):
+            continue
+        if eligible:
+            package["uploads"][new_field["id"]] = eligible
+            assigned_paths.update(eligible)
+
+    prior_resume = prior_pkg.get("resume")
+    non_transcript = {item["path"] for item in package["files"] if item["path"] != TRANSCRIPT}
+    if isinstance(prior_resume, dict) and (
+        (prior_resume.get("path") is None and prior_resume.get("marked"))
+        or prior_resume.get("path") in non_transcript
+    ):
+        package["resume"] = prior_resume
+    package["resume"] = _designate(root, identifier, package, None)
+
+    merged_recovery: list[dict[str, Any]] = []
+    seen_recovery: set[tuple[str, str, str]] = set()
+    active_by_identity = {
+        f.get("identity", ""): package["answers"][f["id"]]
+        for f in new_fields
+        if f["id"] in package["answers"]
+    }
+    for item in [*(latest_doc.get("recovery") or []), *new_recovery]:
+        if not isinstance(item, dict):
+            continue
+        val = item.get("value")
+        if (
+            not isinstance(val, str)
+            or not val.strip()
+            or val == STUDENT
+            or _PLACEHOLDERS.search(val)
+            or sensitive_patterns.warnings(val)
+        ):
+            continue
+        ident = str(item.get("identity") or "")
+        if ident and active_by_identity.get(ident) == val:
+            continue
+        sig = (ident, str(item.get("label") or ""), val)
+        if sig in seen_recovery:
+            continue
+        seen_recovery.add(sig)
+        target = unambiguous_new.get(("identity", str(item.get("target_identity") or "")))
+        merged_recovery.append({**item, "target_field_id": target["id"] if target else None})
+    return merged_recovery
+
+
 def snapshot(
     root: Path,
     identifier: str,
@@ -311,39 +650,45 @@ def snapshot(
     prior_confirmed = False
     prior_hash: str | None = None
     try:
-        app, prior_path = _target(root, identifier)
-        prior_doc = read_json(prior_path, {})
-        if prior_doc.get("package"):
-            prior_pkg = prior_doc["package"]
-            is_rescan = True
-            prior_answer_count = sum(1 for val in prior_pkg.get("answers", {}).values() if val)
-            prior_file_count = len(prior_pkg.get("files", []))
-            prior_hash = digest(prior_pkg)
-            prior_confirmed = prior_doc.get("confirmed") == prior_hash
-        if not app["link"] or app["link"] != url or _origin(url) is None:
-            raise WorkspaceStateError("Confirm the application's full saved URL before scanning.")
+        with workspace_lock(root, "application-drafting"):
+            app, path = _target(root, identifier)
+            if not app["link"] or app["link"] != url or _origin(url) is None:
+                raise WorkspaceStateError("Confirm the application's full saved URL before scanning.")
+            starting_scan = read_json(path, {}).get("package", {}).get("scanned_at")
         rows, fee = scanned() if scanned else form_scan.scan(url)
         greenhouse.seed(url, rows)
         fields = [_purpose(row) for row in _clean_rows(rows)]
-        package: dict[str, Any] = {
-            "url": url,
-            "scanned_at": utc_now(),
-            "fields": fields,
-            "warnings": _warnings(fields, url, fee=fee),
-            "answers": {},
-            "files": [],
-            "uploads": {},
-            "details_revision": personal_details.load(root).revision,
-        }
         hosted = greenhouse_transport.target_for(url)
-        if hosted:
-            origin, _board, _job, job_path = hosted
-            package["submit_url"] = origin + job_path
         with workspace_lock(root, "application-drafting"):
             current, path = _target(root, identifier)
             if current["link"] != url:
                 raise WorkspaceStateError("The application link changed during scanning.")
-            atomic_json(path, {"package": package})
+            latest_doc = read_json(path, {})
+            if latest_doc.get("package", {}).get("scanned_at") != starting_scan:
+                raise WorkspaceStateError("The form was scanned again. Review the latest scan or retry.")
+            if latest_doc.get("package"):
+                prior_pkg = latest_doc["package"]
+                is_rescan = True
+                prior_answer_count = sum(1 for val in prior_pkg.get("answers", {}).values() if val)
+                prior_file_count = len(prior_pkg.get("files", []))
+                prior_hash = digest(prior_pkg)
+                prior_confirmed = latest_doc.get("confirmed") == prior_hash
+            details = personal_details.load(root)
+            package: dict[str, Any] = {
+                "url": url,
+                "scanned_at": utc_now(),
+                "fields": fields,
+                "warnings": _warnings(fields, url, fee=fee),
+                "answers": {},
+                "files": [],
+                "uploads": {},
+                "details_revision": details.revision,
+            }
+            if hosted:
+                origin, _board, _job, job_path = hosted
+                package["submit_url"] = origin + job_path
+            recovery = _merge_snapshot(root, identifier, package, latest_doc, details)
+            atomic_json(path, _package_doc(package, recovery=recovery))
         pkg_hash = digest(package)
     except Exception as exc:
         with suppress(Exception):
@@ -563,8 +908,8 @@ def draft(provider: OpenAI, run: Run, identifier: str, expected: str) -> dict[st
         package["details_revision"] = enabled.revision
         warning_count = len(package["warnings"])
         with workspace_lock(root, "application-drafting"):
-            _current, path = _read_for_update(root, identifier, expected)
-            atomic_json(path, {"package": package})
+            current, path = _read_for_update(root, identifier, expected)
+            atomic_json(path, _package_doc(package, recovery=current.get("recovery")))
         new_hash = digest(package)
     except Exception as exc:
         with suppress(Exception):
@@ -737,7 +1082,12 @@ def edit(
                     _fits(file_fields[key], rows[name])
             package["resume"] = _designate(root, identifier, package, resume)
             package["details_revision"] = details.revision
-            atomic_json(path, {"package": package})
+            recovery = [
+                item
+                for item in (current.get("recovery") or [])
+                if not (item.get("target_field_id") and checked.get(item["target_field_id"]))
+            ]
+            atomic_json(path, _package_doc(package, recovery=recovery))
         new_hash = digest(package)
     except Exception as exc:
         with suppress(Exception):
@@ -1020,6 +1370,7 @@ def refresh_after_filling(
     with workspace_lock(root, "application-drafting"):
         package, _authorized = confirmed(root, identifier, binding)
         _, path = _target(root, identifier)
+        current_doc = read_json(path, {})
         by_key = {item["identity"]: item for item in package["fields"]}
         additional = [row for row in rows if row["identity"] not in by_key]
         greenhouse.seed(package["url"], additional)
@@ -1044,7 +1395,7 @@ def refresh_after_filling(
                 cleared += 1
         package["warnings"] = _warnings(package["fields"], package["url"], fee=fee)
         package["scanned_at"] = utc_now()
-        atomic_json(path, {"package": package})
+        atomic_json(path, _package_doc(package, recovery=current_doc.get("recovery")))
         new_hash = digest(package)
     diagnostics.record(
         root,
