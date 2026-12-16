@@ -22,7 +22,8 @@ from .config import load_workspace_config
 from .discovery import default_manifest_path, load_current_queue
 from .http_client import Fetcher
 from .registry import load_sources
-from .screening import FOCUS_MODES, LOCATION_POLICIES, candidate_fingerprint, list_personal_feed, load_profile
+from .screening import FOCUS_MODES, LOCATION_POLICIES, candidate_fingerprint, load_profile
+from .screening_worker import run as run_screening
 
 TEXT = {"type": "string"}
 OPTIONAL_TEXT = {"type": ["string", "null"]}
@@ -173,8 +174,13 @@ def _queue(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     if type(offset) is not int or not 0 <= offset <= 10_000:
         raise WorkspaceStateError("Choose an offset between 0 and 10000.")
     ctx.mark_untrusted()
-    page = list_personal_feed(
-        ctx.root, default_manifest_path(ctx.root), review_only=True, limit=10, offset=offset
+    page = run_screening(
+        "review_queue",
+        ctx.root,
+        manifest_path=str(default_manifest_path(ctx.root)),
+        review_only=True,
+        limit=10,
+        offset=offset,
     )
     fields = (
         "opportunity_id",

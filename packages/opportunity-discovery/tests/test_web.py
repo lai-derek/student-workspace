@@ -1,10 +1,11 @@
 """Opportunity Discovery's section of the app: every view and action the old dashboard had."""
 
 import json
+import os
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 import pytest
 from student_workspace.applications import find_application, list_applications, set_archived, set_status
@@ -268,7 +269,7 @@ def test_settings_say_when_daily_collection_runs_for_another_workspace(board, tm
 
 
 def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidation(board, monkeypatch):
-    from opportunity_discovery import web as section_web
+    from opportunity_discovery import screening_worker
     from opportunity_discovery.screening import set_screening_profile
 
     _freeze_cache_stamps(monkeypatch)
@@ -279,14 +280,14 @@ def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidatio
     set_screening_profile(root, profile)
 
     calls = 0
-    real_list_explore = section_web.list_explore
+    real_run = screening_worker.run
 
-    def counted_explore(*args, **kwargs):
+    def counted_explore(operation, *args, **kwargs):
         nonlocal calls
-        calls += 1
-        return real_list_explore(*args, **kwargs)
+        calls += operation == "explore"
+        return real_run(operation, *args, **kwargs)
 
-    monkeypatch.setattr(section_web, "list_explore", counted_explore)
+    monkeypatch.setattr(screening_worker, "run", counted_explore)
 
     # /counts must not invoke list_explore (or personal screening) at all.
     counts = app.get("/counts")
@@ -315,6 +316,7 @@ def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidatio
 
 
 def test_concurrent_summary_and_explore_share_work_without_blocking_application_save(board, monkeypatch):
+    from opportunity_discovery import screening_worker
     from opportunity_discovery import web as section_web
 
     _freeze_cache_stamps(monkeypatch)
@@ -323,55 +325,99 @@ def test_concurrent_summary_and_explore_share_work_without_blocking_application_
     waiting = Event()
     release = Event()
     calls = 0
-    real_list_explore = section_web.list_explore
+    waiters = 0
+    waiter_lock = Lock()
+    real_run = screening_worker.run
 
     class ObservedFuture(Future):
         def result(self, timeout=None):
-            waiting.set()
+            nonlocal waiters
+            with waiter_lock:
+                waiters += 1
+                if waiters == 3:
+                    waiting.set()
             return super().result(timeout)
 
     def delayed_explore(*args, **kwargs):
         nonlocal calls
         calls += 1
         started.set()
-        assert release.wait(5), "Explore did not resume"
-        return real_list_explore(*args, **kwargs)
+        assert release.wait(30), "Explore did not resume"
+        return real_run(*args, **kwargs)
 
     monkeypatch.setattr(section_web, "Future", ObservedFuture)
-    monkeypatch.setattr(section_web, "list_explore", delayed_explore)
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    monkeypatch.setattr(screening_worker, "run", delayed_explore)
+    with ThreadPoolExecutor(max_workers=5) as pool:
         summary = pool.submit(app.get, "/summary")
         try:
-            assert started.wait(5)
-            items = pool.submit(app.get, "/items", view="explore")
-            assert waiting.wait(5)
+            assert started.wait(10)
+            items = [pool.submit(app.get, "/items", view="explore") for _ in range(3)]
+            assert waiting.wait(10)
             saved = pool.submit(app.post, "", {"opportunity_id": RESEARCH}, prefix="/api/applications")
-            assert saved.result(timeout=3)["opportunity_id"] == RESEARCH
-            assert calls == 1 and not summary.done() and not items.done()
+            assert saved.result(timeout=10)["opportunity_id"] == RESEARCH
+            assert calls == 1 and not summary.done() and all(not future.done() for future in items)
         finally:
             release.set()
-        assert items.result(timeout=5)["summary"]["queue_count"] == summary.result(timeout=5)["queue_count"]
+        total = summary.result(timeout=10)["queue_count"]
+        assert all(future.result(timeout=10)["summary"]["queue_count"] == total for future in items)
     assert calls == 1
     assert app.get("/items", view="explore")["summary"]["queue_count"] == 5
     assert calls == 2
 
 
+def test_screening_worker_uses_a_separate_process_and_recovers_after_exit(tmp_path, monkeypatch):
+    from opportunity_discovery import home, screening, screening_worker
+    from opportunity_discovery.discovery import default_manifest_path, list_explore
+    from tests.test_home import NOW, candidate, publish
+    from tests.test_screening import PROFILE
+
+    root = make_workspace(tmp_path)
+    publish(root, [candidate(1), candidate(2)])
+    screening.set_screening_profile(root, PROFILE)
+    manifest = default_manifest_path(root)
+    expected_explore = list_explore(root, manifest)
+    expected_filtered = list_explore(root, manifest, search="engineering")
+    expected_home = home.recommendations(root, now=NOW)
+
+    def refuse_in_server(*args, **kwargs):
+        pytest.fail("The server ran candidate screening.")
+
+    monkeypatch.setattr(screening, "screen_candidate", refuse_in_server)
+    monkeypatch.setattr(home, "_default_now", lambda: NOW)
+    with section(root) as app:
+        page = app.get("/items", view="explore")
+        assert page["items"] == expected_explore["items"]
+        assert page["total"] == expected_explore["total"]
+        assert app.get("/home")["items"] == expected_home["items"][: home.settings(root).shortlist_count]
+
+        worker = screening_worker._process
+        assert worker is not None and worker.pid != os.getpid()
+        worker.kill()
+        worker.wait(timeout=10)
+        failed = app.get("/items", view="explore", search="engineering")
+        assert failed["summary"]["error"] == screening_worker.UNAVAILABLE
+        recovered = app.get("/items", view="explore", search="engineering")
+        assert recovered["summary"]["error"] is None
+        assert recovered["items"] == expected_filtered["items"]
+        assert screening_worker._process is not worker
+
+
 def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_on_board_change(
     board, monkeypatch
 ):
-    from opportunity_discovery import web as section_web
+    from opportunity_discovery import screening_worker
 
     clock = _freeze_cache_stamps(monkeypatch)
     _root, app = board
     calls = 0
-    real_recommendations = section_web.recommendations
+    real_run = screening_worker.run
 
-    def counted_recommendations(*args, **kwargs):
+    def counted_recommendations(operation, *args, **kwargs):
         nonlocal calls
-        calls += 1
-        return real_recommendations(*args, **kwargs)
+        calls += operation == "recommendations"
+        return real_run(operation, *args, **kwargs)
 
-    monkeypatch.setattr(section_web, "recommendations", counted_recommendations)
+    monkeypatch.setattr(screening_worker, "run", counted_recommendations)
 
     counts = app.get("/counts")
     rec_items = app.get("/items", view="recommended")
@@ -395,3 +441,23 @@ def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_o
     clock["now"] += timedelta(minutes=1)
     app.get("/counts")
     assert calls == 4
+
+
+def test_stuck_screening_worker_times_out_and_is_replaced(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    from student_workspace.state import WorkspaceStateError
+
+    from opportunity_discovery import screening_worker
+
+    stuck = "import sys, time; sys.stdin.readline(); time.sleep(60)"
+    monkeypatch.setattr(screening_worker, "python_command", lambda: [sys.executable, "-c", stuck])
+    monkeypatch.setattr(screening_worker, "TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(screening_worker, "_process", None)
+    started = time.monotonic()
+    with pytest.raises(WorkspaceStateError, match="could not finish"):
+        screening_worker.run("explore_count", tmp_path)
+    assert time.monotonic() - started < 10
+    assert screening_worker._process is None
+    assert not screening_worker._lock.locked()

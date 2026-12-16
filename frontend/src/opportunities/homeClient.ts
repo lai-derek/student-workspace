@@ -1,4 +1,4 @@
-import type { Deadline } from "../api";
+import type { Deadline, Failure } from "../api";
 import { request } from "../api";
 
 export const homeWindows = {
@@ -46,6 +46,7 @@ export interface HomeDashboard {
   as_of: string;
   collection: { last_success?: string | null; failed?: boolean; sources_failed?: number; stale?: boolean };
   evaluation: string | null;
+  evaluation_failure?: Failure | null;
   auto_evaluate: boolean;
   errors: Record<string, string>;
   follow_ups: { id: string; name: string; date: string }[];

@@ -45,7 +45,12 @@ export default function App() {
   }, [pathname]);
 
   const activePreps = trackedPreps.filter(
-    (item) => item.summary.status === "running" || item.summary.status === "waiting_for_student",
+    (item) =>
+      item.summary.status === "running" ||
+      item.summary.status === "waiting_for_student" ||
+      item.summary.status === "paused" ||
+      item.summary.status === "failed" ||
+      item.summary.status === "interrupted",
   );
   const anyPrepRunning = trackedPreps.some((item) => item.summary.status === "running");
 
@@ -91,7 +96,9 @@ export default function App() {
               >
                 {item.summary.status === "running"
                   ? `Preparing ${item.summary.progress.done}/${item.summary.progress.total}: ${item.title}`
-                  : `Needs input${item.summary.questions > 0 ? ` (${item.summary.questions})` : ""}: ${item.title}`}
+                  : item.summary.status === "waiting_for_student"
+                    ? `Needs input${item.summary.questions > 0 ? ` (${item.summary.questions})` : ""}: ${item.title}`
+                    : `${item.summary.status === "paused" ? "Paused" : item.summary.status === "failed" ? "Preparation failed" : "Preparation interrupted"}: ${item.title}`}
               </Link>
             ))}
           </div>

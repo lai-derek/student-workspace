@@ -3,10 +3,11 @@ import { Link } from "react-router";
 import {
   api,
   ApiError,
+  normalizeFailure,
+  type Failure,
   type FullApplication,
   type PreparationBlocker,
   type PreparationJob,
-  type PreparationPaused,
   type PreparationStepStatus,
   type PreparationView,
   type ResumeSummary,
@@ -30,6 +31,7 @@ const STEP_TONE: Record<PreparationStepStatus, "ok" | "warning" | "error" | "neu
   blocked: "warning",
   paused: "warning",
   failed: "error",
+  stale: "warning",
 };
 
 const JOB_TONE: Record<PreparationJob["status"], "ok" | "warning" | "error" | "neutral"> = {
@@ -42,11 +44,15 @@ const JOB_TONE: Record<PreparationJob["status"], "ok" | "warning" | "error" | "n
   cancelled: "neutral",
 };
 
-const PAUSE_REASON_LABEL: Record<PreparationPaused["reason"], string> = {
+const PAUSE_REASON_LABEL: Record<Failure["reason"], string> = {
   no_provider: "AI not connected",
+  disconnected: "AI not connected",
   usage_limit: "Usage limit reached",
   sign_in_expired: "ChatGPT sign-in expired",
   provider_error: "AI provider error",
+  bad_source: "Source couldn't be read",
+  empty_result: "No results returned",
+  workspace_error: "Workspace error",
 };
 
 function isUnmockedFetchUrlError(err: unknown): boolean {
@@ -62,11 +68,131 @@ function stoppedStepTitles(job: PreparationJob): string[] {
   const byId = new Map(job.steps.map((s) => [s.id, s.title]));
   const ids =
     job.status === "paused" && job.paused?.steps?.length
-      ? job.paused.steps
+      ? [...job.paused.steps]
       : job.steps
           .filter((s) => s.status === "paused" || s.status === "failed" || s.status === "blocked")
           .map((s) => s.id);
-  return ids.map((id) => byId.get(id) ?? words(id));
+  const errorStep = job.error && typeof job.error === "object" ? job.error.step : undefined;
+  if (errorStep && !ids.includes(errorStep)) ids.push(errorStep);
+  const wanted = new Set(ids);
+  const ordered = job.steps.filter((s) => wanted.has(s.id)).map((s) => s.title);
+  const extra = ids.filter((id) => !byId.has(id)).map((id) => words(id));
+  return [...ordered, ...extra];
+}
+
+/** Seconds until a provider-requested retry delay elapses. Never retries on its own. */
+export function useRetryCountdown(retryAfter: number | null | undefined, key: string): number {
+  const seconds = retryAfter && retryAfter > 0 ? Math.ceil(retryAfter) : 0;
+  const [remaining, setRemaining] = useState(seconds);
+  const remainingRef = useRef(seconds);
+  useEffect(() => {
+    remainingRef.current = seconds;
+    setRemaining(seconds);
+    if (seconds <= 0) return;
+    const deadline = Date.now() + seconds * 1000;
+    const timer = window.setInterval(() => {
+      // Count elapsed ticks as well as the wall-clock deadline, so a single
+      // large timer advance still lands on the right remaining seconds.
+      remainingRef.current = Math.max(0, remainingRef.current - 1);
+      const byDeadline = Math.ceil((deadline - Date.now()) / 1000);
+      const left = Math.max(0, Math.min(remainingRef.current, byDeadline > 0 ? byDeadline : remainingRef.current));
+      remainingRef.current = left;
+      setRemaining(left);
+      if (left <= 0) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [key, seconds]);
+  return remaining;
+}
+
+export interface FailureActionsProps {
+  failure: Failure | string | null | undefined;
+  onRetry?: () => void;
+  retryDisabled?: boolean;
+  retryRemaining?: number;
+  countdownKey?: string;
+  fillMyselfHref?: string;
+  editSourceHref?: string;
+}
+
+/** The buttons/links a backend failure offers, mapped to the app's existing routes. */
+export function FailureActions({
+  failure,
+  onRetry,
+  retryDisabled = false,
+  retryRemaining: controlledRemaining,
+  countdownKey,
+  fillMyselfHref = "/opportunities",
+  editSourceHref = "/workspace#settings",
+}: FailureActionsProps) {
+  const normalized = normalizeFailure(failure as unknown);
+  const internalRemaining = useRetryCountdown(
+    controlledRemaining === undefined ? (normalized?.retry_after ?? null) : null,
+    countdownKey ?? (normalized ? `${normalized.reason}|${normalized.message}|${normalized.retry_after ?? ""}` : ""),
+  );
+  const remaining = controlledRemaining ?? internalRemaining;
+  if (!normalized) return null;
+  return (
+    <div className="row" style={{ flexWrap: "wrap" }}>
+      {normalized.actions.map((action) => {
+        if (action === "retry") {
+          return onRetry ? (
+            <Button
+              key={action}
+              size="small"
+              variant="primary"
+              disabled={retryDisabled || remaining > 0}
+              onClick={onRetry}
+            >
+              Retry
+            </Button>
+          ) : null;
+        }
+        if (action === "reconnect") {
+          return (
+            <Link key={action} className="btn btn-small" to="/assistant">
+              Reconnect AI
+            </Link>
+          );
+        }
+        if (action === "open_workspace") {
+          return (
+            <Link key={action} className="btn btn-small" to="/workspace">
+              Open Workspace
+            </Link>
+          );
+        }
+        if (action === "fill_myself") {
+          return (
+            <Link key={action} className="btn btn-small" to={fillMyselfHref}>
+              Fill myself
+            </Link>
+          );
+        }
+        if (action === "edit_source") {
+          return (
+            <Link key={action} className="btn btn-small" to={editSourceHref}>
+              Edit source
+            </Link>
+          );
+        }
+        return null;
+      })}
+      {remaining > 0 && <span className="small muted">Try again in {remaining} s</span>}
+    </div>
+  );
+}
+
+/** A failure message with its actions, for status areas outside preparation. */
+export function FailureNotice({ failure, ...rest }: FailureActionsProps) {
+  const normalized = normalizeFailure(failure as unknown);
+  if (!normalized) return null;
+  return (
+    <div className="prep-issue" role="status">
+      <p style={{ margin: "0 0 8px" }}>{normalized.message}</p>
+      <FailureActions failure={normalized} {...rest} />
+    </div>
+  );
 }
 
 export default function PreparationCard({
@@ -231,6 +357,15 @@ export default function PreparationCard({
     };
   }, [id, isRunning, applyPrepView]);
 
+  const countdownJob = prepView?.job ?? null;
+  const countdownFailure = countdownJob
+    ? normalizeFailure((countdownJob.status === "paused" ? countdownJob.paused : countdownJob.error) as unknown)
+    : null;
+  const countdownKey = countdownJob
+    ? `${countdownJob.job_id}|${countdownJob.status}|${countdownFailure?.reason ?? ""}|${countdownFailure?.message ?? ""}|${countdownJob.updated_at}`
+    : "";
+  const retryRemaining = useRetryCountdown(countdownFailure?.retry_after ?? null, countdownKey);
+
   function clearAnswerError(blockerId: string) {
     setAnswerErrors((prev) => {
       if (!(blockerId in prev)) return prev;
@@ -314,12 +449,26 @@ export default function PreparationCard({
   const unresolved: PreparationBlocker[] = job
     ? (job.questions?.length ? job.questions : job.blockers).filter((row) => !row.resolved)
     : [];
+  const pausedFailure = job ? normalizeFailure(job.paused as unknown) : null;
+  const errorFailure = job ? normalizeFailure(job.error as unknown) : null;
+  const activeFailure = job?.status === "paused" ? pausedFailure : errorFailure;
   const showNoAiNotice = Boolean(
     prepView &&
       !prepView.ai_connected &&
       !noAiDismissed &&
-      (!job || (job.status === "paused" && job.paused?.reason === "no_provider")),
+      (!job ||
+        (job.status === "paused" &&
+          (pausedFailure?.reason === "no_provider" || pausedFailure?.reason === "disconnected"))),
   );
+  // When the paused failure already offers these links, don't repeat them in the notice above.
+  const noAiNoticeLinksDuplicated = Boolean(
+    job?.status === "paused" &&
+      activeFailure?.actions.includes("reconnect") &&
+      activeFailure?.actions.includes("open_workspace"),
+  );
+  const resume = job?.resume ?? null;
+  const resumeCount = resume ? (resume.count ?? resume.steps?.length ?? 0) : 0;
+  const resumePaidCalls = resume?.paid_calls_expected ?? 0;
 
   const tailorStep = job?.steps.find((s) => s.id === "tailor");
   const hasTailorSuggestion = job?.suggestions?.some((s) => s.step === "tailor") ?? false;
@@ -374,12 +523,16 @@ export default function PreparationCard({
         <div className="prep-notice" role="status">
           <div className="row" style={{ flexWrap: "wrap" }}>
             <span className="grow">No AI agent connected. Automatic drafts are paused.</span>
-            <Link className="btn btn-small btn-primary" to="/assistant">
-              Connect AI
-            </Link>
-            <Link className="btn btn-small" to="/workspace">
-              Open Workspace
-            </Link>
+            {!noAiNoticeLinksDuplicated && (
+              <>
+                <Link className="btn btn-small btn-primary" to="/assistant">
+                  Connect AI
+                </Link>
+                <Link className="btn btn-small" to="/workspace">
+                  Open Workspace
+                </Link>
+              </>
+            )}
             <Button size="small" variant="ghost" onClick={() => dismissNoAiNotice(id)}>
               Dismiss
             </Button>
@@ -428,7 +581,9 @@ export default function PreparationCard({
           </div>
 
           <ul className="prep-steps">
-            {job.steps.map((step) => (
+            {job.steps.map((step) => {
+              const stepFailure = normalizeFailure(step.failure as unknown);
+              return (
               <li key={step.id} className="prep-step">
                 <div className="row">
                   <span className="grow">
@@ -438,6 +593,12 @@ export default function PreparationCard({
                   <Badge tone={STEP_TONE[step.status]}>{words(step.status)}</Badge>
                 </div>
                 {step.message && <div className="small muted">{step.message}</div>}
+                {stepFailure && stepFailure.message !== step.message && (
+                  <div className="small muted">{stepFailure.message}</div>
+                )}
+                {step.status === "stale" && (
+                  <div className="small muted">Needs updating after your edit.</div>
+                )}
                 {step.id === "tailor" && hasTailorSuggestion && (
                   <div className="small muted">
                     You changed the résumé while preparation ran, so your version was kept. An AI version is
@@ -472,44 +633,57 @@ export default function PreparationCard({
                   </div>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
 
-          {(job.status === "paused" || job.status === "failed" || job.status === "interrupted" || job.status === "cancelled") && (
+          {(job.status === "paused" ||
+            job.status === "failed" ||
+            job.status === "interrupted" ||
+            job.status === "cancelled" ||
+            (activeFailure && job.status !== "running")) && (
             <div className="prep-issue" role="status">
               <p style={{ margin: "0 0 6px" }}>
                 <strong>
-                  {job.status === "paused" && job.paused
-                    ? `Paused (${PAUSE_REASON_LABEL[job.paused.reason] ?? words(job.paused.reason)})`
-                    : job.status === "interrupted"
-                      ? "Preparation interrupted"
-                      : job.status === "cancelled"
-                        ? "Preparation cancelled"
-                        : "Preparation failed"}
+                  {job.status === "paused" && activeFailure
+                    ? `Paused (${PAUSE_REASON_LABEL[activeFailure.reason] ?? words(activeFailure.reason)})`
+                    : job.status === "paused"
+                      ? "Paused"
+                      : job.status === "interrupted"
+                        ? "Preparation interrupted"
+                        : job.status === "cancelled"
+                          ? "Preparation cancelled"
+                          : job.status === "failed"
+                            ? "Preparation failed"
+                            : "Preparation needs attention"}
                 </strong>
                 {": "}
-                {job.status === "paused"
-                  ? job.paused?.message || "Preparation paused."
-                  : job.status === "interrupted"
-                    ? job.error || "Stopped when Student Workspace closed."
-                    : job.status === "cancelled"
-                      ? "Stopped before finishing remaining steps."
-                      : job.error || "A step failed."}
+                {activeFailure?.message ||
+                  (job.status === "paused"
+                    ? "Preparation paused."
+                    : job.status === "interrupted"
+                      ? "Stopped when Student Workspace closed."
+                      : job.status === "cancelled"
+                        ? "Stopped before finishing remaining steps."
+                        : "A step failed.")}
               </p>
-              {stoppedSteps.length > 0 && (
+              {stoppedSteps.length > 0 && job.status !== "ready_for_review" && (
                 <p className="small muted" style={{ margin: "0 0 8px" }}>
                   Stopped steps: {stoppedSteps.join(", ")}
                 </p>
               )}
-              <div className="row">
-                <Button
-                  size="small"
-                  variant="primary"
-                  disabled={busy}
-                  onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}
-                >
-                  Retry
-                </Button>
+              <div className="row" style={{ flexWrap: "wrap" }}>
+                <FailureActions
+                  failure={
+                    activeFailure ?? { reason: "workspace_error", message: "", actions: ["retry"], retry_after: null }
+                  }
+                  onRetry={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}
+                  retryDisabled={busy}
+                  retryRemaining={retryRemaining}
+                  countdownKey={countdownKey}
+                  fillMyselfHref={`/applications/${id}/drafting`}
+                  editSourceHref={`/applications/${id}`}
+                />
                 {job.status === "cancelled" && (
                   <Button
                     size="small"
@@ -519,6 +693,26 @@ export default function PreparationCard({
                     Start over
                   </Button>
                 )}
+              </div>
+            </div>
+          )}
+
+          {resume?.available && (
+            <div className="prep-notice" role="status">
+              <div className="row" style={{ flexWrap: "wrap" }}>
+                <Button
+                  size="small"
+                  variant="primary"
+                  disabled={busy || retryRemaining > 0}
+                  onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}
+                >
+                  {`Resume unfinished work (${resumeCount} ${resumeCount === 1 ? "step" : "steps"})`}
+                </Button>
+                <span className="small muted">
+                  {resumePaidCalls > 0
+                    ? `Uses AI for ${resumePaidCalls} ${resumePaidCalls === 1 ? "step" : "steps"}`
+                    : "No AI needed"}
+                </span>
               </div>
             </div>
           )}

@@ -2,23 +2,27 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from student_workspace.agent.opportunity_evaluation import Evaluation, OpportunityEvaluator
 
-from opportunity_discovery import auto_evaluation, collection, home, outreach, runner, validate_sources, web
+from opportunity_discovery import auto_evaluation, collection, home, outreach, screening_worker, web
 from opportunity_discovery.cli import main
-from opportunity_discovery.config import collector_dir
+from opportunity_discovery.config import load_workspace_config
 from opportunity_discovery.discovery import default_manifest_path
 from opportunity_discovery.home_settings import HomeSettings, save_settings
 from opportunity_discovery.screening import set_screening_profile
-from tests.helpers import load_fixture, source, write_sources_toml
+from tests.helpers import source, write_sources_toml
 from tests.section import section
 from tests.test_review import make_workspace
 from tests.test_screening import PROFILE, lead
@@ -442,33 +446,56 @@ def test_local_screening_and_provider_input_allowlist(tmp_path):
     assert "private_notes" not in raw and "test@example.invalid" not in raw and "citizenships" not in raw
 
 
-def test_manual_and_scheduled_collection_use_persisted_results(
-    tmp_path, engine_config, mock_fetcher, monkeypatch
-):
+def local_collection_feed(tmp_path, root, monkeypatch):
+    packages = tmp_path / "packages"
+    shadow = packages / "opportunity-discovery"
+    (shadow / "config").mkdir(parents=True)
+    manifest = "student-workspace-tool.json"
+    shutil.copy2(Path(__file__).parents[1] / manifest, shadow / manifest)
+    monkeypatch.setenv("STUDENT_WORKSPACE_PACKAGES", str(packages))
+    config, errors = load_workspace_config(root)
+    assert not errors
+    feed = tmp_path / "example-feed.json"
+    spec = source(
+        source_id="example-feed",
+        display_name="Synthetic feed",
+        adapter="jsonfeed",
+        endpoint_config={"url": feed.as_uri(), "records_path": "opportunities"},
+        official_source=False,
+        categories=["internship"],
+    )
+    write_sources_toml(config, [{key: value for key, value in asdict(spec).items() if value is not None}])
+    feed.write_text(
+        json.dumps(
+            {
+                "opportunities": [
+                    {
+                        "title": "Engineering Intern",
+                        "organization": "Synthetic Lab",
+                        "url": "https://synthetic.example/engineering-intern",
+                        "description": "Summer engineering internship. Python and hardware bench testing.",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return feed
+
+
+def test_manual_and_scheduled_collection_use_persisted_results(tmp_path, monkeypatch):
     root = make_workspace(tmp_path)
-    paths = collector_dir(root)
-    cfg = engine_config
-    cfg.paths.data_dir = paths / "data"
-    cfg.paths.output_dir = paths / "output"
-    cfg.paths.logs_dir = paths / "logs"
-    monkeypatch.setattr(collection, "load_workspace_config", lambda _root: (cfg, []))
-    monkeypatch.setattr("opportunity_discovery.cli.load_workspace_config", lambda *_args: (cfg, []))
-    monkeypatch.setattr(runner, "Fetcher", lambda *_args, **_kwargs: mock_fetcher)
-    write_sources_toml(cfg, [{key: value for key, value in asdict(source()).items() if value is not None}])
-    url = "https://boards-api.greenhouse.io/v1/boards/acmesilicon/jobs"
-    mock_fetcher.add(url, 200, load_fixture("greenhouse_jobs.json"))
-    monkeypatch.setattr(validate_sources, "Fetcher", lambda _cfg: mock_fetcher)
-    assert main(["--workspace", str(root), "validate-sources", "--source-id", "greenhouse-acmesilicon"]) == 0
+    feed = local_collection_feed(tmp_path, root, monkeypatch)
 
     collected = Event()
     observed = []
     fake = FakeEvaluator()
     run_evaluation = auto_evaluation.after_collection
 
-    def evaluate(_root):
+    def evaluate(_root, **kwargs):
         observed.append(home.collection_health(root))
         assert default_manifest_path(root).is_file()
-        run_evaluation(root, evaluator=fake)
+        run_evaluation(root, evaluator=fake, **kwargs)
         collected.set()
 
     monkeypatch.setattr(auto_evaluation, "after_collection", evaluate)
@@ -476,7 +503,9 @@ def test_manual_and_scheduled_collection_use_persisted_results(
     with section(root) as app:
         app.post("/collection")
         assert collected.wait(10)
-        assert app.get("/collection")["status"] == "completed"
+        progress = app.get("/collection")
+        assert progress["status"] == "completed"
+        assert progress["checked"] == progress["total"] == 1
     assert observed[0]["last_success"]
     assert fake.calls
     calls_after_refresh = len(fake.calls)
@@ -485,10 +514,129 @@ def test_manual_and_scheduled_collection_use_persisted_results(
     assert main(["--workspace", str(root), "run", "--force"]) == 0
     assert len(observed) == 2 and observed[1]["last_success"] >= observed[0]["last_success"]
     assert len(fake.calls) == calls_after_refresh
-    mock_fetcher.add(url, 503, "")
+    feed.unlink()
     assert main(["--workspace", str(root), "run", "--force"]) == 1
     assert len(observed) == 2
     assert home.collection_health(root)["last_success"] == observed[1]["last_success"]
+
+
+@pytest.mark.parametrize("http_status", [200, 401, 429, 503])
+def test_collection_and_evaluation_failures_are_independent(tmp_path, monkeypatch, http_status):
+    from student_workspace.agent.provider import ProviderError
+
+    root = make_workspace(tmp_path)
+    feed = local_collection_feed(tmp_path, root, monkeypatch)
+    if http_status == 200:
+        feed.write_text('{"opportunities": []}', encoding="utf-8")
+    elif http_status == 503:
+        feed.unlink()
+
+    class RateLimited(FakeEvaluator):
+        def evaluate(self, evidence):
+            raise ProviderError(
+                "Synthetic failure", http_status, retry_after=12 if http_status == 429 else None
+            )
+
+    monkeypatch.setattr(auto_evaluation, "OpportunityEvaluator", lambda _root: RateLimited())
+    evaluated = Event()
+    evaluate = auto_evaluation._evaluate
+
+    def observed(*args):
+        evaluate(*args)
+        evaluated.set()
+
+    monkeypatch.setattr(auto_evaluation, "_evaluate", observed)
+    with section(root) as app:
+        app.post("/collection")
+        assert collection._jobs[root.resolve()].finished.wait(10)
+        if http_status != 503:
+            assert evaluated.wait(10)
+        status = app.get("/collection")
+        dashboard = app.get("/home")
+        if http_status == 503:
+            assert status["status"] == "failed"
+            assert status["failure"]["reason"] == "bad_source"
+            assert status["evaluation"]["status"] is None
+        elif http_status == 200:
+            assert status["status"] == "completed"
+            assert status["failure"]["reason"] == "empty_result"
+            assert status["evaluation"]["failure"] is None
+        else:
+            assert status["status"] == "completed"
+            assert status["failure"] is None
+            assert status["evaluation"]["status"] == "partial"
+            problem = status["evaluation"]["failure"]
+            assert problem["reason"] == ("provider_error" if http_status == 429 else "sign_in_expired")
+            assert problem["retry_after"] == (12 if http_status == 429 else None)
+            assert dashboard["evaluation_failure"] == problem
+            assert dashboard["items"]
+
+
+def test_collection_cancel_stops_subprocess_after_visible_progress(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    script = """
+import json, sys
+print(json.dumps({"progress": {"status": "running", "checked": 1, "total": 2}}), flush=True)
+assert not sys.stdin.read()
+raise SystemExit(4)
+"""
+    spawned = []
+
+    def launch(command, **kwargs):
+        module_arg = command.index("-m")
+        assert command[module_arg + 1] == "opportunity_discovery.cli"
+        assert command[-3:] == ["run", "--app-progress", "--force"]
+        process = subprocess.Popen([*command[:module_arg], "-c", script], **kwargs)
+        spawned.append(process)
+        return process
+
+    monkeypatch.setattr(collection, "subprocess", SimpleNamespace(Popen=launch, PIPE=subprocess.PIPE))
+    with section(root) as app:
+        app.post("/collection")
+        job = collection._jobs[root.resolve()]
+        try:
+            until = time.monotonic() + 10
+            while app.get("/collection")["checked"] != 1:
+                assert time.monotonic() < until
+                time.sleep(0.01)
+            assert collection.start(root, force=True) is job
+            assert len(spawned) == 1 and spawned[0].poll() is None
+            app.post("/collection/cancel")
+            assert job.finished.wait(10)
+            result = app.get("/collection")
+            assert (result["status"], result["checked"], result["total"]) == ("cancelled", 1, 2)
+            assert result["failure"] is None and result["evaluation"]["status"] is None
+            assert spawned[0].poll() == 4
+        finally:
+            collection.cancel(root)
+            assert job.finished.wait(10)
+
+
+def test_cli_cancels_without_replacing_saved_exports_when_parent_closes_stdin(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    local_collection_feed(tmp_path, root, monkeypatch)
+    publish(root, [candidate(1)])
+    manifest = default_manifest_path(root)
+    saved = manifest.read_bytes()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "opportunity_discovery.cli",
+            "--workspace",
+            str(root),
+            "run",
+            "--app-progress",
+            "--force",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 4, result.stderr
+    assert manifest.read_bytes() == saved
+    assert not (manifest.parent.parent / "data" / "run.lock").exists()
 
 
 def test_home_and_opportunities_recommended_reconcile_without_reviews_and_deeplink(tmp_path, monkeypatch):
@@ -628,14 +776,14 @@ def test_recommendations_cache_reuses_and_invalidates_on_dismiss_window_and_ledg
     publish(root, [first, second, third])
 
     calls = 0
-    real_recommendations = web.recommendations
+    real_run = screening_worker.run
 
-    def counted_recommendations(*args, **kwargs):
+    def counted_recommendations(operation, *args, **kwargs):
         nonlocal calls
-        calls += 1
-        return real_recommendations(*args, **kwargs)
+        calls += operation == "recommendations"
+        return real_run(operation, *args, **kwargs)
 
-    monkeypatch.setattr(web, "recommendations", counted_recommendations)
+    monkeypatch.setattr(screening_worker, "run", counted_recommendations)
 
     with section(root) as app:
         # /counts, /items?view=recommended (including explicit default window and paging),

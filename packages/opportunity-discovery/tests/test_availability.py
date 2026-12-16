@@ -10,7 +10,7 @@ from student_workspace.changes import confirm, propose, undo
 from student_workspace.state import WorkspaceStateError
 from student_workspace.tools import register_tool
 
-from opportunity_discovery import availability
+from opportunity_discovery import availability, screening_worker
 from opportunity_discovery.availability import load_availability, opportunity_windows, term_windows
 from opportunity_discovery.constraints import compact_review_batch
 from opportunity_discovery.discovery import list_curated_home, list_explore
@@ -60,6 +60,12 @@ def connect(root, tmp_path, monkeypatch, *plans, records=None):
         SimpleNamespace(name="planner", load=lambda: planner),
     ]
     monkeypatch.setattr(context, "_entry_points", lambda: points)
+    # The faked planner exists only in this process, so screening runs here instead of in its worker.
+    monkeypatch.setattr(
+        screening_worker,
+        "run",
+        lambda operation, root, **options: screening_worker._compute(operation, str(root), options),
+    )
 
 
 def exclude(root, **overrides):

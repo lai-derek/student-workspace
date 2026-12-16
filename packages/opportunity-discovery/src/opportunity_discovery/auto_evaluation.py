@@ -7,10 +7,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from student_workspace.agent.failures import Failure, failure, provider_failure
 from student_workspace.agent.opportunity_evaluation import Evaluation, OpportunityEvaluator
+from student_workspace.agent.provider import ProviderError
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, state_file, workspace_lock
 
-from . import outreach
+from . import outreach, screening_worker
 from .config import COLLECTOR_STATE
 from .home import freshness_window, shortlist
 from .home_settings import settings
@@ -84,19 +86,27 @@ def evaluations(root: Path) -> dict[str, Any]:
     return ledger
 
 
-def after_collection(root: Path, *, evaluator: Evaluator | None = None, now: datetime | None = None) -> None:
+def after_collection(
+    root: Path,
+    *,
+    evaluator: Evaluator | None = None,
+    now: datetime | None = None,
+    screen_in_worker: bool = False,
+) -> None:
     """Run only after persisted collection success, independently of its exit and artifacts."""
     try:
         # An overlapping collection can finish while the first worker is still using the provider.
         # The ledger is private and the OS releases this lock even after interruption.
         with workspace_lock(root, "opportunity-home-evaluation", wait=0):
-            _evaluate(root, evaluator, now)
+            _evaluate(root, evaluator, now, screen_in_worker)
     except Exception:
         # Do not include provider errors, credentials, or private screening data in collection logs.
         log.debug("Automatic opportunity evaluation did not complete.")
 
 
-def _evaluate(root: Path, evaluator: Evaluator | None, clock: datetime | None) -> None:
+def _evaluate(
+    root: Path, evaluator: Evaluator | None, clock: datetime | None, screen_in_worker: bool
+) -> None:
     now = clock or datetime.now(UTC)
     preferences = settings(root)
     if not preferences.auto_evaluate:
@@ -105,10 +115,15 @@ def _evaluate(root: Path, evaluator: Evaluator | None, clock: datetime | None) -
     ledger = evaluations(root)
     path = _path(root)
 
-    def report(status: str) -> None:
-        ledger["status"] = status
+    def report(status: str, problem: Failure | None = None) -> None:
+        ledger.update(status=status, failure=problem)
         ledger["updated_at"] = (clock or datetime.now(UTC)).isoformat()
         atomic_json(path, ledger)
+
+    def disconnected() -> None:
+        describe = getattr(evaluator, "connection_failure", None)
+        problem = describe() if describe is not None else failure("disconnected")
+        report("disconnected", problem)
 
     attempts = ledger["attempts"]
     for history in attempts.values():
@@ -116,21 +131,33 @@ def _evaluate(root: Path, evaluator: Evaluator | None, clock: datetime | None) -
             if ticket.get("status") == "running":
                 ticket["status"] = "interrupted"
     if not evaluator.available():
-        report("disconnected")
+        disconnected()
         return
     day = ""
     used: set[str] = set()
     cutoff, baseline = freshness_window(root, preferences.freshness, now)
-    rows, profile = shortlist(
-        root,
-        now=now,
-        since=cutoff,
-        count=preferences.shortlist_count,
-        companies=outreach.load(root).companies,
-    )
-    failed = False
-    for row in rows:
-        candidate = row["candidate"]
+    if screen_in_worker:
+        try:
+            candidates, profile = screening_worker.run(
+                "evaluation_candidates",
+                root,
+                now=now.isoformat(),
+                since=cutoff.isoformat(),
+                count=preferences.shortlist_count,
+            )
+        except WorkspaceStateError:
+            report("partial", failure("workspace_error"))
+            return
+    else:
+        rows, profile = shortlist(
+            root,
+            now=now,
+            since=cutoff,
+            count=preferences.shortlist_count,
+            companies=outreach.load(root).companies,
+        )
+        candidates = [row["candidate"] for row in rows]
+    for candidate in candidates:
         identifier = candidate["opportunity_id"]
         key = fingerprint(candidate, profile)
         reservation_time = clock or datetime.now(UTC)
@@ -156,10 +183,10 @@ def _evaluate(root: Path, evaluator: Evaluator | None, clock: datetime | None) -
             ) or freshness_window(root, current.freshness, reservation_time)[1] != baseline:
                 break
             if len(used) >= current.daily_cap:
-                report("limit")
+                report("limit", failure("usage_limit"))
                 return
             if not evaluator.available():
-                report("disconnected")
+                disconnected()
                 return
             used.add(identifier)
             ticket = {"day": day, "status": "running"}
@@ -168,14 +195,14 @@ def _evaluate(root: Path, evaluator: Evaluator | None, clock: datetime | None) -
             report("running")
         try:
             result = evaluator.evaluate(_evidence(candidate, profile))
-        except Exception:
-            ticket["status"] = "failed"
-            failed = True
-        else:
-            ticket.update(status="completed", result=result.model_dump())
-        report("partial" if failed else "running")
-        if failed:
+        except Exception as exc:
             # A provider failure is enough reason to pause the current batch.
             # On a later successful collection other candidates can still be considered.
-            break
-    report("partial" if failed else "complete")
+            problem = provider_failure(exc) if isinstance(exc, ProviderError) else failure("provider_error")
+            ticket.update(status="failed", failure=problem)
+            report("partial", problem)
+            return
+        ticket.update(status="completed", result=result.model_dump())
+        report("running")
+    # No new candidates is a normal outcome, not a failure to show the student.
+    report("complete", None)

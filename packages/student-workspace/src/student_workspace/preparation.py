@@ -28,6 +28,9 @@ stops instead of writing. The check and the write happen under the workspace loc
 `preparation-write-<application ID>`, which `cancel` takes too, in any server process.
 Cancelling marks the job cancelled at once: it waits for a write already under way, never
 for a model call, and the worker's result from a call still in flight is discarded.
+Each model request and model lookup has a 90-second deadline. The preparation-write,
+application-drafting and job-state locks are released during those requests. A timeout
+pauses the step and drops any eventual response. The provider may still charge for the call.
 
 Locks are always taken in one order: the drafting or applications lock first, then
 `preparation-write`, then the job's state lock. A write takes `preparation-write` only once it
@@ -49,7 +52,11 @@ closed during the call) is not called again on its own: it fails, the job become
 `interrupted`, and only Retry calls again. With a receipt the answers are already saved and
 nothing is called. A step that runs again also re-runs the finished steps that use its
 result: attaching the résumé and the package after tailoring, and the package after
-documents and answers.
+documents and answers. Each started step records an input revision. Finished steps carry
+a checkpoint for change detection, with hashes or bindings instead of raw answer values.
+A package edit can invalidate the review without re-drafting answers. A changed tailored
+résumé can invalidate its PDF without re-tailoring. Reading a job, reconnecting a provider,
+or dismissing a warning does not start work.
 
 The job remembers the résumé PDF it attached to the package (and the upload field it put it
 in). When the résumé is tailored again, the new PDF takes the old one's place only while the
@@ -89,18 +96,21 @@ A job view:
         "active": true,                      # a worker is running it now
         "cancel_requested": false,           # cancelled, and its worker is still stopping
         "trigger": "automatic" | "student",
+        "run_trigger": "automatic" | "student" | "retry" | "answer" | "resume_choice",
         "created_at": "…", "updated_at": "…",
         "based_on": {"application_updated_at": "…", "posting_sha256": "…" | null,
                      "package_hash": "…" | null},
         "ai": {"source": "chatgpt" | "api_key", "model": "…"} | null,
-        "paused": {"reason": "no_provider" | "usage_limit" | "sign_in_expired" | "provider_error",
-                   "message": "…", "steps": ["tailor", …]} | null,
-        "error": "…" | null,
+        "paused": {…failure, "steps": ["tailor", …]} | null,
+        "error": {…failure, "step": "form_scan"} | null,
+        "resume": {"available": true, "steps": ["answers", "package"], "count": 2,
+                   "paid_calls_expected": 1, "reason": "provider_error"},
         "progress": {"done": 5, "total": 8},
         "steps": [{"id": "posting", "title": "Use the posting", "ai": false,
                    "status": "pending" | "running" | "done" | "skipped" | "blocked" | "paused"
-                             | "failed",
+                             | "failed" | "stale",
                    "message": "…", "needs_review": false, "produced": {…},
+                   "input_revision": {…} | null, "failure": {…failure} | null,
                    "started_at": "…" | null, "finished_at": "…" | null}, …],
         "blockers": [{"id": "field:<field id>", "kind": "question", "field_id": "…",
                       "label": "…", "message": "…", "resolved": false,
@@ -117,22 +127,41 @@ A job view:
 
 The application list and detail carry `preparation`: {"job_id", "status", "progress",
 "questions", "updated_at"} or null. It is one small file read, with no model calls.
+
+A failure is {"reason", "message", "actions", "retry_after"}. Shared reasons are
+`provider_error`, `usage_limit`, `sign_in_expired`, `disconnected`, `bad_source`,
+and `empty_result`. `workspace_error` covers local failures. `actions` is an array of
+`retry`, `reconnect`, `open_workspace`, `fill_myself`, and `edit_source` IDs.
+`retry_after` is a provider-supplied delay in seconds or null. `error.step` can be absent
+for a job-level error. Non-blocking source failures can coexist with drafts ready for review.
+The same failures appear under `failure` and `evaluation.failure` on collection status,
+and under `evaluation_failure` on Home. Evaluation failure leaves collected picks visible.
+
+`resume.steps` lists work in execution order and includes a finished step that needs to
+be refreshed. `paid_calls_expected` counts AI steps expected to call the provider from
+current inputs. A step can issue more than one request, and a refreshed source can uncover
+new work. `resume.reason` is the last pause reason or null, including `missing_answer`,
+`missing_resume`, `interrupted`, and `cancelled`. Use the existing Retry route with the
+displayed `job_id` when `resume.available` is true. Older job files gain step revisions as
+steps next run.
 """
 
 from __future__ import annotations
 
 import re
 import secrets
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, cast
 
 from . import application_drafts, applications, changes, drafting
 from .agent import posting as posting_reader
+from .agent.failures import Failure, Reason, bounded_call, connection_failure, failure, provider_failure
 from .agent.provider import OpenAI, ProviderError
 from .agent.runs import Run
 from .state import (
@@ -177,10 +206,11 @@ STATUSES = (
     "cancelled",
     "ready_for_review",
 )
-STEP_STATUSES = ("pending", "running", "done", "skipped", "blocked", "paused", "failed")
+STEP_STATUSES = ("pending", "running", "done", "skipped", "blocked", "paused", "failed", "stale")
 FINISHED = frozenset({"done", "skipped"})
 # The steps that use a step's result: when it runs again, they run again after it.
 DEPENDENTS: dict[str, tuple[str, ...]] = {
+    "form_scan": ("documents", "answers", "attach"),
     "resume_choice": ("tailor",),
     "tailor": ("attach",),
     "documents": ("package",),
@@ -195,10 +225,7 @@ DOCUMENT_INSTRUCTION = (
     "Write a one-page cover letter for this application from supported facts in the workspace. "
     "Leave a clear question for the student wherever evidence is missing."
 )
-NO_PROVIDER = (
-    "AI isn't connected. Connect ChatGPT or an API key, then select Retry. "
-    "The steps that need no AI are finished."
-)
+PROVIDER_TIMEOUT = 90.0
 UNKNOWN_ANSWERS = (
     "Drafting answers stopped before its result was recorded, and it may have finished. "
     "Select Retry to draft the missing answers again."
@@ -248,6 +275,7 @@ class Outcome:
     produced: dict[str, Any] = field(default_factory=dict)
     needs_review: bool = False
     blockers: list[dict[str, Any]] | None = None
+    failure: Failure | None = None
 
 
 # ---------- settings ----------
@@ -327,6 +355,7 @@ def _new_job(application: dict[str, Any], trigger: str, package_hash: str | None
         "status": "running",
         "attempt": secrets.token_hex(8),
         "trigger": trigger,
+        "run_trigger": trigger,
         "created_at": now,
         "updated_at": now,
         "based_on": {
@@ -340,6 +369,7 @@ def _new_job(application: dict[str, Any], trigger: str, package_hash: str | None
         "auto_attach": None,
         "cancel_requested": False,
         "paused": None,
+        "last_pause_reason": None,
         "error": None,
         "blockers": [],
         "suggestions": [],
@@ -354,6 +384,7 @@ def _new_job(application: dict[str, Any], trigger: str, package_hash: str | None
                 "produced": {},
                 "started_at": None,
                 "finished_at": None,
+                "input_revision": None,
             }
             for identifier, title, ai in STEPS
         ],
@@ -366,8 +397,8 @@ def _step(job: dict[str, Any], identifier: str) -> dict[str, Any]:
 
 def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool = False) -> None:
     """Mark question blockers answered when the package now holds an answer. Reads only."""
-    open_questions = [row for row in job["blockers"] if row["kind"] == "question" and not row["resolved"]]
-    if not open_questions:
+    questions = [row for row in job["blockers"] if row["kind"] == "question"]
+    if not questions:
         return
     try:
         package = drafting.read(root, job["application_id"])["package"] or {}
@@ -375,9 +406,11 @@ def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool 
         return
     answers = package.get("answers", {})
     fields = {field["id"]: field for field in package.get("fields", [])} if include_options else {}
-    for row in open_questions:
-        if answers.get(row["field_id"]):
+    for row in questions:
+        if answers.get(row["field_id"]) and not row["resolved"]:
             row.update(resolved=True, resolution="answered")
+        elif not answers.get(row["field_id"]) and row["resolved"]:
+            row.update(resolved=False, resolution=None)
         field = fields.get(row["field_id"])
         if field and field.get("options"):
             row["options"] = [{"label": label} for label in _choice_labels(field)]
@@ -408,13 +441,298 @@ def _links(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class _Inputs:
+    """Read the target revisions needed by a step or a resume plan."""
+
+    def __init__(self, root: Path, job: dict[str, Any]) -> None:
+        self.root = root
+        self.job = job
+        self.identifier = job["application_id"]
+        self.application = applications.find_application(root, self.identifier)
+        self.posting = applications.posting_digest((self.application.get("posting") or {}).get("text"))
+
+    @cached_property
+    def drafting(self) -> dict[str, Any]:
+        return drafting.read(self.root, self.identifier)
+
+    @cached_property
+    def package(self) -> dict[str, Any]:
+        return self.drafting["package"] or {}
+
+    @cached_property
+    def document(self) -> dict[str, Any]:
+        return application_drafts.get(self.root, self.identifier)["document"] or {}
+
+    @cached_property
+    def proposal(self) -> dict[str, Any]:
+        return tailoring.read(self.root, self.identifier, include_starting_points=False)
+
+    def version_hash(self, identifier: str | None) -> str | None:
+        if identifier is None or not (self.root / DB_RELATIVE).is_file():
+            return None
+        try:
+            with Studio(self.root) as studio:
+                return drafting.digest(studio.version(identifier))
+        except WorkspaceStateError:
+            return None
+
+    def revision(self, step: str) -> dict[str, Any]:
+        scan = (
+            {key: self.package.get(key) for key in ("url", "scanned_at")}
+            if step in {"form_scan", "attach"}
+            else {}
+        )
+        if step == "posting":
+            return {"posting_sha256": self.posting, "link": self.application["link"]}
+        if step == "form_scan":
+            return {"link": self.application["link"], "scan": scan}
+        if step == "resume_choice":
+            linked = (self.application.get("resume") or {}).get("version_id")
+            tailored = self.job.get("auto_linked_resume") or _step(self.job, "tailor")["produced"].get(
+                "version_id"
+            )
+            if tailored and linked == tailored:
+                linked = (_step(self.job, step).get("input_revision") or {}).get("linked_resume")
+            return {
+                "choice": self.job.get("resume_choice"),
+                "linked_resume": linked,
+                "pinned": [row["id"] for row in _pinned(self.root)],
+            }
+        if step == "tailor":
+            produced = _step(self.job, step)["produced"]
+            chosen = _step(self.job, "resume_choice")["produced"]
+            starter = produced.get("starting_point") or chosen.get("version_id")
+            proposal = self.proposal["proposal"] or {}
+            return {
+                "posting_sha256": self.posting,
+                "version_id": starter,
+                "version_sha256": self.version_hash(starter),
+                "proposal_binding": self.proposal["binding"],
+                "saved_version": (proposal.get("saved") or {}).get("version"),
+            }
+        if step == "documents":
+            return {
+                "posting_sha256": self.posting,
+                "requested": _document_requested(self.application, self.package),
+                "document_sha256": drafting.digest(self.document) if self.document else None,
+            }
+        if step == "answers":
+            return {
+                "posting_sha256": self.posting,
+                "package_hash": self.drafting["hash"],
+                "fields_sha256": drafting.digest(self.package.get("fields", [])),
+                "answers": {
+                    key: drafting.digest(value)
+                    for key, value in self.package.get("answers", {}).items()
+                    if value
+                },
+            }
+        if step == "attach":
+            version_id = _step(self.job, "tailor")["produced"].get("version_id")
+            return {"version_id": version_id, "version_sha256": self.version_hash(version_id), "scan": scan}
+        return {"package_hash": self.drafting["hash"], "confirmed": self.drafting["confirmed"]}
+
+
+def _document_requested(application: dict[str, Any], package: dict[str, Any]) -> bool:
+    return any(
+        _DOCUMENT.search(" ".join([row.get("label", ""), row.get("description", "")]))
+        for row in package.get("fields", [])
+    ) or bool(_DOCUMENT.search((application.get("posting") or {}).get("text") or ""))
+
+
+def _missing_answers(package: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in package.get("fields", [])
+        if (
+            drafting._draftable(row)
+            or (drafting._available(row) and (row["private"] or row.get("needs_label")))
+        )
+        and row["id"] not in package.get("answers", {})
+    ]
+
+
+def _answer_call_needed(package: dict[str, Any]) -> bool:
+    return any(drafting._labelable(row) for row in package.get("fields", [])) or any(
+        drafting._draftable(row) for row in _missing_answers(package)
+    )
+
+
+def _answers_need_model(inputs: _Inputs) -> bool:
+    if not _missing_answers(inputs.package) or not _answer_call_needed(inputs.package):
+        return False
+    checked = _step(inputs.job, "answers").get("checked_revision")
+    if checked is None:
+        return True
+    return (
+        inputs.posting != checked["posting_sha256"]
+        or drafting.digest(inputs.package.get("fields", [])) != checked["fields_sha256"]
+    )
+
+
+def _changed(inputs: _Inputs, step: dict[str, Any]) -> bool:
+    identifier = step["id"]
+    before = step.get("checked_revision") or step.get("input_revision")
+    if before is None:  # Older jobs have only the output bindings.
+        if identifier == "posting" and step["produced"].get("posting_sha256"):
+            return inputs.posting != step["produced"]["posting_sha256"]
+        if identifier == "package" and step["produced"].get("package_hash"):
+            return inputs.drafting["hash"] != step["produced"]["package_hash"]
+        return False
+    now = inputs.revision(identifier)
+    if identifier == "answers":
+        return (
+            before["fields_sha256"] != now["fields_sha256"]
+            or bool(before["answers"].keys() - now["answers"].keys())
+            or (before["posting_sha256"] != now["posting_sha256"] and _answer_call_needed(inputs.package))
+        )
+    if identifier == "attach":
+        path = step["produced"].get("path")
+        if (
+            path
+            and not secure_workspace_path(
+                inputs.root, inputs.root, inputs.root / path, "résumé PDF"
+            ).is_file()
+        ):
+            return True
+    return before != now
+
+
+def _can_reuse_proposal(inputs: _Inputs, *, choose_new_starter: bool = False) -> bool:
+    proposal = inputs.proposal["proposal"]
+    if not proposal or choose_new_starter:
+        return False
+    starter = _step(inputs.job, "resume_choice")["produced"].get("version_id")
+    return (
+        proposal["posting_hash"]
+        == drafting.digest((inputs.application.get("posting") or {}).get("text") or "")
+        and (starter is None or proposal["starting_point"] == starter)
+        and proposal.get("starting_point_hash") == inputs.version_hash(proposal["starting_point"])
+    )
+
+
+def _preserve_proposal(inputs: _Inputs) -> bool:
+    # A saved binding here refers to the last proposal this step successfully processed.
+    step = _step(inputs.job, "tailor")
+    previous = (step.get("checked_revision") or {}).get("proposal_binding")
+    current = inputs.proposal["binding"]
+    return bool(previous and current and current != previous)
+
+
+def _with_dependents(steps: set[str]) -> set[str]:
+    result = set(steps)
+    waiting = list(steps)
+    while waiting:
+        for dependent in DEPENDENTS.get(waiting.pop(), ()):
+            if dependent not in result:
+                result.add(dependent)
+                waiting.append(dependent)
+    return result
+
+
+def _resume_plan(
+    inputs: _Inputs, *, active: bool = False, reset: tuple[str, ...] = (), include_stale: bool = True
+) -> tuple[dict[str, Any], set[str]]:
+    """Plan a resume. Without `include_stale`, finished steps an edit made stale are left for the
+    student's Resume, so saving an answer never starts AI steps the student was not shown."""
+    job = inputs.job
+    stale = {
+        step["id"]
+        for step in job["steps"]
+        if not active and step["status"] in FINISHED and _changed(inputs, step)
+    }
+    unfinished = {step["id"] for step in job["steps"] if step["status"] not in FINISHED}
+    source_failures = {
+        step["id"] for step in job["steps"] if (step.get("failure") or {}).get("reason") == "bad_source"
+    }
+    again = unfinished | (stale if include_stale else set()) | set(reset) | source_failures
+    # A retry of a failed posting read may produce a posting where there was none.
+    if "posting" in source_failures:
+        again.update(("tailor", "documents", "answers"))
+    again = _with_dependents(again)
+    steps = [identifier for identifier, _title, _ai in STEPS if identifier in again]
+    resolved = not any(not row["resolved"] for row in job["blockers"])
+    waiting_for_answer = job["status"] == "waiting_for_student" and not resolved and not stale
+    confirmed = bool(inputs.drafting["confirmed"])
+    choice = job.get("resume_choice") or {}
+    answer_step = _step(job, "answers")
+    in_flight = answer_step["produced"].get("in_flight")
+    received = (
+        in_flight
+        and (drafting.answer_receipt(inputs.root, inputs.identifier) or {}).get("run_id") == in_flight
+    )
+    predicted = {
+        "tailor": (
+            "tailor" in again
+            and not choice.get("do_myself")
+            and bool(_pinned(inputs.root))
+            and not _preserve_proposal(inputs)
+            and not _can_reuse_proposal(inputs, choose_new_starter="resume_choice" in stale)
+        ),
+        "documents": (
+            "documents" in again
+            and not inputs.document
+            and _document_requested(inputs.application, inputs.package)
+        ),
+        "answers": ("answers" in again and not confirmed and not received and _answers_need_model(inputs)),
+    }
+    reason = job.get("last_pause_reason") or (job.get("paused") or {}).get("reason")
+    if reason == "no_provider":
+        reason = "disconnected"
+    return {
+        "available": bool(steps) and not active and not waiting_for_answer and not confirmed,
+        "steps": steps,
+        "count": len(steps),
+        "paid_calls_expected": sum(predicted.values()),
+        "reason": reason
+        or (job["status"] if job["status"] in {"cancelled", "interrupted", "failed"} else None),
+    }, _with_dependents(stale) - unfinished
+
+
 def view(root: Path, job: dict[str, Any], *, active: bool) -> dict[str, Any]:
-    hidden = {"attempt", "schema_version", "auto_attach", "student_attachment"}
+    hidden = {
+        "attempt",
+        "schema_version",
+        "auto_attach",
+        "auto_linked_resume",
+        "student_attachment",
+        "last_pause_reason",
+    }
     shown = {key: value for key, value in job.items() if key not in hidden}
     shown["blockers"] = [dict(row) for row in job["blockers"]]
     _resolve_blockers(root, shown, include_options=True)
     shown["questions"] = [row for row in shown["blockers"] if not row["resolved"]]
-    shown["progress"] = _progress(job)
+    shown.setdefault("run_trigger", job["trigger"])
+    if paused := shown.get("paused"):
+        reason: Reason = "disconnected" if paused["reason"] == "no_provider" else paused["reason"]
+        shown["paused"] = {**failure(reason), **paused, "reason": reason}
+    if isinstance(shown.get("error"), str):
+        shown["error"] = {**failure("workspace_error"), "message": shown["error"]}
+    job_for_plan = {**job, "blockers": shown["blockers"]}
+    try:
+        shown["resume"], stale = _resume_plan(_Inputs(root, job_for_plan), active=active)
+    except WorkspaceStateError, sqlite3.Error, OSError:
+        # An unreadable draft or résumé store must not hide the job and its controls.
+        shown["resume"], stale = (
+            {
+                "available": False,
+                "steps": [],
+                "count": 0,
+                "paid_calls_expected": 0,
+                "reason": None,
+            },
+            set(),
+        )
+    shown["steps"] = [
+        {
+            "input_revision": None,
+            "failure": None,
+            **{key: value for key, value in step.items() if key != "checked_revision"},
+            "status": "stale" if not active and step["id"] in stale else step["status"],
+        }
+        for step in job["steps"]
+    ]
+    shown["progress"] = _progress(shown)
     shown["active"] = active
     shown["cancel_requested"] = bool(job.get("cancel_requested")) and active
     shown["links"] = _links(job)
@@ -436,20 +754,11 @@ class _Guarded:
 
     def models(self, source: str) -> list[str]:
         self._guard()
-        return self._provider.models(source)
+        return bounded_call(lambda: self._provider.models(source), PROVIDER_TIMEOUT)
 
     def respond(self, source: str, body: dict[str, Any]) -> dict[str, Any]:
         self._guard()
-        return self._provider.respond(source, body)
-
-
-def _pause_reason(exc: ProviderError) -> str:
-    text = str(exc).casefold()
-    if "usage limit" in text or "limited the request" in text:
-        return "usage_limit"
-    if exc.status in (401, 403) or "reconnect" in text or "connect chatgpt" in text or "sign-in" in text:
-        return "sign_in_expired"
-    return "provider_error"
+        return bounded_call(lambda: self._provider.respond(source, body), PROVIDER_TIMEOUT)
 
 
 def _fetch_posting(root: Path, url: str) -> dict[str, Any]:
@@ -498,14 +807,17 @@ class Preparations:
         return bool(thread and thread.is_alive())
 
     def get(self, application_id: str) -> dict[str, Any]:
-        application = applications.find_application(self.root, application_id)
-        job = _read_job(self.root, application)
         status = self.provider.status()
-        return {
-            "job": None if job is None else view(self.root, job, active=self.active(application_id)),
-            "auto_prepare": auto_prepare_enabled(self.root),
-            "ai_connected": bool(status["chatgpt"] or status["api_key"]),
-        }
+        # On Windows an application record can be briefly unreadable during replacement.
+        # Take the same lock as application writers while resolving the job and its inputs.
+        with workspace_lock(self.root, applications.FOLDER):
+            application = applications.find_application(self.root, application_id)
+            job = _read_job(self.root, application)
+            return {
+                "job": None if job is None else view(self.root, job, active=self.active(application_id)),
+                "auto_prepare": auto_prepare_enabled(self.root),
+                "ai_connected": bool(status["chatgpt"] or status["api_key"]),
+            }
 
     def wait(self, application_id: str, timeout: float = 120.0) -> None:
         """Wait for the worker to finish (tests and shutdown)."""
@@ -592,10 +904,6 @@ class Preparations:
             # holds its run lock (`_continue` checks).
             if self.active(application_id):
                 return self.get(application_id)
-            if job["status"] == "ready_for_review":
-                raise WorkspaceStateError(
-                    "Preparation already finished. The package is ready for your review."
-                )
             return self._continue(
                 application,
                 source=source,
@@ -642,23 +950,23 @@ class Preparations:
                 for row in job["blockers"]:
                     if row["kind"] == "resume":
                         row.update(resolved=True, resolution="answered")
-            unfinished = {step["id"] for step in job["steps"] if step["status"] not in FINISHED}
-            again = set(unfinished) | set(reset)
-            waiting = list(again)
-            while waiting:
-                for dependent in DEPENDENTS.get(waiting.pop(), ()):
-                    if dependent not in again:
-                        again.add(dependent)
-                        waiting.append(dependent)
             for step in job["steps"]:
-                if step["id"] not in again:
+                if step["id"] not in plan["steps"]:
                     continue
-                if step["id"] in reset or step["id"] not in unfinished:
+                if step["status"] in FINISHED:
                     step["produced"] = {}
                 elif explicit and step["produced"].get("in_flight"):
                     step["produced"]["retry_allowed"] = True
-                step.update(status="pending", message="", needs_review=False)
-            job.update(status="running", attempt=attempt, cancel_requested=False, paused=None, error=None)
+                step.update(status="pending", message="", needs_review=False, failure=None)
+            run_trigger = "retry" if explicit else "resume_choice" if resume_choice is not None else "answer"
+            job.update(
+                status="running",
+                attempt=attempt,
+                cancel_requested=False,
+                paused=None,
+                error=None,
+                run_trigger=run_trigger,
+            )
             if source and model:
                 job["ai"] = {"source": source, "model": model}
 
@@ -668,6 +976,20 @@ class Preparations:
                 drafting.reset_resume_choice(
                     self.root, application_id, guard=lambda: self.write_lock(application_id)
                 )
+            current = _read_job(self.root, application)
+            _same_job(current, job_id)
+            if current is None or (expect is not None and _identity(current) != expect):
+                raise _Stale
+            _resolve_blockers(self.root, current)
+            plan, _stale = _resume_plan(_Inputs(self.root, current), reset=reset, include_stale=explicit)
+            if explicit and not plan["available"]:
+                if not plan["count"]:
+                    raise WorkspaceStateError(
+                        "Preparation already finished. The package is ready for your review."
+                    )
+                if drafting.read(self.root, application_id)["confirmed"]:
+                    raise WorkspaceStateError(CONFIRMED_PACKAGE)
+                raise _Stale
             self._change(application, change, attempt=None)
         except _Stale:
             run_lock.__exit__(None, None, None)
@@ -731,7 +1053,12 @@ class Preparations:
                 for step in job["steps"]:
                     if step["status"] == "running":
                         step.update(status="pending", message="Cancelled before this step finished.")
-                job.update(status="cancelled", cancel_requested=active, attempt=secrets.token_hex(8))
+                job.update(
+                    status="cancelled",
+                    cancel_requested=active,
+                    attempt=secrets.token_hex(8),
+                    last_pause_reason="cancelled",
+                )
 
             with self.write_lock(application_id):
                 self._change(application, stopped, attempt=None)
@@ -923,7 +1250,7 @@ class _Worker:
         self.application_id = application_id
         self.attempt = attempt
         self.stop = stop
-        self.paused: dict[str, Any] | None = None
+        self.paused: Failure | None = None
         self.ai: tuple[str, str] | None = None
         self.provider = cast(OpenAI, _Guarded(manager.provider, self.guard))
 
@@ -949,6 +1276,20 @@ class _Worker:
             self.guard()
             yield
 
+    @contextmanager
+    def _guard_inputs(self, observed: _Inputs) -> Iterator[None]:
+        """Reject model output for a posting, title or link edited while it ran."""
+        with workspace_lock(self.root, applications.FOLDER), self.guarded():
+            current = _Inputs(self.root, self._job())
+            keys = ("link", "title")
+            if current.posting != observed.posting or any(
+                current.application[key] != observed.application[key] for key in keys
+            ):
+                raise WorkspaceStateError(
+                    "The application changed during drafting. Resume to use its latest details."
+                )
+            yield
+
     def _application(self) -> dict[str, Any]:
         return applications.find_application(self.root, self.application_id)
 
@@ -968,7 +1309,7 @@ class _Worker:
             # A second pass runs the steps that were blocked on questions the student answered
             # while this run was going.
             for _pass in range(3):
-                for identifier, _title, ai in STEPS:
+                for identifier, _title, _ai in STEPS:
                     job = self._job()
                     if self.stop.is_set() or job.get("cancel_requested"):
                         self._finish(cancelled=True)
@@ -976,12 +1317,17 @@ class _Worker:
                     step = _step(job, identifier)
                     if step["status"] != "pending":
                         continue  # Finished, or left blocked, paused or failed in this run.
-                    self._run_step(job, identifier, ai)
+                    self._run_step(job, identifier)
                 if not self._finish(cancelled=False):
                     return
             self._change(
                 lambda job: job.update(
-                    status="interrupted", error="Your answers kept changing during preparation. Retry it."
+                    status="interrupted",
+                    error={
+                        **failure("workspace_error"),
+                        "message": "Your answers kept changing during preparation. Retry it.",
+                    },
+                    last_pause_reason="interrupted",
                 )
             )
         except PreparationStopped:
@@ -996,15 +1342,25 @@ class _Worker:
                 for step in job["steps"]:
                     if step["status"] == "running":
                         step.update(status="failed", message=message[:500], finished_at=utc_now())
-                job.update(status="failed", error=message[:500])
+                job.update(
+                    status="failed",
+                    error={**failure("workspace_error"), "message": message[:500]},
+                    last_pause_reason="workspace_error",
+                )
 
             with suppress(WorkspaceStateError, OSError):
                 self._change(failed)
 
-    def _run_step(self, job: dict[str, Any], identifier: str, ai: bool) -> None:
+    def _run_step(self, job: dict[str, Any], identifier: str) -> None:
+        revision = _Inputs(self.root, job).revision(identifier)
+
         def started(job: dict[str, Any]) -> None:
             _step(job, identifier).update(
-                status="running", message="", started_at=utc_now(), finished_at=None
+                status="running",
+                message="",
+                started_at=utc_now(),
+                finished_at=None,
+                input_revision=revision,
             )
 
         self._change(started)
@@ -1015,13 +1371,35 @@ class _Worker:
             raise
         except _Paused:
             assert self.paused is not None
-            outcome = Outcome("paused", self.paused["message"])
+            outcome = Outcome("paused", self.paused["message"], failure=self.paused)
         except ProviderError as exc:
-            self._pause(_pause_reason(exc), str(exc))
-            outcome = Outcome("paused", str(exc))
+            self._pause(provider_failure(exc))
+            assert self.paused is not None
+            outcome = Outcome("paused", self.paused["message"], failure=self.paused)
         except (WorkspaceStateError, OSError, ValueError) as exc:
             message = str(exc) if isinstance(exc, WorkspaceStateError) else "This step could not finish."
-            outcome = Outcome("failed", message[:500])
+            outcome = Outcome("failed", message[:500], failure=failure("workspace_error"))
+
+        checked = dict(revision)
+        if outcome.status in FINISHED:
+            # These steps update their own input records. Keep the model's actual inputs
+            # separately from the saved checkpoint used for change detection.
+            after = _Inputs(self.root, self._job())
+            if identifier == "posting":
+                checked["posting_sha256"] = outcome.produced.get("posting_sha256", revision["posting_sha256"])
+            elif identifier in {"form_scan", "documents", "answers", "tailor"}:
+                after_revision = after.revision(identifier)
+                checked.update(after_revision)
+                if "posting_sha256" in revision:
+                    checked["posting_sha256"] = revision["posting_sha256"]
+                if identifier == "tailor" and outcome.produced.get("starting_point"):
+                    starter = outcome.produced["starting_point"]
+                    checked.update(
+                        version_id=starter,
+                        version_sha256=outcome.produced["starting_point_hash"],
+                    )
+            elif identifier == "package":
+                checked["package_hash"] = outcome.produced.get("package_hash", revision["package_hash"])
 
         def finished(job: dict[str, Any]) -> None:
             current = _step(job, identifier)
@@ -1036,6 +1414,8 @@ class _Worker:
                 message=outcome.message,
                 needs_review=outcome.needs_review,
                 produced=produced,
+                checked_revision=checked if outcome.status in FINISHED else current.get("checked_revision"),
+                failure=outcome.failure,
                 finished_at=utc_now(),
             )
             if outcome.blockers is not None:
@@ -1047,6 +1427,10 @@ class _Worker:
             if outcome.status == "paused" and self.paused is not None:
                 steps = (job.get("paused") or {}).get("steps", [])
                 job["paused"] = {**self.paused, "steps": list(dict.fromkeys([*steps, identifier]))}
+                job["last_pause_reason"] = self.paused["reason"]
+            if outcome.failure is not None and outcome.status != "paused":
+                job["error"] = {**outcome.failure, "step": identifier}
+                job["last_pause_reason"] = outcome.failure["reason"]
             if "suggestion" in outcome.produced:
                 job["suggestions"] = [
                     *job.get("suggestions", []),
@@ -1072,9 +1456,7 @@ class _Worker:
         if not (source and status.get(source)):
             source = "chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None
         if source is None:
-            reason = "sign_in_expired" if status.get("chatgpt_signed_in") else "no_provider"
-            message = status.get("error") if reason == "sign_in_expired" else None
-            self._pause(reason, message or NO_PROVIDER)
+            self._pause(connection_failure(status))
             return
         model = chosen.get("model") if chosen.get("source") == source else None
         if not model:
@@ -1086,9 +1468,9 @@ class _Worker:
         ai = {"source": source, "model": model}
         self._change(lambda job: job.update(ai=ai))
 
-    def _pause(self, reason: str, message: str) -> None:
+    def _pause(self, problem: Failure) -> None:
         if self.paused is None:
-            self.paused = {"reason": reason, "message": message}
+            self.paused = problem
 
     def _ai_run(self, kind: str) -> Run:
         self._need_ai()
@@ -1113,7 +1495,15 @@ class _Worker:
             if failed is not None:
                 unknown = failed["produced"].get("unknown_outcome")
                 job.update(
-                    status="interrupted" if unknown else "failed", error=failed["message"] or "A step failed."
+                    status="interrupted" if unknown else "failed",
+                    error={
+                        **(failed.get("failure") or failure("workspace_error")),
+                        "message": failed["message"] or "A step failed.",
+                        "step": failed["id"],
+                    },
+                    last_pause_reason="interrupted"
+                    if unknown
+                    else (failed.get("failure") or failure("workspace_error"))["reason"],
                 )
             elif any(step["status"] == "paused" for step in job["steps"]):
                 job["status"] = "paused"
@@ -1121,6 +1511,11 @@ class _Worker:
                     job["paused"]["steps"] = [s["id"] for s in job["steps"] if s["status"] == "paused"]
             elif any(not row["resolved"] for row in job["blockers"]):
                 job["status"] = "waiting_for_student"
+                job["last_pause_reason"] = (
+                    "missing_answer"
+                    if any(row["kind"] == "question" and not row["resolved"] for row in job["blockers"])
+                    else "missing_resume"
+                )
             elif blocked:
                 # The student answered everything while this run went on: run those steps now.
                 for step in blocked:
@@ -1158,11 +1553,14 @@ class _Worker:
                 "skipped",
                 f"The posting couldn't be read from the link ({reason[:300]}). "
                 "Paste it on the application page.",
+                failure=failure("bad_source"),
             )
         text = str(fetched.get("text") or "").strip()[: applications.MAX_POSTING]
         if not text:
             return Outcome(
-                "skipped", "The link's page had no posting text. Paste it on the application page."
+                "skipped",
+                "The link's page had no posting text. Paste it on the application page.",
+                failure=failure("bad_source"),
             )
         saved = applications.set_posting(
             self.root, self.application_id, text, keep_existing=True, guard=self.guarded
@@ -1223,6 +1621,7 @@ class _Worker:
                 f"Unscanned: the form couldn't be read automatically ({reason[:300]}). "
                 "Preparation continued; you can scan it from the application page.",
                 {"unscanned": True},
+                failure=failure("bad_source"),
             )
         return Outcome(
             "done",
@@ -1280,17 +1679,18 @@ class _Worker:
         if chosen["status"] != "done":
             return _after(chosen, "résumé")
         starter = chosen["produced"].get("version_id")
-        application = self._application()
-        posting_hash = drafting.digest((application.get("posting") or {}).get("text") or "")
-        current = tailoring.read(self.root, self.application_id)
+        inputs = _Inputs(self.root, job)
+        current = inputs.proposal
         proposal = current["proposal"]
-        reused = bool(
-            proposal
-            and proposal.get("posting_hash") == posting_hash
-            and (starter is None or proposal.get("starting_point") == starter)
-        )
+        reused = _can_reuse_proposal(inputs)
         produced: dict[str, Any] = {}
         if not reused:
+            if _preserve_proposal(inputs):
+                return Outcome(
+                    "done",
+                    "Review the résumé proposal you edited on the application page.",
+                    needs_review=True,
+                )
             run = self._ai_run("resume-tailoring")
             try:
                 proposal = tailoring.tailor(
@@ -1298,7 +1698,7 @@ class _Worker:
                     run,
                     self.application_id,
                     starter,
-                    guard=self.guarded,
+                    guard=partial(self._guard_inputs, inputs),
                     keep_newer=True,
                     expected=current["binding"],
                 )
@@ -1324,6 +1724,7 @@ class _Worker:
         assert proposal is not None
         produced.update(
             starting_point=proposal["starting_point"],
+            starting_point_hash=proposal["starting_point_hash"],
             questions=list((proposal.get("plan") or {}).get("questions") or [])[:10],
         )
         if proposal.get("saved"):
@@ -1338,7 +1739,9 @@ class _Worker:
             )
         else:
             binding = tailoring._binding(proposal)
-            saved = tailoring.save_for_review(self.root, self.application_id, binding, guard=self.guarded)
+            saved = tailoring.save_for_review(
+                self.root, self.application_id, binding, guard=partial(self._guard_inputs, inputs)
+            )
         version_id = saved["version"]
         with Studio(self.root) as studio:
             label = resume_label(studio.version(version_id))
@@ -1357,23 +1760,20 @@ class _Worker:
     def _link_tailored(self, starting_point: str, version_id: str, label: str) -> None:
         """Link the tailored version when the application links none, or the version it started from."""
         current = (self._application().get("resume") or {}).get("version_id")
-        if current not in (None, starting_point):
+        if current not in (None, starting_point, self._job().get("auto_linked_resume")):
             return
         with suppress(applications.ApplicationError):
             applications.link_resume(
                 self.root, self.application_id, version_id, label, expected=current, guard=self.guarded
             )
+            self._change(lambda job: job.update(auto_linked_resume=version_id))
 
     def _documents(self, job: dict[str, Any]) -> Outcome:
-        application = self._application()
-        package = drafting.read(self.root, self.application_id)["package"] or {}
-        asked = any(
-            _DOCUMENT.search(" ".join([row.get("label", ""), row.get("description", "")]))
-            for row in package.get("fields", [])
-        ) or bool(_DOCUMENT.search((application.get("posting") or {}).get("text") or ""))
+        inputs = _Inputs(self.root, job)
+        asked = _document_requested(inputs.application, inputs.package)
         if not asked:
             return Outcome("skipped", "The posting and form don't ask for a cover letter or other document.")
-        existing = application_drafts.get(self.root, self.application_id)["document"]
+        existing = inputs.document
         if existing:
             return Outcome(
                 "done",
@@ -1388,7 +1788,7 @@ class _Worker:
                 self.application_id,
                 DOCUMENT_INSTRUCTION,
                 expected_state={},
-                guard=self.guarded,
+                guard=partial(self._guard_inputs, inputs),
             )
         except application_drafts.DraftChanged as exc:
             run.finish(output="The student's newer draft was kept.")
@@ -1418,7 +1818,8 @@ class _Worker:
             return Outcome(
                 "skipped", "The form wasn't scanned, so there are no questions to draft.", blockers=[]
             )
-        current = drafting.read(self.root, self.application_id)
+        inputs = _Inputs(self.root, job)
+        current = inputs.drafting
         package = current["package"]
         if not package:
             return Outcome("skipped", "There is no scanned form to answer.", blockers=[])
@@ -1435,22 +1836,18 @@ class _Worker:
         saved_before = bool(in_flight) and receipt.get("run_id") == in_flight
         if in_flight and not saved_before and not earlier.get("retry_allowed"):
             return Outcome("failed", UNKNOWN_ANSWERS, {"in_flight": in_flight, "unknown_outcome": True})
-        missing = [
-            row
-            for row in package["fields"]
-            if (
-                drafting._draftable(row)
-                or (drafting._available(row) and (row["private"] or row.get("needs_label")))
-            )
-            and not package["answers"].get(row["id"])
-        ]
+        missing = _missing_answers(package)
         needs_review = False
         message = ""
         kept: dict[str, Any] = {}
         if saved_before:
             produced["run_id"] = in_flight
             kept = receipt.get("kept_newer") or {}
-        elif missing:
+        elif missing and not _answer_call_needed(package):
+            package = drafting.refresh_local_answers(
+                self.root, self.application_id, current["hash"], guard=partial(self._guard_inputs, inputs)
+            )["package"]
+        elif missing and _answers_need_model(inputs):
             run = self._ai_run("application-answers")
             run_id = run.data["id"]
             self._change(lambda job: _step(job, "answers").update(produced={"in_flight": run_id}))
@@ -1461,7 +1858,7 @@ class _Worker:
                     self.application_id,
                     current["hash"],
                     keep_newer=True,
-                    guard=self.guarded,
+                    guard=partial(self._guard_inputs, inputs),
                 )
             except BaseException as exc:
                 run.finish(
@@ -1711,6 +2108,7 @@ def recover(root: Path) -> list[str]:
                     attempt=secrets.token_hex(8),
                     cancel_requested=False,
                     updated_at=utc_now(),
+                    last_pause_reason="interrupted",
                 )
                 atomic_json(_job_path(root, application), job)
                 marked.append(application["application_id"])

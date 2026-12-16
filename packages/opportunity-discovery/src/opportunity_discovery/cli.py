@@ -6,8 +6,10 @@ import argparse
 import json
 import logging
 import sys
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.state import WorkspaceStateError
@@ -23,7 +25,7 @@ from .actions import (
     set_application_status,
 )
 from .board import APPLICATION_STATUSES, BOARD_VIEWS, list_workspace_board
-from .config import load_config, load_workspace_config
+from .config import EngineConfig, load_config, load_workspace_config
 from .constraints import compact_review_batch
 from .discovery import default_manifest_path
 from .export import build_source_health, export_all
@@ -461,15 +463,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         for e in errors:
             print(f"ERROR {e}", file=sys.stderr)
         return 2
-    conn = ensure_ready(cfg)
+    if args.app_progress:
+        return _run_for_app(cfg, force=args.force)
     try:
-        with RunLock(cfg.paths.data_dir / "run.lock"):
+        with RunLock(cfg.paths.data_dir / "run.lock"), closing(ensure_ready(cfg)) as conn:
             code, summary = run_full_workflow(conn, cfg, force=args.force)
     except BlockingIOError as exc:
         print(f"another run is active: {exc}", file=sys.stderr)
         return 3
-    finally:
-        conn.close()
     if args.collector_workspace and not code and summary.sources_succeeded > 0:
         from .auto_evaluation import after_collection
 
@@ -478,6 +479,50 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(json.dumps(summary.to_dict(), indent=2))
     elif not args.quiet:
         print(_summary_line(summary))
+    return code
+
+
+def _run_for_app(cfg: EngineConfig, *, force: bool) -> int:
+    """Stream job progress; EOF on stdin stops at the next source boundary."""
+    import os
+    from threading import Event, Thread
+
+    from .collection import _progress, _result
+    from .models import RunSummary
+    from .runner import CollectionCancelled
+
+    stopped = Event()
+
+    def watch() -> None:
+        # An unbuffered read also lets the child exit when the parent keeps the pipe open.
+        os.read(0, 1)
+        stopped.set()
+
+    def emit(message: dict[str, Any]) -> None:
+        print(json.dumps(message), flush=True)
+
+    def progress(summary: RunSummary) -> None:
+        if stopped.is_set():
+            raise CollectionCancelled
+        try:
+            emit({"progress": _progress(summary, "running")})
+        except BrokenPipeError:
+            raise CollectionCancelled from None
+
+    Thread(target=watch, daemon=True).start()
+    try:
+        with RunLock(cfg.paths.data_dir / "run.lock"), closing(ensure_ready(cfg)) as conn:
+            code, summary = run_full_workflow(conn, cfg, force=force, progress=progress)
+    except BlockingIOError:
+        return 3
+    except CollectionCancelled:
+        return 4
+    emit(
+        {
+            "result": _result(cfg, code, summary),
+            "collected": not code and summary.sources_succeeded > 0,
+        }
+    )
     return code
 
 
@@ -830,6 +875,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="ignore cadence windows")
     p = add("run", cmd_run, "full workflow: collect, reconcile, score, export, summarize")
     p.add_argument("--force", action="store_true", help="ignore cadence windows")
+    p.add_argument("--app-progress", action="store_true", help=argparse.SUPPRESS)
     add("export", cmd_export, "write export artifacts atomically")
     p = add("import-review", cmd_import_review, "validate a source-backed review response")
     p.add_argument("response", help="path to provider-neutral review-response JSON")

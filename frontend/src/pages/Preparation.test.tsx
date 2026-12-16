@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import type { FullApplication, PreparationJob, PreparationStep, PreparationView } from "../api";
+import type { Failure, FullApplication, PreparationJob, PreparationStep, PreparationView } from "../api";
 import { resetAssistantStore } from "../assistantStore";
 import { resetDraftStore } from "../draftStore";
 import { setPreparationRecord } from "../preparationStore";
@@ -448,9 +448,18 @@ describe("one-click application preparation", () => {
       status: "paused",
       active: false,
       paused: {
-        reason: "no_provider",
+        reason: "disconnected",
         message: "AI isn't connected. Connect ChatGPT or an API key, then select Retry.",
+        actions: ["reconnect", "open_workspace"],
+        retry_after: null,
         steps: ["tailor", "documents"],
+      },
+      resume: {
+        available: true,
+        steps: ["tailor", "documents"],
+        count: 2,
+        paid_calls_expected: 1,
+        reason: "disconnected",
       },
       steps: makeSteps({
         posting: { status: "done" },
@@ -487,16 +496,18 @@ describe("one-click application preparation", () => {
     );
 
     expect(await screen.findByText("No AI agent connected. Automatic drafts are paused.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Connect AI" }).getAttribute("href")).toBe("/assistant");
+    expect(screen.getByRole("link", { name: "Reconnect AI" }).getAttribute("href")).toBe("/assistant");
     expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
     expect(screen.getByText(/Paused \(AI not connected\)/)).toBeTruthy();
     expect(screen.getByText(/Stopped steps: Tailor a new résumé version, Draft requested documents/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(retried).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("No AI agent connected. Automatic drafts are paused.")).toBeNull();
+    expect(retried).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume unfinished work (2 steps)" }));
     await waitFor(() => expect(retried).toBe(true));
   });
 
@@ -525,6 +536,8 @@ describe("one-click application preparation", () => {
     );
 
     expect(await screen.findByText("No AI agent connected. Automatic drafts are paused.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Connect AI" }).getAttribute("href")).toBe("/assistant");
+    expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
     const prepBtn = screen.getByRole("button", { name: "Prepare application" });
     fireEvent.click(prepBtn);
     await waitFor(() => expect(startCalls).toHaveLength(1));
@@ -927,7 +940,13 @@ describe("one-click application preparation", () => {
     const failedJob = makeJob({
       status: "failed",
       active: false,
-      error: "Form parser encountered an unexpected error.",
+      error: {
+        reason: "workspace_error",
+        message: "Form parser encountered an unexpected error.",
+        actions: ["open_workspace", "retry"],
+        retry_after: null,
+        step: "form_scan",
+      },
       steps: makeSteps({
         posting: { status: "done" },
         form_scan: { status: "failed", message: "Form parser encountered an unexpected error." },
@@ -1269,7 +1288,11 @@ describe("one-click application preparation", () => {
         if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
         if (url === `/api/applications/${APP_ID}/preparation`) {
           return Response.json({
-            job: makeJob({ status: "failed", active: false, error: "A step failed." }),
+            job: makeJob({
+              status: "failed",
+              active: false,
+              error: { reason: "workspace_error", message: "A step failed.", actions: ["retry"], retry_after: null },
+            }),
             auto_prepare: true,
             ai_connected: true,
           });
@@ -1668,5 +1691,347 @@ describe("one-click application preparation", () => {
       "Yes, authorized",
     );
     expect((screen.getByRole("textbox", { name: /Earliest start date/ }) as HTMLInputElement).value).toBe("May 2027");
+  });
+
+  it("renders each failure reason with its backend message and only its action buttons", async () => {
+    const cases: { status: "paused" | "failed"; failure: Failure }[] = [
+      {
+        status: "paused",
+        failure: {
+          reason: "provider_error",
+          message: "Synthetic provider_error message.",
+          actions: ["retry", "open_workspace"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "paused",
+        failure: {
+          reason: "usage_limit",
+          message: "Synthetic usage_limit message.",
+          actions: ["retry", "open_workspace"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "paused",
+        failure: {
+          reason: "sign_in_expired",
+          message: "Synthetic sign_in_expired message.",
+          actions: ["reconnect", "open_workspace"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "paused",
+        failure: {
+          reason: "disconnected",
+          message: "Synthetic disconnected message.",
+          actions: ["reconnect", "open_workspace"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "failed",
+        failure: {
+          reason: "bad_source",
+          message: "Synthetic bad_source message.",
+          actions: ["edit_source", "fill_myself", "retry"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "failed",
+        failure: {
+          reason: "empty_result",
+          message: "Synthetic empty_result message.",
+          actions: ["edit_source", "retry"],
+          retry_after: null,
+        },
+      },
+      {
+        status: "failed",
+        failure: {
+          reason: "workspace_error",
+          message: "Synthetic workspace_error message.",
+          actions: ["open_workspace", "retry"],
+          retry_after: null,
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const job =
+        testCase.status === "paused"
+          ? makeJob({
+              status: "paused",
+              active: false,
+              paused: { ...testCase.failure, steps: ["tailor"] },
+              steps: makeSteps({
+                posting: { status: "done" },
+                form_scan: { status: "done" },
+                resume_choice: { status: "done" },
+                tailor: { status: "paused" },
+              }),
+            })
+          : makeJob({
+              status: "failed",
+              active: false,
+              error: { ...testCase.failure, step: "posting" },
+              steps: makeSteps({ posting: { status: "failed" } }),
+            });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url === "/api/studio/resumes") return Response.json([]);
+          if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+          if (url === `/api/applications/${APP_ID}/preparation`) {
+            return Response.json({ job, auto_prepare: true, ai_connected: true });
+          }
+          return Response.json({});
+        }),
+      );
+      const view = render(
+        <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+          <Routes>
+            <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText(new RegExp(testCase.failure.message.replace(".", "\\.")))).toBeTruthy();
+      const actions = testCase.failure.actions;
+      if (actions.includes("retry")) {
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      } else {
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      }
+      if (actions.includes("reconnect")) {
+        expect(screen.getByRole("link", { name: "Reconnect AI" }).getAttribute("href")).toBe("/assistant");
+      } else {
+        expect(screen.queryByRole("link", { name: "Reconnect AI" })).toBeNull();
+      }
+      if (actions.includes("open_workspace")) {
+        expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
+      } else {
+        expect(screen.queryByRole("link", { name: "Open Workspace" })).toBeNull();
+      }
+      if (actions.includes("fill_myself")) {
+        expect(screen.getByRole("link", { name: "Fill myself" }).getAttribute("href")).toBe(
+          `/applications/${APP_ID}/drafting`,
+        );
+      } else {
+        expect(screen.queryByRole("link", { name: "Fill myself" })).toBeNull();
+      }
+      if (actions.includes("edit_source")) {
+        expect(screen.getByRole("link", { name: "Edit source" }).getAttribute("href")).toBe(
+          `/applications/${APP_ID}`,
+        );
+      } else {
+        expect(screen.queryByRole("link", { name: "Edit source" })).toBeNull();
+      }
+
+      view.unmount();
+      resetDraftStore();
+    }
+  });
+
+  it("disables Retry during retry_after, counts down without auto-retrying, then enables it", async () => {
+    vi.useFakeTimers();
+    let retryPosts = 0;
+    const pausedJob = makeJob({
+      status: "paused",
+      active: false,
+      paused: {
+        reason: "usage_limit",
+        message: "Synthetic usage limit message.",
+        actions: ["retry", "open_workspace"],
+        retry_after: 30,
+        steps: ["tailor"],
+      },
+      steps: makeSteps({
+        posting: { status: "done" },
+        form_scan: { status: "done" },
+        resume_choice: { status: "done" },
+        tailor: { status: "paused" },
+      }),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/studio/resumes") return Response.json([]);
+        if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+        if (url === `/api/applications/${APP_ID}/preparation`) {
+          return Response.json({ job: pausedJob, auto_prepare: true, ai_connected: true });
+        }
+        if (url === `/api/applications/${APP_ID}/preparation/retry` && init?.method === "POST") {
+          retryPosts += 1;
+          return Response.json({ job: makeJob(), auto_prepare: true, ai_connected: true });
+        }
+        return Response.json({});
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    expect(screen.getByText(/Synthetic usage limit message\./)).toBeTruthy();
+    expect(screen.getByText("Try again in 30 s")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(retryPosts).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText("Try again in 29 s")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29000);
+    });
+    expect(screen.queryByText(/Try again in/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(retryPosts).toBe(0);
+  });
+
+  it("shows Resume unfinished work with its AI scope and POSTs retry with job_id only on click", async () => {
+    const retryBodies: unknown[] = [];
+    const pausedJob = makeJob({
+      status: "paused",
+      active: false,
+      paused: {
+        reason: "provider_error",
+        message: "Synthetic provider message.",
+        actions: ["retry", "open_workspace"],
+        retry_after: null,
+        steps: ["answers", "package"],
+      },
+      resume: {
+        available: true,
+        steps: ["answers", "package"],
+        count: 2,
+        paid_calls_expected: 1,
+        reason: "provider_error",
+      },
+      steps: makeSteps({
+        posting: { status: "done" },
+        form_scan: { status: "done" },
+        resume_choice: { status: "done" },
+        tailor: { status: "done" },
+        documents: { status: "skipped" },
+        answers: { status: "paused" },
+        attach: { status: "done" },
+        package: { status: "pending" },
+      }),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/studio/resumes") return Response.json([]);
+        if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+        if (url === `/api/applications/${APP_ID}/preparation`) {
+          return Response.json({ job: pausedJob, auto_prepare: true, ai_connected: true });
+        }
+        if (url === `/api/applications/${APP_ID}/preparation/retry` && init?.method === "POST") {
+          retryBodies.push(JSON.parse(String(init.body)));
+          return Response.json({ job: makeJob(), auto_prepare: true, ai_connected: true });
+        }
+        return Response.json({});
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const resumeButton = await screen.findByRole("button", { name: "Resume unfinished work (2 steps)" });
+    expect(screen.getByText("Uses AI for 1 step")).toBeTruthy();
+    expect(retryBodies).toHaveLength(0);
+
+    fireEvent.click(resumeButton);
+    await waitFor(() => expect(retryBodies).toHaveLength(1));
+    expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
+  });
+
+  it("labels stale steps as needing updating after an edit and offers resume with no AI needed", async () => {
+    const retryBodies: unknown[] = [];
+    const readyJob = makeJob({
+      status: "ready_for_review",
+      active: false,
+      progress: { done: 6, total: 8 },
+      steps: makeSteps({
+        posting: { status: "done" },
+        form_scan: { status: "done" },
+        resume_choice: { status: "done" },
+        tailor: { status: "done" },
+        documents: { status: "skipped" },
+        answers: { status: "stale", input_revision: { package_hash: "abc" } },
+        attach: { status: "done" },
+        package: { status: "stale", input_revision: { answers: 2 } },
+      }),
+      resume: {
+        available: true,
+        steps: ["answers", "package"],
+        count: 2,
+        paid_calls_expected: 0,
+        reason: null,
+      },
+      links: {
+        resume_version: null,
+        resume_pdf: null,
+        document: null,
+        package_hash: "f".repeat(64),
+        answers: 2,
+        unscanned: false,
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/api/studio/resumes") return Response.json([]);
+        if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+        if (url === `/api/applications/${APP_ID}/preparation`) {
+          return Response.json({ job: readyJob, auto_prepare: true, ai_connected: true });
+        }
+        if (url === `/api/applications/${APP_ID}/preparation/retry` && init?.method === "POST") {
+          retryBodies.push(JSON.parse(String(init.body)));
+          return Response.json({ job: makeJob(), auto_prepare: true, ai_connected: true });
+        }
+        return Response.json({});
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole("button", { name: "Resume unfinished work (2 steps)" })).toBeTruthy();
+    expect(screen.getByText("No AI needed")).toBeTruthy();
+    expect(retryBodies).toHaveLength(0);
+
+    const answersItem = screen.getByText("Draft answers").closest("li") as HTMLElement;
+    expect(within(answersItem).getByText("stale")).toBeTruthy();
+    expect(within(answersItem).getByText("Needs updating after your edit.")).toBeTruthy();
+    expect(screen.getAllByText("Needs updating after your edit.")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume unfinished work (2 steps)" }));
+    await waitFor(() => expect(retryBodies).toHaveLength(1));
+    expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
   });
 });
