@@ -139,6 +139,41 @@ def _package_doc(
     return doc
 
 
+def _source_sha(studio: Any, version_id: str) -> str:
+    """The identity of what a Studio version typesets: its .typ source, built without compiling."""
+    from .studio.render import export_source
+
+    source = export_source(studio.render_data(version_id), studio.version(version_id)["template"])
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _resume_stale(root: Path, identifier: str, package: dict[str, Any]) -> bool:
+    """Whether the designated Studio résumé file no longer matches its working version.
+
+    The attached PDF is frozen at attach time and is still the file that would be sent, so
+    drift never invalidates the package by itself. The review needs to know, though: the
+    Studio preview shows the working version, while the package sends the frozen file.
+    It compares the version's source recorded at attach time with the current source, so
+    it never renders a PDF. A file attached before that source was recorded is not stale.
+    """
+    designated = package.get("resume") or {}
+    path, version_id = designated.get("path"), designated.get("version_id")
+    if not path or not version_id:
+        return False
+    sent = next((item["sha256"] for item in package.get("files", []) if item["path"] == path), None)
+    row = read_json(_studio_pdfs_path(root, identifier), {}).get(path) or {}
+    recorded = row.get("source_sha256")
+    if not recorded or row.get("sha256") != sent or row.get("version_id") != version_id:
+        return False
+    from .studio.store import Studio
+
+    try:
+        with Studio(root) as studio, studio.transaction(write=False):
+            return _source_sha(studio, version_id) != recorded
+    except WorkspaceStateError:
+        return False  # The version is gone; the frozen file and its structure still stand.
+
+
 def read(root: Path, identifier: str) -> dict[str, Any]:
     app, path = _target(root, identifier)
     stored = read_json(path, {})
@@ -149,11 +184,13 @@ def read(root: Path, identifier: str) -> dict[str, Any]:
             active["url"] == app["link"]
             and active["details_revision"] == personal_details.load(root).revision
         )
+        result["resume_stale"] = _resume_stale(root, identifier, active)
     files = application_files.list_files(root, app)
     transcript = personal_details.load(root).values.get("transcript", {})
     if transcript.get("may_include"):
         files.append({"path": TRANSCRIPT, "kind": "pdf"})
     return {
+        "title": app["title"],
         "saved_url": app["link"],
         **result,
         "selectable_files": files,
@@ -222,6 +259,7 @@ def attach_resume(
                 raise WorkspaceStateError("Attach the application's résumé or the tailored one.")
             with Studio(root) as studio, studio.transaction(write=False):
                 pdf = export.build(studio, version_id, "pdf")
+                source = _source_sha(studio, version_id)
                 structure = submissions.resume_structure(studio, version_id)
                 name = export.file_name(studio, version_id, "pdf")
                 label = resume_label(studio.version(version_id))
@@ -244,12 +282,17 @@ def attach_resume(
                 ),
                 None,
             )
+            if relative is not None and listed[relative].get("source_sha256") != source:
+                # Reused unchanged: record the source it matches, for the review's stale check.
+                listed[relative]["source_sha256"] = source
+                atomic_json(listed_path, listed)
             if relative is None:
                 folder = applications.application_folder(root, app["path"])
                 with _guarded(guard):
                     relative = _new_file(folder, name, pdf).relative_to(root).as_posix()
                     listed[relative] = {
                         "sha256": sha,
+                        "source_sha256": source,
                         "version_id": version_id,
                         "label": label,
                         "structure": structure,
@@ -1779,12 +1822,39 @@ def _fits(field: dict[str, Any], item: dict[str, Any]) -> None:
         raise WorkspaceStateError(f"{item['name']} is not a file type that {field['label']} accepts.")
 
 
+def unresolved(package: dict[str, Any]) -> list[str]:
+    """Required questions and uploads the student must still settle before confirming.
+
+    A required question counts as settled once it holds an answer, including "fill this in
+    yourself". Agreements and questions only the student answers are settled in the
+    application browser, and controls the app never fills are left out.
+    """
+    skipped = ("hidden", "offscreen", "disabled", "voluntary", "never_held")
+    problems = []
+    for field in package["fields"]:
+        if not field.get("required") or any(field.get(key) for key in skipped):
+            continue
+        if field["kind"] == "file":
+            if not package.get("uploads", {}).get(field["id"]):
+                problems.append(f"Attach a file for {field['label']}.")
+        elif (
+            field["kind"] not in {"hidden", "password"}
+            and not student_entry(field)
+            and not package["answers"].get(field["id"])
+        ):
+            problems.append(f"Answer {field['label']} or choose to fill it in yourself.")
+    return problems
+
+
 def confirm(root: Path, identifier: str, expected: str) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
         with workspace_lock(root, "application-drafting"):
             current, path = _read_for_update(root, identifier, expected)
             _checked(root, identifier, current["package"])
+            problems = unresolved(current["package"])
+            if problems:
+                raise WorkspaceStateError("Resolve before confirming: " + " ".join(problems))
             atomic_json(path, {**current, "confirmed": expected})
         pkg = current["package"]
     except Exception as exc:

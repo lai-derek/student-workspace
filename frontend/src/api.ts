@@ -550,10 +550,12 @@ export interface DraftingRecoveryItem {
 }
 
 export interface DraftingView {
+  title?: string;
   saved_url: string | null;
   hash: string | null;
   confirmed: boolean;
   valid?: boolean;
+  resume_stale?: boolean;
   package: DraftingPackage | null;
   selectable_files: { path: string }[];
   resume_versions?: { version_id: string; label: string }[];

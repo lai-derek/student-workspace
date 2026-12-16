@@ -276,6 +276,8 @@ def test_retries_rescan_superseded_drafts_and_failures(root: Path, monkeypatch: 
     view = drafting.read(root, app_id)
     drafting.edit(root, app_id, view["hash"], {"fld-why": "I enjoy embedded work."}, [])
     view2 = drafting.read(root, app_id)
+    # This records a rescan over a confirmed package; what confirming requires is tested elsewhere.
+    monkeypatch.setattr(drafting, "unresolved", lambda package: [])
     drafting.confirm(root, app_id, view2["hash"])
     drafting.snapshot(root, app_id, url, scanned=lambda: (_sample_fields(url), False))
 

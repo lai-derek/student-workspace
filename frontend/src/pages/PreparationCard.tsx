@@ -13,7 +13,7 @@ import {
   type ResumeSummary,
 } from "../api";
 import { nextRequestSeq } from "../draftStore";
-import { Badge, Button, Card, ErrorNote, Field, Meter, words } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, words } from "../kit";
 import {
   dismissNoAiNotice,
   isNoAiNoticeDismissed,
@@ -497,7 +497,7 @@ export default function PreparationCard({
       actions={
         job ? (
           <div className="row">
-            <Badge tone={JOB_TONE[job.status]}>{words(job.status)}</Badge>
+            <Badge tone={JOB_TONE[job.status]}>{preparationLabel(job.status)}</Badge>
             {job.status === "running" && (
               <Button
                 size="small"
@@ -561,7 +561,7 @@ export default function PreparationCard({
 
       {!prepView && application.preparation && (
         <p className="small muted" style={{ margin: 0 }}>
-          {words(application.preparation.status)} · {application.preparation.progress.done}/
+          {preparationLabel(application.preparation.status)} · {application.preparation.progress.done}/
           {application.preparation.progress.total} steps
         </p>
       )}
@@ -650,11 +650,11 @@ export default function PreparationCard({
                     : job.status === "paused"
                       ? "Paused"
                       : job.status === "interrupted"
-                        ? "Preparation interrupted"
+                        ? preparationLabel(job.status)
                         : job.status === "cancelled"
-                          ? "Preparation cancelled"
+                          ? preparationLabel(job.status)
                           : job.status === "failed"
-                            ? "Preparation failed"
+                            ? preparationLabel(job.status)
                             : "Preparation needs attention"}
                 </strong>
                 {": "}

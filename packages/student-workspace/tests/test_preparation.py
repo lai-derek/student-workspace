@@ -1137,7 +1137,12 @@ def test_a_package_saved_by_the_older_scanner_keeps_its_answers_when_rescanned(r
 
 
 def confirm_first(monkeypatch, root):
-    """The student confirms the package just before the next package edit takes its lock."""
+    """The student confirms the package just before the next package edit takes its lock.
+
+    These races are about a confirmed package, not about what confirming requires, so the
+    required-answer check (tested in test_form_submission) is set aside here.
+    """
+    monkeypatch.setattr(drafting, "unresolved", lambda package: [])
     real = drafting.edit
 
     def edit(work_root, identifier, expected, *args, **kwargs):
@@ -1182,6 +1187,7 @@ def test_preparation_never_rescans_over_a_package_confirmed_meanwhile(root, setu
     connect(api)
     app_id = create(api, site)["application_id"]
     real = drafting.snapshot
+    monkeypatch.setattr(drafting, "unresolved", lambda package: [])  # See confirm_first.
 
     def snapshot(work_root, identifier, url, *args, **kwargs):
         # The student scans and confirms after preparation read the package, before its scan.
