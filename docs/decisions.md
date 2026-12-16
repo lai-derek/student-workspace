@@ -7,6 +7,37 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-16: Courses leaves the public app
+
+**Problem.** Courses adds a separate advising workflow to an app focused on
+finding opportunities and preparing applications.
+
+**Choice.** Remove Courses and its package from the public app. Education,
+GPA and coursework remain available in the profile and résumé. Keep the
+academic code privately. As
+[the December 10 decision](#2026-12-10-a-version-that-drops-a-package-unregisters-it-first)
+requires, a core data migration unregisters Courses from each workspace after
+the usual backup. It also removes the generated Courses block from
+`WORKSPACE.md` and the Courses skill pointers that still match what the app
+generated. Personal text, pointers the student edited and every Courses record
+stay where they are, as the student's own files. Unexpected missing packages
+still prompt the student to repair the app.
+
+**Reason.** Agents in an older workspace would otherwise keep following
+instructions for a command the app no longer has. Going through the migration
+step gives the change a backup and a rollback, like any other data change.
+
+**Costs.** Every workspace from an earlier version gets one migration, and its
+backup, on first launch. An app older than 0.9.3 no longer opens a migrated
+workspace.
+
+**How we'll know.** The bundle contains only the core and Opportunity
+Discovery. A 0.9.2 workspace that used Courses opens after one migration, passes
+its check with its Courses records in place, and no longer mentions Courses in
+its generated instructions. Later launches change nothing.
+
+---
+
 ## 2026-12-16: The assistant edits one selected bullet in place
 
 **Problem.** Improving one résumé bullet meant saving a section request,

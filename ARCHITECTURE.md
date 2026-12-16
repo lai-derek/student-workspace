@@ -15,10 +15,10 @@ Resumes are stored as structured data and typeset with Typst. An edit and its
 new preview take about 20 ms, and the downloaded `.typ` file compiles to the
 same PDF, byte for byte ([benchmarks](docs/benchmarks.md)).
 
-## One app, three packages
+## One app, two packages
 
-The core, Opportunity Discovery and Academic Planning are separate Python
-packages with their own tests. Each one adds its section of the app, its AI
+The core and Opportunity Discovery are separate Python packages with their
+own tests. Each one adds its section of the app, its AI
 tools and its part of the workspace check through entry points. Every package
 reads and changes an application through the same shared record.
 
@@ -32,7 +32,7 @@ successful checks, so a failed fetch never looks like a closed role. See
 
 The **Collect now** job and the Assistant share the collector and its scheduled-run lock. The Assistant screens the private profile against the full collection and opens an official page by collected opportunity ID. An isolated reader extracts facts from the visible page. The board uses the same review validation and promotion rules as the outside-agent `apply-review` command. Picks and findings carry their Assistant run ID, and undo restores earlier records.
 
-Outside agents can still use `WORKSPACE.md`, the screening commands and `apply-review`. Course planning also supports the outside-agent workflow.
+Outside agents can still use `WORKSPACE.md`, the screening commands and `apply-review`.
 
 ## AI with limited reach
 

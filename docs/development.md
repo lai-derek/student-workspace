@@ -6,7 +6,7 @@ With Python 3.15 and Node.js 24 installed, open PowerShell in the repository:
 
 ```powershell
 py -3.15 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e packages/student-workspace -e packages/opportunity-discovery -e packages/academic-planning
+.\.venv\Scripts\python.exe -m pip install -e packages/student-workspace -e packages/opportunity-discovery
 npm.cmd ci --prefix frontend
 npm.cmd run build --prefix frontend
 $demo = Join-Path $env:TEMP ("student-workspace-demo-" + [guid]::NewGuid())
@@ -15,7 +15,7 @@ $demo = Join-Path $env:TEMP ("student-workspace-demo-" + [guid]::NewGuid())
 ```
 
 This creates an empty demo workspace in your temp folder and opens the app in
-your browser. `init` registers the three packages; from a source checkout, their
+your browser. `init` registers both packages; from a source checkout, their
 files (manifests, skills, docs, schemas, config) come from `packages/`. Keep the
 PowerShell window open while you use it.
 
@@ -86,7 +86,7 @@ One app with one version, made of separate Python packages:
   migrations, workspace state, backups, applications, submissions and reviews,
   the in-app assistant and form filling, resumes, the local app and the shared
   skills.
-- `packages/opportunity-discovery/`, `packages/academic-planning/`: the tools.
+- `packages/opportunity-discovery/`: the Opportunity Discovery tool.
 - `frontend/`: the app's interface (React), built into the core package for
   releases.
 - `desktop/`: the Tauri shell, the locked payload dependencies and the

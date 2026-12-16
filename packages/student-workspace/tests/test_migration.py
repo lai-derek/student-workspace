@@ -2,14 +2,17 @@
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import zipfile
-from pathlib import Path
+from collections import Counter
+from pathlib import Path, PurePosixPath
 
 import pytest
 from tests import test_practice_notes, test_submissions
 
-from student_workspace import __version__, applications, migration, practice_notes, workspace_data
+from student_workspace import __version__, applications, migration, practice_notes, tools, workspace_data
+from student_workspace.check import check_workspace
 from student_workspace.cli import main
 from student_workspace.migration import (
     MigrationFailed,
@@ -20,11 +23,12 @@ from student_workspace.migration import (
     migrate_workspace,
     pending_migrations,
 )
-from student_workspace.state import STATE_DIR, WorkspaceStateError
+from student_workspace.state import STATE_DIR, WorkspaceStateError, atomic_json
 from student_workspace.studio import db
 from student_workspace.studio.store import Studio
 from student_workspace.tools import app_packages, data_module, data_version, register_app_packages
-from student_workspace.workspace import initialize_workspace
+from student_workspace.web.serve import prepare_launch
+from student_workspace.workspace import initialize_workspace, set_up_agent_files
 
 FROZEN = Path(__file__).parent / "fixtures" / "data-versions"
 
@@ -72,13 +76,18 @@ def later_studio(tmp_path, monkeypatch):
 
 
 def test_each_data_version_is_the_length_of_its_migration_list():
-    from academic_planning.scheduling import VERSION
     from opportunity_discovery import db as collection_db
     from opportunity_discovery import workspace_data as discovery_data
 
     sql = sorted(path.name for path in db.MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql"))
-    assert workspace_data.migrations() == [f"studio/{name}" for name in sql]
-    assert data_version("student-workspace") == len(sql)
+    studio = [f"studio/{name}" for name in sql]
+    # Studio migrations, with 0.9.3's unregistering of Courses after the five 0.9.2 shipped.
+    assert workspace_data.migrations() == [
+        *studio[:5],
+        "workspace/0001_unregister_academic_planning",
+        *studio[5:],
+    ]
+    assert data_version("student-workspace") == len(sql) + 1
     collection = sorted(
         f"collection/{path.name}"
         for path in (Path(collection_db.__file__).parent / "migrations").glob("*.sql")
@@ -92,7 +101,6 @@ def test_each_data_version_is_the_length_of_its_migration_list():
     ]
     assert discovery_data.migrations() == discovery_migrations
     assert data_version("opportunity-discovery") == len(discovery_migrations)
-    assert data_version("academic-planning") == VERSION
     for name in app_packages():
         assert data_module(name) is not None, f"{name} declares no data module"
 
@@ -100,12 +108,206 @@ def test_each_data_version_is_the_length_of_its_migration_list():
 def test_a_new_workspace_records_current_versions_and_needs_nothing(tmp_path):
     root = workspace(tmp_path)
     tools = json.loads((root / STATE_DIR / "workspace.json").read_text())["tools"]
+    assert app_packages() == ["student-workspace", "opportunity-discovery"]
     assert {tool["name"]: tool["data_version"] for tool in tools} == {
-        name: data_version(name) for name in app_packages()
+        name: data_version(name) for name in ("student-workspace", "opportunity-discovery")
     }
     assert pending_migrations(root) == []
     assert migrate_workspace(root) == {"migrated": [], "backup": None, "preexisting_problems": []}
     assert not (root / STATE_DIR / "backups").exists()  # no data change, no backup
+
+
+COURSES = "academic-planning"
+COURSES_SKILLS = ("plan-academics", "plan-course-schedules", "ucla-class-planner", "audit-academic-planning")
+COURSES_RECORDS = (
+    "knowledge/academics/academic.yaml",
+    f"artifacts/{COURSES}/planner.json",
+    f"{STATE_DIR}/{COURSES}/settings.json",
+)
+PERSONAL = "My own synthetic note about this workspace.\n\n"
+
+
+def workspace_from_0_9_2(tmp_path: Path) -> Path:
+    """A workspace as 0.9.2 left it with Courses registered and its agent files on.
+
+    0.9.2's registration, WORKSPACE.md block and skill pointers come from the same code as then,
+    run against a synthetic package with the old manifest; the package is then removed, as 0.9.3
+    no longer includes it. The student added personal text and edited one pointer.
+    """
+    root = workspace(tmp_path)
+    folder = tmp_path / COURSES
+    for skill in COURSES_SKILLS:
+        target = folder / "skills" / skill / "SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(f"---\nname: {skill}\ndescription: Synthetic {skill}\n---\n", encoding="utf-8")
+    (folder / "instructions.md").write_text(
+        "## Academic planning\n\nRun `academic-planning --workspace . check`.\n", encoding="utf-8"
+    )
+    manifest = {
+        "schema_version": "1.0",
+        "name": COURSES,
+        "display_name": "Academic Planning",
+        "package": COURSES,
+        "owned_paths": ["knowledge/academics/", f"artifacts/{COURSES}/", f"{STATE_DIR}/{COURSES}/"],
+        "protected_paths": ["src/", "skills/"],
+        "sqlite_files": [],
+        "check_command": None,
+        "setup_command": None,
+        "setup_options": [],
+        "instructions": "instructions.md",
+        "skills": list(COURSES_SKILLS),
+    }
+    (folder / tools.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    path = root / STATE_DIR / "workspace.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    for record in metadata["tools"]:
+        if record["name"] == "student-workspace":
+            record["data_version"] = 5  # 0.9.2's: its five Studio migrations
+    metadata["tools"].append({"name": COURSES, "options": [], "data_version": 1})
+    metadata["app_version"] = "0.9.2"
+    atomic_json(path, metadata)
+    set_up_agent_files(root)
+    shutil.rmtree(folder)
+
+    notes = root / "WORKSPACE.md"
+    text = notes.read_text(encoding="utf-8")
+    begin = "<!-- student-workspace:begin student-workspace -->"
+    notes.write_text(text.replace(begin, PERSONAL + begin, 1) + "\nMore of my own text.\n", encoding="utf-8")
+    edited = root / ".claude" / "skills" / "plan-academics" / "SKILL.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nMy own reminder.\n", encoding="utf-8")
+    for relative in COURSES_RECORDS:
+        record_path = root / relative
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(f"synthetic: {relative}\n", encoding="utf-8")
+    return root
+
+
+def courses_pointers(root: Path) -> list[str]:
+    return sorted(
+        f"{base}/{skill}/SKILL.md"
+        for base in tools.POINTER_ROOTS
+        for skill in COURSES_SKILLS
+        if (root / base / skill / "SKILL.md").exists()
+    )
+
+
+def test_a_new_workspace_has_no_courses(tmp_path):
+    root = tmp_path / "Student Workspace"
+    initialize_workspace(root)
+    register_app_packages(root)
+    set_up_agent_files(root)
+    metadata = json.loads((root / STATE_DIR / "workspace.json").read_text(encoding="utf-8"))
+    assert COURSES not in {record["name"] for record in metadata["tools"]}
+    text = (root / "WORKSPACE.md").read_text(encoding="utf-8")
+    assert "academic-planning" not in text and "academic_planning" not in text
+    assert courses_pointers(root) == []
+    assert not (root / "artifacts" / COURSES).exists()
+
+
+def test_an_upgrade_from_0_9_2_unregisters_courses_and_keeps_its_records(tmp_path, monkeypatch):
+    from opportunity_discovery import workspace_data as discovery_data
+    from tests.test_server import make_app, signed_in
+
+    root = workspace_from_0_9_2(tmp_path)
+    notes = root / "WORKSPACE.md"
+    edited = ".claude/skills/plan-academics/SKILL.md"
+    assert f"<!-- student-workspace:begin {COURSES} -->" in notes.read_text(encoding="utf-8")
+    assert len(courses_pointers(root)) == 2 * len(COURSES_SKILLS)
+    kept = {relative: (root / relative).read_bytes() for relative in (*COURSES_RECORDS, edited)}
+    assert pending_migrations(root) == ["student-workspace"]  # not a missing package
+    assert main(["context", str(root)]) == 1  # the command line asks for the migration first
+
+    result = migrate_workspace(root)
+
+    assert result["migrated"] == ["student-workspace"]
+    with zipfile.ZipFile(root / result["backup"]) as backup:
+        saved = json.loads(backup.read(f"{STATE_DIR}/workspace.json"))
+        assert COURSES in {record["name"] for record in saved["tools"]}
+        assert f"begin {COURSES}" in backup.read("WORKSPACE.md").decode("utf-8")
+    metadata = json.loads((root / STATE_DIR / "workspace.json").read_text(encoding="utf-8"))
+    assert [record["name"] for record in metadata["tools"]] == ["student-workspace", "opportunity-discovery"]
+    assert metadata["migration_backup"] == result["backup"]
+    text = notes.read_text(encoding="utf-8")
+    assert f"begin {COURSES}" not in text and "Run `academic-planning" not in text
+    assert PERSONAL in text and "More of my own text." in text
+    assert "<!-- student-workspace:begin opportunity-discovery -->" in text
+    assert courses_pointers(root) == [edited]
+    assert not (root / ".agents" / "skills" / "plan-academics").exists()
+    generated = json.loads((root / tools.GENERATED_STATE).read_text(encoding="utf-8"))["files"]
+    assert not any(PurePosixPath(path).parent.name in COURSES_SKILLS for path in generated)
+    assert ".claude/skills/humanizer/SKILL.md" in generated  # the core's pointers stay
+    assert {relative: (root / relative).read_bytes() for relative in kept} == kept
+    report = check_workspace(root)
+    assert report["exit_code"] in (0, 2), report  # 2: the synthetic collection is old
+    assert COURSES not in {row["name"] for row in report["results"]}
+
+    # The app's launch then refreshes the core's block; later launches change nothing.
+    monkeypatch.setattr(discovery_data, "on_launch", lambda _root: None)
+    prepare_launch(root)
+    text = notes.read_text(encoding="utf-8")
+    assert "academic-planning" not in text and "academic_planning" not in text
+    assert PERSONAL in text and "More of my own text." in text
+    before = hashes(root)
+    assert migrate_workspace(root) == {"migrated": [], "backup": None, "preexisting_problems": []}
+    prepare_launch(root)
+    assert hashes(root) == before
+    assert {relative: (root / relative).read_bytes() for relative in kept} == kept
+
+    client = signed_in(make_app(root))
+    assert [row["id"] for row in client.get("/api/sections").json()] == [
+        "home",
+        "applications",
+        "resumes",
+        "opportunities",
+        "workspace",
+    ]
+    assert client.get(f"/api/tools/{COURSES}/ping").status_code == 404
+
+
+def test_unregistering_courses_again_changes_nothing(tmp_path):
+    root = workspace_from_0_9_2(tmp_path)
+    workspace_data.unregister_retired(root, COURSES)
+    once = hashes(root)
+    workspace_data.unregister_retired(root, COURSES)
+    workspace_data.migrate(root)
+    assert hashes(root) == once
+
+
+def test_a_courses_unregistration_that_fails_the_check_is_rolled_back(tmp_path, monkeypatch):
+    root = workspace_from_0_9_2(tmp_path)
+    before = hashes(root)
+    real = migration.check_errors
+    calls = []
+
+    def new_problem_after_migrating(target: Path) -> Counter[tuple[str, str]]:
+        errors = real(target)
+        if calls:
+            errors[("workspace", "[error] synthetic: a new problem")] += 1
+        calls.append(target)
+        return errors
+
+    monkeypatch.setattr(migration, "check_errors", new_problem_after_migrating)
+    with pytest.raises(MigrationFailed, match="synthetic: a new problem"):
+        migrate_workspace(root)
+
+    assert len(calls) == 2
+    assert hashes(root) == before
+    assert len(courses_pointers(root)) == 2 * len(COURSES_SKILLS)
+    assert f"begin {COURSES}" in (root / "WORKSPACE.md").read_text(encoding="utf-8")
+    assert pending_migrations(root) == ["student-workspace"]
+    monkeypatch.undo()
+    assert migrate_workspace(root)["migrated"] == ["student-workspace"]  # and a later attempt works
+    assert courses_pointers(root) == [".claude/skills/plan-academics/SKILL.md"]
+
+
+def test_courses_registered_after_the_migration_is_a_missing_package(tmp_path):
+    root = workspace(tmp_path)
+    path = root / STATE_DIR / "workspace.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata["tools"].append({"name": COURSES, "options": [], "data_version": 1})
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(MissingPackageError, match=f"missing the {COURSES} package"):
+        pending_migrations(root)
 
 
 def test_older_data_is_backed_up_migrated_and_recorded(tmp_path, later_studio):
@@ -257,15 +459,12 @@ def test_a_tool_with_no_data_migrations_is_not_missing(tmp_path):
     assert pending_migrations(root) == []
 
 
-def test_the_tools_command_lines_follow_the_same_gate(tmp_path, later_studio, capsys):
-    from academic_planning.cli import main as planning
+def test_opportunity_discovery_follows_the_same_cli_gate(tmp_path, later_studio, capsys):
     from opportunity_discovery.cli import main as opdisc
 
     root = workspace(tmp_path)
     later_studio()
     assert opdisc(["board", str(root)]) == 2
-    assert "student-workspace migrate" in capsys.readouterr().err
-    assert planning(["--workspace", str(root), "context"]) == 1
     assert "student-workspace migrate" in capsys.readouterr().err
     assert opdisc(["check", str(root)]) == 0
 
@@ -290,7 +489,7 @@ def test_a_frozen_workspace_from_every_released_data_version_migrates(tmp_path, 
         assert studio.resumes()
     with sqlite3.connect(root / db.DB_RELATIVE) as conn:
         applied = [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-    assert len(applied) == data_version("student-workspace")
+    assert len(applied) == len(db.migration_names())
 
 
 def test_released_data_versions_have_frozen_workspaces():

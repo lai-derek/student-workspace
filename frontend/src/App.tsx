@@ -163,18 +163,6 @@ export default function App() {
               }
             />
           )}
-          {has("courses") && (
-            <Route
-              path="/courses"
-              element={
-                <InfoPage title="Courses">
-                  Set up your workspace for outside AI agents in Workspace, then open the folder in your AI agent and
-                  ask it to plan your next term. Academic Planning saves your planner and advising files in{" "}
-                  <code>artifacts/academic-planning/</code>.
-                </InfoPage>
-              }
-            />
-          )}
           <Route path="*" element={<InfoPage title="Page not found">Choose a section from the sidebar.</InfoPage>} />
         </Routes>
       </main>

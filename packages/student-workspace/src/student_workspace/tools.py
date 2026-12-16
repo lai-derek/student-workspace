@@ -322,8 +322,8 @@ def _commands_section() -> str:
         "## Commands\n\n"
         "The app's command line runs with the app's own Python. In PowerShell:\n\n"
         f'    & "{python}" -m student_workspace.cli COMMAND WORKSPACE\n\n'
-        "Below, `student-workspace` stands for that command, and `opdisc` and `academic-planning` "
-        "for the same Python with `-m opportunity_discovery.cli` and `-m academic_planning.cli`. "
+        "Below, `student-workspace` stands for that command, and `opdisc` for the same Python "
+        "with `-m opportunity_discovery.cli`. "
         "`WORKSPACE` is this folder (`.` when you run them here). Each package's docs, schemas and "
         f"skills are in `{shown_packages()}\\<name>\\`, called `PACKAGES` below. The app keeps this "
         "block current when it moves.\n"

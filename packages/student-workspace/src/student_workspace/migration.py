@@ -62,14 +62,22 @@ def data_status(root: Path) -> list[dict[str, Any]]:
 
     A registered tool whose package the app lacks is a damaged install, never newer data: a version
     that drops a package unregisters it in its own migration first (docs/decisions.md, 2026-12-10).
+    Until the core has run that migration, the dropped package's registration is skipped here.
     """
-    from .tools import MANIFEST_NAME, data_module, data_version, package_dir
+    from .tools import CORE_TOOL, MANIFEST_NAME, data_module, data_version, package_dir
+    from .workspace_data import RETIRED_PACKAGES
 
     _root, metadata = require_workspace(root)
+    records = metadata.get("tools", [])
+    core: dict[str, Any] = next((record for record in records if record.get("name") == CORE_TOOL), {})
+    core_recorded = core.get("data_version")
+    core_behind = isinstance(core_recorded, int) and core_recorded < data_version(CORE_TOOL)
     rows = []
     missing = []
-    for record in metadata.get("tools", []):
+    for record in records:
         name = str(record.get("name"))
+        if name in RETIRED_PACKAGES and core_behind:
+            continue  # the core's migration unregisters it
         recorded = record.get("data_version")
         if not isinstance(recorded, int) or isinstance(recorded, bool) or recorded < 0:
             raise WorkspaceStateError(f"workspace.json has no valid data version for {name}")

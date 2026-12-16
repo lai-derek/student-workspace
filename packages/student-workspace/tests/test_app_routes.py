@@ -312,13 +312,12 @@ def test_tool_routes_pass_the_same_request_checks(root: Path, monkeypatch: pytes
 def test_a_broken_tool_shows_its_error_in_its_own_section(
     root: Path, monkeypatch: pytest.MonkeyPatch, broken: object
 ) -> None:
-    register(root, "opportunity-discovery", "academic-planning")
-    install(monkeypatch, opportunity_discovery=broken, academic_planning=tool())
+    register(root, "opportunity-discovery")
+    install(monkeypatch, opportunity_discovery=broken)
     session = client(root)
     sections = {row["id"]: row["error"] for row in session.get("/api/sections").json()}
-    assert sections["opportunities"] and sections["courses"] is None and sections["applications"] is None
+    assert sections["opportunities"] and sections["applications"] is None
     assert session.get("/api/tools/opportunity-discovery/ping").status_code == 404
-    assert session.get("/api/tools/academic-planning/ping").json() == {"answer": "pong"}
     assert post(session, "/api/applications", {"title": "Still works"})["status"] == "in-progress"
 
 
@@ -338,10 +337,10 @@ def test_only_registered_tools_are_asked(root: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_an_older_tool_without_routes_says_so(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    register(root, "opportunity-discovery", "academic-planning")
+    register(root, "opportunity-discovery")
     install(monkeypatch)
     sections = {row["id"]: row["error"] for row in client(root).get("/api/sections").json()}
-    assert "run Setup again" in sections["opportunities"] and sections["courses"] is None
+    assert "run Setup again" in sections["opportunities"]
 
 
 def test_home_reads_recent_resumes_without_initializing_or_rewriting_studio(root: Path) -> None:

@@ -454,8 +454,7 @@ def test_oauth_rejects_tampered_signature_or_nonce(wire):
 
 
 def test_registered_modules_and_isolated_broken_declaration(root, wire, monkeypatch):
-    for name in ("opportunity-discovery", "academic-planning"):
-        register_tool(root, name, run_setup=False)
+    register_tool(root, "opportunity-discovery", run_setup=False)
     points = list(runner.entry_points(group=runner.ENTRY_POINT_GROUP))
     meta = root / STATE_DIR / "workspace.json"
     settings = read_json(meta, {})
@@ -482,7 +481,7 @@ def test_registered_modules_and_isolated_broken_declaration(root, wire, monkeypa
     tools = api.get(APP + "/tools").json()
     assert list(tools["errors"]) == ["broken-module"]
     names = {row["name"] for row in tools["tools"]}
-    assert names >= {"read_opportunity", "read_plans", "read_file", "apply_patch", "say_example"}
+    assert names >= {"read_opportunity", "read_file", "apply_patch", "say_example"}
     assert not any(
         word in name
         for name in names - {"submit_confirmed_application"}
