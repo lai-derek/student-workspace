@@ -210,6 +210,67 @@ describe("one-click application preparation", () => {
     expect(fetchSpy.mock.calls.some(([u]) => String(u).endsWith("/preparation/start"))).toBe(false);
   });
 
+  it("keeps polling after failures and opens the working résumé as soon as it exists", async () => {
+    vi.useFakeTimers();
+    const running = makeJob();
+    const tailored = makeJob({
+      steps: makeSteps({
+        posting: { status: "done" },
+        form_scan: { status: "done" },
+        resume_choice: { status: "done" },
+        tailor: { status: "done", produced: { version_id: "ver_working" } },
+        documents: { status: "running" },
+      }),
+      links: { ...running.links, resume_version: { version_id: "ver_working", label: "Working copy" } },
+    });
+    const recovered = makeJob({ ...tailored, progress: { done: 5, total: 8 } });
+    const responses = [running, null, tailored, null, null, null, recovered];
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+      if (url === `/api/applications/${APP_ID}/preparation`) {
+        const job = responses[calls++];
+        return job
+          ? Response.json({ job, auto_prepare: true, ai_connected: true } satisfies PreparationView)
+          : Response.json({ detail: "Preparation file is in use." }, { status: 500 });
+      }
+      return Response.json([]);
+    }));
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const advance = () => act(() => vi.advanceTimersByTimeAsync(1500));
+    await act(async () => {});
+    expect(screen.getByText("Working résumé is being prepared…")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open working résumé in Studio" })).toBeNull();
+    await advance();
+    expect(calls).toBe(2);
+    expect(screen.queryByText("Preparation file is in use.")).toBeNull();
+    expect(screen.getByText("3/8 steps")).toBeTruthy();
+
+    await advance();
+    expect(screen.getByText("4/8 steps")).toBeTruthy();
+    expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+    const link = screen.getByRole("link", { name: "Open working résumé in Studio" });
+    expect(link.getAttribute("href")).toBe("/resumes/ver_working");
+
+    await advance();
+    await advance();
+    expect(calls).toBe(5);
+    expect(screen.queryByText("Preparation file is in use.")).toBeNull();
+    await advance();
+    expect(screen.getByRole("alert").textContent).toContain("Preparation file is in use.");
+    await advance();
+    expect(calls).toBe(7);
+    expect(screen.queryByText("Preparation file is in use.")).toBeNull();
+    expect(screen.getByText("5/8 steps")).toBeTruthy();
+  });
+
   it("polls every 1.5s while running, stops when finished, and aborts/clears on unmount", async () => {
     vi.useFakeTimers();
     const runningJob = makeJob();

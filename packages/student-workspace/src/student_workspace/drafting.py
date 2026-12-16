@@ -241,11 +241,18 @@ def _new_file(folder: Path, name: str, content: bytes) -> Path:
 
 
 def attach_resume(
-    root: Path, identifier: str, version_id: str, *, guard: Guard | None = None
+    root: Path,
+    identifier: str,
+    version_id: str,
+    *,
+    guard: Guard | None = None,
+    replace_path: str | None = None,
 ) -> dict[str, Any]:
     """Freeze a Studio version as a PDF in the application folder, remembering its structure.
 
     `guard` is entered around the write of a new PDF (see `Guard`).
+    `replace_path` excludes the old attachment so the replacement changes the package binding
+    even if the edited source renders to identical bytes.
     """
     from .studio import export
     from .studio.store import Studio
@@ -254,8 +261,19 @@ def attach_resume(
     relative: str | None = None
     try:
         with workspace_lock(root, "application-drafting"):
-            app = applications.find_application(root, identifier)
-            if version_id not in {row["version_id"] for row in resume_versions(root, app)}:
+            app, package_path = _target(root, identifier)
+            if replace_path is not None:
+                package = read_json(package_path, {}).get("package") or {}
+                designated = package.get("resume") or {}
+                if (
+                    designated.get("path") != replace_path
+                    or designated.get("version_id") != version_id
+                    or _resume_studio(root, identifier, package) is None
+                ):
+                    raise WorkspaceStateError(
+                        "The package's Studio résumé changed. Review the saved attachment."
+                    )
+            elif version_id not in {row["version_id"] for row in resume_versions(root, app)}:
                 raise WorkspaceStateError("Attach the application's résumé or the tailored one.")
             with Studio(root) as studio, studio.transaction(write=False):
                 pdf = export.build(studio, version_id, "pdf")
@@ -272,7 +290,8 @@ def attach_resume(
                 (
                     path
                     for path, row in listed.items()
-                    if row["sha256"] == sha
+                    if path != replace_path
+                    and row["sha256"] == sha
                     and row["version_id"] == version_id
                     and path in present
                     and hashlib.sha256(

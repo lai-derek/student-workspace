@@ -134,6 +134,70 @@ it("attaches the linked Studio résumé and saves the student's résumé mark", 
   });
 });
 
+it("replaces a stale Studio PDF in its saved upload and prompts for review again", async () => {
+  const url = "https://company.example/apply";
+  const oldPdf = "applications/example/resume.pdf";
+  const newPdf = "applications/example/resume-2.pdf";
+  const letter = "applications/example/letter.pdf";
+  const resume = { path: oldPdf, name: "resume.pdf", version_id: "ver_working", marked: true };
+  const file = (path: string) => ({ path, name: path.split("/").pop(), sha256: "a".repeat(64) });
+  const field = { kind: "file", required: true, options: [], action: url };
+  const initial = {
+    saved_url: url, hash: "1".repeat(64), confirmed: true, valid: true, resume_stale: true,
+    selectable_files: [{ path: oldPdf }, { path: letter }],
+    package: {
+      url, warnings: [], answers: {}, resume, files: [file(oldPdf), file(letter)],
+      uploads: { resume_upload: [oldPdf], letter_upload: [letter] },
+      fields: [
+        { ...field, id: "resume_upload", label: "Résumé upload" },
+        { ...field, id: "letter_upload", label: "Cover letter upload" },
+      ],
+    },
+  };
+  const saved = {
+    ...initial, hash: "2".repeat(64), confirmed: false, resume_stale: false,
+    selectable_files: [...initial.selectable_files, { path: newPdf }],
+    package: {
+      ...initial.package, resume: { ...resume, path: newPdf, name: "resume-2.pdf" },
+      files: [file(newPdf), file(letter)],
+      uploads: { resume_upload: [newPdf], letter_upload: [letter] },
+    },
+  };
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/resume-pdf")) return Response.json({ ...initial, attached: newPdf });
+    if (path.endsWith("/edit")) return Response.json(saved);
+    if (init.method === "POST") throw new Error("Unexpected write: " + path);
+    return Response.json(initial);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const replace = await screen.findByRole("button", { name: "Attach current PDF" });
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+  fireEvent.click(replace);
+  await screen.findByText(saved.hash);
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST").map(([path, init]) => [
+    path.split("/").pop(), JSON.parse(String(init.body)),
+  ])).toEqual([
+    ["resume-pdf", { version_id: "ver_working", replace_path: oldPdf }],
+    ["edit", {
+      binding: initial.hash, answers: {}, files: [newPdf, letter],
+      uploads: { resume_upload: [newPdf], letter_upload: [letter] }, resume: newPdf,
+    }],
+  ]);
+  expect(screen.getByText("Résumé: resume-2.pdf")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Attach current PDF" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open copy sheet" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false);
+});
+
 it("opens the form for the student to sign in, then scans that page", async () => {
   const url = "https://portal.example/apply";
   const field = {
