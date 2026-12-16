@@ -1,4 +1,4 @@
-// Studio side panels for screening checks, agent handoffs, and the header and skills.
+// Studio side panels for screening checks, earlier agent requests, and the header and skills.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
@@ -128,96 +128,35 @@ const requestStatus: Record<string, string> = {
   drafted: "Ready to import",
 };
 
-export function AskAiPanel({ version }: { version: Version; run?: Run }) {
-  const [section, setSection] = useState(version.sections[0]?.id ?? "");
-  const [text, setText] = useState("");
-  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
+/** Requests saved for an outside agent before the assistant was built in. They stay readable. */
+export function EarlierRequests({ version }: { version: Version }) {
   const [requests, setRequests] = useState<HandoffRequest[] | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-
-  const load = useCallback(() => {
-    setError(null);
-    return api.requests(version.id).then(setRequests, (e: Error) => setError(`Could not load requests. ${e.message}`));
+  useEffect(() => {
+    api.requests(version.id).then(setRequests, () => setRequests([]));
   }, [version.id]);
-  useEffect(() => { void load(); }, [load]);
-
-  async function ask() {
-    setCreating(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const result = await api.askAi(version.id, section, text, application || undefined);
-      setMessage(`Request saved. Give your agent ${result.request_path}/HANDOFF.md.`);
-      setText("");
-      await load();
-    } catch (e) {
-      setError(`Could not create a request. ${(e as Error).message}`);
-    } finally {
-      setCreating(false);
-    }
-  }
-
+  if (!requests?.length) return null;
   return (
-    <div>
-      <p className="small muted">
-        Save a request for one section, then give its <code>HANDOFF.md</code> to your agent. When it finishes, select
-        Refresh requests and review the suggested wordings. Nothing is saved until you choose.
-      </p>
-      <ErrorNote error={error} />
-      <Field label="Section">
-        <select value={section} onChange={(e) => setSection(e.target.value)}>
-          {version.sections.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.title}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <ApplicationChoice version={version} value={application} onChange={setApplication} />
-      <Field label="What should change?">
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Make the benchmark bullet more specific for a research engineering role"
-        />
-      </Field>
-      <Button variant="primary" size="small" disabled={creating || !text.trim() || !section} onClick={ask}>
-        {creating ? "Saving…" : "Save request"}
-      </Button>
-      {section && <Link to={"/assistant?" + new URLSearchParams({
-        task: "wording", version: version.id, section, application,
-      })} state={{ instruction: text }}>Use the in-app assistant</Link>}
-      {message && <p className="small" style={{ overflowWrap: "anywhere" }} role="status">{message}</p>}
-      <h3 style={{ marginTop: 16 }}>Requests</h3>
-      {requests?.length === 0 && <p className="muted small">No requests yet.</p>}
-      {requests === null && !error && <p className="muted small">Loading requests…</p>}
-      {requests?.map((r) => (
-        <div className="small" key={r.request_id} style={{ padding: "4px 0" }}>
-          <div className="row">
-            <span className="grow">
-              {r.section} <span className="muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
-            </span>
-            <Badge tone={r.status === "drafted" ? "ok" : r.status.startsWith("invalid") ? "error" : "neutral"}>
-              {requestStatus[r.status] ?? r.status}
-            </Badge>
-            {r.status === "drafted" && (
-              <Link
-                className="btn btn-secondary btn-small"
-                to={`/review/wording?request=${encodeURIComponent(r.request_path)}&version=${encodeURIComponent(version.id)}`}
-              >
-                Review wording
-              </Link>
-            )}
-          </div>
-          <code className="muted" style={{ overflowWrap: "anywhere" }}>{r.request_path}/HANDOFF.md</code>
+    <details className="small" style={{ marginTop: 16 }}>
+      <summary>Earlier agent requests ({requests.length})</summary>
+      {requests.map((r) => (
+        <div className="row" key={r.request_id} style={{ padding: "4px 0" }}>
+          <span className="grow">
+            {r.section} <span className="muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
+          </span>
+          <Badge tone={r.status === "drafted" ? "ok" : r.status.startsWith("invalid") ? "error" : "neutral"}>
+            {requestStatus[r.status] ?? r.status}
+          </Badge>
+          {r.status === "drafted" && (
+            <Link
+              className="btn btn-secondary btn-small"
+              to={`/review/wording?request=${encodeURIComponent(r.request_path)}&version=${encodeURIComponent(version.id)}`}
+            >
+              Review wording
+            </Link>
+          )}
         </div>
       ))}
-      <Button size="small" variant="ghost" onClick={load}>
-        Refresh requests
-      </Button>
-    </div>
+    </details>
   );
 }
 

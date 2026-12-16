@@ -1,0 +1,255 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, type AssistantEditResult, type BulletEdit, type Preview, type Version } from "../api";
+import Studio from "../pages/Studio";
+
+vi.mock("./PdfPreview", () => ({
+  default: ({ preview }: { preview: Preview }) => <div data-testid="pdf-preview" data-pdf={preview.pdf_base64} />,
+}));
+
+const bullet = (id: string, text: string) => ({
+  id,
+  text,
+  library_text: text,
+  override_text: null,
+  variant_id: null,
+  raw_typst: null,
+  hidden: false,
+  variants: [],
+  evidence: [],
+});
+
+function makeVersion(a: string, b: string): Version {
+  return {
+    id: "ver_1",
+    resume_id: "res_1",
+    resume_name: "Synthetic résumé",
+    archived: false,
+    posting_text: "",
+    name: "resume-2026-12-16",
+    pinned: false,
+    template: "jake",
+    settings: { font_size: 10.5, spacing: 1, margin: 0.5 },
+    header: { name: "Casey Example", contact: [] },
+    skills: [],
+    updated_at: "2026-12-16T00:00:00Z",
+    used_by: [],
+    versions: [{ id: "ver_1", name: "resume-2026-12-16", used_by: 0 }],
+    sections: [
+      {
+        id: "sec_1",
+        title: "Projects",
+        kind: "project",
+        hidden: false,
+        entries: [
+          {
+            id: "ent_1",
+            kind: "project",
+            title: "Field Survey App",
+            url: null,
+            tech: "",
+            details: "",
+            subtitle: "",
+            location: "",
+            dates: "2026",
+            note: "",
+            contribution: "I wrote the sync service.",
+            hidden: false,
+            evidence: [],
+            bullets: [bullet("bul_a", a), bullet("bul_b", b)],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const preview = (tag: string): Preview => ({
+  pages: 1,
+  fill: 0.5,
+  page_width: 612,
+  page_height: 792,
+  boxes: {},
+  warnings: [],
+  pdf_base64: tag,
+});
+
+const edit: BulletEdit = {
+  id: "edit_1",
+  version_id: "ver_1",
+  bullet_id: "bul_b",
+  action: "ask",
+  label: "Ask",
+  request: "Use the latest test results to make this more specific.",
+  before_text: "Tested the sync service with volunteers.",
+  after_text: "Tested sync on 50 devices; 47 synced within 30 seconds.",
+  comment: "Added the measured result.",
+  source: {
+    id: "ev_1",
+    title: "Test report · page 2",
+    body: "…",
+    source_path: "sources/projects/test-report.pdf",
+    quote: "47 of 50 volunteer devices synced within 30 seconds.",
+  },
+  created_at: "2026-12-16T00:00:01Z",
+  undone: false,
+  can_undo: true,
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => (resolve = res));
+  return { promise, resolve };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("Studio assistant", () => {
+  it("edits only the requested bullet, shows its source, compares and undoes", async () => {
+    const manual = "Built an offline form used by three field teams.";
+    const start = makeVersion(manual, edit.before_text);
+    const after = makeVersion(manual, edit.after_text);
+    const versions = vi.spyOn(api, "version").mockResolvedValueOnce(start).mockResolvedValueOnce(after).mockResolvedValue(start);
+    const previews = vi.spyOn(api, "preview").mockResolvedValueOnce(preview("PDF_BEFORE")).mockResolvedValue(preview("PDF_AFTER"));
+    vi.spyOn(api, "applications").mockResolvedValue({ applications: [] } as unknown as Awaited<ReturnType<typeof api.applications>>);
+    vi.spyOn(api, "requests").mockResolvedValue([]);
+    vi.spyOn(api, "bulletEdits").mockResolvedValue([]);
+    vi.spyOn(api, "projectSources").mockResolvedValue([
+      { id: "ev_r", label: "Test report", path: "sources/projects/test-report.pdf", link: false, readable: true, reason: "", passages: 2 },
+      { id: "ev_d", label: "Demo deck", path: "sources/projects/demo-deck.pptx", link: false, readable: true, reason: "", passages: 6 },
+      { id: "ev_s", label: "Scanned poster", path: "sources/projects/scan.pdf", link: false, readable: false, reason: "No text could be read.", passages: 0 },
+    ]);
+    const pending = deferred<AssistantEditResult>();
+    const ask = vi.spyOn(api, "assistantEdit").mockReturnValue(pending.promise);
+    const undo = vi.spyOn(api, "undoEdit").mockResolvedValue({ edit: { ...edit, undone: true, can_undo: false }, version: start });
+
+    render(
+      <MemoryRouter initialEntries={["/resumes/ver_1"]}>
+        <Routes>
+          <Route path="/resumes/:versionId" element={<Studio />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByTestId("pdf-preview")).getAttribute("data-pdf")).toBe("PDF_BEFORE");
+    expect(screen.queryByRole("tab", { name: "Agent handoff" })).toBeNull();
+
+    fireEvent.click(document.querySelector('[data-bullet="bul_b"]')!);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const chips = await screen.findByLabelText("What the assistant will use");
+    await within(chips).findByText(/Source: Test report/);
+    expect(within(chips).getByText(/Bullet: “Tested the sync service/)).toBeTruthy();
+    expect(within(chips).getByText(/Résumé: Synthetic résumé/)).toBeTruthy();
+    fireEvent.click(within(chips).getByRole("button", { name: "Remove Source: Demo deck" }));
+    expect(within(chips).queryByText(/Demo deck/)).toBeNull();
+    expect(screen.getByText(/Not readable/)).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText(/latest test results/), { target: { value: edit.request } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(ask).toHaveBeenCalledWith("ver_1", "bul_b", {
+      action: "ask",
+      request: edit.request,
+      base_text: edit.before_text,
+      sources: ["ev_r", "ev_s"],
+      application_id: null,
+      use_role: false,
+    });
+
+    // Selecting another bullet while the request runs doesn't retarget it.
+    fireEvent.click(document.querySelector('[data-bullet="bul_a"]')!);
+    expect(screen.getByText(/Working on “Tested the sync service/)).toBeTruthy();
+    pending.resolve({ status: "applied", message: edit.comment, edit, unreadable: [{ id: "ev_s", label: "Scanned poster", reason: "No text could be read." }] });
+
+    await screen.findByText(/For “Tested the sync service/);
+    expect(screen.getByText("Test report · page 2")).toBeTruthy();
+    expect(screen.getByText(/Scanned poster: No text could be read/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("pdf-preview").getAttribute("data-pdf")).toBe("PDF_AFTER"));
+    expect(versions).toHaveBeenCalledTimes(2);
+    expect(previews).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[data-bullet="bul_a"]')!.textContent).toContain(manual);
+    expect(document.querySelector('[data-bullet="bul_b"]')!.textContent).toContain(edit.after_text);
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText("After")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await screen.findByText("Undone");
+    expect(undo).toHaveBeenCalledWith("edit_1");
+    await waitFor(() => expect(versions).toHaveBeenCalledTimes(3));
+  });
+
+  it("shows the latest undoable edit after a reload, with Compare and Undo", async () => {
+    const after = makeVersion("Built an offline form.", edit.after_text);
+    vi.spyOn(api, "version").mockResolvedValue(after);
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    vi.spyOn(api, "applications").mockResolvedValue({ applications: [] } as unknown as Awaited<ReturnType<typeof api.applications>>);
+    vi.spyOn(api, "requests").mockResolvedValue([]);
+    vi.spyOn(api, "projectSources").mockResolvedValue([]);
+    const history = vi.spyOn(api, "bulletEdits").mockResolvedValue([edit]);
+    const undo = vi.spyOn(api, "undoEdit").mockResolvedValue({ edit: { ...edit, undone: true, can_undo: false }, version: after });
+
+    render(
+      <MemoryRouter initialEntries={["/resumes/ver_1"]}>
+        <Routes>
+          <Route path="/resumes/:versionId" element={<Studio />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(document.querySelector('[data-bullet="bul_b"]')!);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await screen.findByText(/Latest assistant edit \(Ask\)/);
+    expect(history).toHaveBeenCalledWith("ver_1", "bul_b");
+    expect(screen.getByText("Test report · page 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText(edit.before_text)).toBeTruthy();
+    history.mockResolvedValue([{ ...edit, undone: true, can_undo: false }]);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(undo).toHaveBeenCalledWith("edit_1"));
+    await waitFor(() => expect(screen.queryByText(/Latest assistant edit/)).toBeNull());
+  });
+
+  it("ignores a late source list for a previously selected project", async () => {
+    const start = makeVersion("Built an offline form.", edit.before_text);
+    start.sections[0].entries.push({
+      ...start.sections[0].entries[0],
+      id: "ent_2",
+      title: "Weather Station",
+      bullets: [bullet("bul_c", "Logged temperature every minute.")],
+    });
+    vi.spyOn(api, "version").mockResolvedValue(start);
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    vi.spyOn(api, "applications").mockResolvedValue({ applications: [] } as unknown as Awaited<ReturnType<typeof api.applications>>);
+    vi.spyOn(api, "requests").mockResolvedValue([]);
+    vi.spyOn(api, "bulletEdits").mockResolvedValue([]);
+    const first = deferred<Awaited<ReturnType<typeof api.projectSources>>>();
+    const source = (id: string, label: string) => ({ id, label, path: `sources/${id}.pdf`, link: false, readable: true, reason: "", passages: 1 });
+    vi.spyOn(api, "projectSources").mockImplementation((entry) =>
+      entry === "ent_1" ? first.promise : Promise.resolve([source("ev_w", "Station log")]),
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/resumes/ver_1"]}>
+        <Routes>
+          <Route path="/resumes/:versionId" element={<Studio />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(document.querySelector('[data-bullet="bul_b"]')!);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await screen.findByLabelText("What the assistant will use");
+    fireEvent.click(document.querySelector('[data-bullet="bul_c"]')!);
+    const chips = screen.getByLabelText("What the assistant will use");
+    await within(chips).findByText(/Source: Station log/);
+    first.resolve([source("ev_r", "Test report")]);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(within(chips).queryByText(/Test report/)).toBeNull();
+    expect(within(chips).getByText(/Source: Station log/)).toBeTruthy();
+  });
+});
