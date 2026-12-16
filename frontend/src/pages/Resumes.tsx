@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, type ResumeSummary } from "../api";
+import { saveFile } from "../download";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field } from "../kit";
 
 type Start = "empty" | "tex" | "copy";
@@ -267,6 +268,17 @@ export default function Resumes() {
                         {uses(r).length === 0 && <span className="muted">nothing yet</span>}
                       </td>
                       <td>
+                        <Button
+                          size="small"
+                          variant="ghost"
+                          onClick={() =>
+                            void saveFile(api.downloadUrl(r.versions[0].id, "pdf"), `${r.name} ${r.versions[0].name}.pdf`).catch(
+                              (e: Error) => setError(e.message),
+                            )
+                          }
+                        >
+                          Download PDF
+                        </Button>
                         <Button size="small" variant="ghost" onClick={() => rename(r)}>
                           Rename
                         </Button>

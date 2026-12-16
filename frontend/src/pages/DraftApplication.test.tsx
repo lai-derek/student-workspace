@@ -4,6 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { resetDraftStore } from "../draftStore";
 import DraftApplication from "./DraftApplication";
 
+vi.mock("../PdfView", () => ({
+  default: ({ url }: { url: string }) => <div data-testid="pdf-view">{url}</div>,
+}));
+
 afterEach(() => {
   cleanup();
   resetDraftStore();
@@ -1130,7 +1134,7 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
   await flushPromises();
 
   // The mount fetch found the running job even though the store started empty.
-  expect(screen.getByText(/Preparation running/)).toBeTruthy();
+  expect(screen.getByText("Preparing")).toBeTruthy();
   expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/preparation"))).toBe(true);
 
   const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
@@ -1337,4 +1341,97 @@ it("still shows an unknown stored choice answer as an extra option", async () =>
     "Maybe",
   ]);
   expect(Array.from(select.options).map((option) => option.value)).toEqual(["", "yes_value", "no_value", "Maybe"]);
+});
+
+function reviewFetch(view: object, heading?: object) {
+  return vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path === "/api/applications/example") return Response.json(heading ?? { title: "Sensor Role", opportunity: { organization: "Example Lab" } });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: false, ai_connected: false });
+    if (path.endsWith("/edit")) {
+      const body = JSON.parse(init.body as string) as { answers?: Record<string, string> };
+      const base = view as { package: { answers: Record<string, string> } };
+      return Response.json({
+        ...view,
+        package: { ...base.package, answers: { ...base.package.answers, ...(body.answers ?? {}) } },
+      });
+    }
+    return Response.json(view);
+  });
+}
+
+function reviewView(extra: object, answers: Record<string, string>) {
+  const url = "https://company.example/apply";
+  const file = { path: "applications/example/Lab Version 1.pdf", name: "Lab Version 1.pdf", sha256: "a".repeat(64) };
+  return {
+    title: "Example Lab — Sensor Role",
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true,
+    selectable_files: [{ path: file.path }],
+    ...extra,
+    package: {
+      url, files: [file], warnings: [], answers,
+      resume: { path: file.path, name: file.name, version_id: "ver_1", label: "Lab · Version 1", marked: false },
+      fields: [
+        {
+          id: "project", kind: "textarea", multiple: false, required: true, options: [], disabled: false,
+          hidden: false, offscreen: false, voluntary: false, never_held: false, private: null,
+          action: url, label: "Describe the project", max_length: null, attestation: false,
+        },
+      ],
+    },
+  };
+}
+
+function renderReview(view: object) {
+  vi.stubGlobal("fetch", reviewFetch(view));
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+}
+
+it("shows the employer, the exact attached résumé preview, and blocks confirming a stale résumé", async () => {
+  renderReview(reviewView({ resume_stale: true }, { project: "Built it." }));
+
+  expect(await screen.findByText("Example Lab — Sensor Role")).toBeTruthy();
+  expect(screen.getByText(/no longer matches the working Studio version/)).toBeTruthy();
+  expect(screen.getByTestId("pdf-view").textContent).toContain(
+    "/api/applications/example/preview?path=" + encodeURIComponent("applications/example/Lab Version 1.pdf"),
+  );
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  expect(confirm.disabled).toBe(true);
+});
+
+it("blocks confirmation until a required answer is filled, then the confirm button takes keyboard focus", async () => {
+  renderReview(reviewView({ resume_stale: false }, { project: "" }));
+
+  expect(await screen.findByText(/Answer "Describe the project"/)).toBeTruthy();
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(await screen.findByRole("textbox", { name: /Describe the project/ }), {
+    target: { value: "Built it." },
+  });
+  await waitFor(() => expect(screen.queryByText(/Answer "Describe the project"/)).toBeNull());
+  // Filling an edit still needs a save before confirming, so the blocker clears first.
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+  confirm.focus();
+  expect(document.activeElement).toBe(confirm);
+});
+
+it("does not block confirmation on a required agreement the student checks in the application browser", async () => {
+  const view = reviewView({ resume_stale: false }, { project: "Built it." });
+  view.package.fields.push({
+    ...view.package.fields[0], id: "terms", kind: "checkbox", label: "I agree to the terms", agreement: true,
+  } as (typeof view.package.fields)[number]);
+  renderReview(view);
+
+  expect(await screen.findByText(/I agree to the terms · Check this yourself/)).toBeTruthy();
+  expect(screen.queryByText(/Answer "I agree to the terms"/)).toBeNull();
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
 });

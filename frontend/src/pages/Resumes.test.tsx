@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../api";
+import { saveFile } from "../download";
 import Resumes from "./Resumes";
+
+vi.mock("../download", () => ({ saveFile: vi.fn(async () => undefined) }));
 
 afterEach(() => {
   cleanup();
@@ -31,4 +34,22 @@ it("lists pinned versions first without moving them ahead of the latest version 
   expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Pinned starting points", "Other resumes"]);
   expect(groups[0].textContent).toBe("example · Earlier");
   expect(groups[1].textContent).toBe("example · Latest");
+});
+
+it("downloads the latest version as a PDF named for that version from the library", async () => {
+  const current = { id: "latest", name: "Version 2", template: "jake", updated_at: "", pinned: false, used_by: [] };
+  vi.spyOn(api, "resumes").mockResolvedValue([
+    {
+      id: "example",
+      name: "Lab",
+      archived: false,
+      created_at: "",
+      updated_at: "",
+      versions: [current],
+    },
+  ]);
+  render(<MemoryRouter><Resumes /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
+  expect(saveFile).toHaveBeenCalledWith("/api/studio/versions/latest/download/pdf", "Lab Version 2.pdf");
 });

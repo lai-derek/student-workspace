@@ -661,7 +661,7 @@ describe("one-click application preparation", () => {
     fireEvent.click(cancelBtn);
 
     await waitFor(() => expect(cancelled).toBe(true));
-    expect(screen.getByText("Preparation cancelled")).toBeTruthy();
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
   });
 
   it("ignores out-of-order poll responses", async () => {
@@ -726,7 +726,7 @@ describe("one-click application preparation", () => {
       await Promise.resolve();
     });
     expect(screen.getByText("3/8 steps")).toBeTruthy();
-    expect(screen.getByText("Preparation cancelled")).toBeTruthy();
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
 
     // Now resolve the older slow poll #2 with 1/8 running -> must be ignored!
     await act(async () => {
@@ -734,7 +734,7 @@ describe("one-click application preparation", () => {
       await Promise.resolve();
     });
     expect(screen.getByText("3/8 steps")).toBeTruthy();
-    expect(screen.getByText("Preparation cancelled")).toBeTruthy();
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
   });
 
   it("shows running and waiting preparation indicators in App shell and Applications list", async () => {
@@ -988,7 +988,7 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Preparation failed")).toBeTruthy();
+    expect((await screen.findAllByText("Failed")).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Form parser encountered an unexpected error\./).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Stopped steps: Scan the application form/)).toBeTruthy();
     expect(retryCount).toBe(0);
@@ -1009,7 +1009,7 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Preparation interrupted")).toBeTruthy();
+    expect((await screen.findAllByText("Interrupted")).length).toBeGreaterThan(0);
     expect(screen.getByText(/Stopped steps: Tailor a new résumé version/)).toBeTruthy();
     expect(retryCount).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import {
   api,
@@ -22,11 +22,14 @@ import {
   updateAppDraft,
   updateDraftingDraft,
 } from "../draftStore";
-import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, preparationLabel, words } from "../kit";
 import { setPreparationRecord, usePreparationSummary } from "../preparationStore";
 import { CopyDebugContextButton } from "./ApplicationParts";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
+
+// Loaded only when the attached résumé is shown: pdf.js is large.
+const PdfView = lazy(() => import("../PdfView"));
 
 type Source = "chatgpt" | "api_key";
 interface FieldConflict {
@@ -701,6 +704,7 @@ export default function DraftApplication() {
     }
   }
 
+  const appHeading = view?.title ?? "";
   const current = view?.package;
   const uploadFields = current?.fields.filter((field) => field.kind === "file" &&
     !field.hidden && !field.disabled && !field.offscreen && !field.never_held) ?? [];
@@ -719,6 +723,35 @@ export default function DraftApplication() {
     (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
   const approved = !!view?.confirmed && !dirty && conflicts.length === 0 && view.valid !== false;
+
+  // What must be resolved before this exact package can be confirmed: a stale attached
+  // résumé, preparation questions still waiting, and required answers or uploads missing.
+  const blockers: string[] = [];
+  if (current) {
+    if (view?.resume_stale) {
+      blockers.push(
+        "The attached résumé PDF no longer matches the working Studio version. Attach the current PDF above and save again.",
+      );
+    }
+    for (const question of (prepJob?.questions ?? []).filter((row) => row.kind === "question" && !row.resolved)) {
+      blockers.push(`Answer "${question.label}" — preparation is waiting for you.`);
+    }
+    for (const field of current.fields) {
+      if (!field.required || field.hidden || field.offscreen || field.disabled || field.voluntary || field.never_held) {
+        continue;
+      }
+      if (field.kind === "file") {
+        const assigned = uploads[field.id]?.length ?? current.uploads?.[field.id]?.length ?? 0;
+        if (!assigned) blockers.push(`Attach a file for "${field.label}".`);
+      } else if (field.agreement || field.student_only || field.kind === "hidden" || field.kind === "password") {
+        // Settled in the application browser, as the server's confirm check treats it.
+        continue;
+      } else if (!(edits[field.id] ?? current.answers[field.id] ?? "")) {
+        blockers.push(`Answer "${field.label}" (or choose "Fill this in myself" where offered).`);
+      }
+    }
+  }
+  const uniqueBlockers = [...new Set(blockers)];
 
   const isPrepRunning = prepSummary?.status === "running" || prepJob?.status === "running";
 
@@ -916,12 +949,12 @@ export default function DraftApplication() {
         <div className="prep-notice" role="status">
           {prepJob ? (
             <>
-              <strong>Preparation {words(prepJob.status)}</strong> ({prepJob.progress.done}/{prepJob.progress.total} steps).{" "}
+              <strong>{preparationLabel(prepJob.status)}</strong> ({prepJob.progress.done}/{prepJob.progress.total} steps).{" "}
               <Link to={"/applications/" + applicationId}>View preparation progress</Link>
             </>
           ) : (
             <>
-              <strong>Preparation running</strong> ({prepSummary!.progress.done}/{prepSummary!.progress.total} steps).{" "}
+              <strong>{preparationLabel(prepSummary!.status)}</strong> ({prepSummary!.progress.done}/{prepSummary!.progress.total} steps).{" "}
               <Link to={"/applications/" + applicationId}>View preparation progress</Link>
             </>
           )}
@@ -1235,6 +1268,7 @@ export default function DraftApplication() {
             )}
           </Card>
           <Card title="Confirm package">
+            {appHeading && <p><strong>{appHeading}</strong></p>}
             <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
             {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
             {current.submit_url && (
@@ -1242,9 +1276,26 @@ export default function DraftApplication() {
             )}
             <p>{"Résumé: " + (current.resume?.name ?? "none") +
               (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
+            {view?.resume_stale && (
+              <p role="status">
+                The working Studio version has changed since this PDF was attached. The preview below is the
+                attached file that would be sent. Attach the current PDF and save again to confirm it instead.
+              </p>
+            )}
+            {current.resume?.path && current.resume.path !== "{{transcript}}" && /\.pdf$/i.test(current.resume.path) && (
+              <Suspense fallback={<p className="muted">Loading résumé preview…</p>}>
+                <PdfView url={api.previewUrl(applicationId, current.resume.path)} />
+              </Suspense>
+            )}
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
+            {uniqueBlockers.length > 0 && (
+              <section aria-label="Blockers">
+                <p><Badge tone="error">Blocked</Badge> <strong>Resolve before confirming</strong></p>
+                <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
+              </section>
+            )}
             <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save package</Button>
-            <Button disabled={busy || dirty || conflicts.length > 0 || !view?.hash || view.valid === false || view.confirmed}
+            <Button disabled={busy || dirty || conflicts.length > 0 || uniqueBlockers.length > 0 || !view?.hash || view.valid === false || view.confirmed}
               onClick={() => {
                 const confirmBinding = view!.hash;
                 void perform("Confirming package…", async (targetId, targetBase) => {

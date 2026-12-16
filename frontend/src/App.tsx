@@ -3,7 +3,7 @@ import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-route
 import { api, type Section } from "./api";
 import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { dismissReadyAssistantRun, useReadyAssistantRuns } from "./assistantStore";
-import { ErrorNote } from "./kit";
+import { ErrorNote, preparationLabel } from "./kit";
 import { syncPreparationsFromList, useTrackedPreparations } from "./preparationStore";
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
@@ -98,7 +98,7 @@ export default function App() {
                   ? `Preparing ${item.summary.progress.done}/${item.summary.progress.total}: ${item.title}`
                   : item.summary.status === "waiting_for_student"
                     ? `Needs input${item.summary.questions > 0 ? ` (${item.summary.questions})` : ""}: ${item.title}`
-                    : `${item.summary.status === "paused" ? "Paused" : item.summary.status === "failed" ? "Preparation failed" : "Preparation interrupted"}: ${item.title}`}
+                    : `${preparationLabel(item.summary.status)}: ${item.title}`}
               </Link>
             ))}
           </div>

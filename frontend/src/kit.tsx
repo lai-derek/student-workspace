@@ -50,6 +50,21 @@ export function words(value: string) {
   return value.replace(/[-_]/g, " ");
 }
 
+const preparationLabels: Record<string, string> = {
+  running: "Preparing",
+  waiting_for_student: "Needs input",
+  ready_for_review: "Ready for review",
+  paused: "Paused",
+  interrupted: "Interrupted",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+/** The one name for a preparation status, on every surface that shows it. */
+export function preparationLabel(status: string) {
+  return preparationLabels[status] ?? words(status);
+}
+
 export function StatusBadge({ status, archived }: { status: string; archived?: boolean }) {
   const tone = statusTone[status as keyof typeof statusTone] ?? "neutral";
   return (

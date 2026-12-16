@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, preparationLabel, words } from "../kit";
 import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
 
 type TrackerView = "open" | "follow-up" | "history";
@@ -95,14 +95,15 @@ function trackerNextAction(a: Application): string {
 }
 
 function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>): { text: string; tone: "ok" | "warning" | "error" | "neutral" } {
-  if (prep.status === "running") return { text: `Preparing ${prep.progress.done}/${prep.progress.total}`, tone: "neutral" };
+  const label = preparationLabel(prep.status);
+  if (prep.status === "running") return { text: `${label} ${prep.progress.done}/${prep.progress.total}`, tone: "neutral" };
   if (prep.status === "waiting_for_student") {
-    return { text: prep.questions > 0 ? `Needs input (${prep.questions})` : "Needs input", tone: "warning" };
+    return { text: prep.questions > 0 ? `${label} (${prep.questions})` : label, tone: "warning" };
   }
-  if (prep.status === "ready_for_review") return { text: "Ready for review", tone: "ok" };
-  if (prep.status === "failed") return { text: "Prep failed", tone: "error" };
-  if (prep.status === "paused" || prep.status === "interrupted") return { text: words(prep.status), tone: "warning" };
-  return { text: words(prep.status), tone: "neutral" };
+  if (prep.status === "ready_for_review") return { text: label, tone: "ok" };
+  if (prep.status === "failed") return { text: label, tone: "error" };
+  if (prep.status === "paused" || prep.status === "interrupted") return { text: label, tone: "warning" };
+  return { text: label, tone: "neutral" };
 }
 
 function trackerDate(a: Application): { label: string; unverified?: boolean } {

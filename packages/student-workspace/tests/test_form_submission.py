@@ -413,6 +413,115 @@ def test_copy_sheet_record_keeps_the_resume_and_refuses_one_outside_the_package(
     assert package["resume"]["path"] == files[0]
 
 
+def test_drafting_read_flags_a_studio_resume_edited_after_it_was_attached(root, forms):
+    api = client(root)
+    _app, base, approved, data = prepared(root, api, forms, studio=True)
+    version_id = approved["package"]["resume"]["version_id"]
+    assert api.get(base).json()["resume_stale"] is False
+    with Studio(root) as store:
+        bullet = store.version(version_id)["sections"][0]["entries"][0]["bullets"][0]["id"]
+        store.edit_bullet(version_id, bullet, "Logged 99 readings a second.")
+    # The frozen file is unchanged, but it no longer matches the working version the
+    # package names, so the review must say so instead of presenting the live preview.
+    current = api.get(base).json()
+    assert current["resume_stale"] is True
+    assert current["hash"] == approved["hash"]
+    attached = post(api, base + "/resume-pdf", {"version_id": version_id})["attached"]
+    assert attached != approved["package"]["resume"]["path"]
+    assert (root / attached).read_bytes() != data
+    post(api, base + "/edit", {"binding": current["hash"], "files": [attached]})
+    assert api.get(base).json()["resume_stale"] is False
+    # A résumé that is not a frozen Studio file is never stale in this sense.
+    url = forms.url + "/apply"
+    other = post(api, "/api/applications", {"title": "Other synthetic role", "link": url})
+    base2 = f"/api/applications/{other['application_id']}/drafting"
+    scan = post(api, base2 + "/scan", {"url": url})
+    attachment = other["path"] + "/resume.pdf"
+    (root / attachment).write_bytes(typst.compile(b"Synthetic file resume"))
+    resume_field = next(row["id"] for row in scan["package"]["fields"] if row["resume_upload"])
+    post(
+        api,
+        base2 + "/edit",
+        {"binding": scan["hash"], "files": [attachment], "uploads": {resume_field: [attachment]}},
+    )
+    assert api.get(base2).json()["resume_stale"] is False
+
+
+def test_drafting_read_checks_a_studio_resume_without_rendering_it(root, forms, monkeypatch):
+    from student_workspace.studio import export, render
+
+    api = client(root)
+    app, base, approved, _data = prepared(root, api, forms, studio=True)
+    version_id = approved["package"]["resume"]["version_id"]
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("reading the package must not render the résumé")
+
+    monkeypatch.setattr(export, "build", refuse)
+    monkeypatch.setattr(export, "compile_source", refuse)
+    monkeypatch.setattr(render, "compile_source", refuse)
+    assert drafting.read(root, app["application_id"])["resume_stale"] is False
+    with Studio(root) as store:
+        bullet = store.version(version_id)["sections"][0]["entries"][0]["bullets"][0]["id"]
+        store.edit_bullet(version_id, bullet, "Logged 99 readings a second.")
+    assert drafting.read(root, app["application_id"])["resume_stale"] is True
+    assert api.get(base).json()["resume_stale"] is True
+    # A file attached before the version's source was recorded is never reported stale.
+    listed = drafting._studio_pdfs_path(root, app["application_id"])
+    rows = json.loads(listed.read_text("utf-8"))
+    for row in rows.values():
+        del row["source_sha256"]
+    listed.write_text(json.dumps(rows), "utf-8")
+    assert drafting.read(root, app["application_id"])["resume_stale"] is False
+
+
+def test_confirm_refuses_a_package_with_a_required_answer_or_upload_missing(root, forms):
+    api = client(root)
+    _app, base, approved, _data = prepared(root, api, forms)
+    fields = {row["name"]: row for row in approved["package"]["fields"]}
+    files = [item["path"] for item in approved["package"]["files"]]
+    uploads = approved["package"]["uploads"]
+    project = fields["project"]["id"]
+    # A direct API call (or an agent) cannot confirm what the review would refuse.
+    cleared = post(
+        api,
+        base + "/edit",
+        {"binding": approved["hash"], "answers": {project: ""}, "files": files, "uploads": uploads},
+    )
+    assert cleared["confirmed"] is False and cleared["hash"] != approved["hash"]
+    refused = api.post(base + "/confirm", json={"binding": cleared["hash"]}, headers=foundation.HEADERS)
+    assert refused.status_code == 400 and "Answer Project" in refused.json()["detail"]
+    assert api.get(base).json()["confirmed"] is False
+    # Choosing to fill it in yourself settles it, and so does an answer.
+    manual = post(
+        api,
+        base + "/edit",
+        {
+            "binding": cleared["hash"],
+            "answers": {project: drafting.STUDENT},
+            "files": files,
+            "uploads": uploads,
+        },
+    )
+    assert post(api, base + "/confirm", {"binding": manual["hash"]})["confirmed"] is True
+    filled = post(
+        api,
+        base + "/edit",
+        {
+            "binding": manual["hash"],
+            "answers": {project: "Tested a sensor."},
+            "files": files,
+            "uploads": uploads,
+        },
+    )
+    assert filled["confirmed"] is False
+    assert post(api, base + "/confirm", {"binding": filled["hash"]})["confirmed"] is True
+    # A required upload left empty is refused the same way.
+    unattached = post(api, base + "/edit", {"binding": filled["hash"], "files": []})
+    refused = api.post(base + "/confirm", json={"binding": unattached["hash"]}, headers=foundation.HEADERS)
+    assert refused.status_code == 400 and "Attach a file for Resume" in refused.json()["detail"]
+
+
 def test_the_student_marks_the_resume_and_a_new_mark_needs_confirming_again(root, forms):
     api = client(root)
     app, base, approved, _data = prepared(root, api, forms)
