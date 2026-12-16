@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
@@ -20,6 +21,31 @@ SCENARIO = json.loads(
 PROMOTED = SCENARIO["opportunity_ids"]["promoted"]
 RESEARCH = SCENARIO["opportunity_ids"]["research"]
 UNREVIEWED = "opp_3cf744c778c9ceccceb50d064383d337"
+
+
+def _freeze_cache_stamps(monkeypatch):
+    """Freeze both minute-resolution stamp clocks to one mutable clock.
+
+    ``web._explore_state_stamp`` reads ``web.datetime.now`` and
+    ``web._recommendations_state_stamp`` reads ``home._default_now``;
+    freezing both keeps a wall-clock minute boundary from spuriously
+    invalidating a cache mid-test. Returns the clock dict; advance
+    ``clock["now"]`` by a minute to prove the minute is part of the key.
+    """
+    from opportunity_discovery import home as home_module
+    from opportunity_discovery import web as section_web
+
+    clock = {"now": datetime.now(UTC)}
+    monkeypatch.setattr(home_module, "_default_now", lambda: clock["now"])
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = clock["now"]
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(section_web, "datetime", FrozenDateTime)
+    return clock
 
 
 @pytest.fixture
@@ -245,6 +271,7 @@ def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidatio
     from opportunity_discovery import web as section_web
     from opportunity_discovery.screening import set_screening_profile
 
+    _freeze_cache_stamps(monkeypatch)
     root, app = board
     profile = json.loads(
         (Path(__file__).parent / "fixtures" / "demo" / "screening-profile.json").read_text(encoding="utf-8")
@@ -290,6 +317,7 @@ def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidatio
 def test_concurrent_summary_and_explore_share_work_without_blocking_application_save(board, monkeypatch):
     from opportunity_discovery import web as section_web
 
+    _freeze_cache_stamps(monkeypatch)
     _root, app = board
     started = Event()
     waiting = Event()
@@ -326,3 +354,44 @@ def test_concurrent_summary_and_explore_share_work_without_blocking_application_
     assert calls == 1
     assert app.get("/items", view="explore")["summary"]["queue_count"] == 5
     assert calls == 2
+
+
+def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_on_board_change(
+    board, monkeypatch
+):
+    from opportunity_discovery import web as section_web
+
+    clock = _freeze_cache_stamps(monkeypatch)
+    _root, app = board
+    calls = 0
+    real_recommendations = section_web.recommendations
+
+    def counted_recommendations(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_recommendations(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "recommendations", counted_recommendations)
+
+    counts = app.get("/counts")
+    rec_items = app.get("/items", view="recommended")
+    home_data = app.get("/home")
+    assert counts["recommended"] == counts["home"] == rec_items["total"]
+    assert len(home_data["items"]) <= rec_items["total"]
+    assert calls == 1
+
+    # Window change misses once and reuses across endpoints.
+    counts_24h = app.get("/counts", window="24h")
+    assert app.get("/items", view="recommended", window="24h")["total"] == counts_24h["recommended"]
+    assert calls == 2
+
+    # Board action invalidates counts and recommendations.
+    app.post(f"/items/{PROMOTED}/actions/delete", {"reason_code": "timing"})
+    after_delete = app.get("/counts")
+    assert after_delete["dismissed"] == counts["dismissed"] + 1
+    assert calls == 3
+
+    # Advancing the frozen minute invalidates even with no state change.
+    clock["now"] += timedelta(minutes=1)
+    app.get("/counts")
+    assert calls == 4

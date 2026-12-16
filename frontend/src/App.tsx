@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link, Navigate, NavLink, Route, Routes } from "react-router";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
 import { api, type Section } from "./api";
 import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { dismissReadyAssistantRun, useReadyAssistantRuns } from "./assistantStore";
 import { ErrorNote } from "./kit";
+import { syncPreparationsFromList, useTrackedPreparations } from "./preparationStore";
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
 import DocumentReview from "./pages/DocumentReview";
@@ -21,10 +22,51 @@ export default function App() {
   const [sections, setSections] = useState<Section[]>([]);
   const [error, setError] = useState<string | null>(null);
   const readyRuns = useReadyAssistantRuns();
+  const trackedPreps = useTrackedPreparations();
+  const { pathname } = useLocation();
 
   useEffect(() => {
     api.sections().then(setSections, (e: Error) => setError(e.message));
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.applications(true).then(
+      (list) => {
+        if (active && Array.isArray(list?.applications)) {
+          syncPreparationsFromList(list.applications);
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [pathname]);
+
+  const activePreps = trackedPreps.filter(
+    (item) => item.summary.status === "running" || item.summary.status === "waiting_for_student",
+  );
+  const anyPrepRunning = trackedPreps.some((item) => item.summary.status === "running");
+
+  useEffect(() => {
+    if (!anyPrepRunning) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      api.applications(true).then(
+        (list) => {
+          if (active && Array.isArray(list?.applications)) {
+            syncPreparationsFromList(list.applications);
+          }
+        },
+        () => undefined,
+      );
+    }, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [anyPrepRunning]);
 
   const has = (id: string) => sections.some((s) => s.id === id);
   const errorOf = (id: string) => sections.find((s) => s.id === id)?.error;
@@ -39,6 +81,21 @@ export default function App() {
           </NavLink>
         ))}
         <AssistantLink />
+        {activePreps.length > 0 && (
+          <div className="nav-ready" aria-label="Application preparation activity">
+            {activePreps.map((item) => (
+              <Link
+                key={item.application_id}
+                to={`/applications/${item.application_id}`}
+                className="nav-ready-link"
+              >
+                {item.summary.status === "running"
+                  ? `Preparing ${item.summary.progress.done}/${item.summary.progress.total}: ${item.title}`
+                  : `Needs input${item.summary.questions > 0 ? ` (${item.summary.questions})` : ""}: ${item.title}`}
+              </Link>
+            ))}
+          </div>
+        )}
         {readyRuns.length > 0 && (
           <div className="nav-ready" role="status" aria-live="polite">
             {readyRuns.map((run) =>

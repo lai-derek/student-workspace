@@ -20,7 +20,8 @@ import secrets
 import shutil
 import time
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -450,14 +451,19 @@ def _save(root: Path, folder: Path, record: dict[str, Any]) -> dict[str, Any]:
     return _view(root, folder, record)
 
 
-def _update(root: Path, application_id: str, change: Any) -> dict[str, Any]:
+# Entered just before a write made for someone else (preparation): it raises to stop the write.
+Guard = Callable[[], AbstractContextManager[None]]
+
+
+def _update(root: Path, application_id: str, change: Any, *, guard: Guard | None = None) -> dict[str, Any]:
     """Read, change and save one record under the lock, keeping fields this version doesn't know."""
     root, _metadata = require_workspace(root)
     with workspace_lock(root, FOLDER):
         folder = root / find_application(root, application_id)["path"]
         record = read_record(root, folder)
         change(record)
-        return _save(root, folder, record)
+        with guard() if guard is not None else nullcontext():
+            return _save(root, folder, record)
 
 
 def _history(status: str, on: str | None, note: str | None, interview_on: str | None) -> dict[str, Any]:
@@ -765,15 +771,29 @@ def write_agent_details(
         atomic_text(path, replacement)
 
 
-def set_posting(root: Path, application_id: str, text: str, *, kind: str = "full") -> dict[str, Any]:
-    """Replace the one posting copy with text the student pasted."""
+def set_posting(
+    root: Path,
+    application_id: str,
+    text: str,
+    *,
+    kind: str = "full",
+    keep_existing: bool = False,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Replace the one posting copy with text the student pasted.
+
+    With `keep_existing`, a posting copy that is already there stays and this changes nothing.
+    `guard` is entered under the lock, just before the record is saved.
+    """
     t0 = time.monotonic()
 
     def change(record: dict[str, Any]) -> None:
+        if keep_existing and record["posting"] is not None:
+            return
         previous = record["posting"] or {}
         record["posting"] = _posting(text, kind, source_sha256=previous.get("source_sha256"))
 
-    saved = _update(root, application_id, change)
+    saved = _update(root, application_id, change, guard=guard)
     posting_obj = saved.get("posting") or {}
     diagnostics.record(
         root,
@@ -815,8 +835,23 @@ def link_opportunity(root: Path, application_id: str, opportunity_id: str | None
     return saved
 
 
-def link_resume(root: Path, application_id: str, version_id: str | None, label: str = "") -> dict[str, Any]:
-    """Link one specific resume version, or none. The resume itself never changes."""
+_ANY = object()
+
+
+def link_resume(
+    root: Path,
+    application_id: str,
+    version_id: str | None,
+    label: str = "",
+    *,
+    expected: object = _ANY,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Link one specific resume version, or none. The resume itself never changes.
+
+    With `expected` (a version ID or None), the link changes only while it is still that one.
+    `guard` is entered under the lock, just before the record is saved.
+    """
     t0 = time.monotonic()
     value = (
         None
@@ -827,7 +862,13 @@ def link_resume(root: Path, application_id: str, version_id: str | None, label: 
             "linked_at": utc_now(),
         }
     )
-    saved = _update(root, application_id, lambda record: record.update(resume=value))
+
+    def change(record: dict[str, Any]) -> None:
+        if expected is not _ANY and (record["resume"] or {}).get("version_id") != expected:
+            raise ApplicationError("The application's résumé changed meanwhile. Nothing was changed.")
+        record["resume"] = value
+
+    saved = _update(root, application_id, change, guard=guard)
     diagnostics.record(
         root,
         application_id,

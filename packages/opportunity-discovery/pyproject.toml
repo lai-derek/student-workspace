@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Other/Nonlisted Topic",
 ]
 dependencies = [
-    "student-workspace==0.7.8",
+    "student-workspace==0.8.0",
     "httpx>=0.27,<1.0",
     "feedparser>=6.0,<7.0",
     "beautifulsoup4>=4.12,<5.0",

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { discovery, type BoardDetail, type BoardItem, type Options, type RecommendedItem } from "../opportunities/client";
+import { discovery, type BoardDetail, type BoardItem, type Options, type Page, type RecommendedItem } from "../opportunities/client";
 import Opportunities from "./Opportunities";
 
 afterEach(() => {
@@ -237,4 +237,50 @@ it("opens Recommended by default without imported reviews, shows clean card fiel
   expect(await screen.findByRole("heading", { name: "Off-Page Dismissed Role" })).toBeTruthy();
   expect(screen.getByText(/Moved to Dismissed\./)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open in Dismissed" })).toBeTruthy();
+});
+
+it("does not request board detail before the recommended list loads for a deep-linked role not on the board", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let resolveItems!: (value: Page) => void;
+  const pendingItems = new Promise<Page>((resolve) => {
+    resolveItems = resolve;
+  });
+
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  const optionsSpy = vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 1, active: 0 });
+  vi.spyOn(discovery, "items").mockReturnValueOnce(pendingItems);
+  const boardDetailSpy = vi.spyOn(discovery, "item").mockRejectedValue(new Error("400 Not on board"));
+  const postingSpy = vi.spyOn(discovery, "posting").mockResolvedValue({
+    source: "collection",
+    location: "explore",
+    location_label: "Explore",
+    item: { ...recItem, opportunity_id: "opp_explore_only", title: "Explore-Only Role" },
+  });
+
+  render(
+    <MemoryRouter initialEntries={["/opportunities?view=recommended&item=opp_explore_only"]}>
+      <Opportunities />
+    </MemoryRouter>,
+  );
+
+  // Even after /options resolves while /items is still pending, /items/{id} must not be called.
+  await waitFor(() => expect(optionsSpy).toHaveBeenCalledTimes(1));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(boardDetailSpy).not.toHaveBeenCalled();
+
+  resolveItems({
+    view: "recommended",
+    window: "3d",
+    total: 1,
+    next_offset: null,
+    items: [recItem],
+  });
+
+  await waitFor(() => expect(postingSpy).toHaveBeenCalledWith("opp_explore_only", "3d", expect.any(AbortSignal)));
+  expect(await screen.findByRole("heading", { name: "Explore-Only Role" })).toBeTruthy();
+  expect(screen.getByText(/Outside this freshness window — available in Explore\./)).toBeTruthy();
+  expect(boardDetailSpy).not.toHaveBeenCalled();
+  expect(consoleError).not.toHaveBeenCalled();
 });

@@ -10,7 +10,8 @@ import json
 import re
 import socket
 import time
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode, urlsplit
@@ -66,6 +67,14 @@ FONT_FAMILIES = {
 }
 MAX_READER_ROUNDS = 3
 _render = Renderer()
+
+
+class ProposalChanged(WorkspaceStateError):
+    """A newer résumé proposal was saved during tailoring; it was kept and this one wasn't written."""
+
+    def __init__(self, proposal: dict[str, Any]) -> None:
+        super().__init__("A newer résumé proposal was saved while this one was written. Yours was kept.")
+        self.proposal = proposal
 
 
 def _path(root: Path, identifier: str) -> Path:
@@ -678,7 +687,16 @@ def tailor(
     run: Run,
     identifier: str,
     starter: str | None,
+    *,
+    guard: Callable[[], AbstractContextManager[None]] | None = None,
+    keep_newer: bool = False,
+    expected: str | None = None,
 ) -> dict[str, Any]:
+    """Propose a tailored résumé. `guard` is entered around the write and raises to stop it.
+
+    With `keep_newer`, a proposal that is no longer the one bound by `expected` (None for none)
+    is kept, and `ProposalChanged` carries the new one instead of writing it.
+    """
     t0 = time.monotonic()
     root = run.root
     chosen: str | None = None
@@ -900,8 +918,10 @@ def tailor(
         }
         saved["preview"] = _can_preview(data, checked)
         proposal_path = _path(root, identifier)
-        with workspace_lock(root, "application-drafting"):
+        with workspace_lock(root, "application-drafting"), guard() if guard is not None else nullcontext():
             prior = read_json(proposal_path, {})
+            if keep_newer and (_binding(prior) if prior else None) != expected:
+                raise ProposalChanged(saved)
             if prior:
                 superseded_ref = diagnostics.preserve_superseded_draft(
                     root, identifier, "tailored-resume", prior
@@ -1048,7 +1068,14 @@ def _order(
         studio.move(version_id, kind, identifier, position)
 
 
-def save_for_review(root: Path, identifier: str, binding: str) -> dict[str, Any]:
+def save_for_review(
+    root: Path,
+    identifier: str,
+    binding: str,
+    *,
+    guard: Callable[[], AbstractContextManager[None]] | None = None,
+) -> dict[str, Any]:
+    """Save the reviewed proposal as a new version. `guard` is entered around the save."""
     t0 = time.monotonic()
     try:
         with workspace_lock(root, "application-drafting"), Studio(root) as studio:
@@ -1060,17 +1087,18 @@ def save_for_review(root: Path, identifier: str, binding: str) -> dict[str, Any]
             if proposal.get("saved"):
                 return proposal["saved"]
             _check_posting(root, identifier, proposal)
-            with studio.transaction():
-                old, library = _current_sources(studio, proposal)
-                plan = proposal["plan"]
-                candidate = _layout(studio.render_data(old["id"]), plan, library)
-                checked, _ = _layout_checks(candidate, proposal["template"])
-                if checked["errors"]:
-                    raise WorkspaceStateError(checked["errors"][0])
-                new = studio.new_version(old["id"])
-                reviews = _save_content(studio, old, new, candidate, plan, identifier)
-            saved = {"version": new, "wording_reviews": reviews}
-            atomic_json(_path(root, identifier), {**proposal, "saved": saved})
+            with guard() if guard is not None else nullcontext():
+                with studio.transaction():
+                    old, library = _current_sources(studio, proposal)
+                    plan = proposal["plan"]
+                    candidate = _layout(studio.render_data(old["id"]), plan, library)
+                    checked, _ = _layout_checks(candidate, proposal["template"])
+                    if checked["errors"]:
+                        raise WorkspaceStateError(checked["errors"][0])
+                    new = studio.new_version(old["id"])
+                    reviews = _save_content(studio, old, new, candidate, plan, identifier)
+                saved = {"version": new, "wording_reviews": reviews}
+                atomic_json(_path(root, identifier), {**proposal, "saved": saved})
     except Exception as exc:
         with suppress(Exception):
             cat, loc, hint = diagnostics.classify_error(

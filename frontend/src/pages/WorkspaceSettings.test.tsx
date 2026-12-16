@@ -71,3 +71,44 @@ it("toggles opt-in local diagnostics and clears diagnostics now", async () => {
   expect(await screen.findByText("Cleared diagnostics for 2 application(s).")).toBeTruthy();
   expect(screen.getByText(/0 B used across 0 application\(s\)/)).toBeTruthy();
 });
+
+it("loads and toggles automatic application preparation via mocked fetch", async () => {
+  let autoPrepare = true;
+  const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/workspace/settings") return Response.json({ agent_files: true });
+    if (url === "/api/workspace/diagnostics") {
+      return Response.json({ enabled: false, retention_days: 7, cap_mb: 100, total_bytes: 0, application_count: 0 });
+    }
+    if (url === "/api/sections") return Response.json([]);
+    if (url === "/api/preparation/settings") {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { auto_prepare: boolean };
+        autoPrepare = body.auto_prepare;
+      }
+      return Response.json({ auto_prepare: autoPrepare });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchSpy);
+
+  render(<MemoryRouter><WorkspaceSettings /></MemoryRouter>);
+
+  const toggle = (await screen.findByRole("checkbox", {
+    name: /automatically prepare new applications/i,
+  })) as HTMLInputElement;
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.checked).toBe(true);
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(screen.getByText("Automatic application preparation disabled.")).toBeTruthy());
+  expect(toggle.checked).toBe(false);
+
+  const postCall = fetchSpy.mock.calls.find(
+    ([url, init]) => url === "/api/preparation/settings" && init?.method === "POST",
+  );
+  expect(postCall).toBeTruthy();
+  expect(JSON.parse(String(postCall![1]!.body))).toEqual({ auto_prepare: false });
+  expect((postCall![1]!.headers as Record<string, string>)["X-Student-Workspace"]).toBe("1");
+
+  vi.unstubAllGlobals();
+});

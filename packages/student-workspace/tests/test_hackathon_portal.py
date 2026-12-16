@@ -459,16 +459,16 @@ def test_hackathon_portal_from_sign_in_to_student_submit(root, wire, browser, po
     # 4. Draft from fake Responses, then the student attaches the résumé and confirms.
     ids = {name: row["id"] for name, row in field.items()}
     drafted_answers = {
-        "hackathons": "1-2",
+        "hackathons": "1–2",
         "first_time": "Yes",
         **ESSAYS,
         "top_track": "Climate",
         "describe": "Curious builder",
         "fun_fact": "I once repaired a radio with a paper clip.",
         "links": "https://example.invalid/logger https://example.invalid/kit",
-        "interest": "very",
+        "interest": "Very interested",
         "rating": "7",
-        "team": "matching",
+        "team": "Want team matching",
         "dietary": "None",
         # A model that ignores the rules is still refused for these.
         "tshirt": "M",

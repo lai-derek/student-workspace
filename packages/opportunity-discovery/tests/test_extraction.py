@@ -264,6 +264,24 @@ def test_compensation_excludes_funding_valuation_benefits_and_uncertain_pay():
     assert reliable_pay("fully funded; travel grant") is None
     assert reliable_pay("$40/hr plus relocation support") == "$40/hr"
 
+    for uncertain in (
+        "Approx. $30/hr",
+        "approx. $30/hr",
+        "Pay is approx. $30/hr.",
+        "$30/hr approx.",
+        "est. $30/hr",
+        "Est. $28-$32/hr",
+        "ca. $30/hr",
+        "~$30/hr",
+        "~ $30/hr",
+        "around $30/hr",
+        "up to $30/hr",
+    ):
+        assert reliable_pay(uncertain) is None, uncertain
+    assert reliable_pay("Approx. $30/hr. Confirmed base pay: $35/hr.") == "$35/hr"
+    assert reliable_pay("Based in San Jose, CA. $38/hr.") == "$38/hr"
+    assert reliable_pay("Closes 5pm EST. $38/hr.") == "$38/hr"
+
 
 def test_responsibilities_excerpt_prefers_actual_work_over_intro_and_requirements():
     from opportunity_discovery.extraction import extract_work_excerpt

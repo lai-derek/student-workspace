@@ -226,3 +226,16 @@ a.btn-primary { color: #fff; }
 .disclosure-summary { cursor: pointer; font-weight: 600; font-size: 15px; }
 .warning-banner { margin: 0 0 6px; padding: 8px 12px; border-radius: 6px; background: #fdf1dc; color: var(--warn); }
 .warning-list { margin: 0; padding-left: 18px; color: var(--warn); }
+
+/* Application preparation */
+.prep-notice { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--accent-soft); margin-bottom: 12px; }
+.prep-steps { list-style: none; padding: 0; margin: 0 0 12px; }
+.prep-step { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.prep-step:last-child { border-bottom: none; }
+.prep-issue { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fdf1dc; margin-bottom: 12px; }
+.prep-blockers { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fafbfc; margin-bottom: 12px; }
+.prep-blocker { padding: 8px 0; border-top: 1px solid var(--line); }
+.prep-blocker:first-of-type { border-top: none; padding-top: 0; }
+.prep-results { padding-top: 8px; border-top: 1px solid var(--line); }
+.prep-links { margin: 0; padding-left: 18px; }
+.prep-links li { margin: 4px 0; }

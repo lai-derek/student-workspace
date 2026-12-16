@@ -10,6 +10,21 @@ from opportunity_discovery.config import EngineConfig, load_config
 from tests.helpers import make_db, render_engine_config_toml
 
 
+@pytest.fixture(autouse=True)
+def no_background_preparation(monkeypatch):
+    """Creating an application starts no core preparation job; none outlives its test."""
+    from student_workspace import preparation
+
+    monkeypatch.setattr(preparation, "AUTO_PREPARE_DEFAULT", False)
+    yield
+    with preparation._MANAGERS_LOCK:
+        managers = list(preparation._MANAGERS.values())
+        preparation._MANAGERS.clear()
+    for manager in managers:
+        for application_id in list(manager._threads):
+            manager.wait(application_id, timeout=60)
+
+
 @pytest.fixture()
 def mock_fetcher():
     from tests.helpers import MockFetcher

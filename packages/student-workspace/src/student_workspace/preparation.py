@@ -1,0 +1,1733 @@
+"""One-click application preparation: one background job per application that ends at review.
+
+A job reuses the posting, scans the form where it can, chooses a starting résumé,
+tailors a new working version of it, drafts requested documents and answers, attaches
+the résumé PDF and leaves one editable package for the student to review. Every result
+is saved through the existing functions (`applications`, `drafting`, `application_drafts`,
+`studio.tailoring`) as each step finishes. Preparation never confirms, fills or submits:
+those stay separate actions the student takes.
+
+The job lives in the application's folder, `.drafting/preparation.json`, written
+atomically. Its worker is a thread owned by the server process, not by any request.
+While it runs, the worker holds the workspace lock `preparation-run-<application ID>`,
+so two jobs for one application never run at once, in this process or another. When the
+app starts, a job still marked running whose lock is free was stopped by the app closing:
+it becomes `interrupted` and nothing is re-run until the student retries.
+
+The student can keep editing while a job runs. Writes go through the existing
+expected-hash guards: an answer the student changed meanwhile is kept and the drafted
+one becomes a recoverable suggestion; a document draft or résumé proposal the student
+made meanwhile is kept and the AI one is saved on the job as a suggestion; an answer to a
+preparation question is saved only while the field is still empty, as it was when asked,
+otherwise the student's value stays and the answer becomes a recoverable suggestion.
+Preparation never changes a confirmed package: a scan, answer or attachment that would is
+refused under the drafting lock, and the step asks for review instead.
+
+A cancelled or superseded job checks before each write and before each model call, and
+stops instead of writing. The check and the write happen under the workspace lock
+`preparation-write-<application ID>`, which `cancel` takes too, in any server process.
+Cancelling marks the job cancelled at once: it waits for a write already under way, never
+for a model call, and the worker's result from a call still in flight is discarded.
+
+Locks are always taken in one order: the drafting or applications lock first, then
+`preparation-write`, then the job's state lock. A write takes `preparation-write` only once it
+holds the others, and checks the job again right before it saves, so a cancel never waits
+for another write's lock.
+
+Start, retry, answer and résumé-choice act only on the job they read: after taking the run
+lock they read it again under the state lock and leave a job another server changed alone.
+A résumé choice is refused while any server runs the job. Cancel, retry, answer and
+résumé-choice take an optional `job_id`, the job the page showed: when the application's job
+is another one (it was replaced meanwhile), the request is refused with 409 "This preparation
+changed" and nothing is written. An answer checks its job again under `preparation-write`
+just before it changes the package.
+
+Drafting answers is recorded as in flight before the model call, and the package keeps a
+receipt of the saved draft. The in-flight mark stays through any error after the call, so a
+later run first looks for the receipt. A step found in flight without its receipt (the app
+closed during the call) is not called again on its own: it fails, the job becomes
+`interrupted`, and only Retry calls again. With a receipt the answers are already saved and
+nothing is called. A step that runs again also re-runs the finished steps that use its
+result: attaching the résumé and the package after tailoring, and the package after
+documents and answers.
+
+The job remembers the résumé PDF it attached to the package (and the upload field it put it
+in). When the résumé is tailored again, the new PDF takes the old one's place only while the
+student has left that attachment, its upload field and the package's résumé as preparation
+set them. Otherwise the student's choice stays and the step asks for review.
+
+Routes (behind the same request checks as every other route; see `web/preparation_api.py`):
+
+    GET  /api/applications/{id}/preparation                -> job view, or {"job": null, ...}
+    POST /api/applications/{id}/preparation/start          {"source"?, "model"?} -> job view
+    POST /api/applications/{id}/preparation/cancel         {"job_id"?} -> job view
+    POST /api/applications/{id}/preparation/retry          {"source"?, "model"?, "job_id"?} -> job view
+    POST /api/applications/{id}/preparation/answer         {"blocker_id", "value"?, "do_myself"?,
+                                                            "job_id"?} -> job view
+    POST /api/applications/{id}/preparation/resume-choice  {"version_id", "job_id"?} -> job view
+    POST /api/applications/{id}/drafting/resume-choice/reset {"binding"} -> drafting view
+
+    Choosing a starting résumé hands its attachment back to preparation. The drafting reset
+    does that without starting a job or changing files or uploads. Send the current drafting hash
+    as `binding`. A changed or confirmed package is refused.
+
+    A `job_id` that is not the application's current job: 409 {"detail": "This preparation
+    changed. Reload it and try again."}
+    For a choice blocker, send the displayed label as `value` (one label per line for a
+    multi-select), or use `do_myself`. The job view includes only display labels in
+    `options: [{"label": "…"}]`. An invalid or ambiguous label returns 400 with the choices.
+    GET  /api/preparation/settings                         -> {"auto_prepare": bool}
+    POST /api/preparation/settings                         {"auto_prepare": bool}
+
+A job view:
+
+    {
+      "job": {
+        "job_id": "prep_0123456789abcdef", "application_id": "app_…",
+        "status": "running" | "waiting_for_student" | "paused" | "failed" | "interrupted"
+                  | "cancelled" | "ready_for_review",
+        "active": true,                      # a worker is running it now
+        "cancel_requested": false,           # cancelled, and its worker is still stopping
+        "trigger": "automatic" | "student",
+        "created_at": "…", "updated_at": "…",
+        "based_on": {"application_updated_at": "…", "posting_sha256": "…" | null,
+                     "package_hash": "…" | null},
+        "ai": {"source": "chatgpt" | "api_key", "model": "…"} | null,
+        "paused": {"reason": "no_provider" | "usage_limit" | "sign_in_expired" | "provider_error",
+                   "message": "…", "steps": ["tailor", …]} | null,
+        "error": "…" | null,
+        "progress": {"done": 5, "total": 8},
+        "steps": [{"id": "posting", "title": "Use the posting", "ai": false,
+                   "status": "pending" | "running" | "done" | "skipped" | "blocked" | "paused"
+                             | "failed",
+                   "message": "…", "needs_review": false, "produced": {…},
+                   "started_at": "…" | null, "finished_at": "…" | null}, …],
+        "blockers": [{"id": "field:<field id>", "kind": "question", "field_id": "…",
+                      "label": "…", "message": "…", "resolved": false,
+                      "resolution": null | "answered" | "do_myself"},
+                     {"id": "resume", "kind": "resume", …}],
+        "questions": [ …the unresolved blockers… ],
+        "links": {"resume_version": {"version_id", "label"} | null, "resume_pdf": "applications/…pdf"
+                  | null, "document": {"title", "origin"} | null, "package_hash": "…" | null,
+                  "answers": 4, "unscanned": false}
+      },
+      "auto_prepare": true,
+      "ai_connected": true
+    }
+
+The application list and detail carry `preparation`: {"job_id", "status", "progress",
+"questions", "updated_at"} or null. It is one small file read, with no model calls.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, suppress
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Any, cast
+
+from . import application_drafts, applications, changes, drafting
+from .agent import posting as posting_reader
+from .agent.provider import OpenAI, ProviderError
+from .agent.runs import Run
+from .state import (
+    STATE_DIR,
+    WorkspaceStateError,
+    atomic_json,
+    read_json,
+    require_object,
+    require_workspace,
+    secure_workspace_path,
+    utc_now,
+    workspace_lock,
+)
+from .studio import tailoring
+from .studio.db import DB_RELATIVE
+from .studio.store import Studio
+from .studio.usage import resume_label
+
+SCHEMA_VERSION = "1.0"
+JOB_FILE = "preparation.json"
+JOB_ID = re.compile(r"prep_[0-9a-f]{16}")
+STATE_LOCK = "application-preparation"
+# Off only when the student turns it off. Tests switch the default off so other features'
+# tests don't start background work; they turn it on where it is under test.
+AUTO_PREPARE_DEFAULT = True
+STEPS: tuple[tuple[str, str, bool], ...] = (
+    ("posting", "Use the posting", False),
+    ("form_scan", "Scan the application form", False),
+    ("resume_choice", "Choose a starting résumé", False),
+    ("tailor", "Tailor a new résumé version", True),
+    ("documents", "Draft requested documents", True),
+    ("answers", "Draft answers", True),
+    ("attach", "Attach the résumé PDF", False),
+    ("package", "Save the package for review", False),
+)
+STATUSES = (
+    "running",
+    "waiting_for_student",
+    "paused",
+    "failed",
+    "interrupted",
+    "cancelled",
+    "ready_for_review",
+)
+STEP_STATUSES = ("pending", "running", "done", "skipped", "blocked", "paused", "failed")
+FINISHED = frozenset({"done", "skipped"})
+# The steps that use a step's result: when it runs again, they run again after it.
+DEPENDENTS: dict[str, tuple[str, ...]] = {
+    "resume_choice": ("tailor",),
+    "tailor": ("attach",),
+    "documents": ("package",),
+    "answers": ("package",),
+    "attach": ("package",),
+}
+PREFERRED_MODELS = ("gpt-5.2", "gpt-5.1", "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4o")
+_DOCUMENT = re.compile(
+    r"\b(?:cover\s*letter|letter of (?:interest|motivation|intent)|motivation letter)\b", re.I
+)
+DOCUMENT_INSTRUCTION = (
+    "Write a one-page cover letter for this application from supported facts in the workspace. "
+    "Leave a clear question for the student wherever evidence is missing."
+)
+NO_PROVIDER = (
+    "AI isn't connected. Connect ChatGPT or an API key, then select Retry. "
+    "The steps that need no AI are finished."
+)
+UNKNOWN_ANSWERS = (
+    "Drafting answers stopped before its result was recorded, and it may have finished. "
+    "Select Retry to draft the missing answers again."
+)
+CONFIRMED_PACKAGE = "You already confirmed this package. Edit it on the application page."
+BUSY = "Preparation is still running. Change the starting résumé when it finishes, or cancel it."
+CHANGED = "This preparation changed. Reload it and try again."
+KEPT_ATTACHMENT = (
+    "Saved the new résumé PDF in the application folder. You changed the package's résumé "
+    "attachment, so your choice was kept: check which résumé the package sends."
+)
+
+
+class PreparationStopped(WorkspaceStateError):
+    """The job was cancelled or replaced, so it stops before writing anything else."""
+
+
+class PreparationChanged(WorkspaceStateError):
+    """The student acted on a job that is no longer the application's job. Nothing was written."""
+
+    def __init__(self) -> None:
+        super().__init__(CHANGED)
+
+
+def _same_job(job: dict[str, Any] | None, job_id: str | None) -> None:
+    """Refuse a control meant for another job than this one (`job_id` None: any job)."""
+    if job_id is not None and (job is None or job["job_id"] != job_id):
+        raise PreparationChanged
+
+
+class _Paused(Exception):
+    """AI is unavailable for this run; the step is paused."""
+
+
+class _Stale(Exception):
+    """The job changed since it was read, so a control leaves it alone."""
+
+
+def _identity(job: dict[str, Any] | None) -> tuple[str, str, str] | None:
+    return None if job is None else (job["job_id"], str(job.get("attempt")), job["status"])
+
+
+@dataclass
+class Outcome:
+    status: str
+    message: str
+    produced: dict[str, Any] = field(default_factory=dict)
+    needs_review: bool = False
+    blockers: list[dict[str, Any]] | None = None
+
+
+# ---------- settings ----------
+
+
+def auto_prepare_enabled(root: Path) -> bool:
+    _root, metadata = require_workspace(root)
+    custom = metadata.get("custom")
+    setting = custom.get("context") if isinstance(custom, dict) else None
+    value = setting.get("auto_prepare_applications") if isinstance(setting, dict) else None
+    return value if isinstance(value, bool) else AUTO_PREPARE_DEFAULT
+
+
+def set_auto_prepare(root: Path, enabled: bool) -> bool:
+    """Record the student's choice in workspace.json, keeping its other settings."""
+    root, _metadata = require_workspace(root)
+    with changes._lock(root):
+        path = root / STATE_DIR / "workspace.json"
+        metadata = read_json(path, {})
+        settings = metadata.setdefault("custom", {}).setdefault("context", {})
+        require_object(settings, "workspace custom.context")["auto_prepare_applications"] = bool(enabled)
+        atomic_json(path, metadata)
+    return bool(enabled)
+
+
+# ---------- the job file ----------
+
+
+def _job_path(root: Path, application: dict[str, Any]) -> Path:
+    folder = applications.application_folder(root, application["path"])
+    return secure_workspace_path(root, folder, folder / ".drafting" / JOB_FILE, "preparation job")
+
+
+def _read_job(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
+    job = read_json(_job_path(root, application), {})
+    if not job:
+        return None
+    if job.get("schema_version") != SCHEMA_VERSION or not JOB_ID.fullmatch(str(job.get("job_id", ""))):
+        raise WorkspaceStateError("The preparation record can't be read. Start preparation again.")
+    return job
+
+
+def summary(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
+    """The compact job status for lists: one small file read, nothing else."""
+    try:
+        path = root.joinpath(*application["path"].split("/"), ".drafting", JOB_FILE)
+        if not path.is_file():
+            return None
+        job = _read_job(root, application)
+    except WorkspaceStateError, OSError, KeyError:
+        return None
+    if job is None:
+        return None
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "progress": _progress(job),
+        "questions": sum(1 for row in job.get("blockers", []) if not row.get("resolved")),
+        "updated_at": job["updated_at"],
+    }
+
+
+def _progress(job: dict[str, Any]) -> dict[str, int]:
+    return {
+        "done": sum(1 for step in job["steps"] if step["status"] in FINISHED),
+        "total": len(job["steps"]),
+    }
+
+
+def _new_job(application: dict[str, Any], trigger: str, package_hash: str | None) -> dict[str, Any]:
+    now = utc_now()
+    posting = application.get("posting") or {}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "job_id": "prep_" + secrets.token_hex(8),
+        "application_id": application["application_id"],
+        "status": "running",
+        "attempt": secrets.token_hex(8),
+        "trigger": trigger,
+        "created_at": now,
+        "updated_at": now,
+        "based_on": {
+            "application_updated_at": application["updated_at"],
+            "posting_sha256": applications.posting_digest(posting.get("text")),
+            "package_hash": package_hash,
+        },
+        "ai": None,
+        "resume_choice": None,
+        # The résumé PDF preparation put in the package: {"path", "field_id"} or None.
+        "auto_attach": None,
+        "cancel_requested": False,
+        "paused": None,
+        "error": None,
+        "blockers": [],
+        "suggestions": [],
+        "steps": [
+            {
+                "id": identifier,
+                "title": title,
+                "ai": ai,
+                "status": "pending",
+                "message": "",
+                "needs_review": False,
+                "produced": {},
+                "started_at": None,
+                "finished_at": None,
+            }
+            for identifier, title, ai in STEPS
+        ],
+    }
+
+
+def _step(job: dict[str, Any], identifier: str) -> dict[str, Any]:
+    return next(step for step in job["steps"] if step["id"] == identifier)
+
+
+def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool = False) -> None:
+    """Mark question blockers answered when the package now holds an answer. Reads only."""
+    open_questions = [row for row in job["blockers"] if row["kind"] == "question" and not row["resolved"]]
+    if not open_questions:
+        return
+    try:
+        package = drafting.read(root, job["application_id"])["package"] or {}
+    except WorkspaceStateError:
+        return
+    answers = package.get("answers", {})
+    fields = {field["id"]: field for field in package.get("fields", [])} if include_options else {}
+    for row in open_questions:
+        if answers.get(row["field_id"]):
+            row.update(resolved=True, resolution="answered")
+        field = fields.get(row["field_id"])
+        if field and field.get("options"):
+            row["options"] = [{"label": label} for label in _choice_labels(field)]
+
+
+def _choice_labels(field: dict[str, Any]) -> list[str]:
+    return [item["label"] for item in drafting._choice_options(field) if item["label"]]
+
+
+def _links(job: dict[str, Any]) -> dict[str, Any]:
+    tailor = _step(job, "tailor")["produced"]
+    attach = _step(job, "attach")["produced"]
+    documents = _step(job, "documents")["produced"]
+    answers = _step(job, "answers")["produced"]
+    package = _step(job, "package")["produced"]
+    scan = _step(job, "form_scan")["produced"]
+    return {
+        "resume_version": (
+            {"version_id": tailor["version_id"], "label": tailor.get("label")}
+            if tailor.get("version_id")
+            else None
+        ),
+        "resume_pdf": attach.get("path"),
+        "document": documents.get("document"),
+        "package_hash": package.get("package_hash"),
+        "answers": answers.get("answered", 0),
+        "unscanned": bool(scan.get("unscanned")),
+    }
+
+
+def view(root: Path, job: dict[str, Any], *, active: bool) -> dict[str, Any]:
+    hidden = {"attempt", "schema_version", "auto_attach", "student_attachment"}
+    shown = {key: value for key, value in job.items() if key not in hidden}
+    shown["blockers"] = [dict(row) for row in job["blockers"]]
+    _resolve_blockers(root, shown, include_options=True)
+    shown["questions"] = [row for row in shown["blockers"] if not row["resolved"]]
+    shown["progress"] = _progress(job)
+    shown["active"] = active
+    shown["cancel_requested"] = bool(job.get("cancel_requested")) and active
+    shown["links"] = _links(job)
+    return shown
+
+
+# ---------- the guarded provider ----------
+
+
+class _Guarded:
+    """The provider, refusing each call once the job was cancelled or replaced."""
+
+    def __init__(self, provider: OpenAI, guard: Callable[[], None]) -> None:
+        self._provider = provider
+        self._guard = guard
+
+    def status(self) -> dict[str, Any]:
+        return self._provider.status()
+
+    def models(self, source: str) -> list[str]:
+        self._guard()
+        return self._provider.models(source)
+
+    def respond(self, source: str, body: dict[str, Any]) -> dict[str, Any]:
+        self._guard()
+        return self._provider.respond(source, body)
+
+
+def _pause_reason(exc: ProviderError) -> str:
+    text = str(exc).casefold()
+    if "usage limit" in text or "limited the request" in text:
+        return "usage_limit"
+    if exc.status in (401, 403) or "reconnect" in text or "connect chatgpt" in text or "sign-in" in text:
+        return "sign_in_expired"
+    return "provider_error"
+
+
+def _fetch_posting(root: Path, url: str) -> dict[str, Any]:
+    """Read a role link's page locally, without AI (Opportunity Discovery's reader)."""
+    return posting_reader._fetch(root, url)
+
+
+# ---------- the manager ----------
+
+
+_MANAGERS: dict[str, Preparations] = {}
+_MANAGERS_LOCK = threading.Lock()
+
+
+def manager_for(root: Path) -> Preparations:
+    """The one manager for this workspace in this process."""
+    resolved, _metadata = require_workspace(root)
+    with _MANAGERS_LOCK:
+        key = str(resolved).casefold()
+        if key not in _MANAGERS:
+            _MANAGERS[key] = Preparations(resolved)
+        return _MANAGERS[key]
+
+
+class Preparations:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.provider = OpenAI(root)
+        self._lock = threading.RLock()
+        self._threads: dict[str, threading.Thread] = {}
+        self._stops: dict[str, threading.Event] = {}
+
+    def write_lock(self, application_id: str) -> AbstractContextManager[None]:
+        """Held by the worker from its last check through a write, and by `cancel`.
+
+        A workspace lock, so it holds across server processes: a cancel either comes before
+        the check, which then stops the write, or after the write has finished. Never held
+        during a model call.
+        """
+        return workspace_lock(self.root, f"preparation-write-{application_id}")
+
+    # ----- reading -----
+
+    def active(self, application_id: str) -> bool:
+        thread = self._threads.get(application_id)
+        return bool(thread and thread.is_alive())
+
+    def get(self, application_id: str) -> dict[str, Any]:
+        application = applications.find_application(self.root, application_id)
+        job = _read_job(self.root, application)
+        status = self.provider.status()
+        return {
+            "job": None if job is None else view(self.root, job, active=self.active(application_id)),
+            "auto_prepare": auto_prepare_enabled(self.root),
+            "ai_connected": bool(status["chatgpt"] or status["api_key"]),
+        }
+
+    def wait(self, application_id: str, timeout: float = 120.0) -> None:
+        """Wait for the worker to finish (tests and shutdown)."""
+        thread = self._threads.get(application_id)
+        if thread is not None:
+            thread.join(timeout)
+
+    # ----- writing the job file -----
+
+    def _change(
+        self, application: dict[str, Any], change: Callable[[dict[str, Any]], None], *, attempt: str | None
+    ) -> dict[str, Any]:
+        """Read, change and save the job under the state lock. With `attempt`, only that run may write."""
+        with workspace_lock(self.root, STATE_LOCK):
+            job = _read_job(self.root, application)
+            if job is None or (attempt is not None and job.get("attempt") != attempt):
+                raise PreparationStopped("This preparation was replaced.")
+            change(job)
+            job["updated_at"] = utc_now()
+            atomic_json(_job_path(self.root, application), job)
+            return job
+
+    # ----- starting -----
+
+    def auto_start(self, application_id: str, *, source: str | None = None, model: str | None = None) -> None:
+        """Start preparation after an application is created, if AI is connected and it is on."""
+        status = self.provider.status()
+        if not auto_prepare_enabled(self.root) or not (status["chatgpt"] or status["api_key"]):
+            return
+        self.start(application_id, trigger="automatic", source=source, model=model)
+
+    def start(
+        self,
+        application_id: str,
+        *,
+        trigger: str = "student",
+        source: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Start one job, or return the one there is. A cancelled job is replaced by a new one."""
+        with self._lock:
+            application = applications.find_application(self.root, application_id)
+            existing = _read_job(self.root, application)
+            if existing is not None and existing["status"] != "cancelled":
+                return self.get(application_id)
+            run_lock = self._run_lock(application_id)
+            if run_lock is None:
+                return self.get(application_id)
+            try:
+                view_now = drafting.read(self.root, application_id)
+                job = _new_job(application, trigger, view_now["hash"])
+                if source and model:
+                    job["ai"] = {"source": source, "model": model}
+                with workspace_lock(self.root, STATE_LOCK):
+                    # Another server may have started, run or replaced a job since it was read.
+                    stale = _identity(_read_job(self.root, application)) != _identity(existing)
+                    if not stale:
+                        atomic_json(_job_path(self.root, application), job)
+            except BaseException:
+                run_lock.__exit__(None, None, None)
+                raise
+            if stale:
+                run_lock.__exit__(None, None, None)
+                return self.get(application_id)
+            self._launch(application, job["attempt"], run_lock)
+            return self.get(application_id)
+
+    def retry(
+        self,
+        application_id: str,
+        *,
+        source: str | None = None,
+        model: str | None = None,
+        job_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run again only the steps that are not done. Finished steps, and their AI calls, stay."""
+        with self._lock:
+            application = applications.find_application(self.root, application_id)
+            job = _read_job(self.root, application)
+            _same_job(job, job_id)
+            if job is None:
+                raise WorkspaceStateError("There is no preparation to retry. Start one first.")
+            # A job marked running with no worker here is continued only if no other process
+            # holds its run lock (`_continue` checks).
+            if self.active(application_id):
+                return self.get(application_id)
+            if job["status"] == "ready_for_review":
+                raise WorkspaceStateError(
+                    "Preparation already finished. The package is ready for your review."
+                )
+            return self._continue(
+                application,
+                source=source,
+                model=model,
+                expect=_identity(job),
+                explicit=True,
+                job_id=job_id,
+            )
+
+    def _continue(
+        self,
+        application: dict[str, Any],
+        *,
+        source: str | None = None,
+        model: str | None = None,
+        reset: tuple[str, ...] = (),
+        expect: tuple[str, str, str] | None = None,
+        resume_choice: str | None = None,
+        busy: str | None = None,
+        explicit: bool = False,
+        job_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run the steps that are not finished, with the steps in `reset` and their dependents.
+
+        With `expect`, only the job that was read is continued. With `job_id`, another job
+        raises `PreparationChanged`. With `busy`,
+        a job another server is running raises it. `explicit` is the student's Retry: only it
+        calls again a model call whose outcome is unknown.
+        """
+        application_id = application["application_id"]
+        run_lock = self._run_lock(application_id)
+        if run_lock is None:
+            if busy is not None:
+                raise WorkspaceStateError(busy)
+            return self.get(application_id)
+        attempt = secrets.token_hex(8)
+
+        def change(job: dict[str, Any]) -> None:
+            _same_job(job, job_id)
+            if expect is not None and _identity(job) != expect:
+                raise _Stale
+            if resume_choice is not None:
+                job["resume_choice"] = {"version_id": resume_choice, "do_myself": False}
+                for row in job["blockers"]:
+                    if row["kind"] == "resume":
+                        row.update(resolved=True, resolution="answered")
+            unfinished = {step["id"] for step in job["steps"] if step["status"] not in FINISHED}
+            again = set(unfinished) | set(reset)
+            waiting = list(again)
+            while waiting:
+                for dependent in DEPENDENTS.get(waiting.pop(), ()):
+                    if dependent not in again:
+                        again.add(dependent)
+                        waiting.append(dependent)
+            for step in job["steps"]:
+                if step["id"] not in again:
+                    continue
+                if step["id"] in reset or step["id"] not in unfinished:
+                    step["produced"] = {}
+                elif explicit and step["produced"].get("in_flight"):
+                    step["produced"]["retry_allowed"] = True
+                step.update(status="pending", message="", needs_review=False)
+            job.update(status="running", attempt=attempt, cancel_requested=False, paused=None, error=None)
+            if source and model:
+                job["ai"] = {"source": source, "model": model}
+
+        try:
+            if resume_choice is not None:
+                _same_job(_read_job(self.root, application), job_id)
+                drafting.reset_resume_choice(
+                    self.root, application_id, guard=lambda: self.write_lock(application_id)
+                )
+            self._change(application, change, attempt=None)
+        except _Stale:
+            run_lock.__exit__(None, None, None)
+            return self.get(application_id)
+        except BaseException:
+            run_lock.__exit__(None, None, None)
+            raise
+        self._launch(application, attempt, run_lock)
+        return self.get(application_id)
+
+    def _run_lock(self, application_id: str) -> AbstractContextManager[None] | None:
+        lock = workspace_lock(self.root, f"preparation-run-{application_id}", wait=0)
+        try:
+            lock.__enter__()
+        except WorkspaceStateError:
+            return None
+        return lock
+
+    def _launch(
+        self, application: dict[str, Any], attempt: str, run_lock: AbstractContextManager[None]
+    ) -> None:
+        application_id = application["application_id"]
+        stop = threading.Event()
+        self._stops[application_id] = stop
+
+        def work() -> None:
+            try:
+                _Worker(self, application_id, attempt, stop).run()
+            finally:
+                run_lock.__exit__(None, None, None)
+
+        thread = threading.Thread(target=work, name=f"prepare-{application_id}", daemon=True)
+        self._threads[application_id] = thread
+        thread.start()
+
+    # ----- the student's controls -----
+
+    def cancel(self, application_id: str, *, job_id: str | None = None) -> dict[str, Any]:
+        """Cancel now. Nothing the job hasn't saved yet is written, and no step runs after this.
+
+        A new attempt ID ends the worker's right to write; the write lock makes sure no write it
+        already checked, in any server process, is still under way when this returns. It does
+        not wait for other applications' drafting work. Only the job that was read (or
+        `job_id`) is cancelled: one that replaced it meanwhile raises `PreparationChanged`.
+        """
+        with self._lock:
+            application = applications.find_application(self.root, application_id)
+            job = _read_job(self.root, application)
+            _same_job(job, job_id)
+            if job is None:
+                raise WorkspaceStateError("There is no preparation to cancel.")
+            if job["status"] in {"ready_for_review", "cancelled"}:
+                return self.get(application_id)
+            target = job["job_id"]
+            active = self.active(application_id)
+
+            def stopped(job: dict[str, Any]) -> None:
+                _same_job(job, target)
+                if job["status"] in {"ready_for_review", "cancelled"}:
+                    return  # It finished meanwhile.
+                for step in job["steps"]:
+                    if step["status"] == "running":
+                        step.update(status="pending", message="Cancelled before this step finished.")
+                job.update(status="cancelled", cancel_requested=active, attempt=secrets.token_hex(8))
+
+            with self.write_lock(application_id):
+                self._change(application, stopped, attempt=None)
+            if active:
+                self._stops[application_id].set()
+            return self.get(application_id)
+
+    def answer(
+        self,
+        application_id: str,
+        blocker_id: str,
+        *,
+        value: str | None = None,
+        do_myself: bool = False,
+        job_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Supply a missing fact for a required question, or keep it for the student to do.
+
+        Only the job that was read (or `job_id`) is answered. It is checked again under the
+        write lock just before the package changes, and again before the job does: a job that
+        replaced it raises `PreparationChanged` and nothing is written.
+        """
+        with self._lock:
+            application = applications.find_application(self.root, application_id)
+            job = _read_job(self.root, application)
+            _same_job(job, job_id)
+            if job is None:
+                raise WorkspaceStateError("There is no preparation for this application.")
+            blocker = next((row for row in job["blockers"] if row["id"] == blocker_id), None)
+            if blocker is None:
+                raise WorkspaceStateError("That question isn't part of this preparation.")
+            if not do_myself and not (isinstance(value, str) and value.strip()):
+                raise WorkspaceStateError("Enter an answer, or choose to do this yourself.")
+            if blocker["kind"] != "question" and not do_myself:
+                raise WorkspaceStateError("Choose a starting résumé, or choose to prepare it yourself.")
+            target = job["job_id"]
+
+            @contextmanager
+            def still_this_job() -> Iterator[None]:
+                with self.write_lock(application_id):
+                    current = _read_job(self.root, application)
+                    _same_job(current, target)
+                    assert current is not None
+                    if not any(row["id"] == blocker_id for row in current["blockers"]):
+                        raise PreparationChanged
+                    yield
+
+            if blocker["kind"] == "question":
+                _save_answer(
+                    self.root,
+                    application_id,
+                    blocker["field_id"],
+                    value,
+                    do_myself=do_myself,
+                    guard=still_this_job,
+                )
+            resolution = "do_myself" if do_myself else "answered"
+
+            def change(job: dict[str, Any]) -> None:
+                _same_job(job, target)
+                for row in job["blockers"]:
+                    if row["id"] == blocker_id:
+                        row.update(resolved=True, resolution=resolution)
+                if blocker["kind"] == "resume":
+                    job["resume_choice"] = {"version_id": None, "do_myself": True}
+
+            job = self._change(application, change, attempt=None)
+            _resolve_blockers(self.root, job)
+            # While the job runs, its worker picks the answer up before it finishes. A job
+            # already waiting continues now; its worker, if any, is only exiting.
+            if job["status"] == "waiting_for_student" and all(row["resolved"] for row in job["blockers"]):
+                self.wait(application_id, timeout=10.0)
+                return self._continue(application, expect=_identity(job), job_id=target)
+            return self.get(application_id)
+
+    def choose_resume(
+        self, application_id: str, version_id: str, *, job_id: str | None = None
+    ) -> dict[str, Any]:
+        """Tailor from another starting résumé: only the résumé steps run again.
+
+        The choice is saved together with the reset, under the run lock, so it is refused
+        while any server runs the job instead of being saved where the running job won't see it.
+        With `job_id`, another job raises `PreparationChanged`.
+        """
+        with self._lock:
+            application = applications.find_application(self.root, application_id)
+            if version_id not in {row["id"] for row in _pinned(self.root)}:
+                raise WorkspaceStateError("Choose one of your pinned résumé versions.")
+            existing = _read_job(self.root, application)
+            _same_job(existing, job_id)
+            if self.active(application_id):
+                raise WorkspaceStateError(BUSY)
+            if existing is None:
+                view_now = drafting.read(self.root, application_id)
+                job = _new_job(application, "student", view_now["hash"])
+                with workspace_lock(self.root, STATE_LOCK):
+                    if _read_job(self.root, application) is None:
+                        atomic_json(_job_path(self.root, application), {**job, "status": "cancelled"})
+                existing = job
+            # The choice is for the job seen here, even when the client named none: one that
+            # replaced it before the run lock is taken raises `PreparationChanged`.
+            observed = existing["job_id"]
+
+            return self._continue(
+                application,
+                reset=("resume_choice", "tailor", "attach", "package"),
+                resume_choice=version_id,
+                busy=BUSY,
+                job_id=observed,
+            )
+
+
+def _pinned(root: Path) -> list[dict[str, str]]:
+    if not (root / DB_RELATIVE).is_file():
+        return []
+    return tailoring.options(root)
+
+
+def _save_answer(
+    root: Path,
+    application_id: str,
+    field_id: str,
+    value: str | None,
+    *,
+    do_myself: bool,
+    guard: drafting.Guard | None = None,
+) -> None:
+    """The student's answer to a question preparation asked, saved through the package's guards.
+
+    It is bound to the field as it was when the question was asked, empty: if the student
+    filled it on the application page meanwhile, their value stays and this answer becomes a
+    recoverable suggestion. A confirmed package is never changed. `guard` is entered just
+    before the package is written.
+    """
+    entered = drafting.STUDENT if do_myself else str(value).strip()
+    for _attempt in range(3):
+        current = drafting.read(root, application_id)
+        package = current["package"]
+        if not package:
+            raise WorkspaceStateError("Scan the form before answering its questions.")
+        if current["confirmed"]:
+            raise WorkspaceStateError(CONFIRMED_PACKAGE)
+        field = next((row for row in package["fields"] if row["id"] == field_id), None)
+        if field is None:
+            raise WorkspaceStateError("That question isn't on the current form. Reload it and try again.")
+        text = entered
+        if field.get("options") and not do_myself:
+            mapped = drafting._map_choice(field, entered)
+            if mapped is None:
+                choices = ", ".join(_choice_labels(field))
+                raise WorkspaceStateError(f"Choose an unambiguous option from the form ({choices}).")
+            text = mapped
+        newer = package["answers"].get(field_id)
+        if newer:
+            if newer != text:
+                drafting.suggest(
+                    root, application_id, field_id, text, "edited_during_preparation", guard=guard
+                )
+            return
+        try:
+            # The expected hash keeps the field as read (empty) until this write.
+            drafting.edit(
+                root,
+                application_id,
+                current["hash"],
+                {field_id: text},
+                [item["path"] for item in package["files"]],
+                None,
+                None,
+                keep_confirmed=True,
+                guard=guard,
+            )
+            return
+        except drafting.PackageConfirmed:
+            raise WorkspaceStateError(CONFIRMED_PACKAGE) from None
+        except WorkspaceStateError as exc:
+            if "package changed" not in str(exc):
+                raise
+    raise WorkspaceStateError("The package kept changing. Reload it and answer again.")
+
+
+# ---------- the worker ----------
+
+
+class _Worker:
+    def __init__(self, manager: Preparations, application_id: str, attempt: str, stop: threading.Event):
+        self.manager = manager
+        self.root = manager.root
+        self.application_id = application_id
+        self.attempt = attempt
+        self.stop = stop
+        self.paused: dict[str, Any] | None = None
+        self.ai: tuple[str, str] | None = None
+        self.provider = cast(OpenAI, _Guarded(manager.provider, self.guard))
+
+    # ----- guards -----
+
+    def guard(self) -> None:
+        if self.stop.is_set():
+            raise PreparationStopped("Preparation was cancelled.")
+        application = applications.find_application(self.root, self.application_id)
+        job = _read_job(self.root, application)
+        if job is None or job.get("attempt") != self.attempt or job.get("cancel_requested"):
+            raise PreparationStopped("Preparation was cancelled.")
+
+    @contextmanager
+    def guarded(self) -> Iterator[None]:
+        """Check, then hold the write lock through the write, so no cancel comes in between.
+
+        Passed as `guard` to every function preparation writes through. Each enters it after
+        its own lock, just before it saves, so this lock is never held while waiting for
+        another (see `Preparations.write_lock`).
+        """
+        with self.manager.write_lock(self.application_id):
+            self.guard()
+            yield
+
+    def _application(self) -> dict[str, Any]:
+        return applications.find_application(self.root, self.application_id)
+
+    def _job(self) -> dict[str, Any]:
+        job = _read_job(self.root, self._application())
+        if job is None or job.get("attempt") != self.attempt:
+            raise PreparationStopped("This preparation was replaced.")
+        return job
+
+    def _change(self, change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        return self.manager._change(self._application(), change, attempt=self.attempt)
+
+    # ----- running -----
+
+    def run(self) -> None:
+        try:
+            # A second pass runs the steps that were blocked on questions the student answered
+            # while this run was going.
+            for _pass in range(3):
+                for identifier, _title, ai in STEPS:
+                    job = self._job()
+                    if self.stop.is_set() or job.get("cancel_requested"):
+                        self._finish(cancelled=True)
+                        return
+                    step = _step(job, identifier)
+                    if step["status"] != "pending":
+                        continue  # Finished, or left blocked, paused or failed in this run.
+                    self._run_step(job, identifier, ai)
+                if not self._finish(cancelled=False):
+                    return
+            self._change(
+                lambda job: job.update(
+                    status="interrupted", error="Your answers kept changing during preparation. Retry it."
+                )
+            )
+        except PreparationStopped:
+            with suppress(WorkspaceStateError, OSError):
+                self._finish(cancelled=True)
+        except Exception as exc:  # The job must end in a state the student can act on.
+            message = (
+                str(exc) if isinstance(exc, WorkspaceStateError) else "Preparation stopped unexpectedly."
+            )
+
+            def failed(job: dict[str, Any]) -> None:
+                for step in job["steps"]:
+                    if step["status"] == "running":
+                        step.update(status="failed", message=message[:500], finished_at=utc_now())
+                job.update(status="failed", error=message[:500])
+
+            with suppress(WorkspaceStateError, OSError):
+                self._change(failed)
+
+    def _run_step(self, job: dict[str, Any], identifier: str, ai: bool) -> None:
+        def started(job: dict[str, Any]) -> None:
+            _step(job, identifier).update(
+                status="running", message="", started_at=utc_now(), finished_at=None
+            )
+
+        self._change(started)
+        handler: Callable[[dict[str, Any]], Outcome] = getattr(self, "_" + identifier)
+        try:
+            outcome = handler(self._job())
+        except PreparationStopped:
+            raise
+        except _Paused:
+            assert self.paused is not None
+            outcome = Outcome("paused", self.paused["message"])
+        except ProviderError as exc:
+            self._pause(_pause_reason(exc), str(exc))
+            outcome = Outcome("paused", str(exc))
+        except (WorkspaceStateError, OSError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, WorkspaceStateError) else "This step could not finish."
+            outcome = Outcome("failed", message[:500])
+
+        def finished(job: dict[str, Any]) -> None:
+            current = _step(job, identifier)
+            produced = outcome.produced
+            in_flight = current["produced"].get("in_flight")
+            if outcome.status == "failed" and in_flight and "in_flight" not in produced:
+                # The model call may have finished before this error: keep its run ID, so the
+                # next run looks for its saved receipt before calling again.
+                produced = {**produced, "in_flight": in_flight}
+            current.update(
+                status=outcome.status,
+                message=outcome.message,
+                needs_review=outcome.needs_review,
+                produced=produced,
+                finished_at=utc_now(),
+            )
+            if outcome.blockers is not None:
+                kind = "question" if identifier == "answers" else "resume"
+                earlier = {row["id"]: row for row in job["blockers"] if row["resolved"]}
+                job["blockers"] = [row for row in job["blockers"] if row["kind"] != kind] + [
+                    earlier.get(row["id"], row) for row in outcome.blockers
+                ]
+            if outcome.status == "paused" and self.paused is not None:
+                steps = (job.get("paused") or {}).get("steps", [])
+                job["paused"] = {**self.paused, "steps": list(dict.fromkeys([*steps, identifier]))}
+            if "suggestion" in outcome.produced:
+                job["suggestions"] = [
+                    *job.get("suggestions", []),
+                    {"step": identifier, **outcome.produced["suggestion"]},
+                ]
+
+        self._change(finished)
+
+    def _need_ai(self) -> None:
+        """Connect once per run, or raise `_Paused` when AI isn't available."""
+        if self.paused is None and self.ai is None:
+            self._connect(self._job())
+        if self.paused is not None:
+            raise _Paused
+
+    def _connect(self, job: dict[str, Any]) -> None:
+        """Choose the connection and model once per run; pause when AI isn't available."""
+        if self.ai is not None:
+            return
+        status = self.provider.status()
+        chosen = job.get("ai") or {}
+        source = chosen.get("source")
+        if not (source and status.get(source)):
+            source = "chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None
+        if source is None:
+            reason = "sign_in_expired" if status.get("chatgpt_signed_in") else "no_provider"
+            message = status.get("error") if reason == "sign_in_expired" else None
+            self._pause(reason, message or NO_PROVIDER)
+            return
+        model = chosen.get("model") if chosen.get("source") == source else None
+        if not model:
+            models = self.provider.models(source)
+            model = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
+            if model is None:
+                raise ProviderError("The AI connection offers no model to prepare applications with.")
+        self.ai = (source, model)
+        ai = {"source": source, "model": model}
+        self._change(lambda job: job.update(ai=ai))
+
+    def _pause(self, reason: str, message: str) -> None:
+        if self.paused is None:
+            self.paused = {"reason": reason, "message": message}
+
+    def _ai_run(self, kind: str) -> Run:
+        self._need_ai()
+        assert self.ai is not None
+        return Run(self.root, kind, *self.ai)
+
+    def _finish(self, *, cancelled: bool) -> bool:
+        """Record how the run ended. True when answered questions unblocked steps to run now."""
+        again = False
+
+        def finish(job: dict[str, Any]) -> None:
+            nonlocal again
+            if cancelled:
+                for step in job["steps"]:
+                    if step["status"] == "running":
+                        step.update(status="pending", message="Cancelled before this step finished.")
+                job.update(status="cancelled", cancel_requested=False)
+                return
+            _resolve_blockers(self.root, job)
+            failed = next((step for step in job["steps"] if step["status"] == "failed"), None)
+            blocked = [step for step in job["steps"] if step["status"] == "blocked"]
+            if failed is not None:
+                unknown = failed["produced"].get("unknown_outcome")
+                job.update(
+                    status="interrupted" if unknown else "failed", error=failed["message"] or "A step failed."
+                )
+            elif any(step["status"] == "paused" for step in job["steps"]):
+                job["status"] = "paused"
+                if job.get("paused"):
+                    job["paused"]["steps"] = [s["id"] for s in job["steps"] if s["status"] == "paused"]
+            elif any(not row["resolved"] for row in job["blockers"]):
+                job["status"] = "waiting_for_student"
+            elif blocked:
+                # The student answered everything while this run went on: run those steps now.
+                for step in blocked:
+                    step.update(status="pending", message="", needs_review=False)
+                again = True
+            else:
+                job["status"] = "ready_for_review"
+
+        self.manager._change(self._application(), finish, attempt=self.attempt)
+        return again
+
+    # ----- steps -----
+
+    def _posting(self, job: dict[str, Any]) -> Outcome:
+        application = self._application()
+        if application["posting"]:
+            text = application["posting"]["text"]
+            source = "the board" if application["opportunity_id"] else "this application"
+            return Outcome(
+                "done",
+                f"Using the posting saved from {source}.",
+                {"posting_sha256": applications.posting_digest(text), "source": "saved"},
+            )
+        if not application["link"]:
+            return Outcome(
+                "skipped",
+                "There is no posting or link. Paste the posting on the application page for better drafts.",
+            )
+        self.guard()
+        try:
+            fetched = _fetch_posting(self.root, application["link"])
+        except Exception as exc:  # An unreadable page leaves the posting to the student.
+            reason = str(exc) if isinstance(exc, WorkspaceStateError) else "the page couldn't be read"
+            return Outcome(
+                "skipped",
+                f"The posting couldn't be read from the link ({reason[:300]}). "
+                "Paste it on the application page.",
+            )
+        text = str(fetched.get("text") or "").strip()[: applications.MAX_POSTING]
+        if not text:
+            return Outcome(
+                "skipped", "The link's page had no posting text. Paste it on the application page."
+            )
+        saved = applications.set_posting(
+            self.root, self.application_id, text, keep_existing=True, guard=self.guarded
+        )
+        return Outcome(
+            "done",
+            "Read the posting from the role link and saved a copy.",
+            {"posting_sha256": applications.posting_digest(saved["posting"]["text"]), "source": "link"},
+        )
+
+    def _form_scan(self, job: dict[str, Any]) -> Outcome:
+        application = self._application()
+        current = drafting.read(self.root, self.application_id)
+        package = current["package"]
+        if (
+            package
+            and package["url"] == application["link"]
+            and (
+                current["confirmed"]
+                or not any(drafting._question_needs_scan(field) for field in package["fields"])
+            )
+        ):
+            return Outcome(
+                "done",
+                "Using the form scanned earlier.",
+                {"package_hash": current["hash"], "field_count": len(package["fields"])},
+            )
+        if not application["link"]:
+            return Outcome(
+                "skipped",
+                "Unscanned: there is no application link. Preparation continued without the form.",
+                {"unscanned": True},
+            )
+        self.guard()
+        try:
+            scanned = drafting.snapshot(
+                self.root,
+                self.application_id,
+                application["link"],
+                guard=self.guarded,
+                expected=current["hash"],
+                keep_confirmed=True,
+            )
+        except PreparationStopped:
+            raise
+        except drafting.PackageConfirmed:
+            return Outcome(
+                "done",
+                "Your confirmed package was left unchanged, so the form wasn't scanned again. "
+                "Scan it from the application page if the form changed.",
+                {"package_hash": drafting.read(self.root, self.application_id)["hash"]},
+                needs_review=True,
+            )
+        except Exception as exc:  # Any failure to read the form leaves it unscanned.
+            reason = str(exc) if isinstance(exc, WorkspaceStateError) else "the page couldn't be read"
+            return Outcome(
+                "skipped",
+                f"Unscanned: the form couldn't be read automatically ({reason[:300]}). "
+                "Preparation continued; you can scan it from the application page.",
+                {"unscanned": True},
+            )
+        return Outcome(
+            "done",
+            f"Scanned the form: {len(scanned['package']['fields'])} fields.",
+            {"package_hash": scanned["hash"], "field_count": len(scanned["package"]["fields"])},
+        )
+
+    def _resume_choice(self, job: dict[str, Any]) -> Outcome:
+        choice = job.get("resume_choice") or {}
+        if choice.get("do_myself"):
+            return Outcome("skipped", "You'll prepare the résumé yourself.", {"do_myself": True})
+        pinned = _pinned(self.root)
+        labels = {row["id"]: row["label"] for row in pinned}
+        linked = (self._application().get("resume") or {}).get("version_id")
+        for version_id, how, message in (
+            (choice.get("version_id"), "student", "Starting from the résumé you chose."),
+            (linked, "linked", "Starting from the résumé linked to this application."),
+            (
+                pinned[0]["id"] if len(pinned) == 1 else None,
+                "only_pinned",
+                "Starting from your pinned résumé.",
+            ),
+        ):
+            if version_id and version_id in labels:
+                return Outcome(
+                    "done",
+                    message,
+                    {"version_id": version_id, "label": labels[version_id], "how": how},
+                    blockers=[],
+                )
+        if pinned:
+            return Outcome(
+                "done",
+                f"The AI will start from the closest of your {len(pinned)} pinned résumés.",
+                {"version_id": None, "how": "ai", "candidates": len(pinned)},
+                blockers=[],
+            )
+        blocker = {
+            "id": "resume",
+            "kind": "resume",
+            "field_id": None,
+            "label": "Choose a starting résumé",
+            "message": (
+                "Pin a résumé version in Résumés, then choose it here, or prepare the résumé yourself."
+            ),
+            "resolved": False,
+            "resolution": None,
+        }
+        return Outcome("blocked", "No pinned résumé to start from.", blockers=[blocker])
+
+    def _tailor(self, job: dict[str, Any]) -> Outcome:
+        chosen = _step(job, "resume_choice")
+        if chosen["produced"].get("do_myself"):
+            return Outcome("skipped", "You'll prepare the résumé yourself.")
+        if chosen["status"] != "done":
+            return _after(chosen, "résumé")
+        starter = chosen["produced"].get("version_id")
+        application = self._application()
+        posting_hash = drafting.digest((application.get("posting") or {}).get("text") or "")
+        current = tailoring.read(self.root, self.application_id)
+        proposal = current["proposal"]
+        reused = bool(
+            proposal
+            and proposal.get("posting_hash") == posting_hash
+            and (starter is None or proposal.get("starting_point") == starter)
+        )
+        produced: dict[str, Any] = {}
+        if not reused:
+            run = self._ai_run("resume-tailoring")
+            try:
+                proposal = tailoring.tailor(
+                    self.provider,
+                    run,
+                    self.application_id,
+                    starter,
+                    guard=self.guarded,
+                    keep_newer=True,
+                    expected=current["binding"],
+                )
+            except tailoring.ProposalChanged as exc:
+                run.finish(output="The student's newer résumé proposal was kept.")
+                return Outcome(
+                    "done",
+                    "You made a résumé proposal while preparation ran, so yours was kept. "
+                    "The AI proposal is saved here as a suggestion.",
+                    {
+                        "run_id": run.data["id"],
+                        "suggestion": {"title": "AI résumé proposal", "proposal": exc.proposal},
+                    },
+                    needs_review=True,
+                )
+            except BaseException as exc:
+                run.finish(
+                    error=str(exc) if isinstance(exc, WorkspaceStateError) else "The résumé proposal failed."
+                )
+                raise
+            run.finish(output="The tailored résumé is ready for student review.")
+            produced["run_id"] = run.data["id"]
+        assert proposal is not None
+        produced.update(
+            starting_point=proposal["starting_point"],
+            questions=list((proposal.get("plan") or {}).get("questions") or [])[:10],
+        )
+        if proposal.get("saved"):
+            saved = proposal["saved"]
+        elif not proposal.get("preview") or proposal["checks"]["errors"]:
+            problem = (proposal["checks"]["errors"] or ["The proposal can't be previewed."])[0]
+            return Outcome(
+                "done",
+                f"The tailored résumé needs your review before it can be saved: {problem}",
+                produced,
+                needs_review=True,
+            )
+        else:
+            binding = tailoring._binding(proposal)
+            saved = tailoring.save_for_review(self.root, self.application_id, binding, guard=self.guarded)
+        version_id = saved["version"]
+        with Studio(self.root) as studio:
+            label = resume_label(studio.version(version_id))
+        self._link_tailored(proposal["starting_point"], version_id, label)
+        reviews = list(saved.get("wording_reviews") or [])
+        message = "Saved a new tailored résumé version. Your original is unchanged."
+        if reviews:
+            message += f" {len(reviews)} wording change(s) are waiting for your review."
+        return Outcome(
+            "done",
+            message,
+            {**produced, "version_id": version_id, "label": label, "wording_reviews": reviews},
+            needs_review=bool(reviews),
+        )
+
+    def _link_tailored(self, starting_point: str, version_id: str, label: str) -> None:
+        """Link the tailored version when the application links none, or the version it started from."""
+        current = (self._application().get("resume") or {}).get("version_id")
+        if current not in (None, starting_point):
+            return
+        with suppress(applications.ApplicationError):
+            applications.link_resume(
+                self.root, self.application_id, version_id, label, expected=current, guard=self.guarded
+            )
+
+    def _documents(self, job: dict[str, Any]) -> Outcome:
+        application = self._application()
+        package = drafting.read(self.root, self.application_id)["package"] or {}
+        asked = any(
+            _DOCUMENT.search(" ".join([row.get("label", ""), row.get("description", "")]))
+            for row in package.get("fields", [])
+        ) or bool(_DOCUMENT.search((application.get("posting") or {}).get("text") or ""))
+        if not asked:
+            return Outcome("skipped", "The posting and form don't ask for a cover letter or other document.")
+        existing = application_drafts.get(self.root, self.application_id)["document"]
+        if existing:
+            return Outcome(
+                "done",
+                "Kept the document draft that's already here.",
+                {"document": {"title": existing.get("title"), "origin": existing.get("origin")}},
+            )
+        run = self._ai_run("application-document")
+        try:
+            result = application_drafts.generate(
+                self.provider,
+                run,
+                self.application_id,
+                DOCUMENT_INSTRUCTION,
+                expected_state={},
+                guard=self.guarded,
+            )
+        except application_drafts.DraftChanged as exc:
+            run.finish(output="The student's newer draft was kept.")
+            return Outcome(
+                "done",
+                "You started a document while it was being drafted, so yours was kept. "
+                "The AI draft is saved here as a suggestion.",
+                {"run_id": run.data["id"], "suggestion": {"title": exc.title, "text": exc.text}},
+                needs_review=True,
+            )
+        except BaseException as exc:
+            run.finish(
+                error=str(exc) if isinstance(exc, WorkspaceStateError) else "The document draft failed."
+            )
+            raise
+        run.finish(output="The document draft is ready for student review.")
+        document = result["document"] or {}
+        return Outcome(
+            "done",
+            "Drafted a cover letter for your review. Save it as a revision when it reads right.",
+            {"run_id": run.data["id"], "document": {"title": document.get("title"), "origin": "ai"}},
+            needs_review=True,
+        )
+
+    def _answers(self, job: dict[str, Any]) -> Outcome:
+        if _step(job, "form_scan")["produced"].get("unscanned"):
+            return Outcome(
+                "skipped", "The form wasn't scanned, so there are no questions to draft.", blockers=[]
+            )
+        current = drafting.read(self.root, self.application_id)
+        package = current["package"]
+        if not package:
+            return Outcome("skipped", "There is no scanned form to answer.", blockers=[])
+        if current["confirmed"]:
+            return Outcome(
+                "skipped", "You already confirmed the package, so it was left unchanged.", blockers=[]
+            )
+        produced: dict[str, Any] = {}
+        # A call recorded in flight by an earlier run finished if its receipt was saved with the
+        # answers. Without one its outcome is unknown: only the student's Retry calls again.
+        earlier = _step(job, "answers")["produced"]
+        in_flight = earlier.get("in_flight")
+        receipt = drafting.answer_receipt(self.root, self.application_id) or {}
+        saved_before = bool(in_flight) and receipt.get("run_id") == in_flight
+        if in_flight and not saved_before and not earlier.get("retry_allowed"):
+            return Outcome("failed", UNKNOWN_ANSWERS, {"in_flight": in_flight, "unknown_outcome": True})
+        missing = [
+            row
+            for row in package["fields"]
+            if (
+                drafting._draftable(row)
+                or (drafting._available(row) and (row["private"] or row.get("needs_label")))
+            )
+            and not package["answers"].get(row["id"])
+        ]
+        needs_review = False
+        message = ""
+        kept: dict[str, Any] = {}
+        if saved_before:
+            produced["run_id"] = in_flight
+            kept = receipt.get("kept_newer") or {}
+        elif missing:
+            run = self._ai_run("application-answers")
+            run_id = run.data["id"]
+            self._change(lambda job: _step(job, "answers").update(produced={"in_flight": run_id}))
+            try:
+                result = drafting.draft(
+                    self.provider,
+                    run,
+                    self.application_id,
+                    current["hash"],
+                    keep_newer=True,
+                    guard=self.guarded,
+                )
+            except BaseException as exc:
+                run.finish(
+                    error=str(exc) if isinstance(exc, WorkspaceStateError) else "The answer draft failed."
+                )
+                raise
+            run.finish(output="The answer draft is ready for student review.")
+            produced["run_id"] = run.data["id"]
+            kept = result.get("kept_newer") or {}
+            package = result["package"]
+        if kept.get("conflict"):
+            needs_review = True
+            count = kept.get("suggestions", 0)
+            produced["suggestions"] = count
+            message = (
+                f"The package changed during drafting. Added {count} drafted answer(s) "
+                "to the recoverable suggestions. "
+            )
+        answered = sum(1 for value in package["answers"].values() if value)
+        blockers = [
+            {
+                "id": "field:" + row["id"],
+                "kind": "question",
+                "field_id": row["id"],
+                "label": row["label"],
+                "message": "This required question needs a fact only you can give.",
+                "resolved": False,
+                "resolution": None,
+            }
+            for row in package["fields"]
+            if row.get("required") and drafting._draftable(row) and not package["answers"].get(row["id"])
+        ]
+        produced.update(answered=answered, questions=len(blockers))
+        message += f"{answered} answer(s) in the package."
+        if blockers:
+            message += f" {len(blockers)} required question(s) need your input."
+        return Outcome(
+            "done", message, produced, needs_review=needs_review or bool(blockers), blockers=blockers
+        )
+
+    def _attach(self, job: dict[str, Any]) -> Outcome:
+        tailored = _step(job, "tailor")
+        version_id = tailored["produced"].get("version_id")
+        if tailored["status"] != "done" or not version_id:
+            if tailored["status"] == "done":
+                return Outcome("skipped", "Save the tailored résumé after reviewing it, then attach its PDF.")
+            return _after(tailored, "tailored résumé")
+        attached = drafting.attach_resume(self.root, self.application_id, version_id, guard=self.guarded)
+        pdf = attached["attached"]
+        produced = {"path": pdf, "version_id": version_id}
+        if not attached["package"]:
+            return Outcome(
+                "done",
+                "Saved the tailored résumé PDF in the application folder. "
+                "Scan the form to add it to a package.",
+                produced,
+            )
+        try:
+            if attached["confirmed"]:
+                raise drafting.PackageConfirmed
+            kept = self._add_to_package(pdf, job.get("auto_attach"))
+        except drafting.PackageConfirmed:
+            return Outcome(
+                "done",
+                "Saved the résumé PDF in the application folder. Your confirmed package was left unchanged.",
+                produced,
+                needs_review=True,
+            )
+        if kept:
+            return Outcome("done", KEPT_ATTACHMENT, produced, needs_review=True)
+        return Outcome("done", "Attached the tailored résumé PDF to the package.", produced)
+
+    def _add_to_package(self, pdf: str, earlier: dict[str, Any] | None) -> bool:
+        """Replace a résumé preparation manages or add the PDF to an eligible upload field.
+
+        True when the student changed the earlier one's attachment: the package is left as
+        they set it. `drafting.PackageConfirmed` when the package is confirmed.
+        """
+        for _attempt in range(3):
+            current = drafting.read(self.root, self.application_id)
+            package = current["package"]
+            if current["confirmed"]:
+                raise drafting.PackageConfirmed
+            files = [item["path"] for item in package["files"]]
+            uploads = {key: list(paths) for key, paths in package.get("uploads", {}).items()}
+            path = self.root.joinpath(*pdf.split("/"))
+            row = {"path": pdf, "name": path.name, "bytes": path.stat().st_size}
+            fields = {candidate["id"]: candidate for candidate in package["fields"]}
+            field_id: str | None = None
+            resume = package.get("resume") or {}
+            if package.get("student_resume_choice") or resume.get("marked"):
+                return True
+            if package.get("student_resume_choice") is False:
+                old_pdf = resume.get("path")
+            elif earlier:
+                if not _untouched(package, earlier):
+                    return True
+                old_pdf = earlier["path"]
+                if old_pdf == pdf:
+                    return False
+            else:
+                old_pdf = None
+                if pdf in files:
+                    return False
+            if old_pdf in files:
+                files = list(dict.fromkeys(pdf if name == old_pdf else name for name in files))
+            for key, paths in uploads.items():
+                if old_pdf in paths or pdf in paths:
+                    field_id = key
+                    uploads[key] = [name for name in paths if name not in {old_pdf, pdf}]
+            if pdf not in files:
+                files.append(pdf)
+            if field_id is None:
+                field_id = next(
+                    (
+                        candidate["id"]
+                        for candidate in package["fields"]
+                        if candidate.get("resume_upload")
+                        and not uploads.get(candidate["id"])
+                        and not any(
+                            candidate.get(key) for key in ("never_held", "hidden", "offscreen", "disabled")
+                        )
+                    ),
+                    None,
+                )
+            if field_id:
+                try:
+                    drafting._fits(fields[field_id], row)
+                    uploads[field_id] = list(dict.fromkeys([*uploads.get(field_id, []), pdf]))
+                except WorkspaceStateError, KeyError:
+                    field_id = None
+            record = {"path": pdf, "field_id": field_id}
+            try:
+                drafting.edit(
+                    self.root,
+                    self.application_id,
+                    current["hash"],
+                    {},
+                    files,
+                    uploads,
+                    None,
+                    keep_confirmed=True,
+                    guard=partial(self._recording_attachment, record),
+                    by_student=False,
+                )
+                return False
+            except WorkspaceStateError as exc:
+                if "package changed" not in str(exc):
+                    raise
+        raise WorkspaceStateError("The package kept changing. Attach the résumé PDF on the application page.")
+
+    @contextmanager
+    def _recording_attachment(self, attached: dict[str, Any]) -> Iterator[None]:
+        with self.guarded():
+            yield
+            self._change(lambda job: job.update(auto_attach=attached))
+
+    def _package(self, job: dict[str, Any]) -> Outcome:
+        for identifier in ("answers", "attach"):
+            step = _step(job, identifier)
+            if step["status"] in {"paused", "failed", "pending", "blocked"}:
+                return _after(step, step["title"].lower())
+        current = drafting.read(self.root, self.application_id)
+        if not current["package"]:
+            return Outcome(
+                "skipped",
+                "No package yet: the form wasn't scanned. "
+                "Your résumé and drafts are saved with the application.",
+            )
+        _resolve_blockers(self.root, job)
+        waiting = [row for row in job["blockers"] if row["kind"] == "question" and not row["resolved"]]
+        if waiting:
+            return Outcome(
+                "blocked",
+                f"{len(waiting)} required question(s) need your answer before the package is complete.",
+            )
+        package = current["package"]
+        return Outcome(
+            "done",
+            "Saved one editable package for your review. Nothing was confirmed or sent.",
+            {
+                "package_hash": current["hash"],
+                "answers": sum(1 for value in package["answers"].values() if value),
+                "files": len(package["files"]),
+                "confirmed": current["confirmed"],
+            },
+        )
+
+
+def _untouched(package: dict[str, Any], earlier: dict[str, Any]) -> bool:
+    """Whether the package still holds the PDF where preparation previously attached it."""
+    path, field_id = earlier["path"], earlier.get("field_id")
+    uploads = package.get("uploads", {})
+    holders = {key for key, paths in uploads.items() if path in paths}
+    return (
+        path in [item["path"] for item in package["files"]]
+        and holders == ({field_id} if field_id else set())
+        and (not field_id or uploads[field_id] == [path])
+    )
+
+
+def _after(step: dict[str, Any], what: str) -> Outcome:
+    """The outcome of a step that depends on one that didn't finish."""
+    if step["status"] == "paused":
+        return Outcome("paused", f"Waiting for the {what} step, which is paused.")
+    if step["status"] == "blocked":
+        return Outcome("blocked", f"Waiting for the {what} step.")
+    return Outcome("skipped", f"Skipped because the {what} step didn't finish.")
+
+
+# ---------- recovery ----------
+
+
+def recover(root: Path) -> list[str]:
+    """Mark jobs left running by a closed app as interrupted. Nothing is re-run."""
+    root, _metadata = require_workspace(root)
+    marked = []
+    for application in _applications(root):
+        path = root.joinpath(*application["path"].split("/"), ".drafting", JOB_FILE)
+        if not path.is_file():
+            continue
+        try:
+            job = _read_job(root, application)
+        except WorkspaceStateError:
+            continue
+        if job is None or job["status"] != "running":
+            continue
+        lock = workspace_lock(root, f"preparation-run-{application['application_id']}", wait=0)
+        try:
+            lock.__enter__()
+        except WorkspaceStateError:
+            continue  # Its worker is running now.
+        try:
+            with workspace_lock(root, STATE_LOCK):
+                job = _read_job(root, application)
+                if job is None or job["status"] != "running":
+                    continue
+                for step in job["steps"]:
+                    if step["status"] == "running":
+                        step.update(
+                            status="failed",
+                            message="Stopped when Student Workspace closed. Retry to continue.",
+                            finished_at=utc_now(),
+                        )
+                job.update(
+                    status="interrupted",
+                    attempt=secrets.token_hex(8),
+                    cancel_requested=False,
+                    updated_at=utc_now(),
+                )
+                atomic_json(_job_path(root, application), job)
+                marked.append(application["application_id"])
+        finally:
+            lock.__exit__(None, None, None)
+    return marked
+
+
+def _applications(root: Path) -> Iterator[dict[str, Any]]:
+    yield from applications.list_applications(root)["applications"]
+
+
+def recover_in_background(root: Path) -> threading.Thread:
+    def work() -> None:
+        with suppress(Exception):
+            recover(root)
+
+    thread = threading.Thread(target=work, name="preparation-recovery", daemon=True)
+    thread.start()
+    return thread

@@ -93,15 +93,10 @@ def _cookies(page: Page) -> bool:
     return True
 
 
-def _choice(row: dict[str, Any], answer: str) -> str:
-    return next(
-        (
-            str(option["value"])
-            for option in row["options"]
-            if option["label"] == answer and not option["disabled"]
-        ),
-        answer,
-    )
+def _choice(row: dict[str, Any], answer: str) -> str | None:
+    if not answer or answer == drafting.STUDENT or not row["options"]:
+        return answer
+    return drafting.choice_value(row, answer)
 
 
 def _answer(row: dict[str, Any], field: dict[str, Any], answer: str) -> Any:
@@ -114,11 +109,24 @@ def _answer(row: dict[str, Any], field: dict[str, Any], answer: str) -> Any:
             return False
         return None
     if kind == "select-multiple":
-        return sorted(_choice(row, item) for item in answer.splitlines() if item)
+        choices = [_choice(row, item) for item in answer.splitlines() if item]
+        return sorted(choice for choice in choices if choice is not None) if None not in choices else None
     if kind in {"select-one", "radio"}:
         return _choice(row, answer)
     if row["role"] == "combobox" or kind == "custom":
-        return next((option["label"] for option in field["options"] if option["value"] == answer), answer)
+        value = _choice(field, answer)
+        if value is None or not answer or answer == drafting.STUDENT or not field["options"]:
+            return value
+        label = next(
+            option["label"]
+            for option in field["options"]
+            if option["value"] == value and not option["disabled"]
+        )
+        return (
+            label
+            if sum(option["label"] == label and not option["disabled"] for option in field["options"]) == 1
+            else None
+        )
     return answer
 
 
@@ -474,7 +482,7 @@ class ApplicationForm:
             if isinstance(desired, bool):
                 target.set_checked(desired, timeout=1700)
         elif kind in {"select-one", "select-multiple"}:
-            target.select_option(desired, timeout=1700)
+            target.select_option(value=desired, timeout=1700)
         elif kind in {"color", "range"}:
             target.evaluate(
                 """(el, value) => {
@@ -752,12 +760,20 @@ class ApplicationForm:
                 # Hosted uploads start on the approved submit action, after other fields match.
                 observed[field["id"]] = {"files": desired}
                 continue
-            if not _equivalent(desired, actual) or field["required"] and desired in ("", None, [], False):
+            unresolved_choice = desired is None and field["options"] and self.answers[field["id"]]
+            if (
+                not _equivalent(desired, actual)
+                or field["required"]
+                and desired in ("", None, [], False)
+                or unresolved_choice
+            ):
                 message = (
                     "The selected file and its SHA-256 do not match."
                     if row["kind"] == "file"
                     else ("Enter this field as reviewed in the application browser.")
                 )
+                if unresolved_choice:
+                    message = 'Pick the answer again or choose "Fill this in myself" in the draft view.'
                 if (
                     isinstance(desired, str)
                     and isinstance(actual, str)

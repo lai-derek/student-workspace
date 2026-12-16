@@ -604,3 +604,104 @@ def test_reopening_home_is_read_only_with_unseen_roles_and_drafts(tmp_path, monk
         assert first_open["baseline"] == baseline
         assert first_open["drafts"] == [{"id": company["id"], "name": "Outreach Org"}]
         assert len(app.get("/add/drafts")) == 1
+
+
+def test_recommendations_cache_reuses_and_invalidates_on_dismiss_window_and_ledger(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    # Both cache stamps embed a minute-resolution clock: web.datetime in
+    # _explore_state_stamp and home._default_now in _recommendations_state_stamp.
+    # Freeze both to one mutable clock so a wall-clock minute boundary
+    # cannot spuriously invalidate the cache mid-test.
+    clock = {"now": NOW}
+    monkeypatch.setattr(home, "_default_now", lambda: clock["now"])
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = clock["now"]
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(web, "datetime", FrozenDateTime)
+    first = candidate(1, ago=2, generic_score=8.0, title="Fresh First Role")
+    second = candidate(2, ago=40, generic_score=6.0, title="Earlier Second Role")
+    third = candidate(3, ago=120, generic_score=4.0, title="Older Third Role")
+    publish(root, [first, second, third])
+
+    calls = 0
+    real_recommendations = web.recommendations
+
+    def counted_recommendations(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_recommendations(*args, **kwargs)
+
+    monkeypatch.setattr(web, "recommendations", counted_recommendations)
+
+    with section(root) as app:
+        # /counts, /items?view=recommended (including explicit default window and paging),
+        # and /home share one computation.
+        counts = app.get("/counts")
+        assert counts["recommended"] == counts["home"] == 2
+        assert calls == 1
+
+        rec_page = app.get("/items", view="recommended")
+        assert rec_page["total"] == 2
+        assert [row["opportunity_id"] for row in rec_page["items"]] == [
+            first["opportunity_id"],
+            second["opportunity_id"],
+        ]
+        assert app.get("/items", view="recommended", window="3d", offset=1)["items"] == [rec_page["items"][1]]
+        home_data = app.get("/home")
+        assert [row["opportunity_id"] for row in home_data["items"]] == [
+            first["opportunity_id"],
+            second["opportunity_id"],
+        ]
+        assert app.get("/counts")["recommended"] == 2
+        assert calls == 1
+
+        # Changing the window computes for that window without returning stale counts.
+        counts_7d = app.get("/counts", window="7d")
+        assert counts_7d["recommended"] == 3
+        assert calls == 2
+        assert app.get("/items", view="recommended", window="7d")["total"] == 3
+        assert calls == 2
+
+        # Dismissing a role invalidates immediately.
+        app.post("/add/collected", {"opportunity_id": first["opportunity_id"]})
+        app.post(f"/items/{first['opportunity_id']}/actions/delete", {"reason_code": "timing"})
+        after_dismiss_counts = app.get("/counts")
+        assert after_dismiss_counts["recommended"] == 1
+        assert after_dismiss_counts["dismissed"] == 1
+        assert calls == 3
+        after_dismiss_items = app.get("/items", view="recommended")
+        assert [row["opportunity_id"] for row in after_dismiss_items["items"]] == [second["opportunity_id"]]
+        assert calls == 3
+
+        # Evaluation ledger change invalidates immediately and surfaces the new assessment.
+        auto_evaluation.after_collection(root, evaluator=FakeEvaluator(), now=NOW)
+        after_eval_home = app.get("/home")
+        assert calls == 4
+        assert after_eval_home["items"][0]["assessment"]["assessment"] == "promising"
+        assert app.get("/items", view="recommended")["items"][0]["assessment"]["assessment"] == "promising"
+        assert calls == 4
+
+        # Settings, visit baseline, and outreach changes each invalidate.
+        app.post(
+            "/home/settings",
+            {"auto_evaluate": True, "daily_cap": 15, "shortlist_count": 8, "freshness": "7d"},
+        )
+        assert app.get("/counts")["recommended"] == 2
+        assert calls == 5
+
+        home.mark_visit(root, (NOW - timedelta(hours=10)).isoformat(), now=NOW)
+        assert app.get("/counts", window="visit")["recommended"] == 0
+        assert calls == 6
+
+        app.post("/outreach", {"name": second["organization"], "watched": True})
+        assert app.get("/home")["items"][0]["watched"] is True
+        assert calls == 7
+
+        # Advancing the frozen minute invalidates even with no state change.
+        clock["now"] += timedelta(minutes=1)
+        app.get("/home")
+        assert calls == 8
