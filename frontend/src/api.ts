@@ -578,10 +578,15 @@ export const api = {
     copy_from?: string;
   }) => request<Version>("POST", studio("/resumes"), body),
 
-  version: (id: string) => request<Version>("GET", v(id)),
+  version: (id: string, signal?: AbortSignal) => request<Version>("GET", v(id), undefined, signal),
   preview: (id: string, signal?: AbortSignal) => request<Preview>("GET", v(id, "/preview"), undefined, signal),
-  checks: (id: string, application?: string) =>
-    request<Checks>("GET", v(id, `/checks${application ? `?application=${encodeURIComponent(application)}` : ""}`)),
+  checks: (id: string, application?: string, signal?: AbortSignal) =>
+    request<Checks>(
+      "GET",
+      v(id, `/checks${application ? `?application=${encodeURIComponent(application)}` : ""}`),
+      undefined,
+      signal,
+    ),
   downloadUrl: (id: string, kind: "pdf" | "typ") => v(id, `/download/${kind}`),
 
   editBullet: (id: string, bullet: string, text: string) => request<Version>("POST", v(id, `/bullets/${bullet}/edit`), { text }),

@@ -24,6 +24,7 @@ from collections.abc import Iterable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from . import diagnostics
 from .context import opportunity_facts
@@ -51,6 +52,30 @@ POSTING_KINDS = ("excerpt", "full")
 MAX_POSTING = 50_000
 _SKIPPED_FOLDERS = frozenset({"requests", "submissions"})
 _OPPORTUNITY_IN_TEXT = re.compile(r'"opportunity_id"\s*:\s*"([A-Za-z0-9._:-]{1,200})"')
+_GENERIC_URL_SEGMENTS = frozenset(
+    {
+        "apply",
+        "application",
+        "applications",
+        "career",
+        "careers",
+        "detail",
+        "details",
+        "en",
+        "job",
+        "jobs",
+        "opening",
+        "openings",
+        "position",
+        "positions",
+        "posting",
+        "postings",
+        "role",
+        "roles",
+        "us",
+        "view",
+    }
+)
 
 
 class ApplicationError(WorkspaceStateError):
@@ -263,6 +288,26 @@ def slug(*parts: str | None) -> str:
     words = re.sub(r"[^a-z0-9]+", "-", text.encode("ascii", "ignore").decode().lower()).strip("-")
     short = words[:60].rsplit("-", 1)[0] if len(words) > 60 else words
     return short or "application"
+
+
+def _title_from_link(link: str) -> str:
+    """Derive a readable title from a valid HTTP(S) role link."""
+    parsed = urlsplit(link)
+    host = (parsed.hostname or "").removeprefix("www.") or "application"
+    segments = [unquote(part).strip() for part in parsed.path.split("/") if part.strip()]
+    descriptive = [
+        part
+        for part in segments
+        if part.casefold() not in _GENERIC_URL_SEGMENTS
+        and not part.isdigit()
+        and not re.fullmatch(r"[0-9a-f-]{6,}", part, re.I)
+        and re.search(r"[A-Za-z]", part)
+    ]
+    if descriptive:
+        label = re.sub(r"[-_]+", " ", descriptive[-1]).strip()
+        if label:
+            return f"{label} ({host})"[:300]
+    return host[:300]
 
 
 def _numbered(root: Path, folder: str) -> str:
@@ -500,6 +545,11 @@ def start_application(
         )
         title, link = title or info["title"], link or info["link"]
     else:
+        if not (isinstance(title, str) and title.strip()) and isinstance(link, str) and link.strip():
+            valid_link = _link(link)
+            assert valid_link is not None
+            title = _title_from_link(valid_link)
+            link = valid_link
         suggested = f"{FOLDER}/{slug(title)}"
     record = _new_record(
         title or "", status, opportunity_id=opportunity_id, link=link, on=on, note=note, info=info

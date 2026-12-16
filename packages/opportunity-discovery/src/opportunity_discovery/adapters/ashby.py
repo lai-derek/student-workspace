@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from ..extraction import description_location, extract_description
+from ..extraction import description_location, extract_description, extract_work_excerpt
 from ..models import AdapterResult, RawOpportunity
 from .base import bounded_excerpt, outcome_to_result, parse_json_body, register_adapter
 
@@ -51,6 +51,7 @@ class AshbyAdapter:
         facts = extract_description(content)
         loc = job.get("location") or description_location(content) or ""
         published = (job.get("publishedAt") or "")[:10] or None
+        work = extract_work_excerpt(content, limit=excerpt_chars)
         return RawOpportunity(
             title=(job.get("title") or "").strip(),
             canonical_url=job.get("jobUrl") or job.get("applyUrl") or "",
@@ -61,7 +62,7 @@ class AshbyAdapter:
             remote_signal="remote" if "remote" in str(loc).lower() else None,
             posted_date=published,
             employment_type=(job.get("employmentType") or "").lower() or None,
-            description_excerpt=bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
+            description_excerpt=work or bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
             extra={"requirements_extracted": True},
             **facts,
         )

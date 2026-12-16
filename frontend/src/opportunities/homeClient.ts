@@ -22,6 +22,9 @@ export interface HomePick {
   organization: string | null;
   location_text: string | null;
   compensation_text: string | null;
+  work_summary?: string | null;
+  description_excerpt?: string | null;
+  requirements_text?: string | null;
   canonical_url: string | null;
   why: string;
   deadline: Deadline | null;

@@ -361,3 +361,11 @@ def test_home_reads_recent_resumes_without_initializing_or_rewriting_studio(root
     assert {
         path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
     } == before_content
+
+
+def test_start_application_from_valid_role_link_without_title_or_folder(root: Path) -> None:
+    session = client(root)
+    made = post(session, "/api/applications", {"link": "https://synthetic.example/jobs/firmware-intern"})
+    assert made["title"] == "firmware intern (synthetic.example)"
+    assert made["link"] == "https://synthetic.example/jobs/firmware-intern"
+    assert made["path"] == "applications/firmware-intern-synthetic-example"

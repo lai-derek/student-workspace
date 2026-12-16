@@ -1367,6 +1367,11 @@ def test_collect_now_shares_background_job_with_assistant(opportunity_workspace,
     assert api.get(OPPORTUNITIES + "/items?view=explore").json()["total"] > 0
 
 
+def recommended_review(api, opportunity_id):
+    items = api.get(OPPORTUNITIES + "/items?view=recommended").json()["items"]
+    return next(item["review"] for item in items if item["opportunity_id"] == opportunity_id)
+
+
 @pytest.mark.parametrize(("usage_limit", "autosave"), [(False, True), (False, False), (True, True)])
 def test_refresh_checks_imports_and_undoes_official_findings(
     opportunity_workspace, wire, monkeypatch, usage_limit, autosave
@@ -1530,18 +1535,17 @@ def test_refresh_checks_imports_and_undoes_official_findings(
     ]
     if not autosave:
         assert saved_findings(root) == {}
-        assert api.get(OPPORTUNITIES + "/items?view=home").json()["items"] == []
+        assert not recommended_review(api, ids["public"])
         for item in run["proposals"]:
             run = decide(api, run, item)
-    picks = api.get(OPPORTUNITIES + "/items?view=home").json()["items"]
-    assert picks[0]["review"]["custom"]["assistant_run"] == run["id"], run
-    assert picks[0]["opportunity_id"] == ids["public"], run
+    # Recommended lists every fresh role; an imported AI pick is evidence on its own role.
+    assert recommended_review(api, ids["public"])["custom"]["assistant_run"] == run["id"], run
     assert next(iter(saved_findings(root).values()))["url"].endswith("/public")
     assert all(item["status"] == "applied" for item in run["proposals"])
     undone = post(api, f"{APP}/runs/{run['id']}/undo")
     assert undone["skipped"] == []
     assert saved_findings(root) == {}
-    assert api.get(OPPORTUNITIES + "/items?view=home").json()["items"] == []
+    assert not recommended_review(api, ids["public"])
     assert len(load_current_queue(default_manifest_path(root), filename="candidates.jsonl")[1]) == 7
 
 

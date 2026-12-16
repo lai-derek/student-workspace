@@ -35,11 +35,11 @@ from .discovery import (
     NO_COLLECTION,
     default_manifest_path,
     explore_count,
-    list_curated_home,
     list_explore,
 )
+from .extraction import reliable_pay, work_summary
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
-from .home import dashboard, mark_visit
+from .home import dashboard, mark_visit, posting_lookup, recommendations
 from .home_settings import HomeSettings, Window, save_settings, settings
 from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
 from .tool_setup import daily_collection_status, set_daily_collection
@@ -47,7 +47,7 @@ from .tool_setup import daily_collection_status, set_daily_collection
 INTERFACE_VERSION = 1
 PAGE_SIZE = 25
 REASON_CODES = ("already-applied", "not-relevant", "timing", "location", "other")
-VIEWS = ("home", "active", "waiting", "dismissed", "history", "explore")
+VIEWS = ("recommended", "active", "waiting", "dismissed", "history", "explore")
 
 
 class ActionBody(BaseModel):
@@ -242,13 +242,15 @@ def router(root: Path) -> APIRouter:
         }
 
     @api.get("/counts")
-    def counts() -> dict[str, Any]:
+    def counts(window: Window | None = None) -> dict[str, Any]:
         result: dict[str, Any] = {
             view: list_workspace_board(root, view=view, limit=1)["total"]
             for view in BOARD_VIEWS
             if view != "all"
         }
-        result["home"] = list_curated_home(root, limit=1)["total"]
+        rec_count = recommendations(root, window, limit=1, manifest_path=default_manifest_path(root))["total"]
+        result["recommended"] = rec_count
+        result["home"] = rec_count
         result["explore"] = explore_count(root, default_manifest_path(root))
         return result
 
@@ -306,7 +308,7 @@ def router(root: Path) -> APIRouter:
 
     @api.get("/items")
     def items(
-        view: str = "home",
+        view: str = "recommended",
         offset: int = 0,
         search: str = "",
         availability: str | None = None,
@@ -319,6 +321,7 @@ def router(root: Path) -> APIRouter:
         lane: str | None = None,
         uncapped: bool = False,
         personalized: bool = True,
+        window: Window | None = None,
     ) -> dict[str, Any]:
         offset = max(0, offset)
         if view == "explore":
@@ -335,8 +338,10 @@ def router(root: Path) -> APIRouter:
                 limit=PAGE_SIZE,
             )
             return {**(page or _EMPTY), "view": view, "summary": summary(page, error)}
-        if view == "home":
-            page = list_curated_home(root, offset=offset, limit=PAGE_SIZE)
+        if view in {"recommended", "home"}:
+            page = recommendations(
+                root, window, offset=offset, limit=PAGE_SIZE, manifest_path=default_manifest_path(root)
+            )
         elif view in BOARD_VIEWS:
             page = list_workspace_board(
                 root,
@@ -352,7 +357,11 @@ def router(root: Path) -> APIRouter:
             plans = load_availability(root)
             records = adding.board_snapshots(root)
             for item in page["items"]:
-                item.update(plans.apply(records.get(item["opportunity_id"], {})))
+                snapshot = records.get(item["opportunity_id"], {})
+                item.update(plans.apply(snapshot))
+                item["card_location"] = snapshot.get("location_text")
+                item["card_pay"] = reliable_pay(snapshot.get("compensation_text"))
+                item["card_work"] = work_summary(snapshot)
             page["availability_notes"] = plans.notes
         else:
             raise WorkspaceStateError(f"view must be one of {', '.join(VIEWS)}")
@@ -366,6 +375,22 @@ def router(root: Path) -> APIRouter:
     @api.get("/items/{identifier}")
     def item(identifier: str) -> dict[str, Any]:
         return detail(identifier)
+
+    @api.get("/posting/{identifier}")
+    def posting(identifier: str, window: Window | None = None) -> dict[str, Any]:
+        detail_item: dict[str, Any] | None = None
+        try:
+            detail_item = detail(identifier)
+        except WorkspaceStateError as exc:
+            if "is not on the private board" not in str(exc):
+                raise
+        return posting_lookup(
+            root,
+            identifier,
+            window=window,
+            manifest_path=default_manifest_path(root),
+            detail_item=detail_item,
+        )
 
     @api.post("/items/{identifier}/actions/{action}")
     def act(identifier: str, action: str, body: ActionBody) -> dict[str, Any]:

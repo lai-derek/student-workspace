@@ -10,7 +10,7 @@ import json
 import re
 from datetime import UTC, datetime
 
-from ..extraction import description_location, extract_description
+from ..extraction import description_location, extract_description, extract_work_excerpt
 from ..models import AdapterResult, RawOpportunity
 from .base import bounded_excerpt, outcome_to_result, register_adapter
 
@@ -142,6 +142,7 @@ class LeverAdapter:
         if isinstance(created, (int, float)):
             posted = datetime.fromtimestamp(created / 1000, tz=UTC).date().isoformat()
         workplace = (posting.get("workplaceType") or "").lower() or None
+        work = extract_work_excerpt(content, responsibility_sections=section_text, limit=excerpt_chars)
         return RawOpportunity(
             title=(posting.get("text") or "").strip(),
             canonical_url=str(posting["hostedUrl"]),
@@ -158,7 +159,7 @@ class LeverAdapter:
                 if re.search(r"\bintern(?:ship)?\b", posting.get("text") or "", re.I)
                 else (categories.get("commitment") or "").lower() or None
             ),
-            description_excerpt=bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
+            description_excerpt=work or bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
             **facts,
             extra={"requirements_extracted": True, "workplaceType": workplace},
         )

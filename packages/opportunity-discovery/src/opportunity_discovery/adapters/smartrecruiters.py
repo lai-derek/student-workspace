@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..extraction import description_location, extract_description
+from ..extraction import description_location, extract_description, extract_work_excerpt
 from ..models import AdapterResult, RawOpportunity
 from .base import bounded_excerpt, outcome_to_result, parse_json_body, register_adapter
 
@@ -119,6 +119,8 @@ class SmartRecruitersAdapter:
         facts = extract_description(content, qualification_sections=qualification)
         facts["compensation_text"] = comp_text or facts["compensation_text"]
         loc_text = loc_text or description_location(content)
+        job_description = (sections.get("jobDescription") or {}).get("text") or ""
+        work = extract_work_excerpt(content, responsibility_sections=job_description, limit=excerpt_chars)
         return RawOpportunity(
             title=name.strip(),
             canonical_url=(
@@ -135,7 +137,7 @@ class SmartRecruitersAdapter:
             ),
             posted_date=released[:10] or None,
             employment_type=None,
-            description_excerpt=bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
+            description_excerpt=work or bounded_excerpt(facts["requirements_text"] or content, excerpt_chars),
             extra={"requirements_extracted": True},
             **facts,
         )
