@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.14"
 dependencies = [
-    "student-workspace==0.7.5",
+    "student-workspace==0.7.6",
     "PyYAML>=6.0.3,<7",
     "XlsxWriter>=3.2.9,<4",
     "reportlab>=4.4,<5",

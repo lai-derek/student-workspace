@@ -1,5 +1,5 @@
 // The opportunity board: recommendations, the student's board, and the whole collection.
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
 import AddPosting from "../opportunities/AddPosting";
@@ -72,7 +72,7 @@ function OpportunityBoard() {
   const [params, setParams] = useSearchParams();
   const view = params.get("view") ?? "home";
   const selected = params.get("item");
-  const [page, setPage] = useState<Page | null>(null);
+  const [pageState, setPageState] = useState<{ query: string; page: Page } | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [summary, setSummary] = useState<CollectionSummary | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
@@ -82,6 +82,9 @@ function OpportunityBoard() {
   const [progress, setProgress] = useState<CollectionProgress>();
   const [startingCollection, setStartingCollection] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [pollGeneration, setPollGeneration] = useState(0);
+  const itemsRequestRef = useRef(0);
+  const wasRunningRef = useRef(false);
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
 
   // The list depends on every parameter except which item is open.
@@ -92,43 +95,109 @@ function OpportunityBoard() {
   const query = listParams.toString();
 
   useEffect(() => {
-    discovery.options().then(setOptions, (e: Error) => setError(e.message));
+    let active = true;
+    discovery.options().then(
+      (next) => {
+        if (active) setOptions(next);
+      },
+      (e: Error) => {
+        if (active) setError(e.message);
+      },
+    );
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
+    const requestId = ++itemsRequestRef.current;
     setError(null);
-    discovery.items(new URLSearchParams(query), controller.signal).then(setPage, (e: Error) => {
-      if (e.name !== "AbortError") setError(e.message);
-    });
+    discovery.items(new URLSearchParams(query), controller.signal).then(
+      (next) => {
+        if (controller.signal.aborted || requestId !== itemsRequestRef.current) return;
+        setPageState({ query, page: next });
+      },
+      (e: Error) => {
+        if (controller.signal.aborted || requestId !== itemsRequestRef.current || e.name === "AbortError") return;
+        setError(e.message);
+      },
+    );
     return () => controller.abort();
   }, [query, generation]);
 
   useEffect(() => {
-    discovery.counts().then(setCounts, () => setCounts({}));
-    if (view === "home") discovery.summary().then(setSummary, () => setSummary(null));
-    if (view === "history") discovery.history().then(setHistory, () => setHistory([]));
+    let active = true;
+    discovery.counts().then(
+      (next) => {
+        if (active) setCounts(next);
+      },
+      () => {
+        if (active) setCounts({});
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [generation]);
+
+  useEffect(() => {
+    let active = true;
+    if (view === "home") {
+      discovery.summary().then(
+        (next) => {
+          if (active) setSummary(next);
+        },
+        () => {
+          if (active) setSummary(null);
+        },
+      );
+    }
+    if (view === "history") {
+      discovery.history().then(
+        (next) => {
+          if (active) setHistory(next);
+        },
+        () => {
+          if (active) setHistory([]);
+        },
+      );
+    }
+    return () => {
+      active = false;
+    };
   }, [view, generation]);
 
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
     const update = () => {
-      discovery.collectionProgress().then((result) => {
-        if (!active) return;
-        setProgress(result);
-        if (result.status === "running") timer = window.setTimeout(update, 1500);
-        else if (progress?.status === "running") reload();
-      }, (e: Error) => {
-        if (active && progress?.status === "running") {
-          setError(e.message);
-          timer = window.setTimeout(update, 2500);
-        }
-      });
+      discovery.collectionProgress().then(
+        (result) => {
+          if (!active) return;
+          setProgress(result);
+          if (result.status === "running") {
+            wasRunningRef.current = true;
+            timer = window.setTimeout(update, 1500);
+          } else if (wasRunningRef.current) {
+            wasRunningRef.current = false;
+            reload();
+          }
+        },
+        (e: Error) => {
+          if (active && wasRunningRef.current) {
+            setError(e.message);
+            timer = window.setTimeout(update, 2500);
+          }
+        },
+      );
     };
     update();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [progress?.status, reload]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pollGeneration, reload]);
 
   async function collect() {
     setStartingCollection(true);
@@ -136,7 +205,12 @@ function OpportunityBoard() {
     try {
       const result = await discovery.collect();
       setProgress(result);
-      if (result.status !== "running") reload();
+      if (result.status === "running") {
+        wasRunningRef.current = true;
+        setPollGeneration((n) => n + 1);
+      } else {
+        reload();
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -153,7 +227,7 @@ function OpportunityBoard() {
     setParams(next);
   };
 
-  const current = page?.view === view ? page : null;
+  const current = pageState && pageState.query === query && pageState.page.view === view ? pageState.page : null;
   const collection = view === "explore" ? (current?.summary ?? null) : summary;
   const offset = Number(params.get("offset") ?? 0);
   const open = selected ?? current?.items[0]?.opportunity_id ?? null;

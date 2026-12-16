@@ -24,8 +24,19 @@ export default function BoardDetailView({
   const [message, setMessage] = useState<string | null>(null);
   const load = useCallback(() => discovery.item(id).then(setItem, (e: Error) => setError(e.message)), [id]);
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    discovery.item(id).then(
+      (next) => {
+        if (active) setItem(next);
+      },
+      (e: Error) => {
+        if (active) setError(e.message);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [id]);
 
   const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
     navigate(`/applications/${application.application_id}`),

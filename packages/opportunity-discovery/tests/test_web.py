@@ -1,7 +1,9 @@
 """Opportunity Discovery's section of the app: every view and action the old dashboard had."""
 
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from student_workspace.applications import find_application, list_applications, set_archived, set_status
@@ -237,3 +239,90 @@ def test_settings_say_when_daily_collection_runs_for_another_workspace(board, tm
     assert app.get("/daily-collection") == {"enabled": False, "other_workspace": other}
     assert app.post("/daily-collection", {"enabled": True}) == {"enabled": True, "other_workspace": None}
     assert app.get("/daily-collection") == {"enabled": True, "other_workspace": None}
+
+
+def test_counts_skips_screening_and_summary_explore_share_cache_with_invalidation(board, monkeypatch):
+    from opportunity_discovery import web as section_web
+    from opportunity_discovery.screening import set_screening_profile
+
+    root, app = board
+    profile = json.loads(
+        (Path(__file__).parent / "fixtures" / "demo" / "screening-profile.json").read_text(encoding="utf-8")
+    )
+    set_screening_profile(root, profile)
+
+    calls = 0
+    real_list_explore = section_web.list_explore
+
+    def counted_explore(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_list_explore(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "list_explore", counted_explore)
+
+    # /counts must not invoke list_explore (or personal screening) at all.
+    counts = app.get("/counts")
+    assert counts["explore"] == 5
+    assert calls == 0
+
+    # /summary followed by default /items?view=explore shares the state-stamped result.
+    summary = app.get("/summary")
+    assert summary["queue_count"] == 5
+    assert calls == 1
+    explore = app.get("/items", view="explore")
+    assert explore["summary"]["queue_count"] == 5
+    assert calls == 1
+
+    # An application save during Explore invalidates the cache cleanly.
+    saved_app = app.post("", {"opportunity_id": RESEARCH}, prefix="/api/applications")
+    app.post(f"/{saved_app['application_id']}/status", {"status": "submitted"}, prefix="/api/applications")
+    app.get("/items", view="explore")
+    assert calls == 2
+
+    # A board action also invalidates the cache.
+    app.post(f"/items/{PROMOTED}/actions/done", {"reason_code": "timing"})
+    after_done = app.get("/items", view="explore")
+    assert calls == 3
+    assert PROMOTED not in {item["opportunity_id"] for item in after_done["items"]}
+
+
+def test_concurrent_summary_and_explore_share_work_without_blocking_application_save(board, monkeypatch):
+    from opportunity_discovery import web as section_web
+
+    _root, app = board
+    started = Event()
+    waiting = Event()
+    release = Event()
+    calls = 0
+    real_list_explore = section_web.list_explore
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            waiting.set()
+            return super().result(timeout)
+
+    def delayed_explore(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        started.set()
+        assert release.wait(5), "Explore did not resume"
+        return real_list_explore(*args, **kwargs)
+
+    monkeypatch.setattr(section_web, "Future", ObservedFuture)
+    monkeypatch.setattr(section_web, "list_explore", delayed_explore)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        summary = pool.submit(app.get, "/summary")
+        try:
+            assert started.wait(5)
+            items = pool.submit(app.get, "/items", view="explore")
+            assert waiting.wait(5)
+            saved = pool.submit(app.post, "", {"opportunity_id": RESEARCH}, prefix="/api/applications")
+            assert saved.result(timeout=3)["opportunity_id"] == RESEARCH
+            assert calls == 1 and not summary.done() and not items.done()
+        finally:
+            release.set()
+        assert items.result(timeout=5)["summary"]["queue_count"] == summary.result(timeout=5)["queue_count"]
+    assert calls == 1
+    assert app.get("/items", view="explore")["summary"]["queue_count"] == 5
+    assert calls == 2

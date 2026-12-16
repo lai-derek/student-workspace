@@ -20,7 +20,7 @@ import secrets
 import shutil
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -237,9 +237,20 @@ def _record_paths(root: Path) -> Iterator[tuple[Path, str | None]]:
 
 
 def read_record(root: Path, folder: Path) -> dict[str, Any]:
+    record = _read_record(root, folder)
+    assert record is not None
+    return record
+
+
+def _read_record(root: Path, folder: Path, application_id: str | None = None) -> dict[str, Any] | None:
     path = secure_workspace_path(root, root / FOLDER, folder / RECORD, "application record")
     try:
-        return _validate(json.loads(path.read_text(encoding="utf-8-sig")))
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        if application_id is not None and (
+            not isinstance(document, dict) or document.get("application_id") != application_id
+        ):
+            return None
+        return _validate(document)
     except (OSError, ValueError) as exc:  # WorkspaceStateError is a ValueError.
         raise ApplicationError(
             f"{folder.relative_to(root).as_posix()}/{RECORD} can't be read: {exc}. Nothing was changed."
@@ -317,9 +328,17 @@ def find_application(root: Path, application_id: str) -> dict[str, Any]:
     """One application by ID. Refuses while two folders share the ID, because either could be meant."""
     if not isinstance(application_id, str) or not APPLICATION_ID.fullmatch(application_id):
         raise ApplicationError(f"not an application ID: {application_id}")
-    matches = [
-        item for item in list_applications(root)["applications"] if item["application_id"] == application_id
-    ]
+    root, _metadata = require_workspace(root)
+    matches: list[dict[str, Any]] = []
+    for folder, error in _record_paths(root):
+        if error is not None:
+            continue
+        try:
+            record = _read_record(root, folder, application_id)
+        except WorkspaceStateError:
+            continue
+        if record is not None:
+            matches.append(_view(root, folder, record))
     if not matches:
         raise ApplicationError(f"application {application_id} was not found")
     if len(matches) > 1:
@@ -551,10 +570,14 @@ def add_existing_folder(
     )
 
 
-def folders_without_record(root: Path) -> list[str]:
+def folders_without_record(root: Path, *, known_paths: Iterable[str] | None = None) -> list[str]:
     """Top-level application folders the student could add. They are never added automatically."""
     root, _metadata = require_workspace(root)
-    known = {item["path"] for item in list_applications(root)["applications"]}
+    known = (
+        {item["path"] for item in list_applications(root)["applications"]}
+        if known_paths is None
+        else set(known_paths)
+    )
     rows = []
     for path in sorted((root / FOLDER).iterdir()) if (root / FOLDER).is_dir() else []:
         relative = f"{FOLDER}/{path.name}"

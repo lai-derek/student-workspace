@@ -54,14 +54,20 @@ def _walk(base: Path, relative_to: Path, skip: frozenset[str]) -> list[Path]:
     return [path for path in found if path.is_relative_to(relative_to)]
 
 
-def list_files(root: Path, application: dict[str, Any]) -> list[dict[str, Any]]:
+def list_files(
+    root: Path,
+    application: dict[str, Any],
+    *,
+    requests: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Files in the application's folder and in its requests' drafts and revisions."""
     folder = application_folder(root, application["path"])
     rows: list[dict[str, Any]] = [
         {"path": path.relative_to(root).as_posix(), "source": "folder", "request": None}
         for path in _walk(folder, root, _SKIPPED)
     ]
-    for request in related_requests(root, application):
+    related = related_requests(root, application) if requests is None else requests
+    for request in related:
         base = request_folder(root, request["path"])
         for sub in ("drafts", "revisions"):
             if (base / sub).is_dir():
