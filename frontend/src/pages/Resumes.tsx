@@ -1,9 +1,10 @@
 // The resume drive: every resume by name, whether or not an application uses it.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, type ResumeSummary } from "../api";
 import { saveFile } from "../download";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field } from "../kit";
+import { useOnSectionReturn } from "../sectionVisibility";
 
 type Start = "empty" | "tex" | "copy";
 type Sort = "recent" | "name" | "used";
@@ -14,7 +15,7 @@ export default function Resumes() {
   const navigate = useNavigate();
   // An application page can send the student here to make a resume for it.
   const [params] = useSearchParams();
-  const forApplication = params.get("application") ?? "";
+  const [forApplication, setForApplication] = useState(params.get("application") ?? "");
   const copySource = params.get("copy") ?? "";
   const [resumes, setResumes] = useState<ResumeSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -31,10 +32,37 @@ export default function Resumes() {
   const [sort, setSort] = useState<Sort>("recent");
   const [showArchived, setShowArchived] = useState(false);
 
-  const load = useCallback(() => api.resumes().then(setResumes, (e: Error) => setLoadError(e.message)), []);
+  // The page stays mounted, so a later link can ask for another resume. A
+  // sidebar return leaves the form as it was.
+  const location = useLocation();
+  const [linkKey, setLinkKey] = useState(location.key);
+  if (location.key !== linkKey) {
+    setLinkKey(location.key);
+    if (!location.state?.restored && params.has("application")) {
+      setForApplication(params.get("application") ?? "");
+      setCreating(true);
+      setTitle(params.get("name") ?? "");
+      setStart(copySource ? "copy" : "empty");
+      setCopyFrom(copySource);
+      setTex("");
+    }
+  }
+
+  const load = useCallback(
+    () =>
+      api.resumes().then(
+        (next) => {
+          setResumes(next);
+          setLoadError(null);
+        },
+        (e: Error) => setLoadError(e.message),
+      ),
+    [],
+  );
   useEffect(() => {
     void load();
   }, [load]);
+  useOnSectionReturn(() => void load());
 
   const copySources =
     resumes?.flatMap((resume) =>
@@ -87,6 +115,14 @@ export default function Resumes() {
         copy_from: start === "copy" ? copyFrom : undefined,
       });
       if (forApplication) await api.linkResume(forApplication, version.id);
+      // The page stays mounted: don't leave a sent form to be sent again.
+      setCreating(false);
+      setForApplication("");
+      setTitle("");
+      setName("");
+      setStart("empty");
+      setTex("");
+      setCopyFrom("");
       navigate(`/resumes/${version.id}`);
     } catch (e) {
       setError((e as Error).message);
@@ -151,13 +187,13 @@ export default function Resumes() {
                   <option value="copy" disabled={!resumes?.length}>
                     Copy an existing resume
                   </option>
-                  <option value="tex">Import a LaTeX resume (Jake's style)</option>
+                  <option value="tex">Import a LaTeX resume</option>
                 </select>
               </Field>
               {start !== "copy" && (
                 <Field label="Template">
                   <select value={template} onChange={(e) => setTemplate(e.target.value)}>
-                    <option value="jake">Jake-style</option>
+                    <option value="jake">Technical</option>
                     <option value="classic">Classic (Harvard-style)</option>
                     <option value="modern">Modern</option>
                   </select>
@@ -206,10 +242,9 @@ export default function Resumes() {
             </Button>
           </form>
         )}
-        {loadError ? (
-          <ErrorNote error={`Could not load resumes. ${loadError}`} />
-        ) : resumes === null ? (
-          <p className="muted">Loading resumes…</p>
+        {loadError && <ErrorNote error={`Could not load resumes. ${loadError}`} />}
+        {resumes === null ? (
+          !loadError && <p className="muted">Loading resumes…</p>
         ) : resumes.length === 0 ? (
           creating ? null : (
             <EmptyState title="No resumes yet" />

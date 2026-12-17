@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, normalizeFailure, type Application, type Deadline, type Failure } from "../api";
+import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { Button, Card, ErrorNote, StatusBadge } from "../kit";
 import { reliablePay, workSummary } from "../opportunities/cardFormat";
 import { discovery, type CollectionProgress } from "../opportunities/client";
@@ -74,6 +75,7 @@ function useDashboardPicks() {
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const navigate = useNavigate();
+  const visible = useSectionVisible();
   const folder = useFolderChoice((application) => navigate(`/applications/${application.application_id}`));
   const running = progress?.status === "running";
   const evaluating = progress?.evaluating;
@@ -91,6 +93,7 @@ function useDashboardPicks() {
   }, [window, revision]);
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     let timer: number | undefined;
     const poll = () => discovery.collectionProgress().then((next) => {
@@ -103,13 +106,18 @@ function useDashboardPicks() {
     }, (e: Error) => { if (active) setError(e.message); });
     void poll();
     return () => { active = false; globalThis.clearTimeout(timer); };
-  }, [running, evaluating]);
+  }, [running, evaluating, visible]);
 
   useEffect(() => {
-    if (evaluating || data?.evaluation !== "running") return;
+    if (!visible || evaluating || data?.evaluation !== "running") return;
     const timer = globalThis.setInterval(() => setRevision((value) => value + 1), 3500);
     return () => globalThis.clearInterval(timer);
-  }, [data?.evaluation, evaluating]);
+  }, [data?.evaluation, evaluating, visible]);
+
+  useOnSectionReturn(() => {
+    setError(null);
+    setRevision((value) => value + 1);
+  });
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -286,13 +294,18 @@ export default function Home() {
   tomorrowDate.setDate(tomorrowDate.getDate() + 1);
   const tomorrow = localDay(tomorrowDate);
 
-  useEffect(() => {
-    api.recentResumes().then(setResumes, (e: Error) => setResumeError(e.message));
+  const loadRecords = useCallback(() => {
+    api.recentResumes().then((rows) => {
+      setResumes(rows);
+      setResumeError(null);
+    }, (e: Error) => setResumeError(e.message));
     api.applications(true).then(({ applications: rows, problems }) => {
       setApplications(rows.filter((item) => item.open));
-      if (problems.length) setApplicationError("Some application records could not be read.");
+      setApplicationError(problems.length ? "Some application records could not be read." : null);
     }, (e: Error) => setApplicationError(e.message));
   }, []);
+  useEffect(loadRecords, [loadRecords]);
+  useOnSectionReturn(loadRecords);
 
   const tasks: Task[] = (dashboard.data?.follow_ups ?? []).map((item) => ({
     key: `follow-${item.id}`, date: item.date, title: item.name, link: companyLink(item.id),

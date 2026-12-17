@@ -283,7 +283,7 @@ export default function Studio() {
             style={{ width: "auto" }}
             aria-label="Template"
           >
-            <option value="jake">Jake-style</option>
+            <option value="jake">Technical</option>
             <option value="classic">Classic (Harvard-style)</option>
             <option value="modern">Modern</option>
           </select>

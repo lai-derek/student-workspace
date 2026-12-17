@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { Badge, Button, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { discovery, type BoardDetail, type Options, type PurgePlan } from "./client";
+import { useOnSectionReturn } from "../sectionVisibility";
 import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
 import { useFolderChoice } from "../pages/Applications";
 import { Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
@@ -56,6 +57,7 @@ export default function BoardDetailView({
       active = false;
     };
   }, [id, initialItem]);
+  useOnSectionReturn(() => void load());
 
   const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
     navigate(`/applications/${application.application_id}`),

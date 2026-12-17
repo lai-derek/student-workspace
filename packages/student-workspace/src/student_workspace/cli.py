@@ -831,8 +831,13 @@ def build_parser() -> argparse.ArgumentParser:
         return command
 
     resume_cmd("list", "list resumes and their versions")
-    p = resume_cmd("import-tex", "create a resume from a Jake's-style LaTeX file", "name", "tex_file")
-    p.add_argument("--template", choices=("jake", "classic", "modern"), default="jake")
+    p = resume_cmd("import-tex", "create a resume from a LaTeX file", "name", "tex_file")
+    p.add_argument(
+        "--template",
+        choices=("jake", "classic", "modern"),
+        default="jake",
+        help="template (jake = Technical, classic, modern)",
+    )
     resume_cmd("import-evidence", "add an evidence-matrix.md table's rows as evidence notes", "matrix")
     resume_cmd("show", "print a version with its ids", "version_id")
     p = resume_cmd("export", "write a version to a .pdf or .typ file you name", "version_id", "path")

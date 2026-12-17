@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { home, homeWindows, type HomeSettings, type HomeWindow } from "../opportunities/homeClient";
 import { api, type DailyCollection, type DiagnosticsStatus } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
+import { useOnSectionReturn } from "../sectionVisibility";
 
 function formatDiagnosticsSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -43,6 +44,12 @@ export default function WorkspaceSettings() {
       home.settings().then((value) => { setOpportunitySettings(value); setDraft(value); }, fail);
     }, fail);
   }, []);
+
+  // Diagnostics grow as applications are worked on elsewhere. The settings
+  // themselves change only here, and unsaved edits stay.
+  useOnSectionReturn(() => {
+    api.diagnostics().then(setDiagnostics, (e: Error) => setError(e.message));
+  });
 
   const run = (action: () => Promise<void>) => {
     setBusy(true);

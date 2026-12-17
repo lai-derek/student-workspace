@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, preparationLabel, words } from "../kit";
 import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
+import { useOnSectionReturn } from "../sectionVisibility";
 
 type TrackerView = "open" | "follow-up" | "history";
 type MoreForm = "manual" | "folder" | null;
@@ -196,6 +197,7 @@ export default function Applications() {
       api.applications().then(
         (next) => {
           setList(next);
+          setLoadError(null);
           syncPreparationsFromList(next.applications);
         },
         (e: Error) => setLoadError(e.message),
@@ -205,8 +207,19 @@ export default function Applications() {
   useEffect(() => {
     void load();
   }, [load]);
+  useOnSectionReturn(() => void load());
 
-  const { start, dialog, error, setError } = useFolderChoice((a) => navigate(`/applications/${a.application_id}`));
+  const { start, dialog, error, setError } = useFolderChoice((a) => {
+    // The page stays mounted: don't leave a sent form to be sent again.
+    setShowNew(false);
+    setRoleLink("");
+    setMoreForm(null);
+    setTitle("");
+    setLink("");
+    setAppliedOn("");
+    setFolder("");
+    navigate(`/applications/${a.application_id}`);
+  });
 
   function submitRoleLink(event: FormEvent) {
     event.preventDefault();
@@ -361,10 +374,9 @@ export default function Applications() {
             aria-label="Search applications"
           />
         </div>
-        {loadError ? (
-          <ErrorNote error={`Could not load applications. ${loadError}`} />
-        ) : list === null ? (
-          <p className="muted">Loading applications…</p>
+        {loadError && <ErrorNote error={`Could not load applications. ${loadError}`} />}
+        {list === null ? (
+          !loadError && <p className="muted">Loading applications…</p>
         ) : visible.length === 0 ? (
           search.trim() ? (
             <EmptyState title="No matching applications">

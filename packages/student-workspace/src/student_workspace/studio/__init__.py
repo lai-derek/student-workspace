@@ -6,7 +6,7 @@
 - `render.py`: Typst templates, compiling, bullet positions, standalone export source.
 - `export.py`: a version as a .typ or .pdf file, wherever the student wants it.
 - `usage.py`: which applications use a version, without either owning the other.
-- `importer.py`: reads an existing Jake's-style LaTeX resume and evidence matrix.
+- `importer.py`: reads an existing LaTeX resume and evidence matrix.
 - `review.py`: reviewing an agent's wording; nothing is saved before Use or Keep.
 - `ats.py`: parse check of the PDF and keyword coverage against a posting.
 - `handoff.py`: "Ask the AI" through agent requests, and importing its variants.

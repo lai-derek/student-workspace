@@ -1,6 +1,6 @@
 ---
 name: build-targeted-resume
-description: Build or revise a tailored one-page LaTeX resume using sourced evidence, the existing resume layout, recipient review, and PDF inspection. Use for a complete resume unless the user requests another format; use Jake's template when no reusable source exists.
+description: Build or revise a tailored one-page LaTeX resume using sourced evidence, the existing resume layout, recipient review, and PDF inspection. Use for a complete resume unless the user requests another format; use the Technical template when no reusable source exists.
 ---
 
 # Build Targeted Resume
@@ -49,7 +49,7 @@ Revise once, then use [humanizer](../humanizer/SKILL.md) at most once if needed.
 
 ## Typeset and compile
 
-Preserve the selected baseline's hierarchy and shared formatting macros. For the Jake fallback, retain its one-column hierarchy, navy headings, `\resumeHeader`, and `\resumeLink`. Links should be black, clickable, and consistently underlined across the entire visible linked title; keep technology stacks, separators and dates outside the link. Do not underline only a prefix of a combined title or mix underline positions and weights.
+Preserve the selected baseline's hierarchy and shared formatting macros. For the Technical fallback, retain its one-column hierarchy, navy headings, `\resumeHeader`, and `\resumeLink`. Links should be black, clickable, and consistently underlined across the entire visible linked title; keep technology stacks, separators and dates outside the link. Do not underline only a prefix of a combined title or mix underline positions and weights.
 
 Keep one page unless requested otherwise. Prefer removing lower-value content to shrinking type or margins. Keep typography changes separate from wording changes so their effects can be identified. Do not rewrite list or heading macros, replace alignment mechanisms, add scattered negative spacing, disable kerning globally, remap font shapes, or add PDF text-mapping primitives merely to improve one extractor's output or work around a missing dependency. Address the specific font/export/runtime issue while preserving the document; report an unresolved limitation rather than silently redesigning it.
 

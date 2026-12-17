@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
+import { useOnSectionReturn } from "../sectionVisibility";
 import {
   followUpStatuses,
   outreach,
@@ -38,9 +39,12 @@ export default function Outreach() {
   const [params] = useSearchParams();
   const linkedCompany = params.get("company");
   const [selected, setSelected] = useState<string | undefined>(() => linkedCompany ?? undefined);
+  const location = useLocation();
+  // A link to a company selects it, even the same one twice. A sidebar return
+  // keeps the student's own selection.
   useEffect(() => {
-    if (linkedCompany) setSelected(linkedCompany);
-  }, [linkedCompany]);
+    if (linkedCompany && !location.state?.restored) setSelected(linkedCompany);
+  }, [linkedCompany, location.key]);
   const [company, setCompany] = useState<Company>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +71,12 @@ export default function Outreach() {
     });
     return () => controller.abort();
   }, [active, company?.id]);
+
+  useOnSectionReturn(() => {
+    const fail = (e: Error) => setError(e.message);
+    outreach.companies().then((result) => setCompanies(result.companies), fail);
+    if (company) outreach.company(company.id).then(setCompany, fail);
+  });
 
   const save: Save = async (operation, message) => {
     setBusy(true);
