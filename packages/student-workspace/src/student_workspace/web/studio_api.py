@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import source_passages
@@ -26,7 +27,7 @@ from ..agent.provider import OpenAI
 from ..preparation import PREFERRED_MODELS
 from ..sources import read_source_manifest
 from ..state import WorkspaceStateError, secure_workspace_path
-from ..studio import ats, bullet_edits, export, handoff, importer, review, usage
+from ..studio import ats, bullet_edits, export, handoff, importer, resume_import, review, usage
 from ..studio.render import Rendered, Renderer
 from ..studio.store import ENTRY_KINDS, Studio, StudioError, recent_resumes
 
@@ -335,6 +336,49 @@ def studio_router(root: Path) -> APIRouter:
                 copy_from=body.copy_from,
             )
             return full(s, version_id)
+
+    @router.post("/resumes/import")
+    async def import_file(
+        request: Request,
+        name: str,
+        file_name: str = resume_import.PASTED_NAME,
+        template: str = "jake",
+        use_ai: bool = True,
+        source: Literal["chatgpt", "api_key"] | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """The request body is the file's bytes, or pasted text in UTF-8."""
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > resume_import.MAX_FILE_BYTES:
+                raise StudioError(source_passages.TOO_LARGE)
+            content.extend(chunk)
+
+        def work() -> dict[str, Any]:
+            latex = file_name.casefold().endswith(".tex")  # read by the LaTeX importer, never by AI
+            ai = resume_import.choose_ai(provider, source, model) if use_ai and not latex else None
+            return resume_import.import_resume(
+                root,
+                name,
+                bytes(content),
+                file_name=file_name,
+                template=template,
+                provider=provider,
+                ai=ai,
+            )
+
+        return await run_in_threadpool(work)
+
+    @router.get("/resumes/{resume_id}/source")
+    def original_file(resume_id: str) -> Response:
+        with opened() as s:
+            path, name = s.resume_source(resume_id)
+        # Always saved, never shown: the file is the student's own, but it isn't a page of this app.
+        return Response(
+            path.read_bytes(),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+        )
 
     @router.get("/library")
     def library() -> list[dict[str, Any]]:

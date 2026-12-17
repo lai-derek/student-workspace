@@ -2,10 +2,11 @@
 // Every change goes to the server, which saves it and returns the updated version;
 // the preview then recompiles (milliseconds with Typst) and redraws in place.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
-import { api, type Bullet, type Preview, type Settings, type Version } from "../api";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { api, type Bullet, type Preview, type ResumeImport, type Settings, type Version } from "../api";
 import { saveFile } from "../download";
 import { Button, ErrorNote, Meter, Toolbar } from "../kit";
+import { ImportNotice } from "./ImportResume";
 import MarkupEditor from "../studio/MarkupEditor";
 import Outline from "../studio/Outline";
 import AssistantPanel from "../studio/AssistantPanel";
@@ -27,6 +28,8 @@ function isEntry(version: Version, id: string) {
 export default function Studio() {
   const { versionId = "" } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const imported: ResumeImport | undefined = location.state?.imported;
   const [version, setVersion] = useState<Version | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -237,6 +240,25 @@ export default function Studio() {
         </p>
       )}
       <ErrorNote error={error} onClose={() => setError(null)} />
+      {imported?.version_id === version.id && (
+        <ImportNotice result={imported} onClose={() => navigate(location.pathname, { replace: true })} />
+      )}
+      {version.source_name && (
+        <p className="small muted">
+          Imported from {version.source_name}{" "}
+          <Button
+            size="small"
+            variant="ghost"
+            onClick={() =>
+              void saveFile(api.originalFileUrl(version.resume_id), version.source_name!).catch((e: Error) =>
+                setError(e.message),
+              )
+            }
+          >
+            Download original
+          </Button>
+        </p>
+      )}
       <div className="card">
         <Toolbar>
           <select aria-label="Resume version" disabled={busy} value={version.id} onChange={(e) => navigate(`/resumes/${e.target.value}`)} style={{ width: "auto" }}>

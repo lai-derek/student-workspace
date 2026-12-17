@@ -14,7 +14,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .store import Studio, StudioError
+from .store import ENTRY_FIELDS, Studio, StudioError
 
 _DATEISH = re.compile(
     r"\b(19|20)\d\d\b|present|expected|current|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\b"
@@ -322,7 +322,24 @@ def import_resume(
     day: date | None = None,
 ) -> dict[str, Any]:
     """Create a resume (and library entries and bullets) from a LaTeX resume, or change nothing."""
-    parsed = parse_resume(tex)
+    return create_from_parsed(studio, name, parse_resume(tex), template=template, day=day)
+
+
+def create_from_parsed(
+    studio: Studio,
+    name: str,
+    parsed: dict[str, Any],
+    *,
+    template: str = "jake",
+    day: date | None = None,
+    share_updates: bool = True,
+) -> dict[str, Any]:
+    """Create a resume from `parse_resume`'s structure (from any source), or change nothing.
+
+    An entry the library already has (same kind, title and subtitle) is reused. With
+    `share_updates`, its details are updated for every resume; without it, differences stay in
+    this resume and the library entry is left as it was.
+    """
     with studio.transaction():
         resume_id, version_id = studio.create_resume(
             name,
@@ -333,6 +350,7 @@ def import_resume(
         )
         library = studio.library()
         reused = created = bullets = 0
+        used: set[str] = set()  # one library entry appears once in a version
         for section in parsed["sections"]:
             if not section["entries"]:
                 continue
@@ -346,19 +364,30 @@ def import_resume(
                         e
                         for e in library
                         if e["kind"] == kind
+                        and e["id"] not in used
                         and e["title"] == fields["title"]
                         and e["subtitle"] == fields.get("subtitle", "")
                     ),
                     None,
                 )
+                own: dict[str, Any] | None = None
                 if match:
                     entry_id = match["id"]
-                    studio.update_entry(entry_id, **{k: v for k, v in fields.items() if k != "title"})
+                    if share_updates:
+                        studio.update_entry(entry_id, **{k: v for k, v in fields.items() if k != "title"})
+                    else:
+                        values = {k: fields.get(k, None if k == "url" else "") for k in ENTRY_FIELDS}
+                        if any((values[k] or "") != (match[k] or "") for k in ENTRY_FIELDS):
+                            own = values
                     reused += 1
                 else:
                     entry_id = studio.create_entry(kind, **fields)
                     created += 1
-                studio.add_entry_to_section(section_id, entry_id, with_bullets=False)
+                used.add(entry_id)
+                if own is None:
+                    studio.add_entry_to_section(section_id, entry_id, with_bullets=False)
+                else:
+                    studio.place_tailored_entry(version_id, section_id, entry_id, own)
                 existing = {b["text"]: b["id"] for b in match["bullets"]} if match else {}
                 for text in texts:
                     if text in existing:

@@ -168,6 +168,8 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .min_inner_size(720.0, 520.0)
         .menu(menu)
         .data_directory(shell.data.join("WebView2"))
+        // Without this, Windows file drops never reach the page's own drop areas.
+        .disable_drag_drop_handler()
         .on_navigation(move |url| match navigation(url, port.load(Ordering::SeqCst)) {
             Navigation::Allow => true,
             Navigation::Outside => {

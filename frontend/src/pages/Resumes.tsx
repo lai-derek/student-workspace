@@ -1,10 +1,11 @@
 // The resume drive: every resume by name, whether or not an application uses it.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { api, type ResumeSummary } from "../api";
+import { api, type ResumeImport, type ResumeSummary } from "../api";
 import { saveFile } from "../download";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
+import ImportResume from "./ImportResume";
 
 type Start = "empty" | "tex" | "copy";
 type Sort = "recent" | "name" | "used";
@@ -21,6 +22,7 @@ export default function Resumes() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(Boolean(forApplication));
+  const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState(params.get("name") ?? "");
   const [name, setName] = useState("");
@@ -131,6 +133,17 @@ export default function Resumes() {
     }
   }
 
+  async function imported(result: ResumeImport) {
+    const notes = [...result.notes];
+    if (forApplication) {
+      // The resume exists by now, so a failed link is reported on it instead of losing it.
+      await api.linkResume(forApplication, result.version_id).catch((e: Error) => {
+        notes.push(`It couldn't be linked to the application: ${e.message}`);
+      });
+    }
+    navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
+  }
+
   async function change(action: () => Promise<unknown>) {
     setError(null);
     try {
@@ -153,19 +166,27 @@ export default function Resumes() {
       <Card
         title={showArchived ? "Archived resumes" : "Resumes"}
         actions={
-          <Button
-            variant="primary"
-            disabled={saving}
-            onClick={() => {
-              setTex("");
-              setError(null);
-              setCreating(!creating);
-            }}
-          >
-            {creating ? "Cancel" : "New resume"}
-          </Button>
+          <>
+            <Button disabled={saving} onClick={() => setImporting(true)}>
+              Import
+            </Button>
+            <Button
+              variant="primary"
+              disabled={saving}
+              onClick={() => {
+                setTex("");
+                setError(null);
+                setCreating(!creating);
+              }}
+            >
+              {creating ? "Cancel" : "New resume"}
+            </Button>
+          </>
         }
       >
+        {importing && (
+          <ImportResume defaultName={title} onImported={imported} onClose={() => setImporting(false)} />
+        )}
         {creating && (
           <form onSubmit={submit} className="card" style={{ background: "#fafbfc" }}>
             <Field
@@ -314,6 +335,19 @@ export default function Resumes() {
                         >
                           Download PDF
                         </Button>
+                        {r.source_name && (
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            onClick={() =>
+                              void saveFile(api.originalFileUrl(r.id), r.source_name!).catch((e: Error) =>
+                                setError(e.message),
+                              )
+                            }
+                          >
+                            Original file
+                          </Button>
+                        )}
                         <Button size="small" variant="ghost" onClick={() => rename(r)}>
                           Rename
                         </Button>

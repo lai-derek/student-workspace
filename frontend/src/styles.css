@@ -175,6 +175,8 @@ a.btn-primary { color: #fff; }
   padding: 20px;
   font-size: 1rem;
 }
+.drop-zone { display: flex; flex-direction: column; gap: 8px; border: 1px dashed var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.drop-zone.over { border-color: var(--accent); background: var(--accent-soft); }
 .practice-dialog::backdrop { background: rgb(24 34 45 / 48%); }
 .practice-dialog h2 { font-size: 18px; }
 .practice-source { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 16px; overflow-wrap: anywhere; }

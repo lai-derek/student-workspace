@@ -66,16 +66,75 @@ def index_path(root: Path) -> Path:
     return state_file(root, "cache", "search.sqlite3", create=True)
 
 
-def _docx_text(path: Path | BytesIO) -> str:
-    with zipfile.ZipFile(path) as archive:
-        info = archive.getinfo("word/document.xml")
-        if info.file_size > MAX_DOCUMENT_BYTES:
-            raise ValueError("the document is too large")
-        content = archive.read(info)
+def _word_part(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
+    info = archive.getinfo(name)
+    if info.file_size > MAX_DOCUMENT_BYTES:
+        raise ValueError("the document is too large")
+    content = archive.read(info)
     if b"<!DOCTYPE" in content or b"<!ENTITY" in content:
         raise ValueError("the document declares XML entities")
-    paragraphs = ElementTree.fromstring(content).iter(f"{_WORD_NAMESPACE}p")
-    return "\n".join("".join(node.text or "" for node in p.iter(f"{_WORD_NAMESPACE}t")) for p in paragraphs)
+    return ElementTree.fromstring(content)
+
+
+def _docx_text(path: Path | BytesIO) -> str:
+    with zipfile.ZipFile(path) as archive:
+        paragraphs = _word_part(archive, "word/document.xml").iter(f"{_WORD_NAMESPACE}p")
+        return "\n".join(
+            "".join(node.text or "" for node in p.iter(f"{_WORD_NAMESPACE}t")) for p in paragraphs
+        )
+
+
+def _word_line(paragraph: ElementTree.Element) -> str:
+    """One paragraph with its tabs and line breaks, and "• " when Word numbers or bullets it."""
+    parts: list[str] = []
+
+    def walk(element: ElementTree.Element, in_run: bool) -> None:
+        for child in element:
+            tag = child.tag.rpartition("}")[2]
+            # A nested paragraph (a text box) is its own line; Fallback repeats the Choice before it.
+            if tag in {"p", "pPr", "rPr", "Fallback"}:
+                continue
+            if tag == "t":
+                parts.append(child.text or "")
+            elif tag == "tab" and in_run:
+                parts.append("\t")
+            elif tag in {"br", "cr"} and in_run:
+                parts.append("\n")
+            elif tag == "noBreakHyphen":
+                parts.append("-")
+            walk(child, tag == "r")
+
+    walk(paragraph, False)
+    text = "".join(parts)
+    properties = paragraph.find(f"{_WORD_NAMESPACE}pPr")
+    if properties is None or not text.strip():
+        return text
+    style = properties.find(f"{_WORD_NAMESPACE}pStyle")
+    name = "" if style is None else style.get(f"{_WORD_NAMESPACE}val", "")
+    listed = properties.find(f"{_WORD_NAMESPACE}numPr") is not None or name.startswith("List")
+    return "• " + text if listed and not name.startswith(("Heading", "Title")) else text
+
+
+def docx_layout_text(path: Path | BytesIO) -> str:
+    """A Word document's lines as laid out: page headers first, then the body.
+
+    For importing a résumé, where bullets, tab-aligned dates and a name in the page header matter.
+    """
+    lines: list[str] = []
+    with zipfile.ZipFile(path) as archive:
+        headers = sorted(n for n in archive.namelist() if re.fullmatch(r"word/header\d*\.xml", n))
+        seen: set[str] = set()
+        for name in (*headers, "word/document.xml"):
+            root = _word_part(archive, name)
+            for parent in root.iter():
+                for child in [c for c in parent if c.tag.rpartition("}")[2] == "Fallback"]:
+                    parent.remove(child)
+            part = [line for p in root.iter(f"{_WORD_NAMESPACE}p") if (line := _word_line(p)).strip()]
+            # First-page and default headers often hold the same text.
+            if name == "word/document.xml" or "\n".join(part) not in seen:
+                seen.add("\n".join(part))
+                lines += part
+    return "\n".join(lines)
 
 
 def _pdf_text(path: Path | BytesIO) -> str:

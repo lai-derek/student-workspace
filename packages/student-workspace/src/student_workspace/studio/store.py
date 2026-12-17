@@ -24,7 +24,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from ..state import WorkspaceStateError, require_workspace, state_file, utc_now
+from ..state import (
+    WorkspaceStateError,
+    require_workspace,
+    secure_workspace_path,
+    state_file,
+    utc_now,
+)
 from .db import connect
 
 TEMPLATES = ("jake", "classic", "modern")
@@ -470,6 +476,30 @@ class Studio:
         with self.transaction() as c:
             if c.execute("UPDATE resumes SET archived = ? WHERE id = ?", (archived, resume_id)).rowcount == 0:
                 raise StudioError("resume not found")
+
+    def set_resume_source(self, resume_id: str, stored_path: str, file_name: str) -> None:
+        """Link a resume to the preserved file it was imported from."""
+        with self.transaction() as c:
+            if (
+                c.execute(
+                    "UPDATE resumes SET source_path = ?, source_name = ? WHERE id = ?",
+                    (stored_path, file_name, resume_id),
+                ).rowcount
+                == 0
+            ):
+                raise StudioError("resume not found")
+
+    def resume_source(self, resume_id: str) -> tuple[Path, str]:
+        """The preserved original of an imported resume, and the name it was imported under."""
+        row = self._one("SELECT source_path, source_name FROM resumes WHERE id = ?", [resume_id], "resume")
+        if not row["source_path"]:
+            raise StudioError("This resume wasn't imported from a file.")
+        path = secure_workspace_path(
+            self.root, self.root, self.root / row["source_path"], "original resume file"
+        )
+        if not path.is_file():
+            raise StudioError(f"The original file is missing from {row['source_path']}.")
+        return path, str(row["source_name"])
 
     def set_pinned(self, version_id: str, pinned: bool) -> None:
         """Mark this version as a starting point without changing its content timestamp."""
@@ -929,7 +959,7 @@ class Studio:
     def version(self, version_id: str) -> dict[str, Any]:
         """Everything the editor shows for one version, including hidden items."""
         row = self._one(
-            "SELECT v.*, r.name AS resume_name, r.archived, r.posting_text FROM versions v"
+            "SELECT v.*, r.name AS resume_name, r.archived, r.posting_text, r.source_name FROM versions v"
             " JOIN resumes r ON r.id = v.resume_id WHERE v.id = ?",
             [version_id],
             "version",
@@ -940,6 +970,7 @@ class Studio:
             "resume_name": row["resume_name"],
             "archived": bool(row["archived"]),
             "posting_text": row["posting_text"],
+            "source_name": row["source_name"],
             "name": row["name"],
             "pinned": bool(row["pinned"]),
             "template": row["template"],
