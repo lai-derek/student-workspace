@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link } from "react-router";
 import {
   api,
   ApiError,
@@ -19,12 +19,9 @@ import {
   sameStringArray,
   sameStringRecord,
   setLatestDraftingSeq,
-  updateAppDraft,
   updateDraftingDraft,
 } from "../draftStore";
-import { Badge, Button, Card, ErrorNote, Field, preparationLabel, words } from "../kit";
-import { setPreparationRecord, usePreparationSummary } from "../preparationStore";
-import { CopyDebugContextButton } from "./ApplicationParts";
+import { Badge, Button, Card, ErrorNote, Field, Section, words } from "../kit";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 
@@ -191,8 +188,26 @@ function unavailable(field: FormField) {
   return "";
 }
 
-export default function DraftApplication() {
-  const { applicationId = "" } = useParams();
+/**
+ * The application's drafted answers, attachments and confirmation, on the application page.
+ * `job` is the preparation job the page shows (null when there is none); it is read, never polled
+ * here. `scanRequest` goes up each time the student asks for the form to be read. `revision`
+ * changes when another part of the page changed what the package rests on (the link, the résumé).
+ */
+export default function DraftApplication({
+  applicationId,
+  job: prepJob,
+  scanRequest = 0,
+  revision = "",
+  onPackageChange,
+}: {
+  applicationId: string;
+  job: PreparationJob | null;
+  scanRequest?: number;
+  revision?: string;
+  /** Called after the package was changed here, so the preparation card reads its questions again. */
+  onPackageChange?: () => void;
+}) {
   const base = "/api/applications/" + encodeURIComponent(applicationId) + "/drafting";
   const [view, setView] = useState<DraftView>();
   const [pending, setPending] = useState("");
@@ -213,12 +228,8 @@ export default function DraftApplication() {
   const [source, setSource] = useState<Source>("chatgpt");
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
-  const prepSummary = usePreparationSummary(applicationId);
-  const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
 
-  const location = useLocation();
-  const navigate = useNavigate();
-  const scoutedRef = useRef(false);
+  const scoutedRef = useRef(0);
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -231,7 +242,6 @@ export default function DraftApplication() {
   const resumeMarkRef = useRef(resumeMark);
   resumeMarkRef.current = resumeMark;
   const prepSignatureRef = useRef<string | null>(null);
-  const prepSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -243,6 +253,7 @@ export default function DraftApplication() {
   function show(value: DraftView, targetId = activeAppIdRef.current) {
     if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
     hydrateFromServer(value, targetId);
+    onPackageChange?.();
   }
 
   function hydrateFromServer(value: DraftView, targetId: string) {
@@ -301,11 +312,6 @@ export default function DraftApplication() {
 
   useEffect(() => {
     const targetId = applicationId;
-    if (targetId) {
-      updateAppDraft(targetId, {
-        lastStep: { label: "Prepare application", to: `/applications/${targetId}/drafting` },
-      });
-    }
     const seq = nextRequestSeq();
     const initialDraft = getDraftingDraft(targetId);
     setView(undefined);
@@ -385,19 +391,18 @@ export default function DraftApplication() {
     }
   }
 
-  // Prepare or Continue on the application page arrives here to read the form: the scout follows
-  // the saved link (a listing, if that is what it is) to the real form. Once, and never on a reload.
+  // Prepare or Continue on the application page asks here to read the form: the scout follows
+  // the saved link (a listing, if that is what it is) to the real form. Once per request, and never
+  // on a reload.
   useEffect(() => {
-    const wanted = (location.state as { scan?: boolean } | null)?.scan === true;
-    if (!wanted || scoutedRef.current || !view) return;
-    scoutedRef.current = true;
-    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (!scanRequest || scoutedRef.current === scanRequest || !view) return;
+    scoutedRef.current = scanRequest;
     if (!view.saved_url || view.package || pending) return;
     const scanUrl = view.saved_url;
     void perform("Scanning form…", async (targetId, targetBase) => {
       show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
     });
-  }, [view, location.state]);
+  }, [view, scanRequest]);
 
   async function letPreparationManageResume() {
     const binding = view?.hash;
@@ -718,6 +723,7 @@ export default function DraftApplication() {
         setSent(false);
         setStaleSave(false);
         setConflicts([]);
+        onPackageChange?.();
       }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "The application package could not be updated.";
@@ -761,6 +767,7 @@ export default function DraftApplication() {
   // What must be resolved before this exact package can be confirmed: a stale attached
   // résumé, preparation questions still waiting, and required answers or uploads missing.
   const blockers: string[] = [];
+  const asked = new Set<string>(); // Fields already listed through preparation's question.
   if (current) {
     if (view?.resume_stale) {
       blockers.push(
@@ -768,6 +775,9 @@ export default function DraftApplication() {
       );
     }
     for (const question of (prepJob?.questions ?? []).filter((row) => row.kind === "question" && !row.resolved)) {
+      const fieldId = question.field_id ?? "";
+      if (edits[fieldId] ?? current.answers[fieldId]) continue; // Answered below, as the server counts it.
+      asked.add(fieldId);
       blockers.push(`Answer "${question.label}" — preparation is waiting for you.`);
     }
     for (const field of current.fields) {
@@ -780,53 +790,20 @@ export default function DraftApplication() {
       } else if (field.agreement || field.student_only || field.kind === "hidden" || field.kind === "password") {
         // Settled in the application browser, as the server's confirm check treats it.
         continue;
-      } else if (!(edits[field.id] ?? current.answers[field.id] ?? "")) {
+      } else if (!asked.has(field.id) && !(edits[field.id] ?? current.answers[field.id] ?? "")) {
         blockers.push(`Answer "${field.label}" (or choose "Fill this in myself" where offered).`);
       }
     }
   }
   const uniqueBlockers = [...new Set(blockers)];
 
-  const isPrepRunning = prepSummary?.status === "running" || prepJob?.status === "running";
-
   const prepSignature = (job: PreparationJob) => {
     const watched = ["form_scan", "tailor", "documents", "answers", "attach", "package"]
       .map((stepId) => `${stepId}:${job.steps.find((s) => s.id === stepId)?.status ?? ""}`)
       .join(",");
-    return `${job.status}|${job.progress.done}|${watched}`;
+    // `updated_at` covers an answer given in the card while other questions keep the job waiting.
+    return `${job.job_id}|${job.status}|${job.progress.done}|${job.updated_at}|${watched}`;
   };
-
-  useEffect(() => {
-    prepSignatureRef.current = null;
-    setPrepJob(null);
-  }, [applicationId]);
-
-  // Deep link / reload: the preparation store may be empty, so fetch this
-  // application's preparation once on mount (never POST start/retry). Updating
-  // the store and prepJob lets the polling effect below take over if running.
-  useEffect(() => {
-    if (!applicationId) return;
-    const targetId = applicationId;
-    const seq = nextRequestSeq();
-    const controller = new AbortController();
-    api.preparation(targetId, controller.signal).then(
-      (next) => {
-        if (controller.signal.aborted || seq < prepSeqRef.current) return;
-        prepSeqRef.current = seq;
-        if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
-        const job = next.job ?? null;
-        setPreparationRecord(targetId, undefined, job);
-        setPrepJob(job);
-        if (job) {
-          prepSignatureRef.current = prepSignature(job);
-        }
-      },
-      () => undefined,
-    );
-    return () => {
-      controller.abort();
-    };
-  }, [applicationId]);
 
   const refreshDraftForPrep = (targetId: string) => {
     const targetBase = "/api/applications/" + encodeURIComponent(targetId) + "/drafting";
@@ -843,53 +820,23 @@ export default function DraftApplication() {
     );
   };
 
+  // When preparation moves on (a step finished, an answer was drafted), read the draft again
+  // without touching what the student has typed since.
+  const prepSignatureNow = prepJob ? prepSignature(prepJob) : null;
   useEffect(() => {
-    if (!isPrepRunning || !applicationId) return;
-    const targetId = applicationId;
-    let active = true;
-    let timer: number | undefined;
-    let activeAbort: AbortController | null = null;
+    const before = prepSignatureRef.current;
+    prepSignatureRef.current = prepSignatureNow;
+    if (before !== null && prepSignatureNow !== null && before !== prepSignatureNow) {
+      refreshDraftForPrep(applicationId);
+    }
+  }, [applicationId, prepSignatureNow]);
 
-    const poll = () => {
-      if (!active) return;
-      const controller = new AbortController();
-      activeAbort = controller;
-      const seq = nextRequestSeq();
-      api.preparation(targetId, controller.signal).then(
-        (next) => {
-          if (!active || controller.signal.aborted) return;
-          if (seq < prepSeqRef.current) return;
-          prepSeqRef.current = seq;
-          const job = next.job;
-          setPreparationRecord(targetId, undefined, job);
-          if (mountedRef.current && activeAppIdRef.current === targetId) {
-            setPrepJob(job);
-          }
-          if (job) {
-            const sig = prepSignature(job);
-            if (prepSignatureRef.current !== null && prepSignatureRef.current !== sig) {
-              refreshDraftForPrep(targetId);
-            }
-            prepSignatureRef.current = sig;
-            if (job.status === "running") {
-              timer = window.setTimeout(poll, 1500);
-            }
-          }
-        },
-        () => {
-          // A failed refresh (such as a file briefly in use on Windows) must not stop progress.
-          if (active && !controller.signal.aborted) timer = window.setTimeout(poll, 3000);
-        },
-      );
-    };
-
-    poll();
-    return () => {
-      active = false;
-      if (timer !== undefined) window.clearTimeout(timer);
-      activeAbort?.abort();
-    };
-  }, [applicationId, isPrepRunning]);
+  const revisionRef = useRef(revision);
+  useEffect(() => {
+    if (revisionRef.current === revision) return;
+    revisionRef.current = revision;
+    refreshDraftForPrep(applicationId);
+  }, [applicationId, revision]);
 
   useEffect(() => {
     if (browser?.state !== "manual_submit" && browser?.state !== "unverified") return;
@@ -976,26 +923,22 @@ export default function DraftApplication() {
     });
   }
 
+  // What each folded part says about itself, and whether it still needs the student.
+  const answerBlocked = uniqueBlockers.some((item) => item.startsWith("Answer"));
+  const attachBlocked = uniqueBlockers.some(
+    (item) => item.startsWith("Attach") || item.startsWith("The attached résumé"),
+  );
+
   return (
-    <>
-      <h1>Prepare application</h1>
-      <div className="row" style={{ marginBottom: 12 }}>
-        <Link to={"/applications/" + applicationId}>Back to the application</Link>
-      </div>
-      {(prepJob || prepSummary?.status === "running") && (
-        <div className="prep-notice" role="status">
-          {prepJob ? (
-            <>
-              <strong>{preparationLabel(prepJob.status)}</strong> ({prepJob.progress.done}/{prepJob.progress.total} steps).{" "}
-              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
-            </>
-          ) : (
-            <>
-              <strong>{preparationLabel(prepSummary!.status)}</strong> ({prepSummary!.progress.done}/{prepSummary!.progress.total} steps).{" "}
-              <Link to={"/applications/" + applicationId}>View preparation progress</Link>
-            </>
-          )}
-        </div>
+    <div id="prepare" className="drafting">
+      <h2 className="drafting-title" tabIndex={-1}>Review and confirm</h2>
+      {uniqueBlockers.length > 0 && (
+        <section aria-label="Blockers" className="prep-issue">
+          <p>
+            <Badge tone="error">Blocked</Badge> <strong>Resolve before confirming</strong>
+          </p>
+          <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
+        </section>
       )}
       <ErrorNote
         error={error}
@@ -1063,7 +1006,7 @@ export default function DraftApplication() {
           ))}
         </Card>
       )}
-      <Card title="Form">
+      <Section key={current ? "read" : "unread"} id="form" title="Form link" note={current ? "Scanned" : "Not scanned yet"} done={!!current}>
         {view?.saved_url ? <p style={{ overflowWrap: "anywhere" }}>{view.saved_url}</p>
           : <p>Save the application’s form URL in Details first.</p>}
         {current ? (
@@ -1105,7 +1048,7 @@ export default function DraftApplication() {
             });
           }}>Scan the open form</Button>
         </>}
-      </Card>
+      </Section>
       {!!view?.recovery?.length && (
         <Card title="Saved recovery">
           <p className="small muted">Saved answers from an earlier scan that were not automatically placed into changed or removed questions.</p>
@@ -1149,7 +1092,12 @@ export default function DraftApplication() {
       )}
       {current && (
         <>
-          <Card title="Review answers">
+          <Section
+            id="answers"
+            title="Review answers"
+            note={answerBlocked ? "Needs your input" : view?.valid === false ? "Needs another look" : "Complete"}
+            done={!answerBlocked && view?.valid !== false}
+          >
             {current.warnings.map((warning) => <p key={warning} role="status">{warning}</p>)}
             {view?.valid === false && <p role="status">The saved link or personal details changed. Scan the current form or save the updated package before confirming.</p>}
             <div className="row">
@@ -1227,8 +1175,13 @@ export default function DraftApplication() {
                 </section>
               );
             })}
-          </Card>
-          <Card title="Attachments">
+          </Section>
+          <Section
+            id="attachments"
+            title="Attachments"
+            note={attachBlocked ? "Needs your input" : `${files.length} attached`}
+            done={!attachBlocked && (files.length > 0 || uploadFields.length === 0)}
+          >
             {view?.selectable_files.map(({ path }) => (
               <div key={path}>
                 <label><input type="checkbox" checked={files.includes(path)} onChange={(event) => {
@@ -1303,8 +1256,12 @@ export default function DraftApplication() {
                 </Button>
               </div>
             )}
-          </Card>
-          <Card title="Confirm package">
+          </Section>
+          <Section
+            id="confirm"
+            title="Confirm package"
+            note={view?.confirmed ? "Confirmed" : undefined}
+          >
             {appHeading && <p><strong>{appHeading}</strong></p>}
             <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
             {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
@@ -1331,12 +1288,7 @@ export default function DraftApplication() {
               </Suspense>
             )}
             {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
-            {uniqueBlockers.length > 0 && (
-              <section aria-label="Blockers">
-                <p><Badge tone="error">Blocked</Badge> <strong>Resolve before confirming</strong></p>
-                <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
-              </section>
-            )}
+            <div className="row">
             <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save package</Button>
             <Button disabled={busy || dirty || conflicts.length > 0 || uniqueBlockers.length > 0 || !view?.hash || view.valid === false || view.confirmed}
               onClick={() => {
@@ -1350,7 +1302,8 @@ export default function DraftApplication() {
                 const nextSheet = await request<CopySheet>("GET", targetBase + "/copy-sheet");
                 if (mountedRef.current && activeAppIdRef.current === targetId) setSheet(nextSheet);
               })}>Open copy sheet</Button>}
-          </Card>
+            </div>
+          </Section>
           {(approved || browser?.message) && <Card title="Application browser">
             {browser?.message && <p role="status">{browser.message}</p>}
             {browser?.notes?.map((note) => <p key={note}>{note}</p>)}
@@ -1412,7 +1365,7 @@ export default function DraftApplication() {
           }}>Record manual submission</Button>
         </Card>
       )}
-      <TailoredResume endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
+      <TailoredResume applicationId={applicationId} endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
         const targetId = applicationId;
         request<DraftView>("GET", base + "?refresh=1").then((updated) => {
           if (mountedRef.current && activeAppIdRef.current === targetId) {
@@ -1422,9 +1375,18 @@ export default function DraftApplication() {
           if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
         });
       }} />
-      <details className="card">
-        <summary className="disclosure-summary">More</summary>
-        <div style={{ marginTop: 12 }}>
+      <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
+        const targetId = applicationId;
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
+          }
+        }, (reason: Error) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+        });
+      }} />
+      {((settings?.chatgpt && settings.api_key) || connected) && (
+        <Section id="drafting-ai" title="AI connection and model" done>
           {settings?.chatgpt && settings.api_key && (
             <Field label="AI connection">
               <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
@@ -1437,21 +1399,8 @@ export default function DraftApplication() {
               {models.map((item) => <option key={item}>{item}</option>)}
             </select>
           </Field>}
-          <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
-            const targetId = applicationId;
-            request<DraftView>("GET", base + "?refresh=1").then((updated) => {
-              if (mountedRef.current && activeAppIdRef.current === targetId) {
-                setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
-              }
-            }, (reason: Error) => {
-              if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
-            });
-          }} />
-          <Card title="Diagnostics">
-            <CopyDebugContextButton applicationId={applicationId} />
-          </Card>
-        </div>
-      </details>
-    </>
+        </Section>
+      )}
+    </div>
   );
 }

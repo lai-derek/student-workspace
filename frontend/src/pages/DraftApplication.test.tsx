@@ -1,8 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useParams } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import type { PreparationJob, PreparationStep } from "../api";
 import { resetDraftStore } from "../draftStore";
+import { CopyDebugContextButton } from "./ApplicationParts";
 import DraftApplication from "./DraftApplication";
+
+// The drafting part sits on the application page; these tests mount it alone on a route.
+function Draft({ job = null, scanRequest = 0 }: { job?: PreparationJob | null; scanRequest?: number }) {
+  const { applicationId = "" } = useParams();
+  return <DraftApplication applicationId={applicationId} job={job} scanRequest={scanRequest} />;
+}
 
 vi.mock("../PdfView", () => ({
   default: ({ url }: { url: string }) => <div data-testid="pdf-view">{url}</div>,
@@ -50,7 +58,7 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -115,7 +123,7 @@ it("attaches the linked Studio résumé and saves the student's résumé mark", 
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -175,7 +183,7 @@ it("replaces a stale Studio PDF in its saved upload and prompts for review again
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -229,7 +237,7 @@ it("opens the form for the student to sign in, then scans that page", async () =
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -330,7 +338,7 @@ it("builds and saves a tailored résumé, offers the new version for manual PDF 
 
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -458,7 +466,7 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
 
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -496,11 +504,8 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
   expect(confirm.disabled).toBe(true);
 });
 
-it("shows explicit failure feedback and manual fallback when clipboard copy fails on Prepare application", async () => {
+it("shows explicit failure feedback and manual fallback when clipboard copy fails", async () => {
   const fetch = vi.fn(async (path: string) => {
-    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
-    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
-    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
     if (path.endsWith("/diagnostics/report")) {
       return Response.json({
         application_id: "app_0123456789abcdef",
@@ -509,13 +514,7 @@ it("shows explicit failure feedback and manual fallback when clipboard copy fail
         markdown: "# Application Debug Context\n\nManual fallback text.",
       });
     }
-    return Response.json({
-      saved_url: "https://company.example/apply",
-      hash: null,
-      confirmed: false,
-      package: null,
-      selectable_files: [],
-    });
+    return Response.json({});
   });
   vi.stubGlobal("fetch", fetch);
   Object.defineProperty(navigator, "clipboard", {
@@ -524,11 +523,7 @@ it("shows explicit failure feedback and manual fallback when clipboard copy fail
   });
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn().mockReturnValue(false) });
 
-  render(
-    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
-    </MemoryRouter>,
-  );
+  render(<CopyDebugContextButton applicationId="app_0123456789abcdef" />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
   expect(await screen.findByText(/Could not copy debug context to the clipboard automatically/)).toBeTruthy();
@@ -574,7 +569,7 @@ it("acknowledges only exact submitted values when a second edit and file choice 
 
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -655,7 +650,7 @@ it("preserves allowed drafts scoped by application across remounts without persi
         <Link to="/applications/app_2/drafting">Go to app 2</Link>
         <Link to="/applications/app_1/drafting">Go to app 1</Link>
       </nav>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -736,7 +731,7 @@ it("surfaces rejected stale saves with a visible retry path that refreshes the b
 
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -815,7 +810,7 @@ it("presents saved recovery for intentional copy or reuse without automatically 
 
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -888,7 +883,7 @@ it("remaps unsaved edits by stable identity and keeps removed answers available 
         <Link to="/applications/app_2/drafting">Go to app 2</Link>
         <Link to="/applications/app_1/drafting">Go to app 1</Link>
       </nav>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -957,7 +952,7 @@ it("aborts a delayed stale-save refresh before writing when navigating to a diff
       <nav>
         <Link to="/applications/app_2/drafting">Go to app 2</Link>
       </nav>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -1021,7 +1016,7 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
 
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -1050,9 +1045,7 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
   });
 });
 
-it("deep-links into drafting with an empty preparation store, shows the banner and refreshes without losing unsaved typing or starting preparation", async () => {
-  vi.useFakeTimers();
-  // Empty preparation store, as after a reload or direct link to drafting.
+it("reads the draft again when the preparation job above it moves on, without losing unsaved typing or starting preparation", async () => {
   resetDraftStore();
 
   const appId = "app_deeplink12345678";
@@ -1101,7 +1094,7 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
     },
   };
 
-  const step = (id: string, status: string) => ({
+  const step = (id: string, status: PreparationStep["status"]): PreparationStep => ({
     id,
     title: id,
     ai: false,
@@ -1112,7 +1105,7 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
     started_at: null,
     finished_at: null,
   });
-  const stepsFor = (statuses: Record<string, string>) =>
+  const stepsFor = (statuses: Record<string, PreparationStep["status"]>) =>
     ["posting", "form_scan", "resume_choice", "tailor", "documents", "answers", "attach", "package"]
       .map((id) => step(id, statuses[id] ?? "pending"));
   const jobBase = {
@@ -1137,7 +1130,7 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
       unscanned: false,
     },
   };
-  const jobRunning = {
+  const jobRunning: PreparationJob = {
     ...jobBase,
     status: "running" as const,
     updated_at: "2026-12-15T10:00:05Z",
@@ -1151,7 +1144,7 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
       answers: "running",
     }),
   };
-  const jobDone = {
+  const jobDone: PreparationJob = {
     ...jobBase,
     status: "ready_for_review" as const,
     active: false,
@@ -1174,50 +1167,28 @@ it("deep-links into drafting with an empty preparation store, shows the banner a
     if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
     if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
     if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
-    if (path.endsWith("/preparation")) {
-      return Response.json({ job: advanced ? jobDone : jobRunning, auto_prepare: true, ai_connected: true });
-    }
     return Response.json(advanced ? draftUpdated : draftInitial);
   });
   vi.stubGlobal("fetch", fetch);
 
-  const flushPromises = async () => {
-    for (let i = 0; i < 10; i += 1) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-    }
-  };
-
-  render(
-    <MemoryRouter initialEntries={[`/applications/${appId}/drafting`]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
-    </MemoryRouter>,
+  const host = (job: PreparationJob) => (
+    <MemoryRouter initialEntries={[`/applications/${appId}`]}>
+      <Routes><Route path="/applications/:applicationId" element={<Draft job={job} />} /></Routes>
+    </MemoryRouter>
   );
+  const view = render(host(jobRunning));
 
-  await flushPromises();
-
-  // The mount fetch found the running job even though the store started empty.
-  expect(screen.getByText("Preparing")).toBeTruthy();
-  expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/preparation"))).toBe(true);
-
-  const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
+  const whyBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
   const expBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ });
   fireEvent.change(whyBox, { target: { value: "My unsaved answer" } });
+  expect(expBox.value).toBe("");
 
+  // Preparation finished the answers and the attachment: the draft is read again.
   advanced = true;
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1500);
-  });
-  await flushPromises();
-
-  const whyValue = whyBox.value;
-  const expValue = expBox.value;
-  vi.useRealTimers();
-
-  expect(whyValue).toBe("My unsaved answer");
-  expect(expValue).toBe("AI drafted experience.");
-  expect(fetch.mock.calls.some(([path]) => String(path).endsWith("/preparation/start"))).toBe(false);
+  view.rerender(host(jobDone));
+  await waitFor(() => expect(expBox.value).toBe("AI drafted experience."));
+  expect(whyBox.value).toBe("My unsaved answer");
+  expect(fetch.mock.calls.some(([path]) => String(path).includes("/preparation"))).toBe(false);
 });
 
 const RESUME_CHOICE_NOTE = "You chose the résumé attachment yourself, so preparation leaves it alone.";
@@ -1250,7 +1221,7 @@ function renderResumeChoiceDrafting(view: ReturnType<typeof resumeChoiceView>, o
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
   return fetch;
@@ -1312,7 +1283,7 @@ it("shows a stale reset refusal, reloads the drafting view, and does not retry t
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 
@@ -1358,7 +1329,7 @@ function renderChoiceDraft(view: ReturnType<typeof choiceDraftView>) {
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
   return fetch;
@@ -1452,7 +1423,7 @@ function renderReview(view: object) {
   vi.stubGlobal("fetch", reviewFetch(view));
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 }
@@ -1462,7 +1433,7 @@ it("shows the employer, the exact attached résumé preview, and blocks confirmi
 
   expect(await screen.findByText("Example Lab — Sensor Role")).toBeTruthy();
   expect(screen.getByText(/no longer matches the working Studio version/)).toBeTruthy();
-  expect(screen.getByTestId("pdf-view").textContent).toContain(
+  expect((await screen.findByTestId("pdf-view")).textContent).toContain(
     "/api/applications/example/preview?path=" + encodeURIComponent("applications/example/Lab Version 1.pdf"),
   );
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
@@ -1524,8 +1495,8 @@ it("scans the saved link once when Prepare or Continue sends the student here, a
   vi.stubGlobal("fetch", fetch);
   const scans = () => fetch.mock.calls.filter(([path]) => path.endsWith("/scan"));
   const view = render(
-    <MemoryRouter initialEntries={[{ pathname: "/applications/example/prepare", state: { scan: true } }]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    <MemoryRouter initialEntries={["/applications/example"]}>
+      <Routes><Route path="/applications/:applicationId" element={<Draft scanRequest={1} />} /></Routes>
     </MemoryRouter>,
   );
   await screen.findByText("Full name", { selector: ".field-label" });
@@ -1534,8 +1505,8 @@ it("scans the saved link once when Prepare or Continue sends the student here, a
   view.unmount();
   fetch.mockClear();
   render(
-    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
-      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    <MemoryRouter initialEntries={["/applications/example"]}>
+      <Routes><Route path="/applications/:applicationId" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
   await screen.findByRole("button", { name: "Scan this URL" });

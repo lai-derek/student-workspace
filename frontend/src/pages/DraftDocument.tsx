@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { request } from "../api";
-import { Button, Card, ErrorNote, Field } from "../kit";
+import { Button, ErrorNote, Field, Section } from "../kit";
 
 interface DocumentView {
   document: { title: string; text: string; source: string | null; origin?: string } | null;
@@ -45,7 +45,7 @@ export default function DraftDocument({ endpoint, source, model, onFilesChanged 
   const canRender = !!original && view?.document?.origin === "student" && view.document.text === text;
 
   return (
-    <Card title="Application document">
+    <Section id="documents" title="Application document" note={view?.document ? "Draft saved" : "No draft yet"} done>
       <ErrorNote error={error} />
       {notice && <p role="status">{notice}</p>}
       <Field label="Open a text or Markdown document">
@@ -60,7 +60,7 @@ export default function DraftDocument({ endpoint, source, model, onFilesChanged 
           void perform(async () => show(await request<DocumentView>("GET", endpoint + "?source=" + encodeURIComponent(path))));
         }}>
           <option value="">New document</option>
-          {view?.files.map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}
+          {view?.files?.map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}
         </select>
       </Field>
       <Field label="Instructions for an AI draft">
@@ -86,6 +86,6 @@ export default function DraftDocument({ endpoint, source, model, onFilesChanged 
         onFilesChanged();
         setNotice("PDF saved to " + pdf.path);
       })}>Render saved revision to PDF</Button>
-    </Card>
+    </Section>
   );
 }

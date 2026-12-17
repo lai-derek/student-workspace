@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { request } from "../api";
-import { Badge, Button, Card, ErrorNote, Field } from "../kit";
+import { inlineWordingHref, resumePickerHref } from "../inlineLinks";
+import { Badge, Button, ErrorNote, Field, Section } from "../kit";
 
 const PdfView = lazy(() => import("../PdfView"));
 
@@ -25,7 +26,8 @@ interface TailoringView {
   } | null;
 }
 
-export default function TailoredResume({ endpoint, source, model, onSaved }: {
+export default function TailoredResume({ applicationId, endpoint, source, model, onSaved }: {
+  applicationId?: string;
   endpoint: string;
   source: "chatgpt" | "api_key";
   model: string;
@@ -59,9 +61,9 @@ export default function TailoredResume({ endpoint, source, model, onSaved }: {
   const canSave = Boolean(proposal?.preview && view?.binding && errors.length === 0);
 
   return (
-    <Card title="Tailor résumé">
+    <Section id="tailoring" title="Tailor résumé" note={proposal?.saved ? "Saved as a new version" : undefined} done={!proposal || Boolean(proposal.saved)}>
       <ErrorNote error={error} />
-      {view?.starting_points.length ? (
+      {view?.starting_points?.length ? (
         <>
           <Field label="Pinned starting point">
             <select value={starter} onChange={(event) => setStarter(event.target.value)}>
@@ -74,10 +76,15 @@ export default function TailoredResume({ endpoint, source, model, onSaved }: {
             return request<TailoringView>("POST", endpoint, { source, model, starting_point: starter || null });
           })}>{busy ? "Working…" : "Build résumé proposal"}</Button>
         </>
-      ) : <p>Choose a pinned starting point in <Link to="/resumes">Resumes</Link>.</p>}
+      ) : (
+        <p>
+          Choose a pinned starting point in{" "}
+          <Link to={applicationId ? resumePickerHref(applicationId) : "/resumes"}>Resumes</Link>.
+        </p>
+      )}
       {proposal && (
         <>
-          <p>Starting point {view?.starting_points.find((item) => item.id === proposal.starting_point)?.label ?? proposal.starting_point}</p>
+          <p>Starting point {view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? proposal.starting_point}</p>
           <p>{proposal.stop}. Reader rounds {proposal.reader_rounds}.</p>
           <p>Pages {proposal.checks.pages}. Posting terms covered {proposal.checks.coverage.covered}. Missing {proposal.checks.coverage.missing}.</p>
           {highlights.length > 0 && (
@@ -135,7 +142,7 @@ export default function TailoredResume({ endpoint, source, model, onSaved }: {
                 </p>
                 <ul>
                   {wordingReviews.map((url, index) => (
-                    <li key={url}><Link to={url}>Review suggested wording {index + 1}</Link></li>
+                    <li key={url}><Link to={applicationId ? inlineWordingHref(applicationId, url) : url}>Review suggested wording {index + 1}</Link></li>
                   ))}
                 </ul>
               </section>
@@ -143,6 +150,6 @@ export default function TailoredResume({ endpoint, source, model, onSaved }: {
           </div>}
         </>
       )}
-    </Card>
+    </Section>
   );
 }

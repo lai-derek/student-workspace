@@ -1,3 +1,4 @@
+import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -46,6 +47,24 @@ def headless_scout_browser(monkeypatch):
         scout._HANDLES.clear()
     for handle in handles:
         handle.close()
+
+
+@pytest.fixture(autouse=True)
+def show_browser_errors(monkeypatch):
+    """Print the error behind the app's general browser message, so a failed test shows its cause.
+
+    Only tests do this: a Playwright error can quote the value of a field.
+    """
+    from student_workspace import diagnostics
+
+    classify = diagnostics.classify_error
+
+    def shown(root, exc, **options):
+        if exc is not None:
+            traceback.print_exception(exc)
+        return classify(root, exc, **options)
+
+    monkeypatch.setattr(diagnostics, "classify_error", shown)
 
 
 @pytest.fixture(autouse=True)

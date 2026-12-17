@@ -1147,6 +1147,8 @@ class Preparations:
 
         The choice is saved together with the reset, under the run lock, so it is refused
         while any server runs the job instead of being saved where the running job won't see it.
+        The exception is a running job that already asks for the résumé: like an answer, the
+        choice is saved for its worker, which runs the blocked résumé steps before it finishes.
         With `job_id`, another job raises `PreparationChanged`.
         """
         with self._lock:
@@ -1156,7 +1158,14 @@ class Preparations:
             existing = _read_job(self.root, application)
             _same_job(existing, job_id)
             if self.active(application_id):
-                raise WorkspaceStateError(BUSY)
+                if existing is not None and self._choose_while_running(application, existing, version_id):
+                    return self.get(application_id)
+                # A job that just stopped leaves a worker that is only exiting.
+                stored = _read_job(self.root, application)
+                _same_job(stored, job_id)
+                if stored is None or stored["status"] == "running":
+                    raise WorkspaceStateError(BUSY)
+                self.wait(application_id, timeout=10.0)
             if existing is None:
                 view_now = drafting.read(self.root, application_id)
                 job = _new_job(application, "student", view_now["hash"])
@@ -1175,6 +1184,39 @@ class Preparations:
                 busy=BUSY,
                 job_id=observed,
             )
+
+    def _choose_while_running(
+        self, application: dict[str, Any], seen: dict[str, Any], version_id: str
+    ) -> bool:
+        """Save the choice a running job waits for. False when it doesn't wait for one."""
+        application_id = application["application_id"]
+        target = seen["job_id"]
+
+        def waits(job: dict[str, Any]) -> bool:
+            return (
+                job["status"] == "running"
+                and not job["cancel_requested"]
+                and any(row["kind"] == "resume" and not row["resolved"] for row in job["blockers"])
+            )
+
+        if not waits(seen):
+            return False
+        drafting.reset_resume_choice(self.root, application_id, guard=lambda: self.write_lock(application_id))
+        saved = False
+
+        def change(job: dict[str, Any]) -> None:
+            nonlocal saved
+            _same_job(job, target)
+            if not waits(job):
+                return  # It stopped meanwhile.
+            job["resume_choice"] = {"version_id": version_id, "do_myself": False}
+            for row in job["blockers"]:
+                if row["kind"] == "resume":
+                    row.update(resolved=True, resolution="answered")
+            saved = True
+
+        self._change(application, change, attempt=None)
+        return saved
 
 
 def _pinned(root: Path) -> list[dict[str, str]]:
@@ -1515,6 +1557,13 @@ class _Worker:
                 job["status"] = "paused"
                 if job.get("paused"):
                     job["paused"]["steps"] = [s["id"] for s in job["steps"] if s["status"] == "paused"]
+            elif _step(job, "resume_choice")["status"] == "blocked" and all(
+                row["resolved"] for row in job["blockers"] if row["kind"] == "resume"
+            ):
+                # The student chose the résumé while this run went on. Other questions can wait.
+                for step in blocked:
+                    step.update(status="pending", message="", needs_review=False)
+                again = True
             elif any(not row["resolved"] for row in job["blockers"]):
                 job["status"] = "waiting_for_student"
                 job["last_pause_reason"] = (

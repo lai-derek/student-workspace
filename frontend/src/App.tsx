@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, matchPath, Navigate, NavLink, Route, Routes, useLocation, type Location } from "react-router";
+import { Link, matchPath, Navigate, NavLink, Route, Routes, useLocation, useParams, type Location } from "react-router";
 import { api, type Section } from "./api";
 import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { dismissReadyAssistantRun, useReadyAssistantRuns } from "./assistantStore";
@@ -8,7 +8,6 @@ import { syncPreparationsFromList, useTrackedPreparations } from "./preparationS
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
 import DocumentReview from "./pages/DocumentReview";
-import DraftApplication from "./pages/DraftApplication";
 import Home from "./pages/Home";
 import InfoPage from "./pages/InfoPage";
 import Opportunities from "./pages/Opportunities";
@@ -91,7 +90,11 @@ export default function App() {
 
   // From elsewhere, a sidebar link returns to the page as it was left, URL
   // parameters included. On the page itself it goes to the page's start.
-  const kept = (key: string) => (key === shown ? undefined : pages[key as TopKey]?.search);
+  // A résumé picker (opened from an application) is a one-time errand: it is never returned to.
+  const kept = (key: string) => {
+    const search = key === shown ? undefined : pages[key as TopKey]?.search;
+    return search?.includes("pick=") ? undefined : search;
+  };
   const sidebarLink = (path: string, search: string | undefined) =>
     search ? { to: path + search, state: { restored: true } } : { to: path };
 
@@ -194,7 +197,7 @@ export default function App() {
           <Route path="/" element={<Navigate to="/home" replace />} />
           <Route path="/applications/:applicationId" element={<ApplicationPage />} />
           <Route path="/applications/:applicationId/review" element={<DocumentReview />} />
-          <Route path="/applications/:applicationId/drafting" element={<DraftApplication />} />
+          <Route path="/applications/:applicationId/drafting" element={<DraftingRedirect />} />
           <Route path="/review/wording" element={<WordingReview />} />
           <Route path="/resumes/:versionId" element={<Studio />} />
           <Route path="/workspace/personal-details" element={<PersonalDetails />} />
@@ -207,6 +210,19 @@ export default function App() {
         </Routes>
       </main>
     </div>
+  );
+}
+
+// The drafting page is part of the application page now. An old link lands on its section there.
+function DraftingRedirect() {
+  const { applicationId = "" } = useParams();
+  const { search, hash, state } = useLocation();
+  return (
+    <Navigate
+      to={{ pathname: `/applications/${encodeURIComponent(applicationId)}`, search, hash: hash || "#prepare" }}
+      state={state}
+      replace
+    />
   );
 }
 

@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { api, type AppFile, type FormMap, type FormMapField, type FullApplication, type Submission } from "../api";
 import { updateAppDraft } from "../draftStore";
 import { saveFile } from "../download";
-import { Badge, Button, Card, ErrorNote, Field } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, Section } from "../kit";
 import { ResumePractice } from "./ResumePractice";
 
 // Loaded only when a PDF is shown: pdf.js is large.
@@ -467,7 +467,12 @@ export function FormMapCard({ application }: { application: FullApplication }) {
   }, [id, stamp]);
   if (!map && !error) return null;
   return (
-    <Card title="Application form">
+    <Section
+      id="form-map"
+      title="Application form"
+      note={map ? `${map.steps.length} step${map.steps.length === 1 ? "" : "s"} read` : undefined}
+      done={Boolean(map && !map.stopped && !error)}
+    >
       <ErrorNote error={error} />
       {map && (
         <>
@@ -513,6 +518,6 @@ export function FormMapCard({ application }: { application: FullApplication }) {
           )}
         </>
       )}
-    </Card>
+    </Section>
   );
 }

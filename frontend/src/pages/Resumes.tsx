@@ -1,7 +1,7 @@
 // The resume drive: every resume by name, whether or not an application uses it.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { api, type ResumeImport, type ResumeSummary } from "../api";
+import { api, ApiError, type ResumeImport, type ResumeSummary } from "../api";
 import { saveFile } from "../download";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
@@ -17,6 +17,11 @@ export default function Resumes() {
   // An application page can send the student here to make a resume for it.
   const [params] = useSearchParams();
   const [forApplication, setForApplication] = useState(params.get("application") ?? "");
+  // From an application that needs a starting résumé: a row selects it and returns there.
+  const pickFor = params.get("pick") ?? "";
+  const pickJob = params.get("job") ?? undefined;
+  const [versionFor, setVersionFor] = useState<Record<string, string>>({});
+  const [choosing, setChoosing] = useState("");
   const copySource = params.get("copy") ?? "";
   const [resumes, setResumes] = useState<ResumeSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -144,6 +149,32 @@ export default function Resumes() {
     navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
   }
 
+  // Selecting pins the version as a starting point (the preparation only starts from pinned versions),
+  // chooses it for the job the application showed, and goes back to the application.
+  const versionToUse = (resume: ResumeSummary) =>
+    resume.versions.find((v) => v.id === versionFor[resume.id]) ??
+    resume.versions.find((v) => v.pinned) ??
+    resume.versions[0];
+  async function select(resume: ResumeSummary) {
+    const version = versionToUse(resume);
+    setError(null);
+    setChoosing(resume.id);
+    try {
+      if (!version.pinned) await api.setPinned(version.id, true);
+      if (pickJob !== undefined) await api.choosePreparationResume(pickFor, version.id, pickJob);
+      // Back must not return to a picker whose question is already answered.
+      navigate(`/applications/${encodeURIComponent(pickFor)}`, { replace: true });
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.status === 409
+          ? "This preparation changed. Go back to the application to see the latest."
+          : (e as Error).message,
+      );
+    } finally {
+      setChoosing("");
+    }
+  }
+
   async function change(action: () => Promise<unknown>) {
     setError(null);
     try {
@@ -161,7 +192,13 @@ export default function Resumes() {
 
   return (
     <>
-      <h1>Resumes</h1>
+      <h1>{pickFor ? "Choose a résumé" : "Resumes"}</h1>
+      {pickFor && (
+        <p className="small" role="status">
+          Choose the résumé to start from. Choosing one pins it as a starting point and takes you back to your
+          application. <Link to={`/applications/${encodeURIComponent(pickFor)}`}>Back to the application</Link>
+        </p>
+      )}
       <ErrorNote error={error} onClose={() => setError(null)} />
       <Card
         title={showArchived ? "Archived resumes" : "Resumes"}
@@ -305,7 +342,7 @@ export default function Resumes() {
                   {shown.map((r) => (
                     <tr key={r.id}>
                       <td>
-                        <Link to={`/resumes/${r.versions[0].id}`}>{r.name}</Link>{" "}
+                        {pickFor ? <strong>{r.name}</strong> : <Link to={`/resumes/${r.versions[0].id}`}>{r.name}</Link>}{" "}
                         {r.versions.some((v) => v.pinned) && <Badge tone="neutral">pinned</Badge>}
                       </td>
                       <td>
@@ -324,6 +361,35 @@ export default function Resumes() {
                         {uses(r).length === 0 && <span className="muted">nothing yet</span>}
                       </td>
                       <td>
+                        {pickFor && (
+                          <div className="row" style={{ marginBottom: 6 }}>
+                            {r.versions.length > 1 && (
+                              <select
+                                aria-label={`Version of ${r.name}`}
+                                style={{ width: "auto" }}
+                                value={versionToUse(r).id}
+                                onChange={(e) => setVersionFor({ ...versionFor, [r.id]: e.target.value })}
+                              >
+                                {r.versions.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <Button
+                              variant="primary"
+                              aria-label={`Use ${r.name}`}
+                              disabled={Boolean(choosing)}
+                              onClick={() => void select(r)}
+                            >
+                              {choosing === r.id ? "Choosing…" : "Use this résumé"}
+                            </Button>
+                            <Link className="btn btn-ghost btn-small" to={`/resumes/${r.versions[0].id}`}>
+                              Open in Studio
+                            </Link>
+                          </div>
+                        )}
                         <Button
                           size="small"
                           variant="ghost"

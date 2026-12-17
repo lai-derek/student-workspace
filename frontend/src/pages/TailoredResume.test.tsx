@@ -314,3 +314,39 @@ it("reports save failures without notifying the parent", async () => {
   expect(onSaved).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Save structure as a new version" })).toBeTruthy();
 });
+
+it("sends a student with no pinned starting point to pick one, then back to this application", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ starting_points: [], binding: null, proposal: null })));
+  render(
+    <MemoryRouter>
+      <TailoredResume applicationId="example" endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+    </MemoryRouter>,
+  );
+  const link = await screen.findByRole("link", { name: "Resumes" });
+  expect(link.getAttribute("href")).toBe("/resumes?pick=example");
+});
+
+it("opens the wording review of a saved version on the application page", async () => {
+  const review = "/review/wording?request=requests%2Fr1&version=ver_2";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        starting_points: [{ id: "ver_1", label: "General · Pinned" }],
+        binding: "bind",
+        proposal: {
+          starting_point: "ver_1", preview: true, reader_rounds: 1, stop: "Done", plan: {},
+          checks: { errors: [], pages: 1, coverage: { covered: 1, missing: 0 } }, findings: [],
+          saved: { version: "ver_2", wording_reviews: [review] },
+        },
+      }),
+    ),
+  );
+  render(
+    <MemoryRouter>
+      <TailoredResume applicationId="example" endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+    </MemoryRouter>,
+  );
+  const link = await screen.findByRole("link", { name: "Review suggested wording 1" });
+  expect(link.getAttribute("href")).toBe(`/applications/example?wording=${encodeURIComponent(review)}#wording`);
+});
