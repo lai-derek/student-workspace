@@ -1,4 +1,4 @@
-// Jake-style: serif, navy headings over a thin rule, dates on the right.
+// Technical: serif, navy headings over a thin rule, dates on the right.
 #import "common.typ": *
 #let data = resume-data()
 #let s = data.settings

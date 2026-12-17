@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App";
-import Assistant, { RunReview } from "./Assistant";
+import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { resetAssistantStore } from "./assistantStore";
 
 vi.mock("./pages/Studio", () => ({ default: () => null }));
@@ -195,4 +195,16 @@ it("does not hijack navigation when switching to another Assistant task while a 
   expect(screen.getByText("Ask the assistant")).toBeTruthy();
   const readyLink = await screen.findByRole("link", { name: /Ready: Read a posting/i });
   expect(readyLink.getAttribute("href")).toBe("/assistant/runs/airun_bg_2");
+});
+
+it("keeps a restored task's own focus and points plain chat at the current page", () => {
+  render(
+    <MemoryRouter initialEntries={["/applications/app_b"]}>
+      <AssistantLink previous="?task=wording&focus=%2Fapplications%2Fapp_a" />
+      <AssistantLink previous="?focus=%2Fhome" />
+    </MemoryRouter>,
+  );
+  const [task, chat] = screen.getAllByRole("link", { name: "Assistant" });
+  expect(new URLSearchParams(task.getAttribute("href")!.split("?")[1]).get("focus")).toBe("/applications/app_a");
+  expect(new URLSearchParams(chat.getAttribute("href")!.split("?")[1]).get("focus")).toBe("/applications/app_b");
 });

@@ -292,4 +292,19 @@ describe("Studio", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Header & skills" }));
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Unsaved Header Name");
   });
+
+  it("labels the template options Technical, Classic (Harvard-style) and Modern", async () => {
+    const initial = makeVersion();
+    vi.spyOn(api, "version").mockResolvedValue(initial);
+    vi.spyOn(api, "preview").mockResolvedValue(makePreview("PDF_1"));
+
+    renderStudio();
+    const templateSelect = (await screen.findByLabelText("Template")) as HTMLSelectElement;
+    expect(Array.from(templateSelect.options).map((option) => option.textContent)).toEqual([
+      "Technical",
+      "Classic (Harvard-style)",
+      "Modern",
+    ]);
+    expect(templateSelect.value).toBe("jake");
+  });
 });

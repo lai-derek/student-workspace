@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { request } from "./api";
+import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
 
@@ -58,10 +59,13 @@ const path = "/api/ai";
 const get = <T,>(endpoint: string) => request<T>("GET", path + endpoint);
 const post = <T,>(endpoint: string, body: unknown = {}) => request<T>("POST", path + endpoint, body);
 
-export function AssistantLink() {
+// `previous` is the Assistant page's last URL parameters, so its open task comes back.
+export function AssistantLink({ previous }: { previous?: string }) {
   const { pathname, search } = useLocation();
-  const query = new URLSearchParams({ focus: pathname + search });
-  return <Link to={ "/assistant?" + query }>Assistant</Link>;
+  const query = new URLSearchParams(previous);
+  // A restored task keeps the page it was about; plain chat follows the current page.
+  if (!query.has("task") || !query.has("focus")) query.set("focus", pathname + search);
+  return <Link to={ "/assistant?" + query } state={previous ? { restored: true } : undefined}>Assistant</Link>;
 }
 
 export default function Assistant() {
@@ -79,7 +83,14 @@ export default function Assistant() {
   const [input, setInput] = useState<"text" | "url" | "image">("text");
   const [employerDomain, setEmployerDomain] = useState("");
   const location = useLocation();
+  const visible = useSectionVisible();
   const [prompt, setPrompt] = useState<string>(location.state?.instruction ?? "");
+  // The page stays mounted, so a later link can bring a new instruction.
+  const [linkKey, setLinkKey] = useState(location.key);
+  if (location.key !== linkKey) {
+    setLinkKey(location.key);
+    if (location.state?.instruction) setPrompt(location.state.instruction);
+  }
   const [image, setImage] = useState<File>();
   const [query] = useSearchParams();
   const navigate = useNavigate();
@@ -91,6 +102,8 @@ export default function Assistant() {
   const currentScreen = `${location.pathname}|${kind}`;
   const currentScreenRef = useRef(currentScreen);
   currentScreenRef.current = currentScreen;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -108,13 +121,19 @@ export default function Assistant() {
     get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
   }, []);
 
+  useOnSectionReturn(() => {
+    get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
+    get<Tools>("/tools").then(setTools, (reason: Error) => setError(reason.message));
+    get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
+  });
+
   useEffect(() => {
-    if (!settings?.pending) return;
+    if (!visible || !settings?.pending) return;
     const timer = window.setInterval(() => {
       get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [settings?.pending]);
+  }, [settings?.pending, visible]);
 
   useEffect(() => {
     let active = true;
@@ -143,9 +162,7 @@ export default function Assistant() {
         setError(reason instanceof Error ? reason.message : "The action could not be completed.");
       }
     } finally {
-      if (mountedRef.current && currentScreenRef.current === originScreen) {
-        setActivity("");
-      }
+      setActivity("");
     }
   }
 
@@ -168,6 +185,7 @@ export default function Assistant() {
   function start() {
     const startScreen = currentScreenRef.current;
     const startKind = kind;
+    const stillHere = () => mountedRef.current && visibleRef.current && currentScreenRef.current === startScreen;
     void (async () => {
       setActivity("Running assistant…");
       setError(null);
@@ -192,22 +210,22 @@ export default function Assistant() {
           if (startKind === "opportunity_profile") body.previous_run_id = query.get("previous") ?? "";
         }
         const run = await post<Run>("/runs", body);
-        if (mountedRef.current && currentScreenRef.current === startScreen) {
+        // The page stays mounted: clear the sent request, not one typed since.
+        setPrompt((current) => (current === prompt ? "" : current));
+        if (stillHere()) {
           navigate("/assistant/runs/" + run.id);
         } else {
           publishReadyAssistantRun({ id: run.id, label: runLabel(startKind) });
         }
       } catch (reason) {
         const message = reason instanceof Error ? reason.message : "The action could not be completed.";
-        if (mountedRef.current && currentScreenRef.current === startScreen) {
+        if (stillHere()) {
           setError(message);
         } else {
           publishReadyAssistantRun({ id: `error-${Date.now()}`, label: runLabel(startKind), error: message });
         }
       } finally {
-        if (mountedRef.current && currentScreenRef.current === startScreen) {
-          setActivity("");
-        }
+        setActivity("");
       }
     })();
   }

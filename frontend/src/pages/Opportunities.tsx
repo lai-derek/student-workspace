@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link, useSearchParams } from "react-router";
 import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { normalizeFailure, type Failure } from "../api";
+import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { FailureNotice } from "./PreparationCard";
 import AddPosting from "../opportunities/AddPosting";
 import BoardDetailView from "../opportunities/BoardDetailView";
@@ -98,6 +99,7 @@ function OpportunityBoard() {
   const itemsRequestRef = useRef(0);
   const wasRunningRef = useRef(false);
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
+  const visible = useSectionVisible();
 
   // The list depends on every parameter except which item is open.
   const listParams = new URLSearchParams(params);
@@ -172,6 +174,7 @@ function OpportunityBoard() {
   }, [view, generation]);
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     let timer: number | undefined;
     const update = () => {
@@ -200,7 +203,8 @@ function OpportunityBoard() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [pollGeneration, reload]);
+  }, [pollGeneration, reload, visible]);
+  useOnSectionReturn(reload);
 
   async function collect() {
     setStartingCollection(true);
@@ -488,21 +492,34 @@ function DeepLinkDetail({
     });
     return () => controller.abort();
   }, [id, activeWindow]);
+  // A failed refresh keeps the posting and the student's input on screen.
+  useOnSectionReturn(() => {
+    discovery.posting(id, activeWindow).then(
+      (next) => {
+        setLookup(next);
+        setError(null);
+      },
+      (e: Error) => setError(e.message),
+    );
+  });
 
-  if (error) return <ErrorNote error={error} />;
-  if (!lookup) return <p className="muted">Loading opportunity…</p>;
+  if (!lookup) return error ? <ErrorNote error={error} /> : <p className="muted">Loading opportunity…</p>;
+  const failed = <ErrorNote error={error} />;
 
   if (lookup.source === "board" && options) {
     return (
-      <BoardDetailView
-        id={id}
-        options={options}
-        initialItem={lookup.item as BoardDetail}
-        currentView={view}
-        onOpenLocation={onOpenLocation}
-        onChanged={onChanged}
-        onForgotten={onForgotten}
-      />
+      <>
+        {failed}
+        <BoardDetailView
+          id={id}
+          options={options}
+          initialItem={lookup.item as BoardDetail}
+          currentView={view}
+          onOpenLocation={onOpenLocation}
+          onChanged={onChanged}
+          onForgotten={onForgotten}
+        />
+      </>
     );
   }
   const movedNote =
@@ -512,15 +529,18 @@ function DeepLinkDetail({
         : `Currently in ${lookup.location_label}.`
       : undefined;
   return (
-    <RecommendedDetail
-      item={lookup.item as RecommendedItem}
-      locationNote={movedNote}
-      locationTarget={
-        lookup.location !== view ? { location: lookup.location, label: lookup.location_label } : undefined
-      }
-      onOpenLocation={onOpenLocation}
-      onChanged={() => onChanged()}
-    />
+    <>
+      {failed}
+      <RecommendedDetail
+        item={lookup.item as RecommendedItem}
+        locationNote={movedNote}
+        locationTarget={
+          lookup.location !== view ? { location: lookup.location, label: lookup.location_label } : undefined
+        }
+        onOpenLocation={onOpenLocation}
+        onChanged={() => onChanged()}
+      />
+    </>
   );
 }
 
@@ -696,6 +716,13 @@ function Filters({
     screening_state: ["Personal screening", "Suggested", ["all", ...options.screening_states]],
     lane: ["Category", "All", options.lanes],
   };
+  // A link can change the applied filters while this form stays mounted.
+  const applied = JSON.stringify(names.map((name) => params.get(name) ?? ""));
+  const [shownApplied, setShownApplied] = useState(applied);
+  if (applied !== shownApplied) {
+    setShownApplied(applied);
+    setValues(Object.fromEntries(names.map((name) => [name, params.get(name) ?? ""])));
+  }
   const set = (name: string, value: string) => setValues({ ...values, [name]: value });
   const given = (next: Record<string, string>) => Object.fromEntries(Object.entries(next).filter(([, value]) => value));
 

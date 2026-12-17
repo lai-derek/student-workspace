@@ -1,8 +1,8 @@
-"""Import an existing Jake's-style LaTeX resume and an evidence-matrix table.
+"""Import an existing LaTeX resume and an evidence-matrix table.
 
-Reads the macros Jake's Resume uses (`\\resumeSubheading`, `\\resumeProjectHeading`,
+Reads the macros `\\resumeSubheading`, `\\resumeProjectHeading`,
 `\\resumeItem`, `\\section`, a header made with `\\resumeHeader` or a `center`
-block, and a skills section of `\\textbf{Label:} values` lines). Inline LaTeX
+block, and a skills section of `\\textbf{Label:} values` lines. Inline LaTeX
 (bold, italics, links, escaped characters) becomes the studio's markup. Anything
 else is kept as plain text, so check the imported version once in the studio.
 """
@@ -300,7 +300,7 @@ def _parse_skills(body: str, i: int, skills: list[dict[str, str]]) -> int:
             return stop
         label, k = _group(body, match.end())
         rest = body[k:stop].lstrip()
-        if rest.startswith("{"):  # original Jake's: \textbf{Languages}{: Java, Python}
+        if rest.startswith("{"):  # inline form: \textbf{Languages}{: Java, Python}
             value, k = _group(body, k)
         else:
             nxt = re.compile(r"\\\\|\\textbf(?![A-Za-z])|\n\s*\n").search(body, k, stop)

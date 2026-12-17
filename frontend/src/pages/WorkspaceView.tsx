@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { api, type WorkspaceStatus } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
+import { useOnSectionReturn } from "../sectionVisibility";
 import WorkspaceSettings from "./WorkspaceSettings";
 
 const tone = { ok: "ok", current: "ok", stale: "warning", error: "error" } as const;
@@ -21,10 +22,20 @@ export default function WorkspaceView() {
   }, []);
 
   useEffect(load, [load]);
-  const { hash } = useLocation();
+  // No "Checking…" here: the previous result stays until the new one arrives.
+  useOnSectionReturn(() => {
+    api.workspace().then(
+      (next) => {
+        setStatus(next);
+        setError(null);
+      },
+      (e: Error) => setError(e.message),
+    );
+  });
+  const { hash, key } = useLocation();
   useEffect(() => {
     if (hash === "#settings") document.getElementById("settings")?.scrollIntoView?.();
-  }, [hash]);
+  }, [hash, key]);
 
   return (
     <>

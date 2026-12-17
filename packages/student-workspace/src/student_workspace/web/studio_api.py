@@ -120,7 +120,7 @@ class NewResumeBody(BaseModel):
     name: str
     contact: list[ContactItem] = []
     template: str = "jake"
-    tex: str | None = None  # import a Jake's-style LaTeX resume instead of starting empty
+    tex: str | None = None  # import a LaTeX resume instead of starting empty
     copy_from: str | None = None  # or start from an existing version (its sections and bullets)
 
 
