@@ -138,6 +138,8 @@ export interface Version {
   resume_name: string;
   archived: boolean;
   posting_text: string;
+  /** The preserved file this résumé was imported from, if any. */
+  source_name?: string | null;
   name: string;
   pinned: boolean;
   template: string;
@@ -182,9 +184,17 @@ export interface Checks {
   };
 }
 
+export interface ResumeImport {
+  version_id: string;
+  method: "latex" | "ai" | "local";
+  notes: string[];
+  omitted: string[];
+}
+
 export interface ResumeSummary {
   id: string;
   name: string;
+  source_name?: string | null;
   archived: boolean;
   created_at: string;
   updated_at: string;
@@ -779,14 +789,15 @@ export class ApiError extends Error {
 
 export async function request<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};
+  const file = body instanceof Blob; // a file's bytes are sent as they are
   if (method !== "GET") {
-    headers["Content-Type"] = "application/json";
+    headers["Content-Type"] = file ? "application/octet-stream" : "application/json";
     headers["X-Student-Workspace"] = "1"; // required by the server for every write
   }
   const response = await fetch(path, {
     method,
     headers,
-    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+    body: method === "GET" ? undefined : file ? body : JSON.stringify(body ?? {}),
     credentials: "same-origin",
     signal,
   });
@@ -936,6 +947,17 @@ export const api = {
       signal,
     ),
   downloadUrl: (id: string, kind: "pdf" | "typ") => v(id, `/download/${kind}`),
+  importResume: (
+    options: { name: string; file_name: string; template: string; use_ai: boolean },
+    content: Blob,
+  ) =>
+    request<ResumeImport>(
+      "POST",
+      studio(`/resumes/import?${new URLSearchParams({ ...options, use_ai: String(options.use_ai) })}`),
+      content,
+    ),
+  originalFileUrl: (resumeId: string) => studio(`/resumes/${encodeURIComponent(resumeId)}/source`),
+  aiSettings: () => request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings"),
 
   editBullet: (id: string, bullet: string, text: string) => request<Version>("POST", v(id, `/bullets/${bullet}/edit`), { text }),
   saveToLibrary: (id: string, bullet: string) => request<Version>("POST", v(id, `/bullets/${bullet}/save-to-library`)),

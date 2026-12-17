@@ -13,6 +13,7 @@ import re
 import threading
 import zipfile
 from collections import OrderedDict
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -37,6 +38,10 @@ _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 
 class Unreadable(ValueError):
     """A file that can't be read, with the reason shown to the student."""
+
+
+class NoText(Unreadable):
+    """A file that opens but holds no text, such as a scan."""
 
 
 def is_link(reference: str) -> bool:
@@ -127,7 +132,7 @@ def _slide_names(archive: zipfile.ZipFile, budget: _Budget) -> list[str]:
     return sorted(numbered, key=lambda n: int(re.findall(r"\d+", n)[-1]))
 
 
-def _pptx(path: Path) -> list[dict[str, str]]:
+def _pptx(path: Path | BytesIO) -> list[dict[str, str]]:
     budget = _Budget()
     with zipfile.ZipFile(path) as archive:
         names = _slide_names(archive, budget)
@@ -145,13 +150,13 @@ def _pptx(path: Path) -> list[dict[str, str]]:
         return passages
 
 
-def _pdf(path: Path) -> list[dict[str, str]]:
+def _pdf(path: Path | BytesIO) -> list[dict[str, str]]:
     from pypdf import PdfReader
 
     logging.getLogger("pypdf").setLevel(logging.CRITICAL)
     with PdfReader(path) as reader:
         if reader.is_encrypted:
-            raise Unreadable("This PDF is password-protected. Save a copy without a password to cite it.")
+            raise Unreadable("This PDF is password-protected. Save a copy without a password and try again.")
         pages = list(reader.pages)
         if len(pages) > MAX_PARTS:
             raise Unreadable(TOO_LARGE)
@@ -164,13 +169,13 @@ def _pdf(path: Path) -> list[dict[str, str]]:
         ]
 
 
-def _notes(path: Path) -> list[dict[str, str]]:
+def _notes(path: Path, content: bytes | None = None) -> list[dict[str, str]]:
     if path.suffix.casefold() == ".docx":
-        with zipfile.ZipFile(path) as archive:
+        with zipfile.ZipFile(BytesIO(content) if content is not None else path) as archive:
             _Budget().take(
                 sum(info.file_size for info in archive.infolist() if info.filename.endswith(".xml"))
             )
-    text = search.read_text(path)
+    text = search.read_text(path, content=content)
     passages = []
     for line, heading, body in search._chunks(text):
         locator = f"section “{heading}”" if heading else f"line {line}"
@@ -214,6 +219,57 @@ _CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 
 
+def _extract(path: Path, content: bytes | None) -> list[dict[str, str]]:
+    """The file's passages, read from content when given (path then only names its type)."""
+    suffix = path.suffix.casefold()
+    document = BytesIO(content) if content is not None else path
+    if suffix == ".pdf":
+        passages = _pdf(document)
+    elif suffix == ".pptx":
+        passages = _pptx(document)
+    else:
+        passages = _notes(path, content)
+    if sum(len(p["text"]) for p in passages) > MAX_FILE_TEXT:
+        raise Unreadable(TOO_LARGE)
+    return passages
+
+
+def read_document(name: str, content: bytes) -> list[dict[str, str]]:
+    """Passages from a file that isn't saved yet, with the same readers and limits as saved sources.
+
+    Raises Unreadable with the reason for the student. Text is returned whole, not cut to passage size.
+    A Word file is one passage that keeps its layout (bullets, tabs and page headers).
+    """
+    suffix = PurePosixPath(name.replace("\\", "/")).suffix.casefold()
+    if suffix not in READABLE:
+        raise Unreadable("This file type isn't read yet. Use a PDF, Word, Markdown or text file.")
+    if len(content) > search.MAX_DOCUMENT_BYTES:
+        raise Unreadable(TOO_LARGE)
+    try:
+        if suffix == ".docx":
+            passages = _docx_layout(content)
+        else:
+            passages = _extract(Path("document" + suffix), content)
+    except Unreadable:
+        raise
+    except Exception:
+        raise Unreadable(
+            "This file couldn't be read. It may be damaged or not really a " + suffix + " file."
+        ) from None
+    if not passages:
+        raise NoText("No text could be read from this file. A scanned file needs a text version.")
+    return passages
+
+
+def _docx_layout(content: bytes) -> list[dict[str, str]]:
+    with zipfile.ZipFile(BytesIO(content)) as archive:
+        _Budget().take(sum(info.file_size for info in archive.infolist() if info.filename.endswith(".xml")))
+    text = search.docx_layout_text(BytesIO(content))
+    if len(text) > MAX_FILE_TEXT:
+        raise Unreadable(TOO_LARGE)
+    return [{"locator": "document", "text": text}] if text.strip() else []
+
+
 def _read(path: Path, size: int) -> dict[str, Any]:
     suffix = path.suffix.casefold()
     if suffix not in READABLE:
@@ -225,14 +281,7 @@ def _read(path: Path, size: int) -> dict[str, Any]:
     try:
         if size > search.MAX_DOCUMENT_BYTES:
             raise Unreadable(TOO_LARGE)
-        if suffix == ".pdf":
-            passages = _pdf(path)
-        elif suffix == ".pptx":
-            passages = _pptx(path)
-        else:
-            passages = _notes(path)
-        if sum(len(p["text"]) for p in passages) > MAX_FILE_TEXT:
-            raise Unreadable(TOO_LARGE)
+        passages = _extract(path, None)
     except Unreadable as exc:
         return {"readable": False, "reason": str(exc), "passages": []}
     except Exception:

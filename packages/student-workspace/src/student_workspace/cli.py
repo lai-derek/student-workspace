@@ -553,6 +553,35 @@ def cmd_resume(args: argparse.Namespace) -> int:
                     f"{result['bullets']} bullets, {result['skills']} skill lines"
                 ],
             )
+        elif action == "import":
+            from .agent.provider import OpenAI
+            from .studio import resume_import
+
+            path = Path(args.file)
+            if path.stat().st_size > resume_import.MAX_FILE_BYTES:
+                raise WorkspaceStateError("That file is too large to import.")
+            provider = OpenAI(root)
+            latex = path.suffix.casefold() == ".tex"
+            ai = None if args.no_ai or latex else resume_import.choose_ai(provider)
+            result = resume_import.import_resume(
+                root,
+                args.name,
+                path.read_bytes(),
+                file_name=path.name,
+                template=args.template,
+                provider=provider,
+                ai=ai,
+            )
+            lines = [
+                f"imported version {result['version_id']}: {result['sections']} sections, "
+                f"{result['bullets']} bullets, {result['skills']} skill lines",
+                f"original kept at {result['source']}",
+                *result["notes"],
+            ]
+            if result["omitted"]:
+                lines.append("lines of the file that weren't placed:")
+                lines += [f"  {line}" for line in result["omitted"]]
+            _emit(args, result, lines)
         elif action == "import-evidence":
             ids = importer.import_evidence_matrix(studio, Path(args.matrix))
             _emit(args, {"evidence_ids": ids}, [f"imported {len(ids)} evidence notes"])
@@ -838,6 +867,15 @@ def build_parser() -> argparse.ArgumentParser:
         default="jake",
         help="template (jake = Technical, classic, modern)",
     )
+    p = resume_cmd("import", "create a resume from a PDF, Word, text, Markdown or LaTeX file", "file")
+    p.add_argument("--name", required=True, help="the new resume's name")
+    p.add_argument(
+        "--template",
+        choices=("jake", "classic", "modern"),
+        default="jake",
+        help="template (jake = Technical, classic, modern)",
+    )
+    p.add_argument("--no-ai", action="store_true", help="read it on this computer, even if AI is connected")
     resume_cmd("import-evidence", "add an evidence-matrix.md table's rows as evidence notes", "matrix")
     resume_cmd("show", "print a version with its ids", "version_id")
     p = resume_cmd("export", "write a version to a .pdf or .typ file you name", "version_id", "path")

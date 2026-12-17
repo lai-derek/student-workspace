@@ -81,7 +81,7 @@ def bullet_texts(studio: Studio, version_id: str) -> list[str]:
 
 # ---------- database ----------
 
-VERSIONS = [1, 2, 3, 4, 5]
+VERSIONS = [1, 2, 3, 4, 5, 6]
 
 
 def test_concurrent_first_opens_create_one_studio_database(tmp_path: Path) -> None:

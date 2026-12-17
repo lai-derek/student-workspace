@@ -127,6 +127,17 @@ def import_source(
     return {"stored_path": entry["stored_path"], "reused": reused}
 
 
+def import_bytes(
+    root: Path, original_name: str, content: bytes, *, folder: str, custom: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Save bytes that were never a file in the workspace, such as an upload, like `import_source`."""
+    root, _metadata = require_workspace(root)
+    if not _FOLDER.fullmatch(folder):
+        raise WorkspaceStateError("folder must be one portable path segment")
+    entry, reused = _import_content(root, original_name, content, folder, custom or {})
+    return {"stored_path": entry["stored_path"], "reused": reused, "original_name": entry["original_name"]}
+
+
 def import_inbox_copy(
     root: Path, original_name: str, content: bytes, proposal_id: str
 ) -> tuple[dict[str, Any], bool]:
