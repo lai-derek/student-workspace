@@ -9,10 +9,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from . import db as dbm
+from . import paused_run
 from .config import EngineConfig
 from .export import export_all
 from .http_client import Fetcher
 from .models import RunSummary
+from .paused_run import PausedRun
 from .pipeline import Pipeline, expected_opportunities_from_sources
 from .registry import collectable, due_sources, load_sources, sync_sources_to_db
 
@@ -74,15 +76,42 @@ def run_collect(
     force: bool = False,
     fetcher: Fetcher | None = None,
     progress: Callable[[RunSummary], None] | None = None,
+    paused: PausedRun | None = None,
 ) -> RunSummary:
-    """Fetch due sources and ingest. Isolated per source."""
+    """Fetch due sources and ingest. Isolated per source.
+
+    With `paused`, the app's run records each finished source in it and saves it, so a
+    paused refresh resumes with the sources it had not finished. A started `paused` run
+    resumes: its summary, sources and closure evidence carry on.
+    """
     sources, errors = load_sources(cfg.sources_file)
     for err in errors:
         log.warning("registry warning: %s", err)
-    targets = due_sources(conn, sources, force=force)
-    summary.detail["due_sources"] = len(targets)
-    # Collectable sources that are not due succeeded within their cadence window.
-    summary.detail["current_sources"] = sum(map(collectable, sources)) - len(targets)
+    successful: set[str] = set()
+    observed: dict[str, set[str]] = {}
+    if paused is not None and paused.targets is not None:
+        done = set(paused.finished)
+        by_id = {s.source_id: s for s in sources if collectable(s)}
+        # A source removed or disabled since the pause is no longer part of this refresh.
+        paused.targets = [sid for sid in paused.targets if sid in done or sid in by_id]
+        summary.detail["due_sources"] = len(paused.targets)
+        targets = [by_id[sid] for sid in paused.targets if sid not in done]
+        successful = set(paused.successful)
+        observed = {sid: set(ids) for sid, ids in paused.observed.items()}
+        expected = {oid: set(sids) for oid, sids in paused.expected.items()}
+    else:
+        targets = due_sources(conn, sources, force=force)
+        summary.detail["due_sources"] = len(targets)
+        # Collectable sources that are not due succeeded within their cadence window.
+        summary.detail["current_sources"] = sum(map(collectable, sources)) - len(targets)
+        expected = expected_opportunities_from_sources(conn, [s.source_id for s in targets])
+        if paused is not None:
+            paused.run_id, paused.started_at = run_id, summary.started_at
+            paused.targets = [s.source_id for s in targets]
+            paused.expected = {oid: sorted(sids) for oid, sids in sorted(expected.items())}
+    if paused is not None:
+        paused.summary = summary.to_dict()
+        paused_run.save(cfg.paths.data_dir, paused)
 
     if progress is not None:
         progress(summary)
@@ -90,8 +119,8 @@ def run_collect(
     fetcher = fetcher or Fetcher(cfg, conn=conn)
     try:
         pipeline = Pipeline(conn, cfg, run_id, summary)
-        successful = set()
-        expected = expected_opportunities_from_sources(conn, [s.source_id for s in targets])
+        for sid, ids in observed.items():
+            pipeline._observed_by_source.setdefault(sid, set()).update(ids)
         for spec in targets:
             try:
                 pipeline.process_source(spec, fetcher)
@@ -106,9 +135,21 @@ def run_collect(
             ).fetchone()
             if row and row["state"] in ("healthy", "valid-empty") and not int(row["truncated"] or 0):
                 successful.add(spec.source_id)
+            if paused is not None:
+                paused.finished.append(spec.source_id)
+                paused.successful = sorted(successful)
+                paused.observed = {
+                    sid: sorted(pipeline._observed_by_source.get(sid, set())) for sid in paused.successful
+                }
+                paused.summary = summary.to_dict()
+                paused_run.save(cfg.paths.data_dir, paused)
             if progress is not None:
                 progress(summary)
-        pipeline.detect_closures(successful, expected)
+        if paused is None or not paused.closed:
+            pipeline.detect_closures(successful, expected)
+            if paused is not None:
+                paused.closed, paused.summary = True, summary.to_dict()
+                paused_run.save(cfg.paths.data_dir, paused)
     finally:
         if own_fetcher:
             fetcher.close()
@@ -191,10 +232,19 @@ def run_full_workflow(
     fetcher: Fetcher | None = None,
     do_export: bool = True,
     progress: Callable[[RunSummary], None] | None = None,
+    paused: PausedRun | None = None,
 ) -> tuple[int, RunSummary]:
-    """The normal deterministic workflow behind `opdisc run` / Task Scheduler."""
-    run_id = new_run_id()
-    summary = RunSummary(run_id=run_id, started_at=_now())
+    """The normal deterministic workflow behind `opdisc run` / Task Scheduler.
+
+    A started `paused` run continues under its own run ID. Any run that completes
+    supersedes a paused one, which is then removed.
+    """
+    if paused is not None and paused.targets is not None:
+        run_id = paused.run_id
+        summary = paused.run_summary()
+    else:
+        run_id = new_run_id()
+        summary = RunSummary(run_id=run_id, started_at=_now())
     exit_code = 0
     try:
         sources, errors = load_sources(cfg.sources_file)
@@ -203,7 +253,9 @@ def run_full_workflow(
             summary.exit_code = 2
             summary.detail["fatal"] = fatal_errors
             return 2, summary
-        run_collect(conn, cfg, run_id, summary, force=force, fetcher=fetcher, progress=progress)
+        run_collect(
+            conn, cfg, run_id, summary, force=force, fetcher=fetcher, progress=progress, paused=paused
+        )
         exit_code = workflow_exit_code(summary)
         summary.exit_code = exit_code
         if do_export:
@@ -232,12 +284,16 @@ def run_full_workflow(
                 ),
             )
             conn.commit()
+        paused_run.clear(cfg.paths.data_dir)
     except CollectionCancelled:
         raise
     except Exception as exc:
         log.exception("workflow failed")
         summary.exit_code = 2
         summary.detail["fatal"] = str(exc)
+        if paused is not None:
+            # A failed run is not a paused one; the next Refresh starts over.
+            paused_run.clear(cfg.paths.data_dir)
         return 2, summary
     summary.exit_code = exit_code
     return exit_code, summary

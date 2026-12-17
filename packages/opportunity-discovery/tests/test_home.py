@@ -5,12 +5,10 @@ import json
 import shutil
 import subprocess
 import sys
-import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -572,47 +570,7 @@ def test_collection_and_evaluation_failures_are_independent(tmp_path, monkeypatc
             assert dashboard["items"]
 
 
-def test_collection_cancel_stops_subprocess_after_visible_progress(tmp_path, monkeypatch):
-    root = make_workspace(tmp_path)
-    script = """
-import json, sys
-print(json.dumps({"progress": {"status": "running", "checked": 1, "total": 2}}), flush=True)
-assert not sys.stdin.read()
-raise SystemExit(4)
-"""
-    spawned = []
-
-    def launch(command, **kwargs):
-        module_arg = command.index("-m")
-        assert command[module_arg + 1] == "opportunity_discovery.cli"
-        assert command[-3:] == ["run", "--app-progress", "--force"]
-        process = subprocess.Popen([*command[:module_arg], "-c", script], **kwargs)
-        spawned.append(process)
-        return process
-
-    monkeypatch.setattr(collection, "subprocess", SimpleNamespace(Popen=launch, PIPE=subprocess.PIPE))
-    with section(root) as app:
-        app.post("/collection")
-        job = collection._jobs[root.resolve()]
-        try:
-            until = time.monotonic() + 10
-            while app.get("/collection")["checked"] != 1:
-                assert time.monotonic() < until
-                time.sleep(0.01)
-            assert collection.start(root, force=True) is job
-            assert len(spawned) == 1 and spawned[0].poll() is None
-            app.post("/collection/cancel")
-            assert job.finished.wait(10)
-            result = app.get("/collection")
-            assert (result["status"], result["checked"], result["total"]) == ("cancelled", 1, 2)
-            assert result["failure"] is None and result["evaluation"]["status"] is None
-            assert spawned[0].poll() == 4
-        finally:
-            collection.cancel(root)
-            assert job.finished.wait(10)
-
-
-def test_cli_cancels_without_replacing_saved_exports_when_parent_closes_stdin(tmp_path, monkeypatch):
+def test_cli_pauses_without_replacing_saved_exports_when_parent_closes_stdin(tmp_path, monkeypatch):
     root = make_workspace(tmp_path)
     local_collection_feed(tmp_path, root, monkeypatch)
     publish(root, [candidate(1)])

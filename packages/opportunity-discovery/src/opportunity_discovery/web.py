@@ -225,10 +225,11 @@ def _slice_recommendations(page: dict[str, Any], offset: int, limit: int) -> dic
 def router(root: Path) -> APIRouter:
     @asynccontextmanager
     async def lifespan(_app: object) -> AsyncIterator[None]:
+        collection_job.recover(root)
         try:
             yield
         finally:
-            collection_job.cancel(root)
+            collection_job.pause(root)
 
     api = APIRouter(lifespan=lifespan)
     api.include_router(outreach_web.router(root))
@@ -407,9 +408,9 @@ def router(root: Path) -> APIRouter:
     def collection_progress() -> dict[str, Any]:
         return collection_job.status(root)
 
-    @api.post("/collection/cancel")
-    def cancel_collection() -> dict[str, Any]:
-        collection_job.cancel(root)
+    @api.post("/collection/pause")
+    def pause_collection() -> dict[str, Any]:
+        collection_job.pause(root)
         return collection_job.status(root)
 
     @api.get("/daily-collection")

@@ -189,3 +189,34 @@ it("keeps reopening Home read-only with unseen roles and drafts intact", async (
   expect(add).not.toHaveBeenCalled();
   expect(act).not.toHaveBeenCalled();
 });
+
+it("pauses a refresh from its progress line and offers to resume it", async () => {
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  const pause = vi.spyOn(discovery, "pauseCollection").mockResolvedValue({ status: "pausing", checked: 12, total: 30 });
+  const resume = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  render(<MemoryRouter><Home /></MemoryRouter>);
+
+  const button = await screen.findByRole("button", { name: "Pause" });
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "paused", checked: 12, total: 30 });
+  fireEvent.click(button);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect((await screen.findByRole("button", { name: "Pausing…" })).hasAttribute("disabled")).toBe(true);
+  expect(await screen.findByText(/Paused · 12 of 30 sources checked\./, {}, { timeout: 4000 })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Pause|Pausing/ })).toBeNull();
+
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  fireEvent.click(screen.getByRole("button", { name: "Resume collection" }));
+  expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
+  expect(resume).toHaveBeenCalledTimes(1);
+});
+
+it("shows a saved paused refresh on entry without starting it", async () => {
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "paused", checked: 12, total: 30 });
+  const resume = vi.spyOn(discovery, "collect");
+  render(<MemoryRouter><Home /></MemoryRouter>);
+
+  expect(await screen.findByText(/Paused · 12 of 30 sources checked\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Resume collection" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  expect(resume).not.toHaveBeenCalled();
+});

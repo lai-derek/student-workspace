@@ -4,7 +4,7 @@ import { api, normalizeFailure, type Application, type Deadline, type Failure } 
 import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { Button, Card, ErrorNote, StatusBadge } from "../kit";
 import { reliablePay, workSummary } from "../opportunities/cardFormat";
-import { discovery, type CollectionProgress } from "../opportunities/client";
+import { discovery, isCollecting, type CollectionProgress } from "../opportunities/client";
 import { home, homeWindows, type HomeDashboard, type HomePick, type HomeWindow } from "../opportunities/homeClient";
 import { useFolderChoice } from "./Applications";
 import { FailureNotice } from "./PreparationCard";
@@ -77,7 +77,8 @@ function useDashboardPicks() {
   const navigate = useNavigate();
   const visible = useSectionVisible();
   const folder = useFolderChoice((application) => navigate(`/applications/${application.application_id}`));
-  const running = progress?.status === "running";
+  const running = isCollecting(progress);
+  const paused = progress?.status === "paused";
   const evaluating = progress?.evaluating;
   const activeWindow: HomeWindow = window ?? data?.window ?? "3d";
   const targetId = selectedId && data?.items.some((item) => item.opportunity_id === selectedId)
@@ -99,10 +100,10 @@ function useDashboardPicks() {
     const poll = () => discovery.collectionProgress().then((next) => {
       if (!active) return;
       setProgress(next);
-      if (running !== (next.status === "running") || evaluating || next.evaluating) {
+      if (running !== isCollecting(next) || evaluating || next.evaluating) {
         setRevision((value) => value + 1);
       }
-      if (next.status === "running" || next.evaluating) timer = globalThis.setTimeout(poll, 2000);
+      if (isCollecting(next) || next.evaluating) timer = globalThis.setTimeout(poll, 2000);
     }, (e: Error) => { if (active) setError(e.message); });
     void poll();
     return () => { active = false; globalThis.clearTimeout(timer); };
@@ -155,6 +156,10 @@ function useDashboardPicks() {
     return run(async () => { setProgress(await discovery.collect()); });
   }
 
+  function pauseCollection() {
+    return run(async () => { setProgress(await discovery.pauseCollection()); });
+  }
+
   const homeFailures: Failure[] = [];
   {
     const seen = new Set<string>();
@@ -195,12 +200,18 @@ function useDashboardPicks() {
             </select>
           </label>
           <Button disabled={busy || running} onClick={() => void collectNow()}>
-            {running ? "Collecting…" : "Refresh collection"}
+            {running ? "Collecting…" : paused ? "Resume collection" : "Refresh collection"}
           </Button>
+          {running && (
+            <Button disabled={progress?.status === "pausing"} onClick={() => void pauseCollection()}>
+              {progress?.status === "pausing" ? "Pausing…" : "Pause"}
+            </Button>
+          )}
           <Link to="/workspace#settings">Settings</Link>
         </div>
         <p className="muted small" role="status">
           {running ? `Checking sources (${progress?.checked ?? 0}${progress?.total ? ` of ${progress.total}` : ""}). ` : ""}
+          {paused ? `Paused · ${progress.checked ?? 0} of ${progress.total ?? 0} sources checked. ` : ""}
           {data?.collection.last_success
             ? `Last successful collection ${new Date(data.collection.last_success).toLocaleString()}. `
             : data ? "No successful collection recorded. " : ""}
