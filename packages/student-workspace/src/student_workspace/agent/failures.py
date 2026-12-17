@@ -17,6 +17,10 @@ Reason = Literal[
     "bad_source",
     "empty_result",
     "workspace_error",
+    "needs_sign_in",
+    "human_check",
+    "needs_code",
+    "call_limit",
 ]
 
 
@@ -50,6 +54,26 @@ _DETAILS: dict[Reason, tuple[str, tuple[str, ...]]] = {
     ),
     "empty_result": ("The check succeeded but returned no results.", ("edit_source", "retry")),
     "workspace_error": ("This workspace step couldn't finish.", ("open_workspace", "retry")),
+    # The form scout waits for the student in the browser window it left open; Continue goes on.
+    "needs_sign_in": (
+        "The site asks you to sign in or create an account. Sign in yourself in the browser window "
+        "the app opened, then select Continue. The app never types a password.",
+        ("continue", "fill_myself"),
+    ),
+    "human_check": (
+        "The site shows a check that only a person can pass. Complete it in the browser window "
+        "the app opened, then select Continue.",
+        ("continue", "fill_myself"),
+    ),
+    "needs_code": (
+        "The site sent a code to you. Enter it yourself in the browser window the app opened, "
+        "then select Continue.",
+        ("continue", "fill_myself"),
+    ),
+    "call_limit": (
+        "The scout used its AI calls on this application. Select Continue to allow more.",
+        ("continue", "fill_myself"),
+    ),
 }
 
 

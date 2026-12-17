@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .. import application_drafts, diagnostics, drafting, preparation
+from .. import application_drafts, diagnostics, drafting, form_map, preparation, scout
 from ..agent.provider import OpenAI
 from ..agent.runner import Source
 from ..agent.runs import Run
@@ -89,8 +89,33 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/scan")
     def scan(application_id: str, body: ScanBody) -> dict[str, Any]:
-        scanned = (lambda: browser_for(root).scan(application_id)) if body.browser else None
-        return drafting.snapshot(root, application_id, body.url, scanned)
+        if body.browser or not scout.applies(body.url):
+            scanned = (lambda: browser_for(root).scan(application_id)) if body.browser else None
+            return drafting.snapshot(root, application_id, body.url, scanned)
+        # The link may be a listing: the scout follows Apply to the real form and maps all of it.
+        job, ask = scout.student_job(root, application_id)
+        mapped: dict[str, Any] = {}
+
+        def scouted() -> tuple[list[dict[str, Any]], bool]:
+            found = scout.scan_application(root, application_id, body.url, job)
+            mapped.update(found.form_map)
+            return found.rows, found.fee
+
+        try:
+            return drafting.snapshot(
+                root, application_id, body.url, scouted, notes=lambda: scout.package_notes(mapped)
+            )
+        except scout.ScoutPaused as exc:
+            raise WorkspaceStateError(
+                f"{exc}. Do it yourself in the browser window the app opened, then scan again."
+            ) from None
+        finally:
+            if ask is not None:
+                ask.finish()
+
+    @router.get("/form-map")
+    def read_form_map(application_id: str) -> dict[str, Any]:
+        return form_map.view(form_map.read(root, application_id))
 
     @router.post("/draft")
     def draft(application_id: str, body: DraftBody) -> dict[str, Any]:

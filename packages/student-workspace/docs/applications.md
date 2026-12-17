@@ -45,10 +45,23 @@ alone.
 Connect AI in **Assistant** first. Then select **Prepare application** on the
 application's page.
 
-1. **Scan the form.** **Scan this URL** reads the form at the application's saved
-   link. If the site needs an account, select **Open to sign in**, sign in in the
-   window that opens, then select **Scan the open form**. The AI never sees
-   your sign-in.
+1. **Scan the form.** **Scan this URL** (and preparation's form step) sends the
+   form scout from the application's saved link. If the link is a job listing, the
+   scout reads the listing, finds Apply, follows it to the real form, and maps
+   every step: each question, whether it is required, its choices and limits, the
+   uploads it asks for and the consent boxes. The application page shows that
+   form. The scout never answers a question or submits: to reach the next step of
+   a multi-step form it types obviously fake values that are blocked from leaving
+   the browser, and it uploads only your starting résumé (also to a site's
+   "autofill from résumé"). It never types a password. If the site asks you to
+   sign in, create an account or pass a check, preparation pauses with
+   **Needs you to sign in**: do it in the browser window the app left open, then
+   select **Continue**. A site that saves each step is mapped as far as the scout
+   can go without sending anything. The app can't yet fill a form that took
+   several steps or a click on Apply to reach: its package says so, and you fill
+   it yourself in your browser. You can still select **Open to sign in**, sign in
+   in the window that opens, then **Scan the open form**. The AI never sees your
+   sign-in, your answers or your personal details while scouting.
 2. **Tailor your resume.** Choose a pinned starting point and select **Build
    résumé proposal**. The AI tailors the whole résumé for the posting—selecting
    and reordering sections, adapting coursework, skills, and technology lines,

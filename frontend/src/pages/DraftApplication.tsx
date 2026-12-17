@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   api,
   ApiError,
@@ -216,6 +216,9 @@ export default function DraftApplication() {
   const prepSummary = usePreparationSummary(applicationId);
   const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
 
+  const location = useLocation();
+  const navigate = useNavigate();
+  const scoutedRef = useRef(false);
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -381,6 +384,20 @@ export default function DraftApplication() {
       }
     }
   }
+
+  // Prepare or Continue on the application page arrives here to read the form: the scout follows
+  // the saved link (a listing, if that is what it is) to the real form. Once, and never on a reload.
+  useEffect(() => {
+    const wanted = (location.state as { scan?: boolean } | null)?.scan === true;
+    if (!wanted || scoutedRef.current || !view) return;
+    scoutedRef.current = true;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (!view.saved_url || view.package || pending) return;
+    const scanUrl = view.saved_url;
+    void perform("Scanning form…", async (targetId, targetBase) => {
+      show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+    });
+  }, [view, location.state]);
 
   async function letPreparationManageResume() {
     const binding = view?.hash;

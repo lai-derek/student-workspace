@@ -28,6 +28,10 @@ from .state import WorkspaceStateError
 
 MAX_FIELDS = 250
 MAX_FRAMES = 24
+# Captcha plumbing a page adds to its form: not a question, and never the student's to answer.
+_CAPTCHA = re.compile(
+    r"g-recaptcha-response(?:-\d+)?|recaptcha-token|h-captcha-response|cf-turnstile-response"
+)
 FILE_INFO = """async el => Promise.all(Array.from(
   (el.type === 'file' ? el : el.querySelector('input[type=file]'))?.files || [], async file => {
   const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
@@ -126,6 +130,26 @@ READ_FIELDS = r"""
     const node = control.getRootNode().getElementById(id);
     return node?.contains(control) ? '' : ownText(node);
   };
+  // A label that says "required" without the control saying so: a class naming it, a trailing
+  // asterisk in its words, or one a stylesheet adds.
+  const requiredClass = /(?<![a-z])(?<!not[-_])required(?![a-z])/i;
+  const marked = node => !!node && (
+    requiredClass.test(node.getAttribute('class') || '')
+    || /[*\u2731\uff0a]\s*$/.test(ownText(node).trim())
+    || ['::before', '::after'].some(part => /[*\u2731\uff0a]/.test(getComputedStyle(node, part).content)));
+  // The question of a field whose own label does not point at it (a label for an id the control
+  // lacks, or a fieldset with no legend): the first label of its fieldset or field container that
+  // does not name some control itself.
+  const labelable = 'input, select, textarea, button, meter, output, progress';
+  const questionLabel = el => {
+    for (const scope of [el.closest('fieldset'), el.closest('[data-field-path]')]) {
+      const found = scope && Array.from(scope.querySelectorAll('label')).find(part =>
+        !part.querySelector(labelable) &&
+        !(part.htmlFor && el.getRootNode().getElementById(part.htmlFor)?.matches(labelable)));
+      if (found) return found;
+    }
+    return null;
+  };
   return (CONTROLS)(hosted).map((el, slot) => {
       const form = el.form || el.closest('form');
       const root = el.getRootNode();
@@ -133,11 +157,13 @@ READ_FIELDS = r"""
         el.matches('.file-upload[aria-labelledby^="upload-label-"]');
       const uploadName = upload ? el.getAttribute('aria-labelledby').slice('upload-label-'.length) : '';
       const references = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      const label = (
+      const asked = questionLabel(el);
+      const named = (
         el.getAttribute('aria-label')
         || references.map(id => referenceText(id, el)).filter(Boolean).join(' ')
         || Array.from(el.labels || [], ownText).join(' ') || ''
       ).trim();
+      const label = named || (el.type === 'radio' ? '' : trim(ownText(asked)));
       // The label as scanners before 0.8.0 read it, with any nested control's text: a package
       // saved then is matched to this form through it.
       const legacyLabel = (
@@ -172,6 +198,21 @@ READ_FIELDS = r"""
         el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
       const legend = el.closest('fieldset')?.querySelector('legend');
       const radioGroup = el.type === 'radio' ? el.closest('[role=radiogroup]') : null;
+      const grouped = el.type === 'radio' || el.type === 'checkbox' && el.closest('fieldset');
+      const groupAsked = grouped ? asked : null;
+      const namers = el.type === 'radio' ? [legend, radioGroup, asked]
+        : [...Array.from(el.labels || []), ...references.map(id => root.getElementById(id)),
+           ...(named ? [] : [asked])];
+      // Where the control sits on the page. The scout uses it to tell an application from page chrome.
+      const dialog = el.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open]');
+      const scope = dialog
+        ? (/cookie|consent|privacy (?:choices|preferences)|tracking/i
+            .test((dialog.getAttribute('aria-label') || '') + ' ' + trim(dialog.innerText, 400))
+            ? 'cookie' : 'dialog')
+        : el.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]') &&
+          !el.closest('form')?.querySelector('input[type=file], textarea') ? 'chrome'
+        : el.type === 'search' || el.getAttribute('role') === 'searchbox' || el.closest('[role=search]')
+          ? 'search' : 'page';
       const radioLabel = radioGroup?.getAttribute('aria-label') ||
         (radioGroup?.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
           .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
@@ -201,7 +242,8 @@ READ_FIELDS = r"""
         kind: upload ? 'file' : role && !el.matches('input,textarea,select') ? 'custom' :
           (el.type || el.tagName.toLowerCase()),
         role,
-        required: !!el.required || el.getAttribute('aria-required') === 'true',
+        required: !!el.required || el.getAttribute('aria-required') === 'true'
+          || !hosted && namers.some(marked),
         disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true',
         hidden,
         offscreen: !hidden && offscreen,
@@ -214,8 +256,9 @@ READ_FIELDS = r"""
         step: step ? step.index + 1 : null,
         options,
         ...(el.type === 'radio' || el.type === 'checkbox' ? {option: trim(el.value, 1000)} : {}),
-        group_label: trim(radioLabel || ownText(legend)),
+        group_label: trim(radioLabel || ownText(legend) || ownText(groupAsked)),
         legacy_group_label: trim(legend?.textContent),
+        scope,
         action: form?.action || location.href,
         method: form?.method || '',
         enctype: form?.enctype || '',
@@ -309,8 +352,12 @@ def _guard(page: Page, initial: str) -> None:
     page.context.route_web_socket(re.compile(".*"), lambda ws: ws.close())
 
 
-def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[str, Any]], bool]:
-    if not _same_page(page.url, saved):
+def _extract(
+    page: Page, saved: str, *, live: bool = False, anywhere: bool = False, scoped: bool = False
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read the page's controls. `anywhere` reads wherever the scout reached (not only the saved
+    link); `scoped` keeps each row's `scope` (page, dialog, cookie, chrome or search)."""
+    if not anywhere and not _same_page(page.url, saved):
         raise WorkspaceStateError("The page left the application's saved link.")
     if len(page.frames) > MAX_FRAMES:
         raise WorkspaceStateError("This form has more browser frames than can be reviewed together.")
@@ -334,6 +381,10 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
             if row["kind"] == "checkbox" and row["submit_name"]
         )
         for row in rows:
+            # Captcha plumbing is read the same way when a form is scanned and when it is checked
+            # again, so its answer, which a solved captcha changes, is never compared.
+            if _CAPTCHA.fullmatch(row["submit_name"]) or _CAPTCHA.fullmatch(row["dom_id"]):
+                continue
             if (
                 len(fields) >= MAX_FIELDS
                 or len(row["options"]) > MAX_FIELDS
@@ -344,6 +395,9 @@ def _extract(page: Page, saved: str, *, live: bool = False) -> tuple[list[dict[s
                 )
             row["frame"] = frame_index
             row["hidden"] = row["hidden"] or frame_hidden
+            scope = row.pop("scope")
+            if scoped:
+                row["scope"] = scope
             slot = row.pop("slot")
             current = row.pop("current")
             stable = row.pop("stable")

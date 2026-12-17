@@ -14,7 +14,7 @@ from typing import Any
 
 from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
 
-from . import applications, diagnostics, drafting, form_browser, form_scan
+from . import applications, diagnostics, drafting, form_browser, form_scan, scout
 from .agent.provider import OpenAI
 from .agent.runner import Source
 from .form_fill import ApplicationForm
@@ -116,6 +116,7 @@ class ApplicationBrowser:
                                 session = None
                                 self.identifier = None
                             if context is None:
+                                scout.release(self.root)
                                 context, channel = form_browser.launch(playwright, self.root)
                             page = context.pages[0] if context.pages else context.new_page()
                             page.goto(link, wait_until="domcontentloaded", timeout=15_000)
@@ -148,6 +149,7 @@ class ApplicationBrowser:
                             opened = None
                             # Keep the open browser, so a sign-in made there still applies.
                             if context is None:
+                                scout.release(self.root)
                                 context, channel = form_browser.launch(playwright, self.root)
                             selection = cmd.selection
                             if selection and not OpenAI(self.root).status()[selection[0]]:

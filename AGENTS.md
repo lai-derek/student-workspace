@@ -48,10 +48,19 @@ Opportunity Discovery depends on the core and joins a workspace through its
    do not verify Windows behavior.
 6. **Application submission requires the student's confirmation of the exact
    package.** Only the submission feature may send that confirmed package. No
-   other sending, uploading or submitting for the student. The browser
-   compares all controls and the destination before submitting. The agent's
-   Submit action takes the confirmed package ID and works only on checked
-   systems.
+   other sending, uploading or submitting for the student, with one exception:
+   the form scout (`scout.py`), which maps a role's application form before any
+   package exists. The scout may upload the student's starting résumé PDF (also
+   to a site's "autofill from résumé") and may type obviously fake placeholder
+   values to reach the next step. Its network boundary (`form_browser.ScoutGate`)
+   stops every other request that would write to the site, so placeholders never
+   leave the browser, and a site that needs such a request to go on is recorded
+   as saving each step. The scout never clicks a control that submits, sends or
+   finishes, and never types a password. It and its model calls see only the
+   listing and the student's public material (the starting résumé and the
+   LinkedIn, GitHub and portfolio links in their profile). The browser compares
+   all controls and the destination before submitting. The agent's Submit action
+   takes the confirmed package ID and works only on checked systems.
 7. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
@@ -90,6 +99,8 @@ has its own `AGENTS.md` with rules for that tool.
     versions and the migration step), `workspace_data.py` (the core's data
     version), `cli.py`, `studio/` (the resume drive; `review.py` reviews agent
     wording).
+  - `scout.py` (the form scout), `form_map.py` (its saved map of an application's
+    form), `form_browser.py` (the app's browser profile and its network boundaries).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
     (routes), `security.py` (request checks), `serve.py` (startup and the
     desktop app's handshake), `tool_routes.py` (each tool's section, mounted
