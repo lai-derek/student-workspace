@@ -110,6 +110,9 @@ jobs:
             ~/.cargo/registry
             desktop/target
           key: desktop-${{ hashFiles('desktop/Cargo.lock') }}
+          # Cargo.lock changes with every app version: start from the latest cache, cargo reuses
+          # whatever still matches.
+          restore-keys: desktop-
       - name: Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - name: Rust checks
@@ -124,3 +127,37 @@ jobs:
       # workspace. Pull requests get no secrets, so nothing is signed here.
       - name: Payload smoke test
         run: python scripts/build_release.py --payload-only
+
+  # The tag build (release.yml) compiles in the release profile, and a cache made on a tag
+  # isn't shared with the next tag. A run on main is, so it warms one for the tag to restore.
+  release-cache:
+    name: desktop (release profile cache for the tag build)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target/release/.fingerprint
+            desktop/target/release/build
+            desktop/target/release/deps
+          key: release-desktop-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: release-desktop-
+      # An exact hit is never saved again, so there is nothing to compile for.
+      - name: Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # The same command as the release build, without the installer, so it needs no signing key.
+      - name: Compile the release profile
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: desktop
+        run: |
+          npm ci --no-fund --no-audit
+          npx tauri build --ci --no-bundle

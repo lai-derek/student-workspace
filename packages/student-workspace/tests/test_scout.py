@@ -147,6 +147,52 @@ def test_values_the_page_filled_in_never_leave_either(root, employer):
     assert employer.posts() == []
 
 
+def test_a_step_request_holding_only_choices_the_scout_made_is_stopped(root, employer):
+    # No typed value, no write word, and a fetch rather than a form post: only the select the
+    # scout chose and the radio it checked. It is still the student's form data, so it never leaves.
+    page = """<!doctype html><title>Apply</title><div id="app"></div><script>
+    document.querySelector('#app').innerHTML = `<p>Step 1 of 2</p>
+      <label>Level * <select id="level" name="q_level" required><option value="">Select</option>
+        <option value="grad">Graduate</option></select></label>
+      <fieldset><legend>Schedule *</legend>
+        <label>Night <input type="radio" name="q_when" value="night"></label>
+      </fieldset><button id="go">Next</button>`;
+    document.querySelector('#go').onclick = () => fetch('/api/progress', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({q_level: document.querySelector('#level').value,
+        q_when: document.querySelector('input[name=q_when]:checked')?.value})
+    }).then(r => { if (r.ok) document.querySelector('#app').innerHTML = '<p>Step 2 of 2</p>' +
+      '<label>Notes <input name="notes"></label><label>Code <input name="code"></label>' +
+      '<label>Extra <input name="extra"></label>'; });
+    </script>"""
+    employer.state.pages["/choices"] = page.encode()
+    _identifier, result = run_scout(root, employer.url + "/choices")
+    assert result.form_map["saves_each_step"] is True
+    assert result.form_map["stopped"]["reason"] == "saves_each_step"
+    assert employer.posts() == []
+
+
+def test_a_short_choice_of_a_custom_list_and_a_closing_page_s_draft_never_leave(root, employer):
+    # The list keeps its choice in a text box, too short to recognise by itself. The page also sends
+    # a draft as it closes, which the browser would do without asking the boundary.
+    page = """<!doctype html><title>Apply</title><p>Step 1 of 2</p>
+    <label>Full name * <input id="who" name="who" required></label>
+    <label>Authorized *
+      <input id="q_auth" name="q_auth" role="combobox" aria-controls="list" required></label>
+    <div role="listbox" id="list" style="width:300px"><div role="option">Yes</div></div>
+    <button id="go">Next</button><script>
+    document.querySelector('[role=option]').onclick = () => document.querySelector('#q_auth').value = 'Yes';
+    document.querySelector('#go').onclick = () => fetch('/api/progress', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({q_auth: document.querySelector('#q_auth').value})}).catch(() => 0);
+    addEventListener('pagehide', () => navigator.sendBeacon('/draft', document.querySelector('#who').value));
+    </script>"""
+    employer.state.pages["/custom"] = page.encode()
+    _identifier, result = run_scout(root, employer.url + "/custom")
+    assert result.form_map["saves_each_step"] is True
+    assert employer.posts() == []
+
+
 def starting_resume():
     import hashlib
 

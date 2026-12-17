@@ -7,6 +7,39 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-17: The app replays the scout's route and stops before Submit
+
+**Problem.** The scout maps forms that take an Apply click or several steps,
+but the app could only fill a form that was one page at the saved link. The
+student had to copy every answer into the rest by hand.
+
+**Options.** (1) Keep the copy sheet for those forms. (2) Let an AI agent drive
+the browser with the student's answers. (3) Replay the saved route with fixed
+code, comparing each step with the confirmed package.
+
+**Choice.** Replay (3). The route is part of the package the student confirms.
+The app presses a control only when exactly one matches the map, fills only
+confirmed answers and files, compares the step, and then goes on. It stops at
+the first difference. The final Submit click stays the student's; only hosted
+Greenhouse forms are submitted from the app.
+
+Some sites save each step when Next is clicked, which sends answers before the
+student submits. The app goes on there only if the confirmed package said so,
+and releases one request per Next: to the form's own origin, holding only
+confirmed values and the site's own unchanged hidden values. Otherwise the
+student takes over.
+
+**Why.** Fixed code can be checked against the package at every step; a model
+choosing clicks with private answers on the page can't be. Stopping costs the
+student a few clicks, while sending something unconfirmed can't be undone.
+
+**Costs.** Sites that add values of their own to a save will often hand over.
+A CAPTCHA that needs the network after filling can't be completed in this
+browser. A site that hides answers in an ordinary-looking address is not caught.
+
+**How we'll know.** Real applications reach the last step without a hand-over
+the student finds needless, and no site receives a value that wasn't confirmed.
+
 ## 2026-12-16: A scout maps the real application form, behind a network boundary
 
 **Problem.** Preparation read the fields of the one page a role's saved link

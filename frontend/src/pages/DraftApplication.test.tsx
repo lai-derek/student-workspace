@@ -51,7 +51,9 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
     if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
     if (path.endsWith("/edit")) return Response.json(saved);
     if (path.endsWith("/confirm")) return Response.json({ ...saved, confirmed: true });
-    if (path.endsWith("/browser/start")) return Response.json({ state: "ready", binding: savedHash });
+    if (path.endsWith("/browser/start")) {
+      return Response.json({ state: "ready", binding: savedHash, step: { current: 2, count: 3 } });
+    }
     if (path.endsWith("/browser/submit")) return Response.json({ state: "submitted", message: "Receipt recorded." });
     return Response.json(initial);
   });
@@ -85,6 +87,7 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
   });
   fireEvent.click(screen.getByRole("button", { name: "Open and fill form" }));
   const submit = await screen.findByRole("button", { name: "Submit confirmed package" });
+  expect(screen.getByText("Step 2 of 3")).toBeTruthy();
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/browser/submit"))).toBe(false);
   fireEvent.click(submit);
   await screen.findByText("Receipt recorded.");

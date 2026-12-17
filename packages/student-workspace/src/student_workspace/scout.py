@@ -18,9 +18,10 @@ What the scout may see and do:
   next step of a multi-step form it types obviously fake but well-formed values ("Placeholder",
   `placeholder@example.invalid`, a 555 phone number, the first choice) and presses Next. The
   network boundary (`form_browser.ScoutGate`) stops every request that could write to the site
-  except the upload of the starting résumé PDF, so placeholders never leave the browser. When a
-  site needs such a request to go on, the scout stops there and records `saves_each_step`: the
-  student's confirmed package handles that site later.
+  except the upload of the starting résumé PDF, so placeholders and the choices it made never
+  leave the browser. When a site needs such a request to go on, the scout stops there and
+  records `saves_each_step`: the student's confirmed package handles that site later (the
+  application browser replays the saved route, `form_fill.py`).
 * It never types a password. A sign-in, an account to create, a CAPTCHA or a code sent to the
   student pauses preparation ("Needs you to sign in") with the browser left open; Continue
   resumes where the scout stopped.
@@ -324,6 +325,73 @@ class _Control:
         return bool(_ENDING.match(label)) and (self.in_form or self.submit)
 
 
+def controls_of(page: Page) -> list[_Control]:
+    """The visible controls of the page and its visible frames, marked so `click_control` finds them."""
+    found: list[_Control] = []
+    for index, frame in enumerate(page.frames, start=1):
+        try:
+            if frame != page.main_frame and not frame.frame_element().is_visible():
+                continue
+            found.extend(_Control(index, **row) for row in frame.evaluate(CONTROLS))
+        except Error:
+            continue
+    return found
+
+
+def signature_of(page: Page | Frame) -> str:
+    """A fingerprint of what the page shows: its address, text, controls, frames and dialogs."""
+    try:
+        return str(page.evaluate(SIGNATURE))
+    except Error:
+        return ""
+
+
+def form_controls(controls: list[_Control]) -> list[_Control]:
+    """The controls that belong to the form: those of an open dialog if there is one, else all
+    that are not the page's own navigation."""
+    named = [c for c in controls if c.name and (not c.in_chrome or c.in_dialog or c.in_form)]
+    return [c for c in named if c.in_dialog] or named
+
+
+def wall_of(page: Page) -> tuple[str, bool] | None:
+    """The student-only thing in the way, if any, and whether the signal is certain (a password
+    box, a check, a code) rather than a guess from the page's heading."""
+    from .form_fill import _challenge
+
+    with suppress(Error):
+        if _challenge(page):
+            return "human_check", True
+        state = page.evaluate(WALL)
+        if state["password"]:
+            return "needs_sign_in", True
+        if state["code"]:
+            return "needs_code", True
+        few = state["fields"] <= 4 and not state["files"]
+        if few and any(_LOGIN_HEADING.search(text) for text in state["headings"]):
+            return "needs_sign_in", False
+    return None
+
+
+def refuse_final(control: _Control) -> None:
+    if control.final:
+        raise WorkspaceStateError("The app never clicks a control that submits or finishes.")
+
+
+def click_control(page: Page, control: _Control) -> None:
+    """The one way the scout and the application browser click a control of the form's route. A
+    control that submits, sends or finishes is refused."""
+    refuse_final(control)
+    frame: Frame = page.frames[control.frame - 1]
+    target = frame.locator(f'[data-scout-ref="{control.ref}"]')
+    # One press and never a second: by then the same button can be the next step's, and submit.
+    try:
+        target.click(timeout=3500, trial=True)
+    except Error:
+        target.evaluate("el => el.click()")
+    else:
+        target.click(timeout=3500, no_wait_after=True)
+
+
 # ---------- what the student made public ----------
 
 
@@ -434,26 +502,6 @@ def student_job(root: Path, application_id: str) -> tuple[ScoutJob, ModelAsk | N
         return starting_resume(root, version)
 
     return ScoutJob(ask=ask, resume=resume, links=public_links(root)), ask
-
-
-def package_notes(form_map: dict[str, Any]) -> list[str]:
-    """Warnings for the package of a form the scout reached by more than the saved link."""
-    if not form_map:
-        return []
-    notes = []
-    steps = len(form_map["steps"])
-    if steps > 1 or len(form_map["route"]) > 1:
-        notes.append(
-            "The app can't fill this form by itself yet: it takes "
-            + (f"{steps} steps" if steps > 1 else "a click on Apply")
-            + " to reach. Fill it yourself in your browser."
-        )
-    if form_map["saves_each_step"]:
-        notes.append(
-            f"The site saves each step, so only the first {steps} step(s) were read. "
-            "The rest can't be read without sending your answers."
-        )
-    return notes
 
 
 def release_application(root: Path, application_id: str) -> None:
@@ -701,10 +749,7 @@ class Scout:
             self.page.wait_for_timeout(250)
 
     def signature(self) -> str:
-        try:
-            return str(self.page.evaluate(SIGNATURE))
-        except Error:
-            return ""
+        return signature_of(self.page)
 
     # ----- reading the page -----
 
@@ -721,26 +766,12 @@ class Scout:
         return rows
 
     def controls(self) -> list[_Control]:
-        found: list[_Control] = []
-        for index, frame in enumerate(self.page.frames, start=1):
-            try:
-                if frame != self.page.main_frame and not frame.frame_element().is_visible():
-                    continue
-                found.extend(_Control(index, **row) for row in frame.evaluate(CONTROLS))
-            except Error:
-                continue
-        return found
+        return controls_of(self.page)
 
     def click(self, control: _Control) -> None:
         """The one way the scout clicks. A control that submits, sends or finishes is refused."""
-        if control.final:
-            raise WorkspaceStateError("The scout never clicks a control that submits or finishes.")
-        frame: Frame = self.page.frames[control.frame - 1]
-        target = frame.locator(f'[data-scout-ref="{control.ref}"]')
-        try:
-            target.click(timeout=3500)
-        except Error:
-            target.evaluate("el => el.click()")
+        refuse_final(control)
+        click_control(self.page, control)
 
     def dismiss_banners(self) -> None:
         for frame in self.page.frames:
@@ -766,22 +797,7 @@ class Scout:
             self.page.evaluate("() => window.scrollTo(0, 0)")
 
     def wall(self) -> tuple[str, bool] | None:
-        """The student-only thing in the way, if any, and whether the signal is certain (a password
-        box, a check, a code) rather than a guess from the page's heading."""
-        from .form_fill import _challenge
-
-        with suppress(Error):
-            if _challenge(self.page):
-                return "human_check", True
-            state = self.page.evaluate(WALL)
-            if state["password"]:
-                return "needs_sign_in", True
-            if state["code"]:
-                return "needs_code", True
-            few = state["fields"] <= 4 and not state["files"]
-            if few and any(_LOGIN_HEADING.search(text) for text in state["headings"]):
-                return "needs_sign_in", False
-        return None
+        return wall_of(self.page)
 
     def walls(self) -> None:
         while (found := self.wall()) is not None:
@@ -1029,6 +1045,7 @@ class Scout:
             {
                 "action": "choose_manual" if _APPLY_MANUAL.search(control.name) else action,
                 "label": control.name,
+                "href": control.href,
             }
         )
         # An application can take a moment to draw once its tab or panel opens.
@@ -1069,10 +1086,12 @@ class Scout:
                     "title": self.step_title(),
                     "url": _bare(self.page.url),
                     "reached_by": {"action": reached["action"], "label": reached.get("label", "")},
+                    "next": None,
                     "fields": [_clean(row) for row in fields],
                 }
             )
             nav = self.navigation()
+            steps[-1]["next"] = nav["next"].name if nav["next"] is not None else None
             staged = any(row.get("step") for row in fields)
             if staged:
                 # A form that keeps its later pages in the page: every page is already read.
@@ -1105,9 +1124,11 @@ class Scout:
                     "title": first["title"] if number == 1 else None,
                     "url": first["url"],
                     "reached_by": first["reached_by"] if number == 1 else {"action": "next", "label": label},
+                    "next": label,
                     "fields": [{**row, "step": page_number} for row in fields],
                 }
             )
+        steps[-1]["next"] = nav["next"].name if nav["next"] is not None else None
         self.finish(steps, nav)
 
     def finish(self, steps: list[dict[str, Any]], nav: dict[str, Any]) -> None:
@@ -1116,13 +1137,7 @@ class Scout:
             self.map["final_submit"] = {"label": final.name, "step": len(steps)}
 
     def navigation(self) -> dict[str, Any]:
-        controls = [
-            control
-            for control in self.controls()
-            if control.name and (not control.in_chrome or control.in_dialog or control.in_form)
-        ]
-        dialog = [control for control in controls if control.in_dialog]
-        controls = dialog or controls
+        controls = form_controls(self.controls())
         forward = [
             control for control in controls if _NEXT.search(control.name.strip()) and not control.final
         ]
@@ -1181,7 +1196,7 @@ class Scout:
                     continue
             except Error:
                 continue
-            self.autofill_identity = row["identity"]
+            self.autofill_identity = self.map["autofill_identity"] = row["identity"]
             offered: dict[str, Any] = {"offered": True, "uploaded": False, "fields": []}
             self.map["autofill"] = offered
             if self.file is None or self.uploaded:
@@ -1272,11 +1287,13 @@ class Scout:
                 element = form_scan.element_at(frame, slot, hosted=False)
                 if not element.is_disabled():
                     element.check(timeout=2000)
+                    self.remember_choice(row, [element.get_attribute("value") or "on"])
                     return True
             return False
         element = form_scan.element_at(frame, slots[0], hosted=False)
         if kind == "checkbox" or row["role"] in {"checkbox", "switch"}:
             element.check(timeout=2000)
+            self.remember_choice(row, [row.get("option") or "on", "true"])
             return True
         if kind == "select-one":
             choice = next(
@@ -1292,6 +1309,7 @@ class Scout:
             if choice is None:
                 return False
             element.select_option(value=choice, timeout=2000)
+            self.remember_choice(row, [choice])
             return True
         if kind == "select-multiple":
             choice = next(
@@ -1300,6 +1318,7 @@ class Scout:
             if choice is None:
                 return False
             element.select_option(value=choice, timeout=2000)
+            self.remember_choice(row, [choice])
             return True
         value = self.placeholder(row)
         self.gate.remember(value)
@@ -1365,18 +1384,32 @@ class Scout:
         )
         return False
 
+    def remember_choice(self, row: dict[str, Any], values: list[str]) -> None:
+        """A choice standing in the form may not leave either: a request naming the control and
+        holding the choice is form data, even when it carries nothing the scout typed."""
+        names = [row.get("name"), row.get("_submit_name"), row.get("_dom_id"), row.get("label")]
+        self.gate.remember_choice([str(name) for name in names if name], values)
+
     def hold_back(self, rows: list[dict[str, Any]]) -> None:
         """Every text standing in the form when Next is pressed may not leave either: the site's
         autofill from the résumé, or a signed-in account's details, put real values there that the
-        scout never typed."""
+        scout never typed. So may no choice that stands there, whoever made it."""
         for row in rows:
-            value = row.get("_current")
+            held = row.get("_current")
+            if row["kind"] in {"select-one", "select-multiple", "radio", "checkbox"}:
+                chosen = [held] if isinstance(held, str) else held if isinstance(held, list) else []
+                self.remember_choice(row, [item for item in chosen if isinstance(item, str)])
+                if held is True:
+                    self.remember_choice(row, [row.get("option") or "on", "true"])
             if (
-                isinstance(value, str)
-                and len(value.strip()) >= 4
+                isinstance(held, str)
+                and len(held.strip()) >= 4
                 and row["kind"] not in {"select-one", "select-multiple", "radio", "checkbox", "file"}
             ):
-                self.gate.remember(value.strip())
+                self.gate.remember(held.strip())
+            elif isinstance(held, str) and held.strip() and row["kind"] != "file":
+                # Too short to find by itself, as the choice of a custom list often is.
+                self.remember_choice(row, [held])
 
     def fresh_control(self, control: _Control) -> _Control | None:
         for candidate in self.controls():

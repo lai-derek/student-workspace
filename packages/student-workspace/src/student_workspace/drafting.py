@@ -22,6 +22,7 @@ from . import (
     applications,
     context,
     diagnostics,
+    form_map,
     form_scan,
     greenhouse,
     greenhouse_transport,
@@ -798,12 +799,13 @@ def snapshot(
     guard: Guard | None = None,
     expected: str | None = None,
     keep_confirmed: bool = False,
-    notes: Callable[[], list[str]] | None = None,
+    route: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Read the form in a clean browser, or on the page the student signed in to in the app's browser.
 
-    `notes` gives extra warnings for the package once the form was read (the scout's, for a
-    form that took several steps to reach). `guard` is entered around the save (see `Guard`).
+    `route` gives, once the form was read, how the scout reached it and its steps (`form_map.route_of`).
+    The package keeps it, so the student's confirmation covers the route the application browser
+    replays, and it carries the warnings about it. `guard` is entered around the save (see `Guard`).
     With `keep_confirmed`, the scan replaces
     only the package `expected` (its hash, None for no package) and never a confirmed package:
     `PackageConfirmed` is raised instead.
@@ -859,16 +861,19 @@ def snapshot(
                 prior_hash = digest(prior_pkg)
                 prior_confirmed = latest_doc.get("confirmed") == prior_hash
             details = personal_details.load(root)
+            mapped = route() if route else None
             package: dict[str, Any] = {
                 "url": url,
                 "scanned_at": utc_now(),
                 "fields": fields,
-                "warnings": [*_warnings(fields, url, fee=fee), *(notes() if notes else [])],
+                "warnings": [*_warnings(fields, url, fee=fee), *form_map.notes(mapped)],
                 "answers": {},
                 "files": [],
                 "uploads": {},
                 "details_revision": details.revision,
             }
+            if mapped:
+                package["route"] = mapped
             if hosted:
                 origin, _board, _job, job_path = hosted
                 package["submit_url"] = origin + job_path
@@ -2003,8 +2008,11 @@ def refresh_after_filling(
     *,
     fee: bool,
     revealed: set[str] | None = None,
+    step: int | None = None,
 ) -> dict[str, Any]:
-    """Keep the already reviewed item IDs and send newly revealed questions back to review."""
+    """Keep the already reviewed item IDs and send newly revealed questions back to review.
+
+    `step` is the form step the rows were read on, for a form the scout mapped in several steps."""
     with workspace_lock(root, "application-drafting"):
         package, _authorized = confirmed(root, identifier, binding)
         _, path = _target(root, identifier)
@@ -2015,6 +2023,8 @@ def refresh_after_filling(
         for raw in _clean_rows(additional):
             raw["id"] = f"new-{raw['identity'][:20]}"
             raw["conditional"] = True
+            if step and not raw.get("step"):
+                raw["step"] = step
             package["fields"].append(_purpose(raw))
         cleared = 0
         for raw in _clean_rows(rows):
@@ -2023,6 +2033,8 @@ def refresh_after_filling(
             prior = by_key[raw["identity"]]
             raw["id"] = prior["id"]
             raw["conditional"] = True
+            if prior.get("step") and not raw.get("step"):
+                raw["step"] = prior["step"]
             raw["conditional_before"] = {
                 name: prior.get(name)
                 for name in ("descriptor", "action", "method", "enctype", "protected_value")
@@ -2031,7 +2043,10 @@ def refresh_after_filling(
             package["fields"][package["fields"].index(prior)] = current
             if package["answers"].pop(current["id"], None) is not None:
                 cleared += 1
-        package["warnings"] = _warnings(package["fields"], package["url"], fee=fee)
+        package["warnings"] = [
+            *_warnings(package["fields"], package["url"], fee=fee),
+            *form_map.notes(package.get("route")),
+        ]
         package["scanned_at"] = utc_now()
         atomic_json(path, _package_doc(package, recovery=current_doc.get("recovery")))
         new_hash = digest(package)

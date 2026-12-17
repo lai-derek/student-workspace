@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import mimetypes
 import re
 import secrets
@@ -11,18 +12,38 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlencode, urlsplit
 
-from playwright.sync_api import BrowserContext, ElementHandle, Error, FilePayload, Page, Request, Route
+from playwright.sync_api import (
+    BrowserContext,
+    CDPSession,
+    ElementHandle,
+    Error,
+    FilePayload,
+    Page,
+    Request,
+    Response,
+    Route,
+)
 
-from . import applications, diagnostics, drafting, form_scan, greenhouse, submissions
+from . import applications, diagnostics, drafting, form_map, form_scan, greenhouse, scout, submissions
 from .agent.privacy import Redactor
 from .agent.provider import OpenAI
 from .agent.runner import Source
 from .application_files import application_file
-from .form_browser import MAX_PAYLOAD, Gate, Payload, file_entry, receipt_text, request_payload, text_entry
+from .form_browser import (
+    MAX_PAYLOAD,
+    Gate,
+    Payload,
+    _bare,
+    file_entry,
+    receipt_text,
+    request_payload,
+    text_entry,
+)
 from .form_widget import Widget, fill_widget
 from .greenhouse_transport import ATTACHMENT, Hosted
 from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace_path, utc_now, workspace_lock
@@ -49,6 +70,88 @@ _STEP_BUTTON = (
     .replace("BACK", form_scan.BACK_LABEL)
     .replace("NEXT", form_scan.NEXT_LABEL)
 )
+
+# Whether a control that moves on would submit: its label, its own attributes or, for a native
+# submit button, the address its form sends to name a final step. The app never clicks one outside
+# the checked system, and the student's click on one is a submission.
+_FINAL = r"\b(?:submit\w*|send|finish|finali[sz]e|complete|confirm|place)\b"
+_FINAL_LOOK = r"""
+(el) => {
+  const words = /FINAL/i;
+  const plain = text => words.test((text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_\/.-]+/g, ' '));
+  const form = el.form || el.closest('form');
+  const label = [el.getAttribute('aria-label'), el.value, el.innerText].filter(Boolean).join(' ');
+  const own = [el.id, el.getAttribute('name'), typeof el.className === 'string' ? el.className : '',
+    el.getAttribute('formaction'), el.getAttribute('data-action'), el.getAttribute('data-testid'),
+    el.getAttribute('data-qa'), el.getAttribute('onclick')].filter(Boolean).join(' ');
+  const native = !!form && el.matches('input[type=submit], button[type=submit], button:not([type])');
+  const sends = native ? (el.getAttribute('formaction') || form.getAttribute('action') || '') : '';
+  return words.test(label) || plain(own) || plain(sends);
+}
+""".replace("FINAL", _FINAL)
+_NOT_A_VALUE = {"", "false", "null"}
+
+
+def _names_final(text: str) -> bool:
+    """Whether an address or a name in a request says it submits (`_FINAL_LOOK`'s rule, in Python)."""
+    plain = re.sub(r"[_/.-]+", " ", re.sub(r"([a-z])([A-Z])", r"\1 \2", unquote(text)))
+    return re.search(_FINAL, plain, re.I) is not None
+
+
+class _HiddenInputs(HTMLParser):
+    """The hidden inputs of a document's source: each name and value, as the site wrote them."""
+
+    def __init__(self, source: str):
+        super().__init__()
+        self.found: set[tuple[str, str]] = set()
+        self.feed(source)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        row = dict(attrs)
+        if tag == "input" and (row.get("type") or "").lower() == "hidden" and row.get("name"):
+            self.found.add((row["name"] or "", row.get("value") or ""))
+
+
+# A hidden input that proves a request came from the site's own page. It is new on every visit, so
+# it differs from the scanned one; any other hidden value that differs stops the app.
+_TOKEN = re.compile(
+    r"csrf|xsrf|authenticity|nonce|requestverification|__viewstate|__eventvalidation|(?:^|[_-])token$", re.I
+)
+
+
+def _wire(request: Request) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    """The names, named text values and files a request sends, whether JSON, a form or multipart."""
+    kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    names: list[str] = []
+    values: list[tuple[str, str]] = []
+    files: list[tuple[str, str]] = []
+    if kind == "application/json" or kind.endswith("+json"):
+
+        def walk(value: Any, key: str = "") -> None:
+            if isinstance(value, dict):
+                for name, item in value.items():
+                    names.append(str(name))
+                    walk(item, str(name))
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item, key)
+            elif value is None:
+                values.append((key, "null"))
+            elif isinstance(value, bool):
+                values.append((key, str(value).lower()))
+            else:
+                values.append((key, str(value)))
+
+        walk(json.loads(request.post_data_buffer or b""))
+        return names, values, files
+    for (name, entry, value, sha), _count in request_payload(request).items():
+        names.append(name)
+        if entry == "file":
+            files.append((value, sha))
+        else:
+            values.append((name, value))
+    return names, values, files
 
 
 def _challenge(page: Page) -> bool:
@@ -165,6 +268,9 @@ class ApplicationForm:
         }
         self.page = context.pages[0] if context.pages else context.new_page()
         context.on("page", self._other_page)
+        # The document each tab shows, as the site served it.
+        self._documents: dict[Page | None, Response] = {}
+        context.on("response", self._responded)
         self.loads = 0
         self.filled_loads = -1
         self.notes: list[str] = []
@@ -173,6 +279,36 @@ class ApplicationForm:
         self.gate = Gate(self.page, self.url)
         self.gate.actions = {field["action"] for field in self.fields.values()} | {self.url}
         self.hosted = Hosted.for_page(self.url)
+        # A form reached by more than the saved link: the route the scout found, replayed page by page.
+        self.route: dict[str, Any] | None = None if self.hosted else self.package.get("route")
+        self.pages: list[dict[str, Any]] = self.route["pages"] if self.route else []
+        self.page_no = 1
+        self.active = self.fields
+        self._fresh = False
+        self._seen: dict[str, Any] = {}
+        self._last: tuple[dict[str, dict[str, Any]], dict[str, Any]] = ({}, {})
+        self._checked: set[int] = set()  # The steps compared in this session.
+        # What the app had compared when it left the rest of the form to the student: their next
+        # click on one of the form's buttons takes control.
+        self._handed: dict[str, Any] | None = None
+        self._served: set[tuple[str, str]] = set()
+        self.step_sent = False
+        self.step_issue = ""
+        self._saved_to: tuple[str, str, int] | None = None
+        self.saved_notes: list[str] = []
+        if self.route:
+            held = {file["name"] for file in self.files.values()}
+            for field in self.fields.values():
+                held |= self._held(field) - {"on", "true"}
+            self.values = {value.strip().casefold() for value in held if value.strip()}
+            self.names = {
+                field["name"].casefold()
+                for field in self.fields.values()
+                if field["name"] and not any(field[flag] for flag in _PROTECTED)
+            }
+            self.gate.routes = {_bare(self.url), *self.route["urls"]}
+            self.gate.carries = self._carries
+            self._set_page(1)
         if self.hosted:
             if self.package.get("submit_url") != self.hosted.destination:
                 raise WorkspaceStateError("Scan and confirm the hosted Greenhouse submission destination.")
@@ -227,8 +363,42 @@ class ApplicationForm:
             }
         return result
 
+    def _held(self, field: dict[str, Any]) -> set[str]:
+        """The texts a field's confirmed answer can be sent as: whole, by line, or as its choice."""
+        answer = self.answers[field["id"]]
+        if not answer or answer == drafting.STUDENT:
+            return set()
+        if field["kind"] == "checkbox" or field["role"] in {"checkbox", "switch"}:
+            option = field.get("option") or "on"
+            return {option, "on", "true"} if answer.casefold() in _CHECKED or answer == option else set()
+        lines = {answer.replace("\r\n", "\n"), *answer.splitlines()}
+        if field["options"]:
+            lines |= {chosen for line in tuple(lines) if (chosen := drafting.choice_value(field, line))}
+        return lines
+
+    def _responded(self, response: Response) -> None:
+        if response.request.is_navigation_request() and not 300 <= response.status < 400:
+            try:
+                page = response.frame.page if response.frame.parent_frame is None else None
+            except Error:
+                page = None  # A new tab's first document comes before its frame (see `_served_hidden`).
+            else:
+                if page is None:
+                    return
+            self._documents[page] = response
+
+    def _served_hidden(self) -> set[tuple[str, str]]:
+        """The hidden inputs in the page as the site served it, before any script or the app."""
+        document = self._documents.get(self.page) or self._documents.get(None)
+        try:
+            if document is None or form_scan._address(document.url) != form_scan._address(self.page.url):
+                return set()
+            return _HiddenInputs(document.text()).found
+        except Error, ValueError:
+            return set()
+
     def _other_page(self, page: Page) -> None:
-        if page != self.page:
+        if page != self.page and not self.gate.adopting:
             page.close()
 
     def _loaded(self, _page: Page) -> None:
@@ -236,37 +406,44 @@ class ApplicationForm:
 
     def close(self, *, keep_page: bool = False) -> None:
         self.page.context.remove_listener("page", self._other_page)
+        self.page.context.remove_listener("response", self._responded)
         with suppress(Error):
             self.page.remove_listener("load", self._loaded)
         self.gate.close(keep_page=keep_page)
         with suppress(Error):
             self.cdp.detach()
 
-    def _install_click_listener(self) -> None:
+    def _watch_frames(self) -> None:
+        """Hear the student's click in a form embedded from another site, which has its own process."""
+        for frame in self.page.frames[1:]:
+            with suppress(Error):  # A frame in the page's own process is heard through the page.
+                self._install_click_listener(self.page.context.new_cdp_session(frame))
+
+    def _install_click_listener(self, cdp: CDPSession) -> None:
         # The listener lives in an isolated world the page cannot reach, and it is installed again
         # in every new document, so it survives the page reloading itself.
         world = "Student Workspace " + secrets.token_hex(12)
         name = "sw_click_" + secrets.token_hex(12)
-        self.cdp.send("Runtime.enable")
-        self.cdp.send("Page.enable")
-        self.cdp.send("Runtime.addBinding", {"name": name, "executionContextName": world})
+        cdp.send("Runtime.enable")
+        cdp.send("Page.enable")
+        cdp.send("Runtime.addBinding", {"name": name, "executionContextName": world})
 
         def click(event: dict[str, Any]) -> None:
-            if (
-                self.state["state"] == "manual_submit"
-                and event.get("name") == name
-                and event.get("payload") == "student"
-                and self._page_matches()
-            ):
+            if event.get("name") != name or self.gate.student_control or not self._page_matches():
+                return
+            submits = event.get("payload") == "student"
+            if self.state["state"] == "manual_submit" and submits or self._handed is not None:
+                self.manual_observed = self.manual_observed or self._handed
                 self.gate.student_control = True
                 self._status(
                     "student_control", "Confirm receipt here after the site accepts your application."
                 )
 
-        self.cdp.on("Runtime.bindingCalled", click)
+        cdp.on("Runtime.bindingCalled", click)
         source = f"""
             (() => {{
               const grant = globalThis.{name};
+              const finalish = FINAL_LOOK;
               // Moving between pages or reviewing answers is not submitting the application.
               const moving = new RegExp('^(?:[\\\\u2039\\\\u00ab\\\\u2190<]\\\\s*)?'
                 + '(?:next|continue|back|previous|review|preview|save|edit)\\\\b', 'i');
@@ -275,22 +452,40 @@ class ApplicationForm:
                 if (!event.isTrusted || !target) return;
                 const label = (target.getAttribute('aria-label') ||
                                target.value || target.innerText || '').trim();
-                if (moving.test(label)) return;
+                if (moving.test(label)) {{
+                  // Next and Continue move on, unless the form itself says this one submits.
+                  grant(finalish(target) ? 'student' : 'moving');
+                  return;
+                }}
                 if (target.form && target.type === 'submit' ||
                     /^(submit|send|complete)( my| your)? application$|^submit$|^apply now$/i.test(label))
                   grant('student');
+                else grant('moving');
               }}, true);
             }})();
         """
-        self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source, "worldName": world})
-        frame = self.cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
-        current = self.cdp.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": world})
-        self.cdp.send("Runtime.evaluate", {"contextId": current["executionContextId"], "expression": source})
+        source = source.replace("FINAL_LOOK", _FINAL_LOOK)
+        cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source, "worldName": world})
+        trees = [cdp.send("Page.getFrameTree")["frameTree"]]
+        while trees:
+            tree = trees.pop()
+            trees.extend(tree.get("childFrames", []))
+            current = cdp.send(
+                "Page.createIsolatedWorld", {"frameId": tree["frame"]["id"], "worldName": world}
+            )
+            cdp.send("Runtime.evaluate", {"contextId": current["executionContextId"], "expression": source})
 
     def _status(
         self, name: str, message: str, differences: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
         previous_state = str(self.state.get("state") or "")
+        if self.route is not None:
+            step = {"current": self.page_no, "count": self._count()}
+            if name in {"blocked", "handoff", "review", "captcha", "cookies"} and not message.startswith(
+                "Step "
+            ):
+                message = f"Step {step['current']} of {step['count']}: {message}"
+            self.state["step"] = step
         self.state.update(state=name, message=message, differences=differences or [])
         marker = (name, len(differences or []))
         if not self._in_command and marker != self._last_reported_state and name != previous_state:
@@ -316,6 +511,7 @@ class ApplicationForm:
             "hosted": bool(self.hosted),
             "binding": self.binding,
             "state": self.state.get("state"),
+            "step": self.state.get("step"),
             "notes_count": len(self.notes),
             "submission_id": (self.state.get("submission") or {}).get("submission_id"),
             **self._last_fill_stats,
@@ -341,15 +537,21 @@ class ApplicationForm:
         with suppress(Error):
             self.page.wait_for_load_state("load", timeout=2400)
         if greenhouse.posting(self.url) is None:
-            self._install_click_listener()
+            self._install_click_listener(self.cdp)
         self.gate.locked = True
+        self._fresh = True
         return self.recheck()
 
     def _rows(self) -> tuple[dict[str, dict[str, Any]], bool]:
-        rows, fee = form_scan._extract(self.page, self.url, live=True)
-        return {item["identity"]: item for item in rows}, fee
+        if self.route is None:
+            rows, fee = form_scan._extract(self.page, self.url, live=True)
+            return {item["identity"]: item for item in rows}, fee
+        raw, fee = self._raw_rows()
+        return self._normalised(raw, self._steps_of(self.page_no)[0]), fee
 
     def _page_matches(self) -> bool:
+        if self.route is not None:
+            return _bare(self.page.url) in (self.gate.routes or ())
         try:
             return (
                 form_scan._same_page(self.page.url, self.url)
@@ -371,7 +573,7 @@ class ApplicationForm:
     ) -> tuple[list[dict[str, str]], dict[str, int]]:
         differences = []
         kinds: Counter[str] = Counter()
-        for key, field in self.fields.items():
+        for key, field in self.active.items():
             row = rows.get(key)
             label = field["label"]
             if row is None:
@@ -393,16 +595,27 @@ class ApplicationForm:
             elif field.get("descriptor") != row.get("descriptor"):
                 differences.append(self._diff(label, "The wording or properties of this field changed."))
                 kinds["descriptor_changed"] += 1
-            elif field.get("protected_value") != row.get("protected_value"):
+            elif field.get("protected_value") != row.get("protected_value") and not self._token(row):
                 differences.append(self._diff(label, "A hidden, disabled, or off-screen value changed."))
                 kinds["protected_changed"] += 1
-        for key in rows.keys() - self.fields.keys():
+        # A step the scout never saw has no reviewed control yet: all of it goes to review together.
+        for key in rows.keys() - self.active.keys() if self.active else ():
             if any(rows[key][name] for name in _PROTECTED):
                 differences.append(
                     self._diff(rows[key]["label"], "An unreviewed hidden or off-screen field appeared.")
                 )
                 kinds["hidden_appeared"] += 1
         return differences, dict(kinds)
+
+    def _token(self, row: dict[str, Any]) -> bool:
+        """A hidden token of a mapped form that still holds what the site served with this page."""
+        name = row["_submit_name"]
+        return (
+            self.route is not None
+            and row["kind"] == "hidden"
+            and _TOKEN.search(name) is not None
+            and (name, row["_current"]) in self._served_hidden()
+        )
 
     def _structure(self, rows: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
         differences, _kinds = self._structure_with_kinds(rows)
@@ -546,7 +759,7 @@ class ApplicationForm:
         helper_successes = 0
         # Fill page by page. On each page, complete the helper work before local private values or files.
         ordered = sorted(
-            self.fields.items(),
+            self.active.items(),
             key=lambda item: (
                 item[1].get("step") or 0,
                 bool(item[1]["private"]) or item[1]["kind"] == "file",
@@ -620,6 +833,7 @@ class ApplicationForm:
         }
 
     def _fill(self) -> None:
+        self.gate.filled = True
         # A reload can restore the site's saved draft: lost files, old values. Fill again and say so.
         self.notes = []
         passes = 0
@@ -643,7 +857,7 @@ class ApplicationForm:
             if self.loads == loads:
                 break
         self.filled_loads = self.loads
-        self.state["notes"] = self.notes
+        self.state["notes"] = [*self.saved_notes, *self.notes]
         missed_map = last_pass_stats.get("missed_by_kind", {})
         unsupported_map = last_pass_stats.get("unsupported_by_kind", {})
         self._last_fill_stats = {
@@ -730,7 +944,7 @@ class ApplicationForm:
         differences = []
         observed = {}
         kinds: Counter[str] = Counter()
-        for key, field in self.fields.items():
+        for key, field in self.active.items():
             row = rows[key]
             if any(field[name] for name in _PROTECTED):
                 observed[field["id"]] = {"protected_value": row.get("protected_value")}
@@ -959,13 +1173,17 @@ class ApplicationForm:
         if self.manual_observed is not None:
             return dict(self.state)
         self.gate.allowed = None
+        self.gate.signing_in = False
+        self._handed = None
         if self.gate.release_started or self.state["state"] == "submitted":
             return self.tick()
         drafting.confirmed(self.root, self.identifier, self.binding)
-        if not self._page_matches():
-            return self._status(
-                "blocked", "The page URL changed.", [self._diff("Destination", "Open the saved form again.")]
-            )
+        if self.route is not None:
+            return self._recheck_route()
+        return self._verify() or self._finish()
+
+    def _pause(self) -> dict[str, Any] | None:
+        """A security check or a cookie choice only the student can settle."""
         if _challenge(self.page):
             return self._status(
                 "captcha", "Complete the security check yourself in the application browser, then recheck."
@@ -974,6 +1192,17 @@ class ApplicationForm:
             return self._status(
                 "cookies", "Choose your cookie settings in the application browser, then recheck."
             )
+        return None
+
+    def _verify(self) -> dict[str, Any] | None:
+        """Compare the page with the reviewed fields and fill what differs. A status when the app
+        must stop; None when everything on the page matches."""
+        if not self._page_matches():
+            return self._status(
+                "blocked", "The page URL changed.", [self._diff("Destination", "Open the saved form again.")]
+            )
+        if paused := self._pause():
+            return paused
         rows, fee = self._rows()
         differences, struct_kinds = self._structure_with_kinds(rows)
         if differences:
@@ -1004,13 +1233,19 @@ class ApplicationForm:
                 "mismatch_kinds": struct_kinds,
             }
             return self._status("blocked", "The live form differs from the reviewed package.", differences)
-        revealed = {key for key in self.fields if key in rows and self._revealed(self.fields[key], rows[key])}
-        if rows.keys() - self.fields.keys() or revealed:
+        revealed = {key for key in self.active if key in rows and self._revealed(self.active[key], rows[key])}
+        if rows.keys() - self.active.keys() or revealed:
             portable = [
                 {key: value for key, value in row.items() if not key.startswith("_")} for row in rows.values()
             ]
             self.state["draft"] = drafting.refresh_after_filling(
-                self.root, self.identifier, self.binding, portable, fee=fee, revealed=revealed
+                self.root,
+                self.identifier,
+                self.binding,
+                portable,
+                fee=fee,
+                revealed=revealed,
+                step=self._steps_of(self.page_no)[0] if self.route is not None else None,
             )
             return self._status(
                 "review", "The form revealed a new question. Draft it and review the updated package."
@@ -1033,11 +1268,22 @@ class ApplicationForm:
             "structure_mismatch_count": 0,
             "value_mismatch_count": 0,
         }
+        self._last = (rows, observed)
+        return None
+
+    def _finish(self, ends_with: str = "") -> dict[str, Any]:
+        """Everything matches: the student clicks Submit, or a hosted Greenhouse form gets ready to send."""
+        rows, observed = self._last
+        if self.route is not None:
+            observed = dict(self._seen)
         if greenhouse.posting(self.url) is None:
             self.manual_observed = observed
             self.selection = None
+            self._watch_frames()
+            button = f"The {ends_with!r} button submits: click it" if ends_with else "Click Submit"
             return self._status(
-                "manual_submit", "The live form matches. Click Submit yourself in the application browser."
+                "manual_submit",
+                f"The live form matches. {self._unseen()}{button} yourself in the application browser.",
             )
         try:
             self._submit_plan(rows, observed)
@@ -1045,6 +1291,431 @@ class ApplicationForm:
             return self._status("blocked", str(exc))
         self.gate.rejected = False
         return self._status("ready", "The live form matches this confirmed package.")
+
+    # ----- a mapped route: the pages the scout saw, replayed one by one -----
+
+    @property
+    def _mapped_steps(self) -> int:
+        return max((step for page in self.pages for step in page["steps"]), default=0)
+
+    def _steps_of(self, number: int) -> list[int]:
+        """The form's steps the page holds. A page after the mapped ones holds one."""
+        if number <= len(self.pages):
+            return list(self.pages[number - 1]["steps"])
+        return [self._mapped_steps + number - len(self.pages)]
+
+    def _count(self) -> int:
+        """The form's pages: the mapped ones, and those a saving site showed after them."""
+        latest = max((field.get("step") or 1 for field in self.fields.values()), default=1)
+        return max(self.page_no, len(self.pages) + max(0, latest - self._mapped_steps))
+
+    def _set_page(self, number: int) -> None:
+        if number != self.page_no or not self.active:
+            self.filled = False
+        self.page_no = number
+        steps = self._steps_of(number)
+        self.active = {key: field for key, field in self.fields.items() if (field.get("step") or 1) in steps}
+
+    def _raw_rows(self) -> tuple[list[dict[str, Any]], bool]:
+        try:
+            rows, fee = form_scan._extract(self.page, self.url, live=True, anywhere=True, scoped=True)
+        except WorkspaceStateError as exc:
+            if "no application fields" in str(exc):
+                return [], False
+            raise
+        assert self.route is not None
+        skip = self.route["skip"]
+        return [row for row in scout._scoped(rows) if row["identity"] != skip], fee
+
+    @staticmethod
+    def _normalised(rows: list[dict[str, Any]], first: int) -> dict[str, dict[str, Any]]:
+        """The page's controls under the identities the package holds them by."""
+        result: dict[str, dict[str, Any]] = {}
+        for source in rows:
+            row = {**source, "_raw": source["identity"]}
+            row.pop("scope", None)
+            row["identity"] = form_map.step_identity(row["_raw"], row.get("step") or first)
+            result[row["identity"]] = row
+        return result
+
+    def _locate(self) -> int | None:
+        """Which page of the form the browser shows, from its controls; the current page first."""
+        raw, _fee = self._raw_rows()
+        close: list[int] = []
+        for number in [self.page_no, *(n for n in range(1, self._count() + 1) if n != self.page_no)]:
+            steps = self._steps_of(number)
+            have = self._normalised(raw, steps[0])
+            want = {
+                key
+                for key, field in self.fields.items()
+                if (field.get("step") or 1) in steps
+                and not field.get("conditional")
+                and not any(field[name] for name in _PROTECTED)
+            }
+            if want and want <= have.keys():
+                # Two steps can name their controls alike: the one whose wording matches is meant.
+                if all(self.fields[key].get("descriptor") == have[key].get("descriptor") for key in want):
+                    return number
+                close.append(number)
+        return close[0] if close else None
+
+    def _carries(self, address: str) -> bool:
+        """Whether the path or query of an address holds an answer: one in full, a short one as a
+        whole part of it, or any value under the name of one of the form's questions."""
+        parts = urlsplit(address)
+        plain = unquote_plus(f"{parts.path}?{parts.query}").casefold()
+        pairs = [
+            (name.casefold(), value.strip().casefold())
+            for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        ]
+        pieces = {value for _name, value in pairs} | set(unquote(parts.path).casefold().split("/"))
+        return any(
+            value in plain if len(value) >= 4 else value in pieces and not value.isdigit()
+            for value in self.values
+        ) or any(value and name in self.names for name, value in pairs)
+
+    def _wall(self) -> dict[str, Any] | None:
+        stopped = self._pause()
+        if stopped is None:
+            found = scout.wall_of(self.page)
+            if not found or not found[1]:
+                return None
+            stopped = self._status(
+                "handoff",
+                f"{scout.TITLES[found[0]]}. "
+                + (
+                    "Your answers are already in this window, so the app lets nothing be sent from it. "
+                    "Select Open to sign in, sign in there, then select Open and fill form again. "
+                    if self.gate.filled
+                    else "Do it yourself in the application browser, then recheck. "
+                )
+                + "The app never types a password.",
+            )
+        # Until the app fills something, the page holds nothing of the student's to protect.
+        self.gate.signing_in = not self.gate.filled
+        return stopped
+
+    def _recheck_route(self) -> dict[str, Any]:
+        replayed = False
+        trusted = False  # The app's own Next just moved the form on: this page is the expected one.
+        for _ in range(self._count() + 3):
+            if stopped := self._wall():
+                return stopped
+            if not trusted:
+                located = self._locate() if self._page_matches() else None
+                if located is None:
+                    if replayed:
+                        return self._lost()
+                    replayed = True
+                    stopped = self._replay(fresh=self._fresh)
+                    self._fresh = False
+                    if stopped:
+                        return stopped
+                    continue
+                self._set_page(located)
+            trusted = False
+            if stopped := self._verify():
+                return stopped
+            self._seen.update(self._last[1])
+            self._checked.add(self.page_no)
+            stopped = self._leave()
+            if stopped:
+                return stopped
+            trusted = True
+        return self._status("blocked", "The form has more steps than the app follows.")
+
+    def _unseen(self) -> str:
+        """A site can open on a later step, with what it saved before on the earlier ones."""
+        steps = [str(number) for number in range(1, self.page_no) if number not in self._checked]
+        if not steps:
+            return ""
+        return (
+            f"The form did not show step {', '.join(steps)}, so the app could not compare what the site "
+            "holds there: check it yourself before you submit. "
+        )
+
+    def _hand_over(self, message: str) -> dict[str, Any]:
+        """Leave the rest of the form to the student: their next click on one of its buttons opens
+        the way out, and the app itself presses and sends nothing more."""
+        self._handed = dict(self._seen)
+        self._watch_frames()
+        return self._status("handoff", f"{message} {self._unseen()}".strip())
+
+    def _lost(self) -> dict[str, Any]:
+        where = f"Step {self.page_no} of {self._count()}"
+        if self._page_matches():
+            differences = self._structure(self._rows()[0])
+        else:
+            differences = [self._diff("Destination", "Open the saved form again.")]
+        return self._status(
+            "blocked", f"{where}: the live form differs from the reviewed package.", differences
+        )
+
+    def _settle_page(self) -> None:
+        with suppress(Error):
+            self.page.wait_for_load_state("load", timeout=3000)
+        with suppress(Error):
+            self.page.wait_for_timeout(250)
+
+    def _replay(self, *, fresh: bool) -> dict[str, Any] | None:
+        """Open the listing and press the Apply controls the scout pressed. A status when it can't."""
+        assert self.route is not None
+        if not fresh:
+            try:
+                response = self.page.goto(self.url, wait_until="domcontentloaded", timeout=15_000)
+            except Error:
+                response = None
+            if response is None or response.status >= 400:
+                return self._status("blocked", "The browser could not load the reviewed link.")
+            self._settle_page()
+        for entry in self.route["apply"]:
+            if stopped := self._wall():
+                return stopped
+            control, problem = self._match(scout.controls_of(self.page), entry["label"], entry.get("href"))
+            if control is None:
+                return self._status(
+                    "blocked", f"The way into the form changed: {problem}", [self._diff("Apply", problem)]
+                )
+            if self._final_looking(control) or not self._click(control, adopt=True):
+                problem = f"The {entry['label']!r} control did not open the form."
+                return self._status("blocked", problem, [self._diff("Apply", problem)])
+        return None
+
+    @staticmethod
+    def _match(
+        controls: list[scout._Control], label: str, href: str | None = None
+    ) -> tuple[scout._Control | None, str]:
+        """The one control with this label: never a guess when it is missing or there are several.
+        Links to the same address are one control (the Apply at a listing's top and bottom)."""
+        wanted = " ".join(label.split()).casefold()
+        found = [item for item in controls if " ".join(item.name.split()).casefold() == wanted]
+        if not found:
+            return None, f"There is no {label!r} control on the page."
+        enabled = [item for item in found if not item.disabled]
+        if not enabled:
+            return None, f"The {label!r} control is not enabled."
+        if len(enabled) > 1 and href:
+            enabled = [item for item in enabled if item.href == href] or enabled
+        first = enabled[0]
+        # An address in the page or a script says nothing about where a click goes, and the scan
+        # cuts a long one (at 200 characters), so neither proves that two links are the same.
+        proves = first.href and len(first.href) < 200 and not re.match(r"#|javascript:", first.href, re.I)
+        if len(enabled) > 1 and not (
+            proves and all((item.href, item.frame) == (first.href, first.frame) for item in enabled)
+        ):
+            return None, f"More than one control is called {label!r}."
+        return first, ""
+
+    def _final_looking(self, control: scout._Control) -> bool:
+        frame = self.page.frames[control.frame - 1]
+        try:
+            return bool(frame.locator(f'[data-scout-ref="{control.ref}"]').evaluate(_FINAL_LOOK))
+        except Error:
+            return True
+
+    def _click(self, control: scout._Control, *, adopt: bool = False) -> bool:
+        """Press a mapped control and say whether the page, a panel or a new tab changed."""
+        known = set(self.page.context.pages)
+        frame, loads = self.page.frames[control.frame - 1], self.loads
+
+        def shown() -> tuple[str, str]:  # A form embedded in a frame moves on only there.
+            return scout.signature_of(self.page), scout.signature_of(frame)
+
+        before = shown()
+        self.gate.adopting = adopt
+        try:
+            try:
+                scout.click_control(self.page, control)
+            except Error, WorkspaceStateError:
+                return False
+            started = time.monotonic()
+            fresh: list[Page] = []
+            changed = False
+            # A new tab, or a request the app let through, gets the time the gate gives its reply.
+            while not changed and time.monotonic() - started < (14 if fresh or self.step_sent else 5):
+                with suppress(Error):
+                    self.page.wait_for_timeout(150)
+                opened = self.page.context.pages
+                fresh = [page for page in opened if page not in known and not page.is_closed()]
+                if adopt:
+                    form = next((page for page in fresh if _bare(page.url) in (self.gate.routes or ())), None)
+                    if form is not None:
+                        self._adopt(form)
+                        return True
+                changed = self.page.is_closed() or self.loads != loads or shown() != before
+        finally:
+            self.gate.adopting = False
+            self.gate.page = self.page
+            for page in self.page.context.pages:
+                if page not in known and page != self.page:
+                    with suppress(Error):
+                        page.close()
+        if changed:
+            self._settle_page()
+        return changed
+
+    def _adopt(self, page: Page) -> None:
+        """The form opened in a new tab: it is the application page from here on."""
+        old = self.page
+        with suppress(Error):
+            old.remove_listener("load", self._loaded)
+        self.page = self.gate.page = page
+        page.on("load", self._loaded)
+        with suppress(Error):
+            self.cdp.detach()
+        self.cdp = page.context.new_cdp_session(page)
+        self._install_click_listener(self.cdp)
+        with suppress(Error):
+            old.close()
+        self._settle_page()
+
+    def _leave(self) -> dict[str, Any] | None:
+        """Once a page matches, move on to the next one. A status at the form's end, or where the
+        app stops and the student goes on."""
+        assert self.route is not None
+        number = self.page_no
+        page = self.pages[number - 1] if number <= len(self.pages) else None
+        if page is not None and number == len(self.pages) and self.route["complete"]:
+            return self._finish()
+        where = f"Step {number} of {self._count()}"
+        if page is None or not page["next"]:
+            return self._hand_over(
+                f"{where}: the scout mapped the form only this far. Continue yourself in the application "
+                "browser; the app sends nothing more."
+            )
+        label = page["next"]
+        control, problem = self._match(scout.form_controls(scout.controls_of(self.page)), label)
+        if control is None:
+            return self._status("blocked", f"{where}: {problem}", [self._diff(where, problem)])
+        if self._final_looking(control):
+            return self._finish(label)  # A Next that submits is the form's end: the student clicks it.
+        if self.route["saves_each_step"] and form_map.SAVES_NOTICE not in self.package["warnings"]:
+            return self._hand_over(
+                f"{where}: this site saves each step, and the confirmed package does not say so, so the app "
+                "stops here and sends nothing. Scan the form again and confirm the new package, or "
+                "continue yourself."
+            )
+        return self._advance(control, label, where)
+
+    def _advance(self, control: scout._Control, label: str, where: str) -> dict[str, Any] | None:
+        """Press Next. On a saving site only the one verified request may leave."""
+        assert self.route is not None
+        self.step_sent, self.step_issue = False, ""
+        refused = self.gate.refused
+        # The pressed button's own label travels with a form that names its button.
+        self._served = self._served_hidden() | {("", label)}
+        self.click_time = time.monotonic()
+        self.gate.step = self._release_step if self.route["saves_each_step"] else None
+        try:
+            clicked = self._click(control)
+        finally:
+            self.gate.step = None
+        if self.step_sent:
+            self.saved_notes.append(
+                f"Step {self.page_no}: the app sent your confirmed answers for this step to the "
+                "employer when it pressed Next, as the package said it would."
+            )
+            self.state["notes"] = [*self.saved_notes, *self.notes]
+        if clicked:
+            if self.step_sent and self.gate.routes is not None:
+                # The saved step answered with a page of the form's own site: it is part of the form now.
+                with suppress(ValueError):
+                    if form_scan._address(self.page.url) == self._saved_to:
+                        self.gate.routes.add(_bare(self.page.url))
+            found = self._locate() if self._page_matches() else None
+            if found is None and self.step_sent and self._receipt():
+                # Next was the form's end after all. Only the student can say so for the record.
+                self.manual_observed = dict(self._seen)
+                self.gate.student_control = True
+                return self._status(
+                    "student_control",
+                    f"{where}: after Next the site says it received your application. Check the page, then "
+                    "confirm receipt here.",
+                )
+            if found in (None, self.page_no + 1):
+                self._set_page(self.page_no + 1)
+                return None
+            if found != self.page_no:
+                problem = f"Next led to step {found}, not step {self.page_no + 1}."
+                return self._status("blocked", f"{where}: {problem}", [self._diff(where, problem)])
+        why = self.step_issue or (
+            "The site tried to send something the app stopped." if self.gate.refused > refused else ""
+        )
+        sent = "Only this step's confirmed answers were sent." if self.step_sent else "Nothing was sent."
+        return self._hand_over(
+            f"{where}: the form did not move on after Next. {why} {sent} Continue yourself "
+            "in the application browser, or use the copy sheet.".replace("  ", " ")
+        )
+
+    def _receipt(self) -> bool:
+        with suppress(Error):
+            return receipt_text(self.page.locator("body").inner_text(timeout=800)[:100_000])
+        return False
+
+    def _sendable(self, upto: int) -> tuple[set[str], set[tuple[str, str]]]:
+        """The text values and files of the confirmed package for the steps up to this one."""
+        values = set(_NOT_A_VALUE)
+        files = {file_entry("", "")[2:]}
+        for field in self.fields.values():
+            if (field.get("step") or 1) > upto:
+                continue
+            if field["kind"] == "file":
+                files.update((name, sha) for name, sha in self._expected_files(field))
+            else:
+                values |= self._held(field)
+        return values, files
+
+    def _release_step(self, request: Request) -> bool:
+        """Approve the one request a Next click may send on a site that saves each step: a POST from
+        the form's own page to its own origin, holding only values and files from the confirmed
+        package for the steps up to and including this one."""
+        try:
+            if (
+                self.step_sent
+                or time.monotonic() - self.click_time > 8
+                or request.method != "POST"
+                or request.frame != self.page.main_frame
+                or not self._page_matches()
+                or form_scan._address(request.url) != form_scan._address(self.page.url)
+            ):
+                return False
+            names, pairs, files = _wire(request)
+            parts = urlsplit(request.url)
+            # The reviewed form's own address may hold a query; any other query is read like the body.
+            actions = {field["action"] for field in self.active.values()}
+            reviewed = any(form_scan._same_page(request.url, action) for action in actions)
+            if not reviewed:
+                query = parse_qsl(parts.query, keep_blank_values=True)
+                names += [name for name, _value in query]
+                pairs += query
+        except Error, ValueError, UnicodeError, RecursionError:
+            self.step_issue = "The app could not read what the site was about to send."
+            return False
+        if any(_names_final(text) for text in [parts.path, *names]):
+            self.step_issue = "What the site was about to send looks like submitting the application."
+            return False
+        allowed, sendable = self._sendable(max(self._steps_of(self.page_no)))
+        secret = [value for value in allowed if len(value) >= 4]
+        if (
+            any(value not in allowed and not self._from_site(name, value) for name, value in pairs)
+            or any(entry not in sendable for entry in files)
+            or any(part in name for name in names for part in secret)
+            or not reviewed
+            and self._carries(parts.path)
+        ):
+            self.step_issue = "The site was about to send something that is not in your confirmed package."
+            return False
+        self.step_sent = True
+        self._saved_to = form_scan._address(request.url)
+        return True
+
+    def _from_site(self, name: str, value: str) -> bool:
+        """Whether a value only goes back where it came from: a hidden input exactly as the site
+        served it, or the label of the button the app pressed. One that holds an answer is neither."""
+        return ((name, value) in self._served and not self._carries("?" + urlencode({"": value}))) or (
+            "",
+            value,
+        ) in self._served
 
     def _arm(self, method: str) -> None:
         self.click_time = 0.0

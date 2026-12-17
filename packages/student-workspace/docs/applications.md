@@ -57,10 +57,9 @@ application's page.
    sign in, create an account or pass a check, preparation pauses with
    **Needs you to sign in**: do it in the browser window the app left open, then
    select **Continue**. A site that saves each step is mapped as far as the scout
-   can go without sending anything. The app can't yet fill a form that took
-   several steps or a click on Apply to reach: its package says so, and you fill
-   it yourself in your browser. You can still select **Open to sign in**, sign in
-   in the window that opens, then **Scan the open form**. The AI never sees your
+   can go without sending anything, and the package says so. You can also
+   select **Open to sign in**, sign in in the window that opens, then **Scan the
+   open form**. The AI never sees your
    sign-in, your answers or your personal details while scouting.
 2. **Tailor your resume.** Choose a pinned starting point and select **Build
    résumé proposal**. The AI tailors the whole résumé for the posting—selecting
@@ -82,6 +81,26 @@ application's page.
 5. **Fill the form.** **Open and fill form** fills the form and compares every
    field with what you confirmed. Any difference is listed and blocks
    submitting. Fix it in the window, then select **Recheck the live form**.
+   A form that took a click on Apply or several steps to reach is filled by
+   replaying the scout's route in the window: the app opens the listing,
+   presses the same Apply controls, then fills each step, compares it with the
+   package and presses the form's own Next only if everything matches. The page
+   shows which step it is on, and it stops at the first difference or a control
+   it can't find. It never presses the final Submit; on a form with several
+   steps it stops there, and you click it yourself. If a step shows a sign-in,
+   a CAPTCHA or a cookie choice, make it yourself, then recheck: the app goes
+   on from the step it is on. Once your answers are in the window, nothing can
+   be sent from it, a sign-in included: select **Open to sign in**, sign in
+   there, then open and fill the form again. A site that saves each step
+   receives your answers when the app presses Next, so the package says so in
+   plain words before you confirm it. Without that sentence the app stops at
+   that step and sends nothing. With it, the app sends only the one request
+   that Next causes, to the form's own site, and only if it holds nothing but
+   answers and files from your package for the steps so far, plus hidden values
+   unchanged since the site served them, such as its security token. Otherwise
+   it stops and you continue yourself: your next click on one of the form's
+   buttons takes over, and you confirm receipt in the app once the site accepts
+   your application.
 6. **Submit.** On Greenhouse job forms, select **Submit confirmed package**. On
    other sites, click Submit yourself in the window, then select **Confirm that
    the site accepted my application**.
