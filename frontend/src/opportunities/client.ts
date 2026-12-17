@@ -138,7 +138,7 @@ export interface BoardDetail extends BoardItem {
 }
 
 export interface CollectionProgress {
-  status: "idle" | "running" | "completed" | "failed";
+  status: "idle" | "running" | "pausing" | "paused" | "completed" | "failed";
   evaluating?: boolean;
   evaluation?: { status: string | null; failure: Failure | null } | null;
   failure?: Failure | null;
@@ -148,6 +148,10 @@ export interface CollectionProgress {
   failures?: Record<string, string>;
   message?: string;
 }
+
+/** A collection is still working, including the moment between Pause and stopping. */
+export const isCollecting = (progress?: CollectionProgress) =>
+  progress?.status === "running" || progress?.status === "pausing";
 
 export interface CollectionSummary {
   error: string | null;
@@ -249,6 +253,7 @@ export const discovery = {
     ),
   collect: () => request<CollectionProgress>("POST", `${base}/collection`, {}),
   collectionProgress: () => request<CollectionProgress>("GET", `${base}/collection`),
+  pauseCollection: () => request<CollectionProgress>("POST", `${base}/collection/pause`, {}),
   summary: () => request<CollectionSummary>("GET", `${base}/summary`),
   items: (params: URLSearchParams, signal?: AbortSignal) =>
     request<Page>("GET", `${base}/items?${params.toString()}`, undefined, signal),

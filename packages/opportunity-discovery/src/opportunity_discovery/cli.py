@@ -483,36 +483,62 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def _run_for_app(cfg: EngineConfig, *, force: bool) -> int:
-    """Stream job progress; EOF on stdin stops at the next source boundary."""
+    """Stream job progress for the app; EOF on stdin pauses the run.
+
+    The run stops at the next source boundary, or after STOP_GRACE_SECONDS in the middle of
+    a source, which a resume then checks again. Each finished source is saved first, along
+    with the paused run's record, and every file write is atomic, so stopping leaves no
+    half-written file. A saved paused run, unless expired, is resumed instead of starting over.
+    """
     import os
+    import time
     from threading import Event, Thread
 
-    from .collection import _progress, _result
+    from . import paused_run
+    from .collection import STOP_GRACE_SECONDS, _progress, _result
     from .models import RunSummary
     from .runner import CollectionCancelled
 
     stopped = Event()
+    collecting = Event()
+    run = paused_run.PausedRun()
+    lock = RunLock(cfg.paths.data_dir / "run.lock")
 
     def watch() -> None:
         # An unbuffered read also lets the child exit when the parent keeps the pipe open.
         os.read(0, 1)
         stopped.set()
+        time.sleep(STOP_GRACE_SECONDS)
+        if collecting.is_set():
+            # Still inside one source: drop that source's unfinished check. SQLite rolls back
+            # what was not committed, and Resume checks the source again.
+            lock.release()
+            os._exit(4)
 
     def emit(message: dict[str, Any]) -> None:
         print(json.dumps(message), flush=True)
 
     def progress(summary: RunSummary) -> None:
         if stopped.is_set():
+            collecting.clear()
             raise CollectionCancelled
+        # Past the last source only closures and publishing remain; they always finish.
+        if run.collecting:
+            collecting.set()
+        else:
+            collecting.clear()
         try:
             emit({"progress": _progress(summary, "running")})
-        except BrokenPipeError:
+        except OSError:
+            # The app is gone. Windows can report a closed pipe as a plain OSError.
+            collecting.clear()
             raise CollectionCancelled from None
 
     Thread(target=watch, daemon=True).start()
     try:
-        with RunLock(cfg.paths.data_dir / "run.lock"), closing(ensure_ready(cfg)) as conn:
-            code, summary = run_full_workflow(conn, cfg, force=force, progress=progress)
+        with lock, closing(ensure_ready(cfg)) as conn:
+            run = paused_run.load(cfg.paths.data_dir) or run
+            code, summary = run_full_workflow(conn, cfg, force=force, progress=progress, paused=run)
     except BlockingIOError:
         return 3
     except CollectionCancelled:

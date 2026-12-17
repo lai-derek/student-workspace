@@ -229,8 +229,12 @@ def export_all(
     *,
     output_dir: Path | None = None,
     run_summary: RunSummary | None = None,
+    checkpoint: bool = True,
 ) -> dict[str, Any]:
-    """Write all export artifacts atomically; returns artifact info."""
+    """Write all export artifacts atomically; returns artifact info.
+
+    Without `checkpoint`, the next export's delta still covers this one's changes.
+    """
     if run_summary is not None and run_summary.run_id != run_id:
         raise ValueError("review packet run_summary must match the export run_id")
     out_dir = Path(output_dir) if output_dir else cfg.paths.output_dir
@@ -482,39 +486,40 @@ def export_all(
     }
 
     # ---- checkpoints -------------------------------------------------------
-    for artifact, info in written.items():
-        if artifact == "delta_packet":
-            continue
-        conn.execute(
-            "INSERT INTO export_checkpoints (artifact, exported_at, run_id, packet_hash,"
-            " counts_json) VALUES (?, ?, ?, ?, ?)",
-            (
-                artifact,
-                now,
-                run_id,
-                info.get("sha256"),
-                json.dumps({"count": info.get("count", 0)}),
-            ),
-        )
-    # one checkpoint per delta page file so the next run compares to the newest
-    for suffix, doc, encoded in pages:
-        conn.execute(
-            "INSERT INTO export_checkpoints (artifact, exported_at, run_id, packet_hash,"
-            " counts_json) VALUES (?, ?, ?, ?, ?)",
-            (
-                f"delta{suffix}",
-                now,
-                run_id,
-                hashlib.sha256(encoded).hexdigest(),
-                json.dumps(
-                    {
-                        "count": len(doc.get("candidates", [])),
-                        "max_change_id": current_max_change_id,
-                    }
+    if checkpoint:
+        for artifact, info in written.items():
+            if artifact == "delta_packet":
+                continue
+            conn.execute(
+                "INSERT INTO export_checkpoints (artifact, exported_at, run_id, packet_hash,"
+                " counts_json) VALUES (?, ?, ?, ?, ?)",
+                (
+                    artifact,
+                    now,
+                    run_id,
+                    info.get("sha256"),
+                    json.dumps({"count": info.get("count", 0)}),
                 ),
-            ),
-        )
-    conn.commit()
+            )
+        # one checkpoint per delta page file so the next run compares to the newest
+        for suffix, doc, encoded in pages:
+            conn.execute(
+                "INSERT INTO export_checkpoints (artifact, exported_at, run_id, packet_hash,"
+                " counts_json) VALUES (?, ?, ?, ?, ?)",
+                (
+                    f"delta{suffix}",
+                    now,
+                    run_id,
+                    hashlib.sha256(encoded).hexdigest(),
+                    json.dumps(
+                        {
+                            "count": len(doc.get("candidates", [])),
+                            "max_change_id": current_max_change_id,
+                        }
+                    ),
+                ),
+            )
+        conn.commit()
     written["run_summary_path"] = str(out_dir / "run_summary.json")
     return written
 

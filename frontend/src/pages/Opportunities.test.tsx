@@ -364,3 +364,26 @@ it("shows a page evaluation_failure while keeping recommended results listed", a
   expect(screen.getByText("Synthetic page evaluation returned no results.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 });
+
+it("pauses a running collection, shows where it stopped and resumes it", async () => {
+  const resume = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  const pause = vi.spyOn(discovery, "pauseCollection").mockResolvedValue({ status: "pausing", checked: 12, total: 30 });
+  const { progress, items } = setup();
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+  progress.mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  fireEvent.click(screen.getByRole("button", { name: "Collect now" }));
+  const button = await screen.findByRole("button", { name: "Pause" });
+  progress.mockResolvedValue({ status: "paused", checked: 12, total: 30 });
+  fireEvent.click(button);
+
+  expect(await screen.findByText(/Paused · 12 of 30 sources checked\./)).toBeTruthy();
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: /Pause|Pausing/ })).toBeNull();
+  // What was collected before the pause is read again.
+  await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
+
+  progress.mockResolvedValue({ status: "running", checked: 12, total: 30 });
+  fireEvent.click(screen.getByRole("button", { name: "Resume collection" }));
+  expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
+  expect(resume).toHaveBeenCalledTimes(2);
+});

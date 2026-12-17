@@ -14,6 +14,7 @@ import { homeWindows, type HomeWindow } from "../opportunities/homeClient";
 import { CardSummary, FitNotes } from "../opportunities/parts";
 import {
   discovery,
+  isCollecting,
   isExplore,
   isRecommended,
   type BoardDetail,
@@ -182,7 +183,7 @@ function OpportunityBoard() {
         (result) => {
           if (!active) return;
           setProgress(result);
-          if (result.status === "running") {
+          if (isCollecting(result)) {
             wasRunningRef.current = true;
             timer = window.setTimeout(update, 1500);
           } else if (wasRunningRef.current) {
@@ -212,7 +213,7 @@ function OpportunityBoard() {
     try {
       const result = await discovery.collect();
       setProgress(result);
-      if (result.status === "running") {
+      if (isCollecting(result)) {
         wasRunningRef.current = true;
         setPollGeneration((n) => n + 1);
       } else {
@@ -222,6 +223,16 @@ function OpportunityBoard() {
       setError((e as Error).message);
     } finally {
       setStartingCollection(false);
+    }
+  }
+
+  async function pause() {
+    setError(null);
+    try {
+      setProgress(await discovery.pauseCollection());
+      setPollGeneration((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
     }
   }
 
@@ -266,9 +277,14 @@ function OpportunityBoard() {
           Opportunities
         </h1>
         <Link to="/assistant?task=opportunity_refresh">Refresh recommendations</Link>
-        <Button disabled={startingCollection || progress?.status === "running"} onClick={() => void collect()}>
-          Collect now
+        <Button disabled={startingCollection || isCollecting(progress)} onClick={() => void collect()}>
+          {progress?.status === "paused" ? "Resume collection" : "Collect now"}
         </Button>
+        {isCollecting(progress) && (
+          <Button disabled={progress?.status === "pausing"} onClick={() => void pause()}>
+            {progress?.status === "pausing" ? "Pausing…" : "Pause"}
+          </Button>
+        )}
         <Button variant="primary" onClick={() => setAdding(!adding)}>
           {adding ? "Close" : "Add a posting"}
         </Button>
@@ -277,6 +293,8 @@ function OpportunityBoard() {
       {progress && progress.status !== "idle" && (
         <div className="small" role="status">
           <p>{progress.status === "running" ? "Collecting opportunities…" :
+            progress.status === "pausing" ? "Pausing…" :
+            progress.status === "paused" ? "Paused ·" :
             progress.status === "completed" ? "Collection complete." :
             progress.message && !collectionFailures.some((failure) => failure.message === progress.message)
               ? progress.message
@@ -297,7 +315,7 @@ function OpportunityBoard() {
           key={`${failure.reason}|${failure.message}`}
           failure={failure}
           onRetry={() => void collect()}
-          retryDisabled={startingCollection || progress?.status === "running"}
+          retryDisabled={startingCollection || isCollecting(progress)}
           countdownKey={`collection|${failure.reason}|${failure.message}|${failure.retry_after ?? ""}`}
           fillMyselfHref="/opportunities?view=explore"
           editSourceHref="/workspace#settings"
