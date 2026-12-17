@@ -1,6 +1,7 @@
 """One-click application preparation: one background job per application that ends at review.
 
-A job reuses the posting, scans the form where it can, chooses a starting résumé,
+A job reuses the posting, scouts the form (`scout.py`: from the role's link to the real form,
+mapping every step; Greenhouse's hosted forms keep their own reader), chooses a starting résumé,
 tailors a new working version of it, drafts requested documents and answers, attaches
 the résumé PDF and leaves one editable package for the student to review. Every result
 is saved through the existing functions (`applications`, `drafting`, `application_drafts`,
@@ -83,6 +84,7 @@ Routes (behind the same request checks as every other route; see `web/preparatio
     For a choice blocker, send the displayed label as `value` (one label per line for a
     multi-select), or use `do_myself`. The job view includes only display labels in
     `options: [{"label": "…"}]`. An invalid or ambiguous label returns 400 with the choices.
+    GET  /api/applications/{id}/drafting/form-map          -> {"map": <the scout's form map> | null}
     GET  /api/preparation/settings                         -> {"auto_prepare": bool}
     POST /api/preparation/settings                         {"auto_prepare": bool}
 
@@ -130,7 +132,10 @@ The application list and detail carry `preparation`: {"job_id", "status", "progr
 
 A failure is {"reason", "message", "actions", "retry_after"}. Shared reasons are
 `provider_error`, `usage_limit`, `sign_in_expired`, `disconnected`, `bad_source`,
-and `empty_result`. `workspace_error` covers local failures. `actions` is an array of
+and `empty_result`. `workspace_error` covers local failures. The form scout pauses with
+`needs_sign_in`, `human_check`, `needs_code` (the student does it in the browser window the scout
+left open) or `call_limit` (its model-call budget is used); their action is `continue`, which is
+the Retry route. `actions` is an array of
 `retry`, `reconnect`, `open_workspace`, `fill_myself`, and `edit_source` IDs.
 `retry_after` is a provider-supplied delay in seconds or null. `error.step` can be absent
 for a job-level error. Non-blocking source failures can coexist with drafts ready for review.
@@ -159,7 +164,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, cast
 
-from . import application_drafts, applications, changes, drafting
+from . import application_drafts, applications, changes, drafting, scout
 from .agent import posting as posting_reader
 from .agent.failures import Failure, Reason, bounded_call, connection_failure, failure, provider_failure
 from .agent.provider import OpenAI, ProviderError
@@ -1064,6 +1069,7 @@ class Preparations:
                 self._change(application, stopped, attempt=None)
             if active:
                 self._stops[application_id].set()
+            scout.release_application(self.root, application_id)
             return self.get(application_id)
 
     def answer(
@@ -1595,14 +1601,25 @@ class _Worker:
                 {"unscanned": True},
             )
         self.guard()
+        link = application["link"]
+        mapped: dict[str, Any] = {}
+        holder: dict[str, scout.ModelAsk] = {}
+
+        def scouted() -> tuple[list[dict[str, Any]], bool]:
+            found = scout.scan_application(self.root, self.application_id, link, self._scout_job(job, holder))
+            mapped.update(found.form_map)
+            return found.rows, found.fee
+
         try:
             scanned = drafting.snapshot(
                 self.root,
                 self.application_id,
-                application["link"],
+                link,
+                scouted if scout.applies(link) else None,
                 guard=self.guarded,
                 expected=current["hash"],
                 keep_confirmed=True,
+                notes=lambda: scout.package_notes(mapped),
             )
         except PreparationStopped:
             raise
@@ -1614,7 +1631,12 @@ class _Worker:
                 {"package_hash": drafting.read(self.root, self.application_id)["hash"]},
                 needs_review=True,
             )
+        except scout.ScoutPaused as exc:
+            self._pause(failure(cast(Reason, exc.reason)))
+            raise _Paused from None
         except Exception as exc:  # Any failure to read the form leaves it unscanned.
+            if "model" in holder:
+                holder["model"].finish(error="The form scout stopped.")
             reason = str(exc) if isinstance(exc, WorkspaceStateError) else "the page couldn't be read"
             return Outcome(
                 "skipped",
@@ -1623,11 +1645,81 @@ class _Worker:
                 {"unscanned": True},
                 failure=failure("bad_source"),
             )
-        return Outcome(
-            "done",
-            f"Scanned the form: {len(scanned['package']['fields'])} fields.",
-            {"package_hash": scanned["hash"], "field_count": len(scanned["package"]["fields"])},
+        if "model" in holder:
+            holder["model"].finish()
+        fields = scanned["package"]["fields"]
+        produced: dict[str, Any] = {"package_hash": scanned["hash"], "field_count": len(fields)}
+        if len(mapped.get("steps", ())) <= 1 and len(mapped.get("route", ())) <= 1:
+            return Outcome("done", f"Scanned the form: {len(fields)} fields.", produced)
+        steps = len(mapped["steps"])
+        produced.update(steps=steps, saves_each_step=mapped["saves_each_step"], map_id=mapped["map_id"])
+        message = f"Scouted the form from the listing: {steps} step(s), {len(fields)} fields."
+        autofill = mapped.get("autofill") or {}
+        if autofill.get("uploaded"):
+            message += f" The site's autofill filled {len(autofill['fields'])} field(s) from your résumé."
+        elif autofill.get("offered"):
+            message += " The site offers autofill from a résumé."
+        if mapped["stopped"]:
+            message += " " + mapped["stopped"]["message"]
+        return Outcome("done", message, produced, needs_review=bool(mapped["stopped"]))
+
+    def _scout_job(self, job: dict[str, Any], holder: dict[str, scout.ModelAsk]) -> scout.ScoutJob:
+        """What the scout may use: the public résumé and links, the guarded model, and this job's controls."""
+        status = self.provider.status()
+
+        def ask(
+            instructions: str, name: str, output: dict[str, Any], content: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            if "model" not in holder:
+                self._connect(self._job())
+                if self.ai is None:
+                    raise ProviderError("AI isn't connected.")
+                holder["model"] = scout.ModelAsk(self.root, self.provider, self.ai)
+            return holder["model"](instructions, name, output, content)
+
+        def progress(text: str) -> None:
+            self._change(lambda current: _step(current, "form_scan").update(message=text))
+
+        return scout.ScoutJob(
+            progress=progress,
+            check=self.guard,
+            ask=ask if status["chatgpt"] or status["api_key"] else None,
+            resume=lambda: scout.starting_resume(self.root, self._starting_version(job)),
+            links=scout.public_links(self.root),
+            guard=self.guarded,
+            saved=self._scout_saved,
         )
+
+    def _starting_version(self, job: dict[str, Any]) -> str | None:
+        """The starting résumé the scout may upload: the student's choice, the linked one, the only pinned."""
+        choice = job.get("resume_choice") or {}
+        if choice.get("do_myself"):
+            return None
+        pinned = [row["id"] for row in _pinned(self.root)]
+        linked = (self._application().get("resume") or {}).get("version_id")
+        for version in (choice.get("version_id"), linked, pinned[0] if len(pinned) == 1 else None):
+            if version and version in pinned:
+                return str(version)
+        return None
+
+    def _scout_saved(self, saved: dict[str, bool]) -> None:
+        """The scout saved the listing's posting: the posting step now rests on that copy."""
+        if not saved.get("posting"):
+            return
+        digest = applications.posting_digest(self._application()["posting"]["text"])
+
+        def change(job: dict[str, Any]) -> None:
+            step = _step(job, "posting")
+            step["produced"] = {"posting_sha256": digest, "source": "listing"}
+            step["checked_revision"] = {**(step.get("checked_revision") or {}), "posting_sha256": digest}
+            if step["status"] in {"skipped", "failed"}:
+                step.update(status="done", message="Read the posting from the listing page.", failure=None)
+                if (job.get("error") or {}).get("step") == "posting":
+                    job["error"] = None
+            else:
+                step["message"] = "Using the full posting read from the listing page."
+
+        self._change(change)
 
     def _resume_choice(self, job: dict[str, Any]) -> Outcome:
         choice = job.get("resume_choice") or {}

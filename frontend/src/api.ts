@@ -301,9 +301,13 @@ export type FailureReason =
   | "disconnected"
   | "bad_source"
   | "empty_result"
-  | "workspace_error";
+  | "workspace_error"
+  | "needs_sign_in"
+  | "human_check"
+  | "needs_code"
+  | "call_limit";
 
-export type FailureAction = "retry" | "reconnect" | "open_workspace" | "fill_myself" | "edit_source";
+export type FailureAction = "retry" | "continue" | "reconnect" | "open_workspace" | "fill_myself" | "edit_source";
 
 /** A shared backend failure: why it stopped, what to say, and what the student can do next. */
 export interface Failure {
@@ -342,9 +346,32 @@ const FAILURE_DEFAULTS: Record<string, { message: string; actions: FailureAction
     message: "This workspace step couldn't finish.",
     actions: ["open_workspace", "retry"],
   },
+  needs_sign_in: {
+    message: "The site asks you to sign in or create an account. Sign in yourself in the browser window the app opened, then select Continue.",
+    actions: ["continue", "fill_myself"],
+  },
+  human_check: {
+    message: "The site shows a check that only a person can pass. Complete it in the browser window the app opened, then select Continue.",
+    actions: ["continue", "fill_myself"],
+  },
+  needs_code: {
+    message: "The site sent a code to you. Enter it yourself in the browser window the app opened, then select Continue.",
+    actions: ["continue", "fill_myself"],
+  },
+  call_limit: {
+    message: "The scout used its AI calls on this application. Select Continue to allow more.",
+    actions: ["continue", "fill_myself"],
+  },
 };
 
-const FAILURE_ACTIONS: FailureAction[] = ["retry", "reconnect", "open_workspace", "fill_myself", "edit_source"];
+const FAILURE_ACTIONS: FailureAction[] = [
+  "retry",
+  "continue",
+  "reconnect",
+  "open_workspace",
+  "fill_myself",
+  "edit_source",
+];
 
 /**
  * Normalize a backend failure (or a legacy string error) into the shared shape.
@@ -374,6 +401,46 @@ export function normalizeFailure(raw: unknown): Failure | null {
     actions: actions.length ? actions : [...defaults.actions],
     retry_after: typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
   };
+}
+
+/** What the scout mapped of an application's form: its steps and fields in plain terms. */
+export interface FormMapField {
+  label: string;
+  type: string;
+  required: boolean;
+  options: string[];
+  description: string;
+  max_length: number | null;
+  max_words: number | null;
+  upload: "resume" | "cover_letter" | "transcript" | "portfolio" | "other" | null;
+  consent: boolean;
+}
+
+export interface FormMapStep {
+  index: number;
+  title: string | null;
+  reached_by: { action: string; label: string } | null;
+  fields: FormMapField[];
+}
+
+export interface FormMap {
+  map_id: string;
+  status: "complete" | "partial";
+  stopped: { reason: string; message: string } | null;
+  listing_url: string;
+  form_url: string;
+  route: { action: string; label: string }[];
+  saves_each_step: boolean;
+  final_submit: { label: string; step: number } | null;
+  autofill: { offered: boolean; uploaded: boolean; fields: string[] } | null;
+  listing: { title?: string | null; location?: string | null; pay?: string | null; deadline?: string | null };
+  model_calls: number;
+  updated_at: string;
+  steps: FormMapStep[];
+}
+
+export interface FormMapView {
+  map: FormMap | null;
 }
 
 export type PreparationStepStatus =
@@ -919,6 +986,7 @@ export const api = {
     request<PreparationView>("POST", app(id, "/preparation/resume-choice"), { version_id, job_id }),
   resetDraftingResumeChoice: (id: string, binding: string) =>
     request<DraftingView>("POST", app(id, "/drafting/resume-choice/reset"), { binding }),
+  formMap: (id: string) => request<FormMapView>("GET", app(id, "/drafting/form-map")),
   preparationSettings: () => request<PreparationSettings>("GET", "/api/preparation/settings"),
   setPreparationSettings: (auto_prepare: boolean) =>
     request<PreparationSettings>("POST", "/api/preparation/settings", { auto_prepare }),

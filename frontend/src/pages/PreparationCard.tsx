@@ -53,6 +53,10 @@ const PAUSE_REASON_LABEL: Record<Failure["reason"], string> = {
   bad_source: "Source couldn't be read",
   empty_result: "No results returned",
   workspace_error: "Workspace error",
+  needs_sign_in: "Needs you to sign in",
+  human_check: "Needs you to complete a check",
+  needs_code: "Needs a code sent to you",
+  call_limit: "Reached the AI call limit",
 };
 
 function isUnmockedFetchUrlError(err: unknown): boolean {
@@ -145,6 +149,13 @@ export function FailureActions({
               onClick={onRetry}
             >
               Retry
+            </Button>
+          ) : null;
+        }
+        if (action === "continue") {
+          return onRetry ? (
+            <Button key={action} size="small" variant="primary" disabled={retryDisabled} onClick={onRetry}>
+              Continue
             </Button>
           ) : null;
         }

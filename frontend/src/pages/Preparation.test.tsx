@@ -1793,6 +1793,15 @@ describe("one-click application preparation", () => {
         },
       },
       {
+        status: "paused",
+        failure: {
+          reason: "needs_sign_in",
+          message: "Synthetic needs_sign_in message.",
+          actions: ["continue", "fill_myself"],
+          retry_after: null,
+        },
+      },
+      {
         status: "failed",
         failure: {
           reason: "bad_source",
@@ -1867,6 +1876,12 @@ describe("one-click application preparation", () => {
       } else {
         expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       }
+      if (actions.includes("continue")) {
+        expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+        expect(screen.getByText("Paused (Needs you to sign in)", { exact: false })).toBeTruthy();
+      } else {
+        expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+      }
       if (actions.includes("reconnect")) {
         expect(screen.getByRole("link", { name: "Reconnect AI" }).getAttribute("href")).toBe("/assistant");
       } else {
@@ -1895,6 +1910,74 @@ describe("one-click application preparation", () => {
       view.unmount();
       resetDraftStore();
     }
+  });
+
+  it("shows the form the scout mapped, with each step's required and optional fields", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/studio/resumes") return Response.json([]);
+        if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+        if (url === `/api/applications/${APP_ID}/preparation`) {
+          return Response.json({ job: null, auto_prepare: true, ai_connected: true });
+        }
+        if (url === `/api/applications/${APP_ID}/drafting/form-map`) {
+          return Response.json({
+            map: {
+              map_id: "map_1",
+              status: "complete",
+              stopped: null,
+              listing_url: "https://jobs.example/acme/1",
+              form_url: "https://jobs.example/acme/1/application",
+              route: [],
+              saves_each_step: false,
+              final_submit: { label: "Submit Application", step: 2 },
+              autofill: { offered: true, uploaded: true, fields: ["Name", "Email"] },
+              listing: {},
+              model_calls: 0,
+              updated_at: "2026-12-16T10:00:00Z",
+              steps: [
+                {
+                  index: 1,
+                  title: "Your details",
+                  reached_by: { action: "open", label: "" },
+                  fields: [
+                    { label: "Name", type: "text", required: true, options: [], description: "", max_length: null, max_words: null, upload: null, consent: false },
+                    { label: "Resume", type: "file", required: false, options: [], description: "", max_length: null, max_words: null, upload: "resume", consent: false },
+                  ],
+                },
+                {
+                  index: 2,
+                  title: null,
+                  reached_by: { action: "next", label: "Next" },
+                  fields: [
+                    { label: "I agree to the privacy policy", type: "checkbox", required: true, options: [], description: "", max_length: null, max_words: null, upload: null, consent: true },
+                  ],
+                },
+              ],
+            },
+          });
+        }
+        return Response.json({});
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Application form")).toBeTruthy();
+    expect(screen.getByText(/2 steps/)).toBeTruthy();
+    expect(screen.getByText("Step 1: Your details")).toBeTruthy();
+    expect(screen.getByText("Step 2")).toBeTruthy();
+    expect(screen.getByText("Reached with “Next”.")).toBeTruthy();
+    expect(screen.getAllByText("Required")).toHaveLength(2);
+    expect(screen.getByText("Optional")).toBeTruthy();
+    expect(screen.getByText("Upload: résumé")).toBeTruthy();
+    expect(screen.getByText("Consent")).toBeTruthy();
+    expect(screen.getByText(/The scout never presses it/)).toBeTruthy();
   });
 
   it("disables Retry during retry_after, counts down without auto-retrying, then enables it", async () => {

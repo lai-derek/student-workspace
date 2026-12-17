@@ -13,6 +13,42 @@ def synthetic_packages(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def headless_scout_browser(monkeypatch):
+    """The scout's browser window is hidden in tests; it is otherwise the app's own (headed) profile."""
+    from student_workspace import form_browser
+
+    def launch(playwright, root):
+        profile = form_browser.profile_for(root)
+        profile.mkdir(parents=True, exist_ok=True)
+        for channel in ("chrome", "msedge"):
+            try:
+                context = playwright.chromium.launch_persistent_context(
+                    profile,
+                    channel=channel,
+                    headless=True,
+                    service_workers="block",
+                    accept_downloads=False,
+                    viewport={"width": 1160, "height": 900},
+                )
+                return context, channel
+            except Exception:
+                if channel == "msedge":
+                    raise
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(form_browser, "launch", launch)
+    yield
+    from student_workspace import scout
+
+    # A scout paused for the student keeps its browser open; no test leaves one behind.
+    with scout._REGISTRY:
+        handles = list(scout._HANDLES.values())
+        scout._HANDLES.clear()
+    for handle in handles:
+        handle.close()
+
+
+@pytest.fixture(autouse=True)
 def no_background_preparation(monkeypatch):
     """Creating an application starts no preparation unless a test turns it on; no job outlives its test."""
     from student_workspace import preparation

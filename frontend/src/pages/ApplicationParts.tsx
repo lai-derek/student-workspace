@@ -1,7 +1,7 @@
 // The application page's files and submissions.
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
-import { api, type AppFile, type FullApplication, type Submission } from "../api";
+import { api, type AppFile, type FormMap, type FormMapField, type FullApplication, type Submission } from "../api";
 import { updateAppDraft } from "../draftStore";
 import { saveFile } from "../download";
 import { Badge, Button, Card, ErrorNote, Field } from "../kit";
@@ -421,6 +421,97 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
             <SubmissionRecord key={submission.folder} application={application} submission={submission} onAddCopy={start} />
           ))}
         </ul>
+      )}
+    </Card>
+  );
+}
+
+const UPLOAD_KIND: Record<string, string> = {
+  resume: "résumé",
+  cover_letter: "cover letter",
+  transcript: "transcript",
+  portfolio: "portfolio",
+  other: "file",
+};
+
+function fieldNotes(field: FormMapField): string {
+  const notes: string[] = [];
+  if (field.upload) notes.push(`Upload: ${UPLOAD_KIND[field.upload] ?? "file"}`);
+  else if (field.consent) notes.push("Consent");
+  else if (field.type) notes.push(field.type.replace("select-one", "choice").replace("select-multiple", "choices"));
+  if (field.options.length) notes.push(`Options: ${field.options.join(", ")}`);
+  if (field.max_words) notes.push(`up to ${field.max_words} words`);
+  if (field.max_length) notes.push(`up to ${field.max_length} characters`);
+  return notes.join(" · ");
+}
+
+/** The form the scout mapped: its steps, and each field with whether it is required. */
+export function FormMapCard({ application }: { application: FullApplication }) {
+  const id = application.application_id;
+  const [map, setMap] = useState<FormMap | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const stamp = application.preparation?.updated_at ?? "";
+  useEffect(() => {
+    let live = true;
+    api.formMap(id).then(
+      (view) => {
+        if (live) setMap(view.map && Array.isArray(view.map.steps) ? view.map : null);
+      },
+      (e: Error) => {
+        if (live) setError(e.message);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, stamp]);
+  if (!map && !error) return null;
+  return (
+    <Card title="Application form">
+      <ErrorNote error={error} />
+      {map && (
+        <>
+          <p className="small muted" style={{ overflowWrap: "anywhere" }}>
+            Read from {map.form_url}
+            {map.steps.length > 1 ? ` · ${map.steps.length} steps` : ""}
+            {map.autofill?.offered
+              ? map.autofill.uploaded
+                ? ` · the site's autofill filled ${map.autofill.fields.length} field(s) from your résumé`
+                : " · the site offers autofill from a résumé"
+              : ""}
+          </p>
+          {map.stopped && <p className="small">{map.stopped.message}</p>}
+          {map.steps.map((step) => (
+            <section key={step.index} aria-label={`Step ${step.index}`}>
+              <h3>
+                {map.steps.length > 1 ? `Step ${step.index}` : "Fields"}
+                {step.title ? `: ${step.title}` : ""}
+              </h3>
+              {step.reached_by && step.index > 1 && (
+                <p className="small muted">Reached with “{step.reached_by.label}”.</p>
+              )}
+              <ul className="prep-steps">
+                {step.fields.map((field, index) => (
+                  <li key={`${field.label}-${index}`} className="prep-step">
+                    <div className="row">
+                      <span className="grow">
+                        <strong>{field.label}</strong>
+                      </span>
+                      <Badge tone={field.required ? "warning" : "neutral"}>
+                        {field.required ? "Required" : "Optional"}
+                      </Badge>
+                    </div>
+                    <div className="small muted">{fieldNotes(field)}</div>
+                    {field.description && <div className="small muted">{field.description}</div>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          {map.final_submit && (
+            <p className="small muted">The last control is “{map.final_submit.label}”. The scout never presses it.</p>
+          )}
+        </>
       )}
     </Card>
   );

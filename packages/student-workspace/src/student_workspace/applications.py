@@ -809,6 +809,39 @@ def set_posting(
     return saved
 
 
+def set_scouted(
+    root: Path,
+    application_id: str,
+    *,
+    posting: str | None = None,
+    deadline: dict[str, Any] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, bool]:
+    """Save details the scout read from the role's page, only where the record has none of its own.
+
+    The posting fills a missing copy, or replaces a copy that is only an excerpt when the page's
+    text is longer: a full copy is the student's and stays. A deadline is saved, as stated by the
+    page, only when there is none. Returns what was saved.
+    """
+    saved = {"posting": False, "deadline": False}
+
+    def change(record: dict[str, Any]) -> None:
+        current = record["posting"]
+        if posting and (
+            current is None or (current["kind"] == "excerpt" and len(posting) > len(current["text"]))
+        ):
+            record["posting"] = _posting(
+                posting[:MAX_POSTING], "full", source_sha256=(current or {}).get("source_sha256")
+            )
+            saved["posting"] = True
+        if deadline and record.get("deadline") is None:
+            record["deadline"] = validate_deadline({**deadline, "source": "stated"})
+            saved["deadline"] = True
+
+    _update(root, application_id, change, guard=guard)
+    return saved
+
+
 def link_opportunity(root: Path, application_id: str, opportunity_id: str | None) -> dict[str, Any]:
     """Link another board item, or none. The posting copy and everything else stay."""
     t0 = time.monotonic()

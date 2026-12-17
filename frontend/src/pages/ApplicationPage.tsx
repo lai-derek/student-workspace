@@ -11,7 +11,7 @@ import {
 } from "../draftStore";
 import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { setPreparationRecord } from "../preparationStore";
-import { CopyDebugContextButton, FilesCard, SubmissionsCard } from "./ApplicationParts";
+import { CopyDebugContextButton, FilesCard, FormMapCard, SubmissionsCard } from "./ApplicationParts";
 import PreparationCard from "./PreparationCard";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
@@ -219,6 +219,7 @@ export default function ApplicationPage() {
           );
         }}
       />
+      <FormMapCard key={`form-map-${application.application_id}`} application={application} />
       <ResumeCard application={application} resumes={resumes} run={run} />
       <FilesCard application={application} />
       <div id="submissions">
@@ -519,6 +520,8 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
         <Link
           className="btn btn-primary"
           to={primary.to}
+          // Prepare and Continue on a form not yet read send the scout (the drafting page scans on arrival).
+          state={primary.to.endsWith("/drafting") && application.link ? { scan: true } : undefined}
           onClick={() => updateAppDraft(id, { lastStep: { label: primary.label, to: primary.to } })}
         >
           {primary.label}

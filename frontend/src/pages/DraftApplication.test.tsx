@@ -1499,3 +1499,45 @@ it("does not block confirmation on a required agreement the student checks in th
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
   await waitFor(() => expect(confirm.disabled).toBe(false));
 });
+
+it("scans the saved link once when Prepare or Continue sends the student here, and never on a reload", async () => {
+  const url = "https://jobs.example/acme/role-1";
+  const empty = { saved_url: url, hash: null, confirmed: false, package: null, selectable_files: [] };
+  const scanned = {
+    ...empty, hash: "4".repeat(64), valid: true,
+    package: {
+      url, files: [], warnings: [], answers: {},
+      fields: [{
+        kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+        offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+        max_length: null, id: "name", label: "Full name",
+      }],
+    },
+  };
+  const fetch = vi.fn(async (path: string, _init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/scan")) return Response.json(scanned);
+    return Response.json(empty);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const scans = () => fetch.mock.calls.filter(([path]) => path.endsWith("/scan"));
+  const view = render(
+    <MemoryRouter initialEntries={[{ pathname: "/applications/example/prepare", state: { scan: true } }]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByText("Full name", { selector: ".field-label" });
+  expect(scans()).toHaveLength(1);
+  expect(JSON.parse(scans()[0][1].body as string)).toEqual({ url });
+  view.unmount();
+  fetch.mockClear();
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<DraftApplication />} /></Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByRole("button", { name: "Scan this URL" });
+  expect(scans()).toHaveLength(0);
+});

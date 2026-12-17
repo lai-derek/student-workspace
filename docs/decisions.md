@@ -7,6 +7,65 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-16: A scout maps the real application form, behind a network boundary
+
+**Problem.** Preparation read the fields of the one page a role's saved link
+loads. Most links are listings: the form is behind an Apply control, in a new
+tab, a panel, an iframe on another site, or several steps, so the scan failed
+and preparation drafted without knowing what the form asks.
+
+**Options.** (1) Ask the student to paste the form's own link. (2) Click
+through the form with the student's real answers, which sends data to a site
+before the student confirms anything. (3) A scout that browses from the link to
+the form and maps every step, without answering or submitting.
+
+**Choice.** The scout (3). It opens the link in the app's own browser, scrolls
+the page, reads and saves the listing's details where the record has none of the
+student's own, finds the Apply control (accessibility-tree rules first, then a
+model's reading of the control names and last a picture), follows it wherever the
+form appears, prefers "apply manually" to "apply with LinkedIn", turns away
+non-essential cookies, and maps each step: fields, choices, required marks,
+limits, uploads, consent boxes, the control used to reach the step and the
+control that would submit. To move to the next step it types obviously fake,
+well-formed placeholder values and presses Next. The map is saved with the
+application (`form_map`), and preparation drafts from it. It sees only the
+listing and the student's public material: the starting résumé PDF and the
+LinkedIn, GitHub and portfolio links in their profile. Model calls carry control
+names and page text only, never values, and none after anything is typed or the
+résumé is uploaded. At most 40 model calls per run; then it pauses and asks to
+continue. A sign-in, account, CAPTCHA or code pauses preparation with the browser
+left open ("Needs you to sign in"); Continue resumes where the scout stopped. It
+never types a password.
+
+The network boundary on the scout's browser (`ScoutGate`) stops every request
+that could write to a site: any non-GET, and any GET that carries a placeholder
+in its address. The one exception is an upload of the starting résumé PDF, exact
+bytes, with no placeholder in the request, which the student allows (and some
+sites need to autofill). The scout never clicks a control that submits, sends or
+finishes. If advancing needs a blocked request, it stops there and records
+`saves_each_step`; the rest of that form is read after the student confirms the
+package. Placeholders are never read back into the map. Fields a site filled in
+from the résumé are recorded by label only.
+
+**Reason.** The student confirms a package that matches what the form asks, and
+nothing is sent before they do. Hard rule 6 is reworded to describe exactly what
+the scout may upload and why placeholders can't leave the browser.
+
+**Costs.** The scout uses the app's browser profile, so it opens a window while it
+works and shares sign-ins with the application browser. Forms behind a sign-in the
+student doesn't make, and sites that save each step, are mapped only as far as
+they go. The app can't yet fill a form that took clicks or several steps to reach;
+the package says so (multi-step filling comes later).
+
+**How we'll know.** Listings with Apply in the same tab, a new tab, a panel and a
+cross-origin iframe, a cookie banner, a LinkedIn choice, a three-step wizard, an
+Ashby-style two-tab page with résumé autofill, a sign-in wall and the call limit
+all end at a saved map or a pause the student can continue. No request that writes
+to a test site arrives, other than the résumé upload. Single-page forms, including
+Greenhouse's, give the same fields as before.
+
+---
+
 ## 2026-12-16: Courses leaves the public app
 
 **Problem.** Courses adds a separate advising workflow to an app focused on

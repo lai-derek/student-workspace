@@ -798,10 +798,13 @@ def snapshot(
     guard: Guard | None = None,
     expected: str | None = None,
     keep_confirmed: bool = False,
+    notes: Callable[[], list[str]] | None = None,
 ) -> dict[str, Any]:
     """Read the form in a clean browser, or on the page the student signed in to in the app's browser.
 
-    `guard` is entered around the save (see `Guard`). With `keep_confirmed`, the scan replaces
+    `notes` gives extra warnings for the package once the form was read (the scout's, for a
+    form that took several steps to reach). `guard` is entered around the save (see `Guard`).
+    With `keep_confirmed`, the scan replaces
     only the package `expected` (its hash, None for no package) and never a confirmed package:
     `PackageConfirmed` is raised instead.
     """
@@ -860,7 +863,7 @@ def snapshot(
                 "url": url,
                 "scanned_at": utc_now(),
                 "fields": fields,
-                "warnings": _warnings(fields, url, fee=fee),
+                "warnings": [*_warnings(fields, url, fee=fee), *(notes() if notes else [])],
                 "answers": {},
                 "files": [],
                 "uploads": {},
