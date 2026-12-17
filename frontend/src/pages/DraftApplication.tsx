@@ -61,6 +61,7 @@ interface BrowserRun {
   binding?: string;
   state: string;
   message?: string;
+  step?: { current: number; count: number };
   differences?: { field: string; detail: string }[];
   notes?: string[];
   draft?: DraftView;
@@ -1305,6 +1306,7 @@ export default function DraftApplication({
             </div>
           </Section>
           {(approved || browser?.message) && <Card title="Application browser">
+            {browser?.step && <p>{"Step " + browser.step.current + " of " + browser.step.count}</p>}
             {browser?.message && <p role="status">{browser.message}</p>}
             {browser?.notes?.map((note) => <p key={note}>{note}</p>)}
             {!!browser?.differences?.length && <ul>{browser.differences.map((item, index) => (

@@ -15,19 +15,24 @@ written atomically, and preparation's form step reads it back as the form's fiel
       "stopped": null | {"reason": "…", "message": "…"},
       "listing_url": "https://…", "form_url": "https://…",
       "source_urls": ["https://…", …],           # pages visited, without queries
-      "route": [{"action": "open" | "apply" | "choose_manual" | "next", "label": "…"}, …],
+      "route": [{"action": "open" | "apply" | "choose_manual", "label": "…", "href": "…"}, …],
       "saves_each_step": false,                  # advancing needs a request the scout blocks
       "final_submit": {"label": "Submit application", "step": 3} | null,
       "autofill": null | {"offered": true, "uploaded": true, "fields": ["Name", …]},
+      "autofill_identity": null | "…",          # that upload box, which is no question of the form
       "listing": {"title", "location", "pay", "deadline"},
       "model_calls": 0,
       "steps": [{"index": 1, "title": "…" | null, "url": "https://…",
-                 "reached_by": {"action": "open", "label": "…"}, "fields": [<scan rows>]}]
+                 "reached_by": {"action": "open", "label": "…"},
+                 "next": "Next" | null,                # the control that leaves this step
+                 "fields": [<scan rows>]}]
     }
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import secrets
 from pathlib import Path
@@ -84,6 +89,7 @@ def new_map(application_id: str, listing_url: str) -> dict[str, Any]:
         "saves_each_step": False,
         "final_submit": None,
         "autofill": None,
+        "autofill_identity": None,
         "listing": {},
         "model_calls": 0,
         "steps": [],
@@ -97,16 +103,20 @@ def save(root: Path, form_map: dict[str, Any]) -> dict[str, Any]:
     return form_map
 
 
+def step_identity(identity: str, step: int) -> str:
+    """A control's identity as the package holds it: the first step's own, a later step's made
+    distinct, so a control that repeats on another step is not taken for the same question."""
+    if step <= 1:
+        return identity
+    return hashlib.sha256(json.dumps([identity, step]).encode()).hexdigest()
+
+
 def rows(form_map: dict[str, Any]) -> list[dict[str, Any]]:
     """The map's fields as one list of scan rows, in step order, each with its own ID.
 
     Rows of the first step are the scan's own rows. A later step's identities are made distinct
-    from the first step's, so a control that repeats on another step is not taken for the same
-    question, and its `step` says which page of the form asks it.
+    (`step_identity`), and `step` says which page of the form asks each question.
     """
-    import hashlib
-    import json
-
     result: list[dict[str, Any]] = []
     many = len(form_map["steps"]) > 1
     for step in form_map["steps"]:
@@ -114,12 +124,81 @@ def rows(form_map: dict[str, Any]) -> list[dict[str, Any]]:
             row = dict(source)
             if many and not row.get("step"):
                 row["step"] = step["index"]
-            if step["index"] > 1:
-                row["identity"] = hashlib.sha256(
-                    json.dumps([row.get("identity", ""), step["index"]]).encode()
-                ).hexdigest()
+            row["identity"] = step_identity(row.get("identity", ""), step["index"])
             row["id"] = f"field-{len(result) + 1}"
             result.append(row)
+    return result
+
+
+# What the package tells the student about a site that saves each step. The application browser
+# goes on from a step of such a site only if the confirmed package holds this sentence.
+SAVES_NOTICE = (
+    "This site saves each step as you move on: the app will send the answers you confirmed for "
+    "that step to the employer when it presses Next, before you click the final Submit yourself. "
+    "Confirm only if you accept that."
+)
+
+
+def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
+    """What the application browser needs to replay this map, kept in the package it confirms.
+
+    `apply` holds the controls the scout pressed to reach the form (by label), `pages` the form's
+    pages in order. A form that keeps all its steps in one page (`staged`) is one page here. `next`
+    is the label of the control that leaves the page, or null where the map ends. `skip` is the
+    site's own "autofill from résumé" box, which the app leaves alone. A form with a single step,
+    no such box and no click to reach it needs no route.
+    """
+    steps = form_map["steps"]
+    clicks = [
+        {key: item.get(key) for key in ("action", "label", "href")}
+        for item in form_map["route"]
+        if item["action"] != "open"
+    ]
+    if len(steps) <= 1 and not clicks and not form_map["stopped"] and not form_map["autofill_identity"]:
+        return None
+    pages: list[dict[str, Any]] = []
+    for step in steps:
+        staged = any(row.get("step") for row in step["fields"])
+        if pages and staged and pages[-1]["staged"] and pages[-1]["url"] == step["url"]:
+            pages[-1]["steps"].append(step["index"])
+            pages[-1]["next"] = step.get("next")
+            continue
+        pages.append(
+            {"steps": [step["index"]], "url": step["url"], "staged": staged, "next": step.get("next")}
+        )
+    final = form_map["final_submit"]
+    return {
+        "listing": form_map["listing_url"],
+        "urls": list(dict.fromkeys([*form_map["source_urls"], *(page["url"] for page in pages)])),
+        "apply": clicks,
+        "pages": pages,
+        "complete": form_map["status"] == "complete" and not form_map["stopped"],
+        "saves_each_step": bool(form_map["saves_each_step"]),
+        "skip": form_map["autofill_identity"],
+        "final": {"label": final["label"]} if final else None,
+    }
+
+
+def notes(route: dict[str, Any] | None) -> list[str]:
+    """Warnings the package carries for a form the scout reached by more than the saved link."""
+    if not route:
+        return []
+    result = []
+    pages = len(route["pages"])
+    if pages > 1 or route["apply"]:
+        took = [*(["a click on Apply"] if route["apply"] else []), *([f"{pages} steps"] if pages > 1 else [])]
+        result.append(
+            f"The app fills this form by replaying the scout's route in its own browser ({', '.join(took)}). "
+            "It checks each step against this package before it goes on, stops at the first difference, "
+            "and leaves the final Submit click to you."
+        )
+    if route["saves_each_step"]:
+        result.append(SAVES_NOTICE)
+    if not route["complete"]:
+        result.append(
+            f"The scout could read only the first {pages} step(s), so the app stops after "
+            f"{'them' if pages > 1 else 'it'} and leaves the rest of the form to you."
+        )
     return result
 
 

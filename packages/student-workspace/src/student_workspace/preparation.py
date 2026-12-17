@@ -164,7 +164,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, cast
 
-from . import application_drafts, applications, changes, drafting, scout
+from . import application_drafts, applications, changes, drafting, form_map, scout
 from .agent import posting as posting_reader
 from .agent.failures import Failure, Reason, bounded_call, connection_failure, failure, provider_failure
 from .agent.provider import OpenAI, ProviderError
@@ -1668,7 +1668,7 @@ class _Worker:
                 guard=self.guarded,
                 expected=current["hash"],
                 keep_confirmed=True,
-                notes=lambda: scout.package_notes(mapped),
+                route=lambda: form_map.route_of(mapped) if mapped else None,
             )
         except PreparationStopped:
             raise

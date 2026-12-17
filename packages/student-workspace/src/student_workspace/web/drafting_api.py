@@ -103,7 +103,11 @@ def drafting_router(root: Path) -> APIRouter:
 
         try:
             return drafting.snapshot(
-                root, application_id, body.url, scouted, notes=lambda: scout.package_notes(mapped)
+                root,
+                application_id,
+                body.url,
+                scouted,
+                route=lambda: form_map.route_of(mapped) if mapped else None,
             )
         except scout.ScoutPaused as exc:
             raise WorkspaceStateError(

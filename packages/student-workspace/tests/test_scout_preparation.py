@@ -90,7 +90,7 @@ def test_starting_an_application_runs_the_scout_from_a_listing_link(root, wire, 
     package = drafting.read(root, app_id)["package"]
     assert [row["label"] for row in package["fields"]] == ["Full name", "Email", "Resume", "Why this role?"]
     assert package["url"] == employer.url + "/listing-basic"
-    assert any("click on Apply" in warning for warning in package["warnings"])
+    assert any("replaying the scout's route" in warning for warning in package["warnings"])
     # The page text it read replaced the missing posting, and the posting step rests on that copy.
     record = applications.find_application(root, app_id)
     assert record["posting"]["kind"] == "full" and "reliable lab software" in record["posting"]["text"]

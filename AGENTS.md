@@ -60,7 +60,14 @@ Opportunity Discovery depends on the core and joins a workspace through its
    listing and the student's public material (the starting résumé and the
    LinkedIn, GitHub and portfolio links in their profile). The browser compares
    all controls and the destination before submitting. The agent's Submit action
-   takes the confirmed package ID and works only on checked systems.
+   takes the confirmed package ID and works only on checked systems. On other
+   forms the application browser (`form_fill.py`) replays the scout's route: it
+   presses the mapped Apply and Next controls, fills only the confirmed answers
+   and files, stops at the first difference, and leaves the final Submit click to
+   the student. Where a site saves each step, Next may send that step only if the
+   confirmed package says so in plain words: one request, to the form's own
+   origin, holding only confirmed values for the steps so far and the site's own
+   unchanged hidden values.
 7. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
@@ -100,7 +107,8 @@ has its own `AGENTS.md` with rules for that tool.
     version), `cli.py`, `studio/` (the resume drive; `review.py` reviews agent
     wording).
   - `scout.py` (the form scout), `form_map.py` (its saved map of an application's
-    form), `form_browser.py` (the app's browser profile and its network boundaries).
+    form and the route the application browser replays), `form_browser.py`
+    (the app's browser profile and its network boundaries).
   - `src/student_workspace/web/`: the local app (`serve` command): `app.py`
     (routes), `security.py` (request checks), `serve.py` (startup and the
     desktop app's handshake), `tool_routes.py` (each tool's section, mounted

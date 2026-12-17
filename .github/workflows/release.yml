@@ -26,6 +26,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      # Warmed by a run on main (ci.yml, release-cache): a cache made on a tag isn't shared, so the
+      # tag build only restores. An exact miss takes the latest, and cargo reuses what still matches.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target/release/.fingerprint
+            desktop/target/release/build
+            desktop/target/release/deps
+          key: release-desktop-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: release-desktop-
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: NSIS template is current

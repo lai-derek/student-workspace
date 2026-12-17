@@ -7,8 +7,8 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
@@ -118,6 +118,40 @@ def request_payload(request: Request) -> Payload:
     return result
 
 
+def _resends(reply: APIResponse) -> bool:
+    """A redirect the browser answers by sending the body again, wherever it points: it follows a
+    redirect by itself, without asking the boundary, so such a reply is never passed on."""
+    return reply.status in {307, 308}
+
+
+# The browser sends a beacon, or a fetch marked keepalive, without asking the boundary once the page
+# that made it goes away. In every page both become plain requests, which the boundary sees, and
+# nothing starts while a page is leaving.
+_HOLD_UNLOAD = """
+(() => {
+  if (Object.hasOwn(navigator, 'sendBeacon')) return;
+  const send = window.fetch;
+  let leaving = false;
+  addEventListener('pagehide', () => { leaving = true; }, true);
+  addEventListener('pageshow', () => { leaving = false; }, true);
+  window.fetch = function fetch(input, init) {
+    if (leaving) return Promise.reject(new TypeError('Failed to fetch'));
+    return send.call(this, new Request(input, {...init, keepalive: false}));
+  };
+  navigator.sendBeacon = (url, data) => {
+    window.fetch(url, {method: 'POST', body: data, mode: 'no-cors', credentials: 'include'}).catch(() => {});
+    return true;
+  };
+})();
+"""
+
+
+def _stop(route: Route) -> None:
+    """Stop a request. A form that tried to send itself stays on the page: any other failure would
+    put the browser's error page in its place."""
+    route.abort("aborted" if route.request.is_navigation_request() else "failed")
+
+
 def _matches(a: str, b: str) -> bool:
     try:
         return _same_page(a, b)
@@ -125,7 +159,22 @@ def _matches(a: str, b: str) -> bool:
         return False
 
 
+# Code and styles a later step may still load with a query (a cache-busting version) once the page
+# holds the student's answers. Anything else with a query is how a tracking pixel, a suggestion box
+# or a validation call reports what was typed, sometimes hashed, so it stays stopped.
+_CODE = {"script", "stylesheet", "font"}
+
+
 class Gate:
+    """The application browser's network boundary: one confirmed package, and nothing else leaves.
+
+    With a mapped route (`routes`), the page the student's form needs is reached by following the
+    scout's route: the pages the scout visited load, and so do reads from any public site (this
+    computer's, for a local listing). Once the app has filled something (`filled`), a read loads
+    only if its address can't hold an answer, or if the page asked for that very address before.
+    Every write stays stopped except the one request `step` approves.
+    """
+
     def __init__(self, page: Page, initial: str):
         self.page = page
         self.initial = initial
@@ -146,7 +195,21 @@ class Gate:
         self.paused = False
         self.locked = False
         self.student_control = False
+        # A mapped route: the bare addresses its pages may load from, and what an address may not hold.
+        self.routes: set[str] | None = None
+        self.carries: Callable[[str], bool] = lambda text: False
+        # Whether the app has put any answer in the page, and the addresses read before it did.
+        self.filled = False
+        self.seen: set[str] = set()
+        # The student signs in or passes a check; only ever open while the page holds no answer.
+        self.signing_in = False
+        # The one request a Next click may send: it approves a request or refuses it (never twice).
+        self.step: Callable[[Request], bool] | None = None
+        self.refused = 0  # The writes it stopped.
+        # An Apply click may open the form in a new tab: its requests are the page's from then on.
+        self.adopting = False
         self.public = lru_cache(maxsize=150)(_public)
+        page.context.add_init_script(_HOLD_UNLOAD)
         page.context.route("**/*", self._route)
         page.context.route_web_socket(re.compile(".*"), lambda socket: socket.close())
 
@@ -155,10 +218,21 @@ class Gate:
         try:
             url, method = request.url, request.method
             address = _address(url)
-            if request.frame.page != self.page:
-                route.abort()
-                return
-            if self.student_control:
+            try:
+                page = request.frame.page
+            except Error:
+                # A new tab's first request is issued before its frame exists: when an Apply click
+                # may open the form there, it loads like any page of the route.
+                if self.adopting and self._route_page(request):
+                    self._get(route)
+                    return
+                raise
+            if page != self.page:
+                if not self.adopting:
+                    route.abort()
+                    return
+                self.page = page
+            if self.student_control or self.signing_in and not self.filled:
                 route.continue_()
                 return
             if (
@@ -175,7 +249,19 @@ class Gate:
                     if approved:
                         self._send(route)
                         return
+            if method == "POST" and self.step is not None and self.step(request):
+                self._release(route)
+                return
+            if method == "POST" and self._post_read(request, address[1]):
+                reply = route.fetch(timeout=9_000, max_redirects=0)
+                if 300 <= reply.status < 400:
+                    _stop(route)
+                else:
+                    route.fulfill(response=reply)
+                return
             if method not in {"GET", "HEAD"} or self.paused:
+                if method not in {"GET", "HEAD"}:
+                    self.refused += 1
                 if method == "POST" and any(_matches(url, action) for action in self.actions):
                     self.rejected = True
             elif request.is_navigation_request() and request.frame == self.page.main_frame:
@@ -189,6 +275,9 @@ class Gate:
                     self.redirect = None
                     self._get(route)
                     return
+                if self._route_page(request):
+                    self._get(route)
+                    return
                 if (
                     self.release_started
                     and self.confirmation
@@ -198,25 +287,80 @@ class Gate:
                 ):
                     self.receipt = self._get(route) == 200
                     return
-            elif (
-                self.read_allowed
-                and self.read_allowed(request)
-                or (
-                    not self.locked
-                    and not any(_matches(url, action) for action in self.actions)
-                    and (address == self.origin or self.origin[1] not in LOOPBACK and self.public(address[1]))
-                )
-            ):
+            elif self._readable(request, url, address):
                 self._get(route)
                 return
         except Error, OSError, ValueError, WorkspaceStateError:
             self.rejected = True
-        route.abort()
+        _stop(route)
+
+    def _post_read(self, request: Request, host: str) -> bool:
+        """A read some sites draw their form with (GraphQL): by the scout's own rule, and only before
+        the page holds an answer. After that, only an exact repeat, so a reload can draw it again."""
+        if self.routes is None or self.paused or not self._host_ok(host) or not _only_reads(request):
+            return False
+        key = f"POST {request.url} {hashlib.sha256(request.post_data_buffer or b'').hexdigest()}"
+        if not self.filled:
+            self.seen.add(key)
+        return key in self.seen
+
+    def _readable(self, request: Request, url: str, address: tuple[str, str, int]) -> bool:
+        if self.read_allowed and self.read_allowed(request):
+            return True
+        if self.routes is not None:
+            query = urlsplit(url).query
+            if not self._host_ok(address[1]):
+                return False
+            if not self.filled:
+                self.seen.add(url)
+                return True
+            return url in self.seen or (
+                (not query or request.resource_type in _CODE)
+                and not self.carries(url)
+                # The page's own address, which its script can put answers in.
+                and not self.carries("?" + urlsplit(request.headers.get("referer", "")).query)
+            )
+        if any(_matches(url, action) for action in self.actions):
+            return False
+        return not self.locked and (
+            address == self.origin or self.origin[1] not in LOOPBACK and self.public(address[1])
+        )
+
+    def _route_page(self, request: Request) -> bool:
+        """A document of the mapped route, loading with nothing from the package in its query."""
+        if (
+            self.routes is None
+            or request.method != "GET"
+            or not request.is_navigation_request()
+            or _bare(request.url) not in self.routes
+        ):
+            return False
+        if not self.filled:
+            self.seen.add(request.url)
+        return request.url in self.seen or not self.carries("?" + urlsplit(request.url).query)
+
+    def _host_ok(self, host: str) -> bool:
+        return host in LOOPBACK if self.origin[1] in LOOPBACK else self.public(host)
+
+    def _release(self, route: Route) -> None:
+        """Send the one request a Next click was allowed, and let the page follow its redirect."""
+        reply = route.fetch(timeout=13_000, max_redirects=0)
+        if _resends(reply) or (
+            300 <= reply.status < 400
+            and _address(urljoin(route.request.url, reply.headers.get("location", "")))
+            != _address(route.request.url)
+        ):
+            _stop(route)
+        else:
+            route.fulfill(response=reply)
 
     def _send(self, route: Route) -> None:
         self.release_started = True
         reply = route.fetch(timeout=13_000, max_redirects=0)
         self.response_status = reply.status
+        if _resends(reply):
+            _stop(route)
+            return
         location = reply.headers.get("location")
         if location and reply.status in {302, 303}:
             target = urljoin(route.request.url, location)
@@ -232,7 +376,15 @@ class Gate:
     def _get(self, route: Route) -> int:
         reply = route.fetch(timeout=9_000, max_redirects=0)
         if 300 <= reply.status < 400:
-            route.abort()
+            # A mapped route follows a redirect the way the scout did, if it stays on allowed ground.
+            target = urljoin(route.request.url, reply.headers.get("location", ""))
+            if self.routes is not None and self._host_ok(_address(target)[1]) and not self.carries(target):
+                if route.request.is_navigation_request() and _bare(target) not in self.routes:
+                    route.abort()
+                else:
+                    route.fulfill(response=reply)
+            else:
+                route.abort()
         else:
             if self.read_observer:
                 self.read_observer(route.request, reply)
@@ -241,8 +393,14 @@ class Gate:
 
     def close(self, *, keep_page: bool = False) -> None:
         self.allowed = None
-        if not keep_page and not self.page.is_closed():
-            self.page.close()
+        self.signing_in = False
+        if not self.page.is_closed():
+            if keep_page:
+                # Leave the form while the boundary still stands, so an autosave can't send it later.
+                with suppress(Error):
+                    self.page.goto("about:blank")
+            else:
+                self.page.close()
         self.page.context.unroute("**/*", self._route)
 
 
@@ -295,6 +453,44 @@ def _strings(value: Any, key: str = "") -> Iterator[tuple[str, str]]:
         yield key, value
 
 
+def _scalars(value: Any) -> Iterator[str]:
+    """Every key and every string, number or boolean of a JSON value, as lower-case text."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield str(name).lower()
+            yield from _scalars(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _scalars(item)
+    elif isinstance(value, (bool, str, int, float)):
+        yield str(value).lower()
+        if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+            with suppress(ValueError):  # JSON kept as text, as GraphQL variables in a form are.
+                yield from _scalars(json.loads(value))
+
+
+def _tokens(request: Request) -> set[str]:
+    """The names and values a request holds, however it is encoded: JSON, a form, multipart or text."""
+    query = parse_qsl(urlsplit(request.url).query, keep_blank_values=True)
+    found = {word.lower() for pair in query for word in pair}
+    data = request.post_data_buffer or b""
+    if not data:
+        return found
+    try:
+        found.update(_scalars(json.loads(data)))
+        return found
+    except ValueError, RecursionError:
+        pass
+    try:
+        for entry in request_payload(request):
+            found.update([entry[0].lower(), *_scalars(entry[2])])
+        return found
+    except ValueError, UnicodeError, RecursionError:
+        pass
+    text = data.decode("utf-8", "replace").lower()
+    return found | set(re.findall(r"[^\s&=\"',:;{}\[\]()]+", text))
+
+
 def _names_a_write(text: str, content_type: str) -> bool:
     """Whether a request body is, or may be, a write: a GraphQL mutation, or an operation named like one."""
     try:
@@ -315,6 +511,22 @@ def _names_a_write(text: str, content_type: str) -> bool:
     return False
 
 
+def _only_reads(request: Request) -> bool:
+    """A page script's POST that names no write: small, text only, to an address that names none either."""
+    # A form submitted by the page itself (a navigation) is never a read, whatever it holds: it may
+    # carry choices the scout made, which aren't typed values.
+    if request.method != "POST" or request.is_navigation_request():
+        return False
+    data = request.post_data_buffer or b""
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    if len(data) > 64_000 or content_type.startswith("multipart/"):
+        return False
+    parts = urlsplit(request.url)
+    return not _WRITE.search(unquote(parts.path + " " + parts.query)) and not _names_a_write(
+        data.decode("utf-8", "replace"), content_type
+    )
+
+
 class ScoutGate:
     """The network boundary of the form scout, on a whole browser context.
 
@@ -333,9 +545,12 @@ class ScoutGate:
         self.local = _address(start)[1] in LOOPBACK
         self.resume_sha = resume_sha
         self.typed: set[str] = set()
+        # Choices the scout made or found chosen: the names of a control, and the values it holds.
+        self.choices: list[tuple[frozenset[str], frozenset[str]]] = []
         self.blocked: list[Blocked] = []
         self.uploads = 0
         self.public = lru_cache(maxsize=150)(_public)
+        context.add_init_script(_HOLD_UNLOAD)
         context.route("**/*", self._route)
         context.route_web_socket(re.compile(".*"), lambda socket: socket.close())
 
@@ -344,11 +559,26 @@ class ScoutGate:
         if value:
             self.typed.add(value)
 
+    def remember_choice(self, names: Iterable[str], values: Iterable[str]) -> None:
+        """A choice that stands in the form (picked by the scout, or already there): a request that
+        holds the control's name and that value together is form data, whatever else it says."""
+        named = frozenset(name.strip().lower() for name in names if name and name.strip())
+        valued = frozenset(value.strip().lower() for value in values if value and value.strip())
+        if named and valued and (named, valued) not in self.choices:
+            self.choices.append((named, valued))
+
     def _allowed_host(self, host: str) -> bool:
         return host in LOOPBACK if self.local else self.public(host)
 
     def _carries(self, text: str) -> bool:
         return any(value in text or quote_plus(value) in text or quote(value) in text for value in self.typed)
+
+    def _chose(self, request: Request) -> bool:
+        """Whether the request holds a control's name together with the choice it holds."""
+        if not self.choices:
+            return False
+        tokens = _tokens(request)
+        return any(names & tokens and values & tokens for names, values in self.choices)
 
     def _resume_upload(self, request: Request) -> bool:
         # Never a page's own form submission: a native form post is how an application is sent.
@@ -364,27 +594,20 @@ class ScoutGate:
         files = [entry for entry in entries if entry[1] == "file"]
         if not files or any(entry[3] != self.resume_sha for entry in files):
             return False
-        return not any(self._carries(entry[2]) for entry in entries if entry[1] == "text")
+        return not self._chose(request) and not any(
+            self._carries(entry[2]) for entry in entries if entry[1] == "text"
+        )
 
     def _read_only(self, request: Request, host: str) -> bool:
         """A POST that only reads: allowed host, small text body, no typed value, no file, no write."""
-        # A form submitted by the page itself (a navigation) is never a read, whatever it holds: it may
-        # carry choices the scout made, which aren't typed values.
-        if request.method != "POST" or request.is_navigation_request() or not self._allowed_host(host):
-            return False
-        data = request.post_data_buffer or b""
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
-        if len(data) > 64_000 or content_type.startswith("multipart/"):
-            return False
-        text = data.decode("utf-8", "replace")
-        parts = urlsplit(request.url)
-        if (
-            self._carries(text)
-            or self._carries(request.url)
-            or _WRITE.search(unquote(parts.path + " " + parts.query))
-        ):
-            return False
-        return not _names_a_write(text, content_type)
+        text = (request.post_data_buffer or b"").decode("utf-8", "replace")
+        return (
+            self._allowed_host(host)
+            and _only_reads(request)
+            and not self._carries(text)
+            and not self._carries(request.url)
+            and not self._chose(request)
+        )
 
     def _route(self, route: Route) -> None:
         request = route.request
@@ -392,7 +615,9 @@ class ScoutGate:
             url, method = request.url, request.method
             host = _address(url)[1]
             if method in {"GET", "HEAD"}:
-                if self._carries(url):
+                # A page may read with a choice in the address (the states of a country); a form
+                # that sends itself that way may not.
+                if self._carries(url) or request.is_navigation_request() and self._chose(request):
                     self.blocked.append(Blocked(method, _bare(url), True))
                 elif self._allowed_host(host):
                     reply = route.fetch(timeout=12_000, max_redirects=0)
@@ -405,19 +630,22 @@ class ScoutGate:
                     return
             elif self._resume_upload(request):
                 self.uploads += 1
-                route.fulfill(response=route.fetch(timeout=30_000, max_redirects=0))
-                return
+                reply = route.fetch(timeout=30_000, max_redirects=0)
+                if not _resends(reply):
+                    route.fulfill(response=reply)
+                    return
             elif self._read_only(request, host):
-                route.fulfill(response=route.fetch(timeout=12_000, max_redirects=0))
-                return
+                reply = route.fetch(timeout=12_000, max_redirects=0)
+                if not _resends(reply):
+                    route.fulfill(response=reply)
+                    return
             else:
                 data = request.post_data_buffer or b""
-                self.blocked.append(
-                    Blocked(method, _bare(url), self._carries(data.decode("utf-8", "replace")))
-                )
+                carried = self._carries(data.decode("utf-8", "replace")) or self._chose(request)
+                self.blocked.append(Blocked(method, _bare(url), carried))
         except Error, OSError, ValueError:
             pass
-        route.abort()
+        _stop(route)
 
 
 def _bare(url: str) -> str:
