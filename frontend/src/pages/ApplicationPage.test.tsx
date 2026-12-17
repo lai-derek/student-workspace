@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { api, type FullApplication, type PracticeNote } from "../api";
-import { resetDraftStore } from "../draftStore";
+import { getAppDraft, resetDraftStore } from "../draftStore";
 import ApplicationPage from "./ApplicationPage";
 
 beforeAll(() => {
@@ -560,7 +560,6 @@ it("chooses Prepare, Continue, or Review as the primary action and remembers the
     <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
       <Routes>
         <Route path="/applications/:applicationId" element={<ApplicationPage />} />
-        <Route path="/applications/:applicationId/drafting" element={<div>Drafting Page</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -568,11 +567,14 @@ it("chooses Prepare, Continue, or Review as the primary action and remembers the
   // Fresh open application shows company, role, and Prepare primary action.
   const prepare = await screen.findByRole("link", { name: "Prepare" });
   expect(screen.getByText(/Acme Labs/)).toBeTruthy();
-  expect(prepare.getAttribute("href")).toBe("/applications/app_0123456789abcdef/drafting");
+  expect(prepare.getAttribute("href")).toBe("/applications/app_0123456789abcdef#prepare");
 
-  // Clicking Prepare remembers the last step across navigation.
+  // Clicking Prepare stays on the application page, which already holds the drafting part, and
+  // remembers the last step.
   fireEvent.click(prepare);
-  expect(await screen.findByText("Drafting Page")).toBeTruthy();
+  const drafting = screen.getByRole("heading", { name: "Review and confirm" });
+  await waitFor(() => expect(document.activeElement).toBe(drafting));
+  expect(screen.getByRole("heading", { name: "Example Lab" })).toBeTruthy();
 
   cleanup();
   getApp.mockResolvedValueOnce(withProgress);
@@ -586,7 +588,7 @@ it("chooses Prepare, Continue, or Review as the primary action and remembers the
   );
 
   const cont = await screen.findByRole("link", { name: "Continue" });
-  expect(cont.getAttribute("href")).toBe("/applications/app_0123456789abcdef/drafting");
+  expect(cont.getAttribute("href")).toBe("/applications/app_0123456789abcdef#prepare");
   expect(screen.getByText(/Last step: Prepare/)).toBeTruthy();
 
   cleanup();
@@ -634,4 +636,274 @@ it("collapses View posting and hides history, linking, diagnostics and managemen
   expect(within(moreDetails).getByRole("button", { name: "Archive" })).toBeTruthy();
   expect(within(moreDetails).getByRole("button", { name: "Open folder" })).toBeTruthy();
   expect(within(moreDetails).getByText("Forget Completely")).toBeTruthy();
+});
+
+// ---------- the drafting part, on this page ----------
+
+const APP = "app_0123456789abcdef";
+const FORM_URL = "https://jobs.example/acme/role-1";
+
+function Where() {
+  const { pathname, hash } = useLocation();
+  return <output aria-label="Location">{pathname + hash}</output>;
+}
+
+function renderApplication(shown: FullApplication, answer: (path: string, init?: RequestInit) => unknown = () => undefined) {
+  vi.spyOn(api, "application").mockResolvedValue(shown);
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    const given = answer(path, init);
+    if (given !== undefined) return Response.json(given);
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/form-map")) return Response.json({ map: null });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: false, ai_connected: false });
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <MemoryRouter initialEntries={[`/applications/${APP}`]}>
+      <Routes>
+        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        <Route path="*" element={<div>Somewhere else</div>} />
+      </Routes>
+      <Where />
+      <Link to="/applications/app_2">To app_2</Link>
+    </MemoryRouter>,
+  );
+  return fetcher;
+}
+
+const field = {
+  kind: "textarea", multiple: false, required: true, options: [], disabled: false, hidden: false,
+  offscreen: false, voluntary: false, never_held: false, private: null, action: FORM_URL, attestation: false,
+  max_length: null,
+};
+const scanned = (answer: string) => ({
+  saved_url: FORM_URL, hash: "4".repeat(64), confirmed: false, valid: true, selectable_files: [],
+  package: {
+    url: FORM_URL, files: [], warnings: [], answers: { why: answer }, resume: null,
+    fields: [{ ...field, id: "why", label: "Why this role?" }],
+  },
+});
+const empty = { saved_url: FORM_URL, hash: null, confirmed: false, package: null, selectable_files: [] };
+
+it("holds the drafting part: Prepare reads the form here, folds what is complete and opens what needs the student", async () => {
+  const fetcher = renderApplication(
+    { ...application, link: FORM_URL, resume: null, files: [], submissions: [], requests: [], suggested_action: "Record submission" },
+    (path, init) => {
+      if (path.endsWith("/drafting/scan") && init?.method === "POST") return scanned("");
+      if (path.endsWith("/drafting")) return empty;
+      return undefined;
+    },
+  );
+  const prepare = await screen.findByRole("link", { name: "Prepare" });
+  // Before anything is read, the form part is open and the answers aren't there.
+  expect(screen.getByRole("heading", { name: "Review and confirm" })).toBeTruthy();
+  await screen.findByRole("button", { name: "Scan this URL" });
+  expect(screen.queryByRole("heading", { name: "Review answers" })).toBeNull();
+
+  fireEvent.click(prepare);
+  const answer = await screen.findByRole("textbox", { name: /Why this role\?/ });
+  const scans = fetcher.mock.calls.filter(([path]) => String(path).endsWith("/drafting/scan"));
+  expect(scans).toHaveLength(1);
+  expect(JSON.parse(String(scans[0][1]!.body))).toEqual({ url: FORM_URL });
+
+  // Still the application page; nothing navigated away.
+  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#prepare`);
+  expect(screen.queryByText("Somewhere else")).toBeNull();
+  // The scanned form is complete, so it is folded; the unanswered question is open and called out.
+  const part = (name: string) => screen.getByRole("heading", { name }).closest("details") as HTMLDetailsElement;
+  expect(part("Form link").open).toBe(false);
+  expect(part("Review answers").open).toBe(true);
+  expect(within(screen.getByRole("region", { name: "Blockers" })).getByText(/Answer "Why this role\?"/)).toBeTruthy();
+  expect(part("Confirm package").open).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+
+  // Typing and saving happen in place.
+  fireEvent.change(answer, { target: { value: "I like sensors." } });
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this role\?/ }).value).toBe("I like sensors.");
+  expect(screen.getByRole("button", { name: "Save package" })).toBeTruthy();
+});
+
+it("folds the answers once nothing is left to answer", async () => {
+  renderApplication({ ...application, link: FORM_URL }, (path) =>
+    path.endsWith("/drafting") ? scanned("Because I like sensors.") : undefined,
+  );
+  const answers = (await screen.findByRole("heading", { name: "Review answers" })).closest("details") as HTMLDetailsElement;
+  expect(answers.open).toBe(false);
+  expect(screen.queryByRole("region", { name: "Blockers" })).toBeNull();
+  fireEvent.click(answers.querySelector("summary")!);
+  expect(answers.open).toBe(true);
+});
+
+it("takes the suggested action to its part of the page instead of leaving it", async () => {
+  renderApplication({ ...application, suggested_action: "Paste the full posting" });
+  const go = await screen.findByRole("link", { name: "Go to: Paste the full posting" });
+  expect(go.getAttribute("href")).toBe(`/applications/${APP}#posting`);
+  const posting = screen.getByText(/View posting/).closest("details") as HTMLDetailsElement;
+  expect(posting.open).toBe(false);
+  fireEvent.click(go);
+  await waitFor(() => expect(posting.open).toBe(true));
+  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#posting`);
+  expect(screen.queryByText("Somewhere else")).toBeNull();
+});
+
+it("reviews the agent's wording in a part of this page", async () => {
+  const request = {
+    request_id: "req_1", artifact_type: "resume", created_at: "2026-12-02T00:00:00Z", response_status: "drafted",
+    path: "requests/req_1", target: { kind: "studio-section", version_id: "ver_1" }, response_errors: [], artifacts: [],
+    request_text: "Tighten it.",
+  };
+  const review = {
+    request_path: "requests/req_1", version_id: "ver_1", version: "Version 1", resume_name: "Hardware", section: "Projects",
+    pages_now: 1,
+    rows: [{
+      index: 0, key: "k1", bullet_id: "bul_1", entry: "Sensor rig", based_on: "Built a rig", current: "Built a rig",
+      in_version: true, conflict: false, proposed: "Built and calibrated a rig",
+      diff: [{ change: "same", text: "Built " }, { change: "added", text: "and calibrated " }, { change: "same", text: "a rig" }],
+      evidence: [], unknown_evidence: [], no_evidence: false, pages_if_used: 1, decision: null,
+    }],
+  };
+  renderApplication(
+    { ...application, requests: [request], suggested_action: "Review agent wording" } as unknown as FullApplication,
+    (path) => (path.startsWith("/api/studio/review") ? review : undefined),
+  );
+  const primary = (await screen.findAllByRole("link", { name: "Review" })).find((link) =>
+    link.getAttribute("href")?.includes("wording="),
+  )!;
+  expect(primary.getAttribute("href")).toContain(`/applications/${APP}?wording=`);
+  expect(primary.getAttribute("href")).toMatch(/#wording$/);
+  expect(await screen.findByText("Built a rig")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Go to: Review agent wording" }));
+  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#wording`);
+  expect(screen.queryByText("Somewhere else")).toBeNull();
+});
+
+it("keeps the answers open while the last required one is typed", async () => {
+  renderApplication({ ...application, link: FORM_URL }, (path) => (path.endsWith("/drafting") ? scanned("") : undefined));
+  const answer = await screen.findByRole("textbox", { name: /Why this role\?/ });
+  const answers = answer.closest("details") as HTMLDetailsElement;
+  expect(answers.open).toBe(true);
+  fireEvent.change(answer, { target: { value: "I" } });
+  expect(screen.queryByRole("region", { name: "Blockers" })).toBeNull();
+  expect(answers.open).toBe(true);
+});
+
+it("opens the folded answers when the saved package stopped being valid", async () => {
+  renderApplication({ ...application, link: FORM_URL }, (path) =>
+    path.endsWith("/drafting") ? { ...scanned("Because I like sensors."), valid: false } : undefined,
+  );
+  const answers = (await screen.findByRole("heading", { name: "Review answers" })).closest("details") as HTMLDetailsElement;
+  expect(answers.open).toBe(true);
+  expect(within(answers).getByText(/The saved link or personal details changed/)).toBeTruthy();
+});
+
+it("goes to a linked part once, and not again when the application is read again", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  try {
+    renderApplication({ ...application, suggested_action: "Paste the full posting" });
+    fireEvent.click(await screen.findByRole("link", { name: "Go to: Paste the full posting" }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    vi.spyOn(api, "setDetails").mockResolvedValue({ ...application, title: "Example Lab 2" });
+    const text = screen.getByRole("textbox", { name: "Your own next action" });
+    fireEvent.change(text, { target: { value: "Follow up" } });
+    text.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Save next action" }));
+    expect(await screen.findByRole("heading", { name: "Example Lab 2" })).toBeTruthy();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(text);
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
+
+it("does not record a last step by only being opened, or scan another application's form", async () => {
+  const fetcher = renderApplication({ ...application, link: FORM_URL, resume: null, files: [], submissions: [] }, (path) =>
+    path.endsWith("/drafting") ? empty : undefined,
+  );
+  await screen.findByRole("button", { name: "Scan this URL" });
+  expect(getAppDraft(APP).lastStep).toBeUndefined();
+  const scans = () => fetcher.mock.calls.filter(([path]) => String(path).endsWith("/drafting/scan"));
+  fireEvent.click(screen.getByRole("link", { name: "Prepare" }));
+  await waitFor(() => expect(scans()).toHaveLength(1));
+  vi.mocked(api.application).mockResolvedValue({ ...application, application_id: "app_2", title: "Second", link: FORM_URL });
+  fireEvent.click(screen.getByRole("link", { name: "To app_2" }));
+  await screen.findByRole("heading", { name: "Second" });
+  await screen.findByRole("button", { name: "Scan this URL" });
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Scan this URL" }).disabled).toBe(false));
+  expect(scans()).toHaveLength(1);
+});
+
+it("reads the package again after a wording choice, so an outdated attached résumé blocks confirming", async () => {
+  const row = {
+    index: 0, key: "k1", bullet_id: "bul_1", entry: "Sensor rig", based_on: "Built a rig", current: "Built a rig",
+    in_version: true, conflict: false, proposed: "Built it", diff: [], evidence: [], unknown_evidence: [],
+    no_evidence: false, pages_if_used: 1, decision: null as { choice: string } | null,
+  };
+  const review = {
+    request_path: "requests/req_1", version_id: "ver_1", version: "Version 1", resume_name: "Hardware", section: "Projects",
+    pages_now: 1, rows: [row],
+  };
+  let stale = false;
+  renderApplication(
+    {
+      ...application, link: FORM_URL,
+      requests: [{
+        request_id: "req_1", artifact_type: "resume", created_at: "2026-12-02T00:00:00Z", response_status: "drafted",
+        path: "requests/req_1", target: { kind: "studio-section", version_id: "ver_1" }, response_errors: [], artifacts: [],
+      }],
+    } as unknown as FullApplication,
+    (path) => {
+      if (path.startsWith("/api/studio/review")) return review;
+      if (path.endsWith("/drafting")) return { ...scanned("Because."), resume_stale: stale };
+      return undefined;
+    },
+  );
+  const confirm = await screen.findByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  expect(confirm.disabled).toBe(false);
+  expect(await screen.findByText("1 to review")).toBeTruthy();
+  vi.spyOn(api, "chooseWording").mockImplementation(async () => {
+    stale = true;
+    return { ...review, rows: [{ ...row, decision: { choice: "use" } }] } as never;
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Use" }));
+  await waitFor(() => expect(confirm.disabled).toBe(true));
+  expect(screen.getByText("All reviewed")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Blockers" }).textContent).toContain("no longer matches");
+});
+
+it("settles a preparation question answered in the package, listing it once", async () => {
+  let answered = false;
+  const question = {
+    id: "q1", kind: "question", field_id: "why", label: "Why this role?", message: "Only you know.", resolved: false, resolution: null,
+  };
+  const job = () => ({
+    job_id: "prep_1", application_id: APP, status: "waiting_for_student", progress: { done: 1, total: 2 }, steps: [],
+    blockers: answered ? [] : [question], questions: answered ? [] : [question], suggestions: [], error: null, paused: null, resume: null,
+    ai: null, links: { resume_version: null, resume_pdf: null, document: null, package_hash: null, answers: 0, unscanned: false },
+    updated_at: "2026-12-02T00:00:00Z", cancel_requested: false,
+  });
+  renderApplication({ ...application, link: FORM_URL }, (path, init) => {
+    if (path.endsWith("/drafting/edit") && init?.method === "POST") {
+      answered = true;
+      return scanned("Sensors.");
+    }
+    if (path.endsWith("/drafting")) return scanned(answered ? "Sensors." : "");
+    if (path.endsWith("/preparation")) return { job: job(), auto_prepare: false, ai_connected: true };
+    return undefined;
+  });
+  const blockers = await screen.findByRole("region", { name: "Blockers" });
+  await screen.findByRole("region", { name: "Questions needing your input" });
+  await waitFor(() => expect(within(blockers).getByText(/preparation is waiting/)).toBeTruthy());
+  expect(within(blockers).getAllByRole("listitem")).toHaveLength(1);
+  const answers = screen.getByRole("heading", { name: "Review answers" }).closest("details") as HTMLDetailsElement;
+  fireEvent.change(within(answers).getByRole("textbox"), { target: { value: "Sensors." } });
+  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: /Only you know/ })).toBeNull());
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false));
+  expect(screen.queryByRole("button", { name: "Submit answer" })).toBeNull();
 });

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { saveFile } from "../download";
 import Resumes from "./Resumes";
 
@@ -65,4 +65,87 @@ it("downloads the latest version as a PDF named for that version from the librar
 
   fireEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
   expect(saveFile).toHaveBeenCalledWith("/api/studio/versions/latest/download/pdf", "Lab Version 2.pdf");
+});
+
+// Opened from an application that needs a starting résumé: choosing a row selects it and returns.
+function pickerSetup(search = "?pick=app_1&job=prep_0123456789abcdef", pinned = false) {
+  const version = { id: "ver_1", name: "Version 1", template: "jake", updated_at: "", pinned, used_by: [] };
+  vi.spyOn(api, "resumes").mockResolvedValue([
+    {
+      id: "res_1",
+      name: "Hardware",
+      archived: false,
+      created_at: "",
+      updated_at: "",
+      versions: [version, { ...version, id: "ver_0", name: "Version 0", pinned: false }],
+    },
+  ]);
+  const setPinned = vi.spyOn(api, "setPinned").mockResolvedValue({} as never);
+  const choose = vi.spyOn(api, "choosePreparationResume").mockResolvedValue({ job: null } as never);
+  render(
+    <MemoryRouter initialEntries={["/resumes" + search]}>
+      <Routes>
+        <Route path="/resumes" element={<Resumes />} />
+        <Route path="/resumes/:versionId" element={<div>Studio opened</div>} />
+        <Route path="/applications/:applicationId" element={<div>Application page</div>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  return { setPinned, choose };
+}
+
+it("selects a résumé for the application and returns to it instead of opening it in Studio", async () => {
+  const { setPinned, choose } = pickerSetup();
+  // The name is plain text here: clicking it must not open the résumé. Opening is a separate, secondary link.
+  expect(await screen.findByRole("heading", { name: "Choose a résumé" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Hardware" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Open in Studio" }).getAttribute("href")).toBe("/resumes/ver_1");
+
+  const use = screen.getByRole("button", { name: "Use Hardware" });
+  expect(use.className).not.toContain("btn-small"); // a normal-size button
+  fireEvent.click(use);
+
+  expect(await screen.findByText("Application page")).toBeTruthy();
+  expect(screen.queryByText("Studio opened")).toBeNull();
+  expect(setPinned).toHaveBeenCalledWith("ver_1", true);
+  expect(choose).toHaveBeenCalledWith("app_1", "ver_1", "prep_0123456789abcdef");
+});
+
+it("does not pin again when the chosen version already is a starting point", async () => {
+  const { setPinned, choose } = pickerSetup("?pick=app_1&job=prep_0123456789abcdef", true);
+  fireEvent.click(await screen.findByRole("button", { name: "Use Hardware" }));
+  expect(await screen.findByText("Application page")).toBeTruthy();
+  expect(setPinned).not.toHaveBeenCalled();
+  expect(choose).toHaveBeenCalledTimes(1);
+});
+
+it("uses the version picked in the row", async () => {
+  const { setPinned, choose } = pickerSetup();
+  fireEvent.change(await screen.findByRole("combobox", { name: "Version of Hardware" }), { target: { value: "ver_0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Use Hardware" }));
+  expect(await screen.findByText("Application page")).toBeTruthy();
+  expect(setPinned).toHaveBeenCalledWith("ver_0", true);
+  expect(choose).toHaveBeenCalledWith("app_1", "ver_0", "prep_0123456789abcdef");
+});
+
+it("only pins and returns when no preparation job is named", async () => {
+  const { setPinned, choose } = pickerSetup("?pick=app_1");
+  fireEvent.click(await screen.findByRole("button", { name: "Use Hardware" }));
+  expect(await screen.findByText("Application page")).toBeTruthy();
+  expect(setPinned).toHaveBeenCalledWith("ver_1", true);
+  expect(choose).not.toHaveBeenCalled();
+});
+
+it("stays on the list and says so when the preparation changed meanwhile", async () => {
+  const { choose } = pickerSetup();
+  choose.mockRejectedValue(new ApiError(409, "This preparation was replaced."));
+  fireEvent.click(await screen.findByRole("button", { name: "Use Hardware" }));
+  expect(await screen.findByText(/This preparation changed/)).toBeTruthy();
+  expect(screen.queryByText("Application page")).toBeNull();
+});
+
+it("opens a résumé from its name when the list is not picking for an application", async () => {
+  pickerSetup("");
+  expect((await screen.findByRole("link", { name: "Hardware" })).getAttribute("href")).toBe("/resumes/ver_1");
+  expect(screen.queryByRole("button", { name: "Use Hardware" })).toBeNull();
 });

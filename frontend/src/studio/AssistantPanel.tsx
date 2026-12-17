@@ -1,6 +1,7 @@
 // The integrated assistant for one selected bullet: what it will use (removable labels), the actions,
 // and each edit's source, Compare and Undo. A request keeps the bullet it was made for: selecting
 // another bullet or role while it runs never retargets it.
+import { sectionHref } from "../inlineLinks";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -245,7 +246,7 @@ export default function AssistantPanel({
               </Button>
             ))}
             {roleActive && role ? (
-              <Link className="btn btn-secondary btn-small" to={`/applications/${encodeURIComponent(role)}/drafting`}>
+              <Link className="btn btn-secondary btn-small" to={sectionHref(role, "tailoring")}>
                 Tailor this résumé
               </Link>
             ) : (

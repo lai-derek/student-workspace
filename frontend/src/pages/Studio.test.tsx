@@ -307,4 +307,18 @@ describe("Studio", () => {
     ]);
     expect(templateSelect.value).toBe("jake");
   });
+
+  it("pins a version as a starting point with a normal-size button, not a small one", async () => {
+    vi.spyOn(api, "version").mockResolvedValue(makeVersion());
+    vi.spyOn(api, "preview").mockResolvedValue(makePreview("PDF_1"));
+    const pin = vi.spyOn(api, "setPinned").mockResolvedValue(makeVersion({ pinned: true }));
+
+    renderStudio();
+    const button = await screen.findByRole("button", { name: "Pin as a starting point" });
+    expect(button.className).toContain("btn-normal");
+    expect(button.className).not.toContain("btn-small");
+    fireEvent.click(button);
+    await waitFor(() => expect(pin).toHaveBeenCalledWith("ver_1", true));
+    expect(await screen.findByRole("button", { name: "Unpin starting point" })).toBeTruthy();
+  });
 });

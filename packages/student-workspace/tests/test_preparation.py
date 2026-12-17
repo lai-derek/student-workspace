@@ -22,6 +22,7 @@ from student_workspace import (
     state,
     submissions,
 )
+from student_workspace.preparation import _step
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json
 from student_workspace.studio import tailoring
 from student_workspace.studio.store import Studio
@@ -1422,6 +1423,68 @@ def test_a_resume_proposal_made_during_preparation_is_kept(root, setup):
     tailored = step(job, "tailor")
     assert tailored["needs_review"] and "yours was kept" in tailored["message"]
     assert any(row["step"] == "tailor" and row.get("proposal") for row in job["suggestions"])
+
+
+def test_the_working_resume_is_in_the_payload_as_soon_as_tailor_finishes_and_when_it_needs_review(
+    root, setup
+):
+    api, model, site, version_id, _original = setup
+    connect(api)
+    held, release = model.held("application_document")
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    assert held.wait(60)
+    try:
+        running = api.get(route(app_id)).json()["job"]
+        assert running["status"] == "running"
+        assert step(running, "tailor")["status"] == "done"
+        tailored = running["links"]["resume_version"]["version_id"]
+        assert tailored != version_id and tailored == step(running, "tailor")["produced"]["version_id"]
+        # Wording changes waiting for review keep the step done, with the version still linked.
+        reviewing = jobs(root)._change(
+            applications.find_application(root, app_id),
+            lambda job: _step(job, "tailor").update(needs_review=True, message="2 wording change(s)"),
+            attempt=None,
+        )
+        assert _step(reviewing, "tailor")["needs_review"]
+        shown = api.get(route(app_id)).json()["job"]
+        assert step(shown, "tailor")["status"] == "done" and step(shown, "tailor")["needs_review"]
+        label = step(shown, "tailor")["produced"]["label"]
+        assert shown["links"]["resume_version"] == {"version_id": tailored, "label": label}
+    finally:
+        release.set()
+    assert finished(api, root, app_id)["links"]["resume_version"]["version_id"] == tailored
+
+
+def test_a_resume_chosen_while_the_job_still_runs_is_tailored_in_the_same_run(root, setup):
+    api, model, site, version_id, _original = setup
+    connect(api)
+    del model.answers["Which lab instrument"]  # Another question stays open; the résumé doesn't wait for it.
+    with Studio(root) as studio:
+        studio.set_pinned(version_id, False)
+    held, release = model.held("application_document")
+    app_id = create(api, site)["application_id"]
+    job_id = post(api, route(app_id, "start"))["job"]["job_id"]
+    body = {"version_id": version_id, "job_id": job_id}
+    try:
+        assert held.wait(60)
+        with Studio(root) as studio:
+            studio.set_pinned(version_id, True)
+        chosen = post(api, route(app_id, "resume-choice"), body)["job"]
+        assert chosen["status"] == "running" and chosen["job_id"] == job_id
+        assert not [row for row in chosen["questions"] if row["kind"] == "resume"]
+        # The question is settled; another change of mind waits for the run to finish.
+        refused = post(api, route(app_id, "resume-choice"), body, status=400)
+        assert "still running" in refused["detail"]
+    finally:
+        release.set()
+    job = finished(api, root, app_id)
+    assert job["status"] == "waiting_for_student", job
+    assert [row["kind"] for row in job["questions"]] == ["question"]
+    assert step(job, "resume_choice")["produced"]["version_id"] == version_id
+    assert job["links"]["resume_version"]["version_id"] != version_id
+    assert step(job, "attach")["status"] == "done"
+    assert model.count["application_document"] == model.count["application_answers"] == 1
 
 
 # ---------- second review round ----------

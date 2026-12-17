@@ -1,5 +1,5 @@
 // Reviewing an agent's wording for one Studio section. Nothing is saved before Use or Keep.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, type WordDiff, type WordingReview as Review, type WordingRow } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
@@ -33,7 +33,6 @@ export function ChoiceButtons({ chosen, onChoose, disabled }: { chosen?: string;
       {CHOICES.map(({ choice, label, hint }) => (
         <Button
           key={choice}
-          size="small"
           variant={chosen === choice ? "primary" : "secondary"}
           aria-pressed={chosen === choice}
           title={hint}
@@ -49,11 +48,34 @@ export function ChoiceButtons({ chosen, onChoose, disabled }: { chosen?: string;
 
 export default function WordingReview() {
   const [params] = useSearchParams();
-  const requestPath = params.get("request") ?? "";
-  const versionId = params.get("version") ?? undefined;
+  return <WordingReviewPanel requestPath={params.get("request") ?? ""} versionId={params.get("version") ?? undefined} />;
+}
+
+/** Review one request's wording. On its own page it has a title; inside the application page it doesn't. */
+export function WordingReviewPanel({
+  requestPath,
+  versionId,
+  embedded = false,
+  onLoaded,
+  onChosen,
+}: {
+  requestPath: string;
+  versionId?: string;
+  embedded?: boolean;
+  /** Called with how many suggestions still need a choice (1 when they could not be read). */
+  onLoaded?: (left: number) => void;
+  onChosen?: () => void;
+}) {
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
+  useEffect(() => {
+    if (review) onLoadedRef.current?.(review.rows.filter((row) => !row.problem && !row.decision).length);
+    else if (error) onLoadedRef.current?.(1);
+  }, [review, error]);
 
   const load = useCallback(() => {
     setError(null);
@@ -66,6 +88,7 @@ export default function WordingReview() {
     setError(null);
     try {
       setReview(await api.chooseWording({ request_path: requestPath, key: row.key, choice, version_id: versionId }));
+      onChosen?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -76,7 +99,7 @@ export default function WordingReview() {
   if (!review) {
     return (
       <>
-        <h1>Review agent wording</h1>
+        {!embedded && <h1>Review agent wording</h1>}
         <ErrorNote error={error} />
         {!error && <p className="muted">Loading suggestions…</p>}
       </>
@@ -85,12 +108,20 @@ export default function WordingReview() {
   const reviewed = review.rows.filter((row) => row.decision).length;
   return (
     <>
-      <h1>
-        <Link to={`/resumes/${review.version_id}`}>
-          {review.resume_name} · {review.version}
-        </Link>{" "}
-        / Review agent wording
-      </h1>
+      {embedded ? (
+        <p>
+          <Link to={`/resumes/${review.version_id}`}>
+            {review.resume_name} · {review.version}
+          </Link>
+        </p>
+      ) : (
+        <h1>
+          <Link to={`/resumes/${review.version_id}`}>
+            {review.resume_name} · {review.version}
+          </Link>{" "}
+          / Review agent wording
+        </h1>
+      )}
       <p className="small muted">
         {review.section && <>Section: {review.section}. </>}
         {review.pages_now === 1 ? "The resume is one page now." : `The resume is ${review.pages_now} pages now.`} Use saves

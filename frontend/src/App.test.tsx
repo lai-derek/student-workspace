@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App";
 
@@ -217,7 +217,6 @@ it("keeps a deep-linked posting and its input when the refresh on return fails",
 
 it.each([
   ["/applications/app_1", "Controls Intern"],
-  ["/applications/app_1/drafting", "Back to the application"],
   ["/assistant/runs/airun_1", "Run review"],
 ])("renders the deep link %s", async (path, text) => {
   serve((url) => {
@@ -228,6 +227,23 @@ it.each([
   open(path);
   expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
   expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
+});
+
+function Where() {
+  const { pathname, search, hash } = useLocation();
+  return <output aria-label="Location">{pathname + search + hash}</output>;
+}
+
+it.each([
+  ["/applications/app_1/drafting", "/applications/app_1#prepare"],
+  ["/applications/app_1/drafting#answers", "/applications/app_1#answers"],
+  ["/applications/app_1/drafting?wording=x", "/applications/app_1?wording=x#prepare"],
+])("sends the old drafting link %s to the application page, at its section", async (path, landing) => {
+  serve((url) => (url === "/api/applications/app_1" ? application : undefined));
+  render(<MemoryRouter initialEntries={[path]}><App /><Where /></MemoryRouter>);
+  expect((await screen.findAllByText("Controls Intern")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(landing);
+  expect(screen.getByRole("heading", { name: "Review and confirm" })).toBeTruthy();
 });
 
 it.each(["/nowhere", "/home/nowhere", "/workspace/nowhere"])("says the unknown path %s was not found", async (path) => {

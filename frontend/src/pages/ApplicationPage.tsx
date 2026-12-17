@@ -1,7 +1,14 @@
 // One application: company and role, inline status & deadline, overview & primary action, work, View posting, More.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
-import { api, type ForgetPlan, type FullApplication, type ResumeSummary, type Status } from "../api";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import {
+  api,
+  type ForgetPlan,
+  type FullApplication,
+  type PreparationJob,
+  type ResumeSummary,
+  type Status,
+} from "../api";
 import {
   getAppDraft,
   getLatestAppSeq,
@@ -9,10 +16,13 @@ import {
   setLatestAppSeq,
   updateAppDraft,
 } from "../draftStore";
-import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { inlineWordingHref, parseWordingUrl, sectionHref, type PageSection } from "../inlineLinks";
+import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, Section, StatusBadge, words } from "../kit";
 import { setPreparationRecord } from "../preparationStore";
 import { CopyDebugContextButton, FilesCard, FormMapCard, SubmissionsCard } from "./ApplicationParts";
+import DraftApplication from "./DraftApplication";
 import PreparationCard from "./PreparationCard";
+import { WordingReviewPanel } from "./WordingReview";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
 
@@ -32,14 +42,7 @@ function getPrimaryAction(
   );
   if (draftedRequest) {
     if (draftedRequest.target.kind === "studio-section") {
-      const version =
-        typeof draftedRequest.target.version_id === "string"
-          ? `&version=${encodeURIComponent(draftedRequest.target.version_id)}`
-          : "";
-      return {
-        label: "Review",
-        to: `/review/wording?request=${encodeURIComponent(draftedRequest.path)}${version}`,
-      };
+      return { label: "Review", to: inlineWordingHref(id, wordingUrlOf(draftedRequest)) };
     }
     return {
       label: "Review",
@@ -54,7 +57,7 @@ function getPrimaryAction(
         to: `/applications/${id}/review?document=${encodeURIComponent(reviewable.path)}`,
       };
     }
-    return { label: "Review", to: `/applications/${id}/drafting` };
+    return { label: "Review", to: sectionHref(id, "prepare") };
   }
   const hasProgress =
     Boolean(lastStep) ||
@@ -63,9 +66,116 @@ function getPrimaryAction(
     application.requests.length > 0 ||
     application.submissions.length > 0;
   if (hasProgress) {
-    return { label: "Continue", to: lastStep?.to ?? `/applications/${id}/drafting` };
+    return { label: "Continue", to: lastStep?.to ?? sectionHref(id, "prepare") };
   }
-  return { label: "Prepare", to: `/applications/${id}/drafting` };
+  return { label: "Prepare", to: sectionHref(id, "prepare") };
+}
+
+/** The standalone wording review's URL for a drafted request; its page shows it inline. */
+function wordingUrlOf(request: FullApplication["requests"][number]): string {
+  const version =
+    typeof request.target.version_id === "string" ? `&version=${encodeURIComponent(request.target.version_id)}` : "";
+  return `/review/wording?request=${encodeURIComponent(request.path)}${version}`;
+}
+
+/** Where the suggested next action is done, when that is a part of this page. */
+function suggestionSection(application: FullApplication): PageSection | null {
+  const text = application.suggested_action ?? "";
+  if (text === "Review agent wording") return "wording";
+  if (text === "Paste the posting" || text === "Paste the full posting") return "posting";
+  if (text.startsWith("Choose a resume")) return "resume";
+  if (text === "Record submission") return "submissions";
+  return null;
+}
+
+const SETTLE_MS = 3000;
+
+/**
+ * Brings a part of the page into view and puts focus on its heading. The parts load on their own,
+ * so a part can appear a moment later, and one above it can grow and push it away: until the page
+ * settles, or the student does something, it is kept in view. Returns the cleanup.
+ */
+function showSection(id: string): () => void {
+  let tries = 0;
+  let timer: number | undefined;
+  let watcher: ResizeObserver | undefined;
+  const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  const stop = () => {
+    window.clearTimeout(timer);
+    watcher?.disconnect();
+    for (const name of inputs) window.removeEventListener(name, stop);
+  };
+  for (const name of inputs) window.addEventListener(name, stop, { passive: true });
+  const bring = () => {
+    const part = document.getElementById(id); // Looked up each time: loading can replace it.
+    if (!part) return false;
+    part.scrollIntoView?.();
+    if (!part.contains(document.activeElement)) {
+      const heading = part.matches("details")
+        ? part.querySelector<HTMLElement>("summary")
+        : part.querySelector<HTMLElement>("[tabindex], summary, button, a, input, select, textarea");
+      heading?.focus({ preventScroll: true });
+    }
+    return true;
+  };
+  const look = () => {
+    if (bring()) {
+      if (typeof ResizeObserver !== "undefined") {
+        watcher = new ResizeObserver(bring);
+        watcher.observe(document.body);
+      }
+      timer = window.setTimeout(stop, SETTLE_MS);
+    } else if (++tries < 20) timer = window.setTimeout(look, 100);
+    else stop();
+  };
+  look();
+  return stop;
+}
+
+/** Agent wording waiting for the student's choice, reviewed here and not on a page of its own. */
+function WordingSection({
+  application,
+  job,
+  onChosen,
+}: {
+  application: FullApplication;
+  job: PreparationJob | null;
+  onChosen: () => void;
+}) {
+  const [params] = useSearchParams();
+  // How many suggestions each review still needs a choice on, once it has loaded.
+  const [left, setLeft] = useState<Record<string, number>>({});
+  // One review per request and version, whichever of these lists named it first.
+  const reviews = new Map<string, { request: string; version?: string }>();
+  const add = (url: string) => {
+    const parsed = parseWordingUrl(url);
+    if (parsed) reviews.set(`${parsed.request}|${parsed.version ?? ""}`, parsed);
+  };
+  for (const request of application.requests) {
+    if (request.response_status === "drafted" && request.target.kind === "studio-section") add(wordingUrlOf(request));
+  }
+  const fromPreparation = job?.steps.find((step) => step.id === "tailor")?.produced?.wording_reviews;
+  if (Array.isArray(fromPreparation)) for (const url of fromPreparation) if (typeof url === "string") add(url);
+  const asked = params.get("wording");
+  if (asked) add(asked);
+  if (reviews.size === 0) return null;
+  const known = [...reviews.keys()].filter((key) => key in left);
+  const waiting = known.reduce((sum, key) => sum + left[key], 0);
+  const note = known.length < reviews.size ? undefined : waiting ? `${waiting} to review` : "All reviewed";
+  return (
+    <Section id="wording" title="Review agent wording" note={note} done={waiting === 0}>
+      {[...reviews].map(([key, { request, version }]) => (
+        <WordingReviewPanel
+          key={key}
+          embedded
+          requestPath={request}
+          versionId={version}
+          onLoaded={(count) => setLeft((prev) => (prev[key] === count ? prev : { ...prev, [key]: count }))}
+          onChosen={onChosen}
+        />
+      ))}
+    </Section>
+  );
 }
 
 export default function ApplicationPage() {
@@ -75,6 +185,13 @@ export default function ApplicationPage() {
   const [resumes, setResumes] = useState<ResumeSummary[]>([]);
   const [error, setError] = useState<string | null>(() => getAppDraft(applicationId).saveError ?? null);
   const [busy, setBusy] = useState(false);
+  // The preparation job the card shows; the drafting sections below follow it.
+  const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
+  const [scanRequest, setScanRequest] = useState(0);
+  // The parts of this page rest on each other's records: a wording choice changes the attached
+  // résumé's version, and a saved answer settles a question of the preparation.
+  const [wordingChoices, setWordingChoices] = useState(0);
+  const [packageRevision, setPackageRevision] = useState(0);
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -110,6 +227,8 @@ export default function ApplicationPage() {
   }, [applicationId]);
   useEffect(() => {
     setApplication(null);
+    setPrepJob(null);
+    setScanRequest(0); // A request made for another application never reaches this one.
     void load();
   }, [load]);
 
@@ -161,10 +280,22 @@ export default function ApplicationPage() {
     [],
   );
 
-  const { hash } = useLocation();
+  // A link to a part of this page (#prepare, #answers, #wording …) opens that part and brings it into view.
+  const location = useLocation();
+  const { hash } = location;
+  const loaded = application?.application_id === applicationId;
+  // Not on every reload of the application: preparation reloads it while the student is typing.
   useEffect(() => {
-    if (application && hash === "#submissions") document.getElementById("submissions")?.scrollIntoView?.();
-  }, [application, hash]);
+    if (!loaded || !hash) return;
+    return showSection(hash.slice(1));
+  }, [loaded, hash, location.key]);
+
+  // Prepare and Continue ask for the form to be read: the scout follows the saved link.
+  useEffect(() => {
+    if (!application || (location.state as { scan?: boolean } | null)?.scan !== true) return;
+    setScanRequest((count) => count + 1);
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
+  }, [application, location.state]);
 
   if (!application) {
     return (
@@ -209,6 +340,8 @@ export default function ApplicationPage() {
         key={`preparation-${application.application_id}`}
         application={application}
         resumes={resumes}
+        onJobChange={setPrepJob}
+        packageRevision={packageRevision}
         onRefreshApplication={() => {
           void load();
           api.resumes().then(
@@ -219,7 +352,24 @@ export default function ApplicationPage() {
           );
         }}
       />
+      <WordingSection
+        key={`wording-${application.application_id}`}
+        application={application}
+        job={prepJob}
+        onChosen={() => {
+          setWordingChoices((count) => count + 1);
+          void load();
+        }}
+      />
       <FormMapCard key={`form-map-${application.application_id}`} application={application} />
+      <DraftApplication
+        key={`drafting-${application.application_id}`}
+        applicationId={application.application_id}
+        job={prepJob}
+        scanRequest={scanRequest}
+        revision={`${application.link ?? ""}|${application.resume?.version_id ?? ""}|${wordingChoices}`}
+        onPackageChange={() => setPackageRevision((count) => count + 1)}
+      />
       <ResumeCard application={application} resumes={resumes} run={run} />
       <FilesCard application={application} />
       <div id="submissions">
@@ -400,6 +550,7 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
   );
   const lastStep = initialDraft.lastStep;
   const primary = getPrimaryAction(application, lastStep);
+  const suggestedSection = suggestionSection(application);
   const resume = application.resume;
   const resumeText = resume ? (resume.deleted ? "Résumé deleted" : resume.label) : "No résumé";
 
@@ -423,6 +574,18 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
             ) : (
               <>
                 <b>{application.suggested_action}</b> <span className="small muted">(suggested)</span>
+                {suggestedSection && (
+                  <>
+                    {" "}
+                    <Link
+                      className="btn btn-secondary btn-small"
+                      to={sectionHref(id, suggestedSection)}
+                      aria-label={`Go to: ${application.suggested_action}`}
+                    >
+                      Go
+                    </Link>
+                  </>
+                )}
               </>
             )}{" "}
             <details
@@ -520,9 +683,16 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
         <Link
           className="btn btn-primary"
           to={primary.to}
-          // Prepare and Continue on a form not yet read send the scout (the drafting page scans on arrival).
-          state={primary.to.endsWith("/drafting") && application.link ? { scan: true } : undefined}
-          onClick={() => updateAppDraft(id, { lastStep: { label: primary.label, to: primary.to } })}
+          // Prepare and Continue on a form not yet read send the scout (the drafting part scans on arrival).
+          state={primary.to === sectionHref(id, "prepare") && application.link ? { scan: true } : undefined}
+          onClick={() =>
+            updateAppDraft(id, {
+              lastStep: {
+                label: primary.to === sectionHref(id, "prepare") ? "Prepare application" : primary.label,
+                to: primary.to,
+              },
+            })
+          }
         >
           {primary.label}
         </Link>
@@ -534,10 +704,16 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
 function ResumeCard({ application, resumes, run }: { application: FullApplication; resumes: ResumeSummary[]; run: Run }) {
   const id = application.application_id;
   const [choice, setChoice] = useState("");
+  const { hash, key } = useLocation();
+  const [chooseOpen, setChooseOpen] = useState(false);
+  useEffect(() => {
+    if (hash === "#resume") setChooseOpen(true);
+  }, [hash, key]);
   const resume = application.resume;
   const query = (copy?: string) =>
     `/resumes?application=${id}&name=${encodeURIComponent(application.title)}${copy ? `&copy=${copy}` : ""}`;
   return (
+    <div id="resume">
     <Card title="Resume">
       <div className="row">
         <div className="grow">
@@ -566,7 +742,12 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
           </Button>
         )}
       </div>
-      <details className="inline-disclosure" style={{ marginTop: 8 }}>
+      <details
+        className="inline-disclosure"
+        style={{ marginTop: 8 }}
+        open={chooseOpen}
+        onToggle={(e) => setChooseOpen(e.currentTarget.open)}
+      >
         <summary className="btn btn-small">{resume && !resume.deleted ? "Edit" : "Choose resume"}</summary>
         <div className="disclosure-panel">
           <div className="row">
@@ -587,7 +768,7 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
             </Field>
           </div>
           <div className="row">
-            <Button size="small" disabled={!choice} onClick={() => run(() => api.linkResume(id, choice))}>
+            <Button variant="primary" disabled={!choice} onClick={() => run(() => api.linkResume(id, choice))}>
               Reuse
             </Button>
             {choice ? (
@@ -606,6 +787,7 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
         </div>
       </details>
     </Card>
+    </div>
   );
 }
 
@@ -616,13 +798,18 @@ function PostingDisclosure({ application, run }: { application: FullApplication;
   const [editing, setEditing] = useState(() => getAppDraft(id).postingEditing ?? false);
   const [open, setOpen] = useState(() => Boolean(getAppDraft(id).postingEditing));
   const posting = application.posting;
+  const { hash, key } = useLocation();
 
   useEffect(() => {
     if (getAppDraft(id).postingText === undefined) setText(serverText);
   }, [id, serverText]);
+  // "Paste the posting" in the suggested action links here.
+  useEffect(() => {
+    if (hash === "#posting") setOpen(true);
+  }, [hash, key]);
 
   return (
-    <details className="card" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details id="posting" className="card" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="disclosure-summary">
         View posting {posting && <Badge tone="neutral">{posting.kind === "excerpt" ? "excerpt" : "full text"}</Badge>}
       </summary>
@@ -793,9 +980,7 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
             ))}
             {request.response_status === "drafted" && request.target.kind === "studio-section" && (
               <Link
-                to={`/review/wording?request=${encodeURIComponent(request.path)}${
-                  typeof request.target.version_id === "string" ? `&version=${encodeURIComponent(request.target.version_id)}` : ""
-                }`}
+                to={inlineWordingHref(id, wordingUrlOf(request))}
               >
                 Review agent wording
               </Link>

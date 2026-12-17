@@ -233,6 +233,10 @@ a.btn-primary { color: #fff; }
 .inline-disclosure summary::-webkit-details-marker { display: none; }
 .disclosure-panel { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: #fafbfc; }
 .disclosure-summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+.section-title { display: inline; margin: 0; font-size: 15px; }
+.drafting-title { margin: 24px 0 10px; }
+.section-note { margin-left: 8px; font-weight: 400; font-size: 13px; color: var(--muted); }
+.section-body { margin-top: 12px; }
 .warning-banner { margin: 0 0 6px; padding: 8px 12px; border-radius: 6px; background: #fdf1dc; color: var(--warn); }
 .warning-list { margin: 0; padding-left: 18px; color: var(--warn); }
 

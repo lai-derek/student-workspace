@@ -13,6 +13,7 @@ import {
   type ResumeSummary,
 } from "../api";
 import { nextRequestSeq } from "../draftStore";
+import { inlineWordingHref, resumePickerHref, sectionHref } from "../inlineLinks";
 import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, words } from "../kit";
 import {
   dismissNoAiNotice,
@@ -22,6 +23,7 @@ import {
 } from "../preparationStore";
 
 const POLL_MS = 1500;
+const POLL_TIMEOUT_MS = 20_000;
 
 const STEP_TONE: Record<PreparationStepStatus, "ok" | "warning" | "error" | "neutral"> = {
   done: "ok",
@@ -58,10 +60,6 @@ const PAUSE_REASON_LABEL: Record<Failure["reason"], string> = {
   needs_code: "Needs a code sent to you",
   call_limit: "Reached the AI call limit",
 };
-
-function isUnmockedFetchUrlError(err: unknown): boolean {
-  return err instanceof TypeError && /URL/i.test(err.message);
-}
 
 function basename(path: string): string {
   const idx = path.lastIndexOf("/");
@@ -210,10 +208,16 @@ export default function PreparationCard({
   application,
   resumes,
   onRefreshApplication,
+  onJobChange,
+  packageRevision = 0,
 }: {
   application: FullApplication;
   resumes: ResumeSummary[];
   onRefreshApplication: () => void;
+  /** Called with each preparation job the card shows, so the sections below follow it. */
+  onJobChange?: (job: PreparationJob | null) => void;
+  /** Goes up when the package was changed below: an answer saved there settles a question here. */
+  packageRevision?: number;
 }) {
   const id = application.application_id;
   const [prepView, setPrepView] = useState<PreparationView | null>(null);
@@ -227,6 +231,8 @@ export default function PreparationCard({
   const [blockerResumeId, setBlockerResumeId] = useState("");
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [documentDraftOpen, setDocumentDraftOpen] = useState(false);
+  // Bumped after an action so the progress poll starts again even if the action cut one short.
+  const [pollKick, setPollKick] = useState(0);
 
   // Subscribe to preparationStore so dismissing no-AI notice triggers a re-render.
   useTrackedPreparations();
@@ -238,6 +244,14 @@ export default function PreparationCard({
   const latestSeqRef = useRef(0);
   const activePollAbortRef = useRef<AbortController | null>(null);
   const lastJobSnapshotRef = useRef<string | null>(null);
+  // The callbacks and title change with every render of the page above. Reading them through refs
+  // keeps the poll below from being torn down and restarted each time.
+  const onRefreshRef = useRef(onRefreshApplication);
+  onRefreshRef.current = onRefreshApplication;
+  const onJobChangeRef = useRef(onJobChange);
+  onJobChangeRef.current = onJobChange;
+  const titleRef = useRef(application.title);
+  titleRef.current = application.title;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -272,16 +286,17 @@ export default function PreparationCard({
       if (!mountedRef.current || activeIdRef.current !== targetId) return;
       setPrepView(next);
       setPollError(null);
-      setPreparationRecord(targetId, application.title, next.job);
+      setPreparationRecord(targetId, titleRef.current, next.job);
+      onJobChangeRef.current?.(next.job);
       const snapshot = next.job
         ? `${next.job.job_id}|${next.job.status}|${next.job.progress.done}|${next.job.updated_at}`
         : "none";
       if (refreshApp && lastJobSnapshotRef.current !== null && lastJobSnapshotRef.current !== snapshot) {
-        onRefreshApplication();
+        onRefreshRef.current();
       }
       lastJobSnapshotRef.current = snapshot;
     },
-    [application.title, onRefreshApplication],
+    [],
   );
 
   // Initial load on mount / applicationId change (never calls POST start).
@@ -311,7 +326,6 @@ export default function PreparationCard({
       (err: unknown) => {
         if (controller.signal.aborted) return;
         if (!mountedRef.current || activeIdRef.current !== targetId) return;
-        if (isUnmockedFetchUrlError(err) && application.preparation === undefined) return;
         setError(err instanceof Error ? err.message : "Could not load application preparation.");
       },
     );
@@ -323,7 +337,23 @@ export default function PreparationCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Poll GET /preparation every 1.5s while status === "running".
+  const packageRevisionRef = useRef(packageRevision);
+  useEffect(() => {
+    if (packageRevisionRef.current === packageRevision) return;
+    packageRevisionRef.current = packageRevision;
+    const seq = nextRequestSeq();
+    api.preparation(id).then(
+      (next) => {
+        if (seq < latestSeqRef.current) return;
+        latestSeqRef.current = seq;
+        applyPrepView(next, id, { refreshApp: true });
+      },
+      () => undefined, // The card keeps what it shows; its next read catches up.
+    );
+  }, [id, packageRevision, applyPrepView]);
+
+  // Poll GET /preparation every 1.5s while status === "running". The poll goes on until the job
+  // stops running: a failed, slow or cut-short request only delays the next one.
   const isRunning = prepView?.job?.status === "running";
   useEffect(() => {
     if (!isRunning) return;
@@ -339,24 +369,29 @@ export default function PreparationCard({
         const controller = new AbortController();
         activePollAbortRef.current?.abort();
         activePollAbortRef.current = controller;
+        let timedOut = false;
+        const limit = window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, POLL_TIMEOUT_MS);
         const seq = nextRequestSeq();
         api.preparation(targetId, controller.signal).then(
           (next) => {
+            window.clearTimeout(limit);
             if (!active || controller.signal.aborted) return;
-            if (seq < latestSeqRef.current) {
-              if (active) schedule();
-              return;
-            }
-            latestSeqRef.current = seq;
             failures = 0;
-            applyPrepView(next, targetId, { refreshApp: true });
-            if (next.job?.status === "running") {
-              schedule();
+            try {
+              if (seq >= latestSeqRef.current) {
+                latestSeqRef.current = seq;
+                applyPrepView(next, targetId, { refreshApp: true });
+              }
+            } finally {
+              if (next.job?.status === "running") schedule();
             }
           },
           (err: unknown) => {
-            if (!active || controller.signal.aborted) return;
-            if (isUnmockedFetchUrlError(err)) return;
+            window.clearTimeout(limit);
+            if (!active || (controller.signal.aborted && !timedOut)) return;
             failures += 1;
             // A single failed refresh is usually a file briefly in use; report repeated failures.
             if (failures >= 3 && mountedRef.current && activeIdRef.current === targetId) {
@@ -376,7 +411,7 @@ export default function PreparationCard({
       activePollAbortRef.current?.abort();
       activePollAbortRef.current = null;
     };
-  }, [id, isRunning, applyPrepView]);
+  }, [id, isRunning, applyPrepView, pollKick]);
 
   const countdownJob = prepView?.job ?? null;
   const countdownFailure = countdownJob
@@ -456,6 +491,7 @@ export default function PreparationCard({
     } finally {
       if (mountedRef.current && activeIdRef.current === targetId) {
         setBusy(false);
+        setPollKick((count) => count + 1);
       }
     }
   }
@@ -492,6 +528,21 @@ export default function PreparationCard({
   const resumePaidCalls = resume?.paid_calls_expected ?? 0;
 
   const tailorStep = job?.steps.find((s) => s.id === "tailor");
+  // The working résumé is there once the tailor step saved a version, whatever the job is doing now
+  // and whether or not the step is waiting for the student's review.
+  const producedVersion = tailorStep?.produced?.version_id;
+  const workingResume =
+    job?.links.resume_version ??
+    (typeof producedVersion === "string" && producedVersion
+      ? {
+          version_id: producedVersion,
+          label: typeof tailorStep?.produced?.label === "string" ? tailorStep.produced.label : undefined,
+        }
+      : null);
+  const workingResumePending =
+    !workingResume &&
+    job?.status === "running" &&
+    (tailorStep?.status === "pending" || tailorStep?.status === "running");
   const hasTailorSuggestion = job?.suggestions?.some((s) => s.step === "tailor") ?? false;
   const documentSuggestion = job?.suggestions?.find((s) => s.step === "documents") ?? null;
   const wordingReviews = Array.isArray(tailorStep?.produced?.wording_reviews)
@@ -502,7 +553,7 @@ export default function PreparationCard({
   const showResults = Boolean(
     job &&
       (job.status === "ready_for_review" ||
-        job.links.resume_version ||
+        workingResume ||
         job.links.resume_pdf ||
         job.links.document ||
         job.links.answers > 0 ||
@@ -602,17 +653,14 @@ export default function PreparationCard({
             )}
           </div>
 
-          {job.status === "running" && job.links.resume_version && (
+          {workingResume && (
             <div style={{ marginBottom: 10 }}>
-              <Link className="btn btn-small btn-primary" to={`/resumes/${job.links.resume_version.version_id}`}>
+              <Link className="btn btn-small btn-primary" to={`/resumes/${workingResume.version_id}`}>
                 Open working résumé in Studio
               </Link>
             </div>
           )}
-          {job.status === "running" && !job.links.resume_version &&
-            (tailorStep?.status === "pending" || tailorStep?.status === "running") && (
-              <p className="small muted">Working résumé is being prepared…</p>
-            )}
+          {workingResumePending && <p className="small muted">Working résumé is being prepared…</p>}
 
           <ul className="prep-steps">
             {job.steps.map((step) => {
@@ -637,7 +685,7 @@ export default function PreparationCard({
                   <div className="small muted">
                     You changed the résumé while preparation ran, so your version was kept. An AI version is
                     saved.{" "}
-                    <Link to={`/applications/${id}/drafting`}>Review your résumé tailoring</Link>
+                    <Link to={sectionHref(id, "tailoring")}>Review your résumé tailoring</Link>
                   </div>
                 )}
                 {step.id === "documents" && documentSuggestion && (
@@ -715,7 +763,7 @@ export default function PreparationCard({
                   retryDisabled={busy}
                   retryRemaining={retryRemaining}
                   countdownKey={countdownKey}
-                  fillMyselfHref={`/applications/${id}/drafting`}
+                  fillMyselfHref={sectionHref(id, "prepare")}
                   editSourceHref={`/applications/${id}`}
                 />
                 {job.status === "cancelled" && (
@@ -787,7 +835,6 @@ export default function PreparationCard({
                       />
                       <div className="row">
                         <Button
-                          size="small"
                           variant="primary"
                           disabled={busy || !(answersDraft[blocker.id] ?? "").trim()}
                           onClick={() => {
@@ -807,7 +854,6 @@ export default function PreparationCard({
                           Submit answer
                         </Button>
                         <Button
-                          size="small"
                           disabled={busy}
                           onClick={() => {
                             clearAnswerError(blocker.id);
@@ -850,7 +896,6 @@ export default function PreparationCard({
                               ))}
                             </select>
                             <Button
-                              size="small"
                               variant="primary"
                               disabled={busy || !blockerResumeId}
                               onClick={() =>
@@ -859,12 +904,16 @@ export default function PreparationCard({
                             >
                               Use this résumé
                             </Button>
+                            <Link className="btn btn-secondary" to={resumePickerHref(id, job.job_id)}>
+                              Choose from all résumés
+                            </Link>
                           </>
                         ) : (
-                          <Link to="/resumes">Pin a résumé in Résumés</Link>
+                          <Link className="btn btn-primary" to={resumePickerHref(id, job.job_id)}>
+                            Choose a résumé
+                          </Link>
                         )}
                         <Button
-                          size="small"
                           disabled={busy}
                           onClick={() =>
                             void runAction(() =>
@@ -891,19 +940,20 @@ export default function PreparationCard({
                 </p>
               )}
               <ul className="small prep-links">
-                {job.links.resume_version && (job.status !== "running" || wordingReviews.length > 0) && (
+                {workingResume && (job.status !== "running" || wordingReviews.length > 0) && (
                   <li>
                     {job.status !== "running" && (
                       <>
                         Working résumé version:{" "}
-                        <strong>{job.links.resume_version.label ?? job.links.resume_version.version_id}</strong>{" "}
-                        · <Link to={`/resumes/${job.links.resume_version.version_id}`}>Open in Studio</Link>
+                        <strong>{workingResume.label ?? workingResume.version_id}</strong>
                       </>
                     )}
                     {wordingReviews.map((url, idx) => (
                       <span key={url}>
                         {(job.status !== "running" || idx > 0) && " · "}
-                        <Link to={url}>Review wording{wordingReviews.length > 1 ? ` ${idx + 1}` : ""}</Link>
+                        <Link to={inlineWordingHref(id, url)}>
+                          Review wording{wordingReviews.length > 1 ? ` ${idx + 1}` : ""}
+                        </Link>
                       </span>
                     ))}
                   </li>
@@ -919,19 +969,19 @@ export default function PreparationCard({
                 {job.links.document && (
                   <li>
                     Drafted document: <strong>{job.links.document.title ?? "Cover letter"}</strong> ·{" "}
-                    <Link to={`/applications/${id}/drafting`}>Open document draft</Link>
+                    <Link to={sectionHref(id, "documents")}>Open document draft</Link>
                   </li>
                 )}
                 {(job.links.answers > 0 || job.links.package_hash || answersStep?.status === "done") && (
                   <li>
                     Form package: {job.links.answers} answer{job.links.answers === 1 ? "" : "s"} ·{" "}
-                    <Link to={`/applications/${id}/drafting`}>Review answers in draft view</Link>
+                    <Link to={sectionHref(id, "answers")}>Review answers</Link>
                   </li>
                 )}
                 {job.links.unscanned && (
                   <li className="muted">
                     Form was not scanned automatically.{" "}
-                    <Link to={`/applications/${id}/drafting`}>Scan form in draft view</Link>
+                    <Link to={sectionHref(id, "form")}>Scan the form</Link>
                   </li>
                 )}
               </ul>
@@ -967,7 +1017,6 @@ export default function PreparationCard({
                             </select>
                           </Field>
                           <Button
-                            size="small"
                             variant="primary"
                             disabled={busy || !selectedVersionId}
                             onClick={() =>
@@ -979,10 +1028,16 @@ export default function PreparationCard({
                           >
                             Tailor from this résumé
                           </Button>
+                          <Link className="btn btn-secondary" to={resumePickerHref(id, job.job_id)}>
+                            Choose from all résumés
+                          </Link>
                         </div>
                       ) : (
                         <p className="small muted" style={{ margin: 0 }}>
-                          No pinned résumé versions yet. <Link to="/resumes">Pin a résumé in Résumés</Link>
+                          No résumé is pinned as a starting point yet.{" "}
+                          <Link className="btn btn-primary" to={resumePickerHref(id, job.job_id)}>
+                            Choose a résumé
+                          </Link>
                         </p>
                       )}
                     </div>

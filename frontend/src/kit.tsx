@@ -1,5 +1,6 @@
 // The small shared component kit: every section builds from these.
-import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useLocation } from "react-router";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -21,6 +22,48 @@ export function Card({ title, actions, children }: { title?: ReactNode; actions?
       )}
       {children}
     </section>
+  );
+}
+
+/**
+ * A card that can be folded. It starts folded when `done` is true and open otherwise. It opens
+ * again when it stops being done, and when a link points to `#id`. Only the student folds an open
+ * one: the last required answer being typed must not close the section around it.
+ */
+export function Section({
+  id,
+  title,
+  note,
+  done = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  note?: ReactNode;
+  done?: boolean;
+  children: ReactNode;
+}) {
+  const { hash, key } = useLocation();
+  const [open, setOpen] = useState(!done);
+  useEffect(() => {
+    if (!done) setOpen(true);
+  }, [done]);
+  useEffect(() => {
+    if (hash === `#${id}`) setOpen(true);
+  }, [hash, key, id]);
+  return (
+    <details
+      id={id}
+      className="card section"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary className="disclosure-summary">
+        <h2 className="section-title">{title}</h2>
+        {note && <span className="section-note">{note}</span>}
+      </summary>
+      <div className="section-body">{children}</div>
+    </details>
   );
 }
 

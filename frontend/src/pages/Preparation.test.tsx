@@ -8,7 +8,6 @@ import { resetDraftStore } from "../draftStore";
 import { setPreparationRecord } from "../preparationStore";
 import ApplicationPage from "./ApplicationPage";
 import Applications from "./Applications";
-import DraftApplication from "./DraftApplication";
 import Home from "./Home";
 
 vi.mock("./Studio", () => ({ default: () => null }));
@@ -121,6 +120,8 @@ function makeApp(overrides: Partial<FullApplication> = {}): FullApplication {
     ...overrides,
   };
 }
+
+const wordingReview = { version_id: "ver_tailored", resume_name: "Hardware", version: "Tailored", section: null, pages_now: 1, rows: [] };
 
 describe("one-click application preparation", () => {
   it("starts from a role on Home, navigates straight to ApplicationPage, and shows preparation without a second start call", async () => {
@@ -666,17 +667,18 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    const studioLink = await screen.findByRole("link", { name: "Open in Studio" });
+    // The tailored version ended needing review, and its link is there all the same.
+    const studioLink = await screen.findByRole("link", { name: "Open working résumé in Studio" });
     expect(studioLink.getAttribute("href")).toBe("/resumes/ver_tailored");
     expect(screen.getByText(/Hardware · Tailored/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Hardware Tailored.pdf" }).getAttribute("href")).toContain(
       encodeURIComponent("applications/acme/Hardware Tailored.pdf"),
     );
     expect(screen.getByRole("link", { name: "Open document draft" }).getAttribute("href")).toBe(
-      `/applications/${APP_ID}/drafting`,
+      `/applications/${APP_ID}#documents`,
     );
-    expect(screen.getByRole("link", { name: "Review answers in draft view" }).getAttribute("href")).toBe(
-      `/applications/${APP_ID}/drafting`,
+    expect(screen.getByRole("link", { name: "Review answers" }).getAttribute("href")).toBe(
+      `/applications/${APP_ID}#answers`,
     );
     expect(screen.getByText(/5 answers/)).toBeTruthy();
     expect(screen.getAllByText("Needs review")).toHaveLength(2);
@@ -871,7 +873,7 @@ describe("one-click application preparation", () => {
     expect(screen.getByText("Needs input (2)")).toBeTruthy();
   });
 
-  it("refreshes DraftApplication when preparation advances without clobbering unsaved typing", async () => {
+  it("refreshes the drafting part of the application page when preparation advances without clobbering unsaved typing", async () => {
     vi.useFakeTimers();
     const url = "https://company.example/apply";
     const fieldBase = {
@@ -950,9 +952,12 @@ describe("one-click application preparation", () => {
     let prepPoll = 0;
     let draftAdvanced = false;
     const fetchSpy = vi.fn(async (path: string) => {
+      if (path === "/api/studio/resumes") return Response.json([]);
+      if (path === `/api/applications/${APP_ID}`) return Response.json(makeApp());
       if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
       if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
       if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+      if (path.endsWith("/form-map")) return Response.json({ map: null });
       if (path.endsWith("/preparation")) {
         prepPoll += 1;
         if (prepPoll >= 2) {
@@ -966,9 +971,9 @@ describe("one-click application preparation", () => {
     vi.stubGlobal("fetch", fetchSpy);
 
     render(
-      <MemoryRouter initialEntries={[`/applications/${APP_ID}/drafting`]}>
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
         <Routes>
-          <Route path="/applications/:applicationId/drafting" element={<DraftApplication />} />
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
         </Routes>
       </MemoryRouter>,
     );
@@ -978,6 +983,11 @@ describe("one-click application preparation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
 
     const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
     const expBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ });
@@ -1239,7 +1249,7 @@ describe("one-click application preparation", () => {
     ).toBeTruthy();
     expect(
       within(tailorItem as HTMLElement).getByRole("link", { name: "Review your résumé tailoring" }).getAttribute("href"),
-    ).toBe(`/applications/${APP_ID}/drafting`);
+    ).toBe(`/applications/${APP_ID}#tailoring`);
     first.unmount();
     resetDraftStore();
 
@@ -1894,7 +1904,7 @@ describe("one-click application preparation", () => {
       }
       if (actions.includes("fill_myself")) {
         expect(screen.getByRole("link", { name: "Fill myself" }).getAttribute("href")).toBe(
-          `/applications/${APP_ID}/drafting`,
+          `/applications/${APP_ID}#prepare`,
         );
       } else {
         expect(screen.queryByRole("link", { name: "Fill myself" })).toBeNull();
@@ -1969,7 +1979,8 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText("Application form")).toBeTruthy();
-    expect(screen.getByText(/2 steps/)).toBeTruthy();
+    expect(screen.getByText("2 steps read")).toBeTruthy();
+    expect(screen.getByText(/Read from .* · 2 steps/)).toBeTruthy();
     expect(screen.getByText("Step 1: Your details")).toBeTruthy();
     expect(screen.getByText("Step 2")).toBeTruthy();
     expect(screen.getByText("Reached with “Next”.")).toBeTruthy();
@@ -2177,5 +2188,206 @@ describe("one-click application preparation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume unfinished work (2 steps)" }));
     await waitFor(() => expect(retryBodies).toHaveLength(1));
     expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
+  });
+
+  describe("choosing the starting résumé", () => {
+    const JOB_ID = "prep_0123456789abcdef";
+    const resumeBlocker = {
+      id: "resume",
+      kind: "resume" as const,
+      field_id: null,
+      label: "Choose a starting résumé",
+      message: "Pin a résumé version in Résumés, then choose it here, or prepare the résumé yourself.",
+      resolved: false,
+      resolution: null,
+    };
+    const waiting = () =>
+      makeJob({
+        status: "waiting_for_student",
+        active: false,
+        steps: makeSteps({
+          posting: { status: "done" },
+          form_scan: { status: "done" },
+          resume_choice: { status: "blocked" },
+        }),
+        blockers: [resumeBlocker],
+        questions: [resumeBlocker],
+      });
+    const version = (id: string, pinned: boolean) => ({
+      id,
+      name: "Base v1",
+      template: "classic",
+      updated_at: "2026-12-01",
+      pinned,
+      used_by: [],
+    });
+    const library = (pinned: boolean) => [
+      { id: "res_1", name: "Hardware", archived: false, created_at: "2026-12-01", updated_at: "2026-12-01", versions: [version("ver_1", pinned)] },
+    ];
+    const renderPage = (pinned: boolean, chosen: { version_id: string; job_id?: string }[] = []) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (url === "/api/studio/resumes") return Response.json(library(pinned));
+          if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+          if (url === `/api/applications/${APP_ID}/preparation`) {
+            return Response.json({ job: waiting(), auto_prepare: true, ai_connected: true });
+          }
+          if (url === `/api/applications/${APP_ID}/preparation/resume-choice` && init?.method === "POST") {
+            chosen.push(JSON.parse(String(init.body)));
+            return Response.json({ job: makeJob(), auto_prepare: true, ai_connected: true });
+          }
+          return Response.json({});
+        }),
+      );
+      render(
+        <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+          <Routes>
+            <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    };
+
+    it("sends a student with no pinned résumé to a list where a click selects, not opens", async () => {
+      renderPage(false);
+      const choose = await screen.findByRole("link", { name: "Choose a résumé" });
+      expect(choose.getAttribute("href")).toBe(`/resumes?pick=${APP_ID}&job=${JOB_ID}`);
+      expect(choose.className).not.toContain("btn-small");
+      expect(screen.queryByRole("link", { name: /Pin a résumé in Résumés/ })).toBeNull();
+    });
+
+    it("offers a normal-size Use this résumé for a pinned one, and the full list as another way", async () => {
+      const chosen: { version_id: string; job_id?: string }[] = [];
+      renderPage(true, chosen);
+      const use = await screen.findByRole("button", { name: "Use this résumé" });
+      expect(use.className).toContain("btn-normal");
+      expect(use.className).not.toContain("btn-small");
+      expect(screen.getByRole("link", { name: "Choose from all résumés" }).getAttribute("href")).toBe(
+        `/resumes?pick=${APP_ID}&job=${JOB_ID}`,
+      );
+      fireEvent.click(use);
+      await waitFor(() => expect(chosen).toEqual([{ version_id: "ver_1", job_id: JOB_ID }]));
+    });
+  });
+
+  describe("the working résumé link", () => {
+    const tailored = {
+      status: "done" as const,
+      needs_review: true,
+      message: "Saved a new tailored résumé version. Your original is unchanged. 2 wording change(s) are waiting for your review.",
+      produced: { version_id: "ver_tailored", label: "Hardware · Tailored", wording_reviews: ["/review/wording?request=r1&version=ver_tailored"] },
+    };
+    const link = { version_id: "ver_tailored", label: "Hardware · Tailored" };
+    const serveJob = (job: PreparationJob) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url === "/api/studio/resumes") return Response.json([]);
+          if (url.startsWith("/api/studio/review")) return Response.json(wordingReview);
+          if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+          if (url === `/api/applications/${APP_ID}/preparation`) {
+            return Response.json({ job, auto_prepare: true, ai_connected: true });
+          }
+          return Response.json({});
+        }),
+      );
+      render(
+        <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+          <Routes>
+            <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    };
+    const steps = makeSteps({
+      posting: { status: "done" },
+      form_scan: { status: "done" },
+      resume_choice: { status: "done" },
+      tailor: tailored,
+      documents: { status: "running" },
+    });
+
+    it.each(["running", "waiting_for_student", "ready_for_review", "paused"] as const)(
+      "is there when the tailor step is done and needs review, while the job is %s",
+      async (status) => {
+        serveJob(makeJob({ status, active: status === "running", steps, links: { ...makeJob().links, resume_version: link } }));
+        const open = await screen.findByRole("link", { name: "Open working résumé in Studio" });
+        expect(open.getAttribute("href")).toBe("/resumes/ver_tailored");
+        expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+      },
+    );
+
+    it("comes from the finished tailor step even if the job's links lack it", async () => {
+      serveJob(makeJob({ steps }));
+      expect((await screen.findByRole("link", { name: "Open working résumé in Studio" })).getAttribute("href")).toBe(
+        "/resumes/ver_tailored",
+      );
+      expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+    });
+
+    it("says it is being prepared only while the tailor step has not produced one", async () => {
+      serveJob(
+        makeJob({
+          steps: makeSteps({
+            posting: { status: "done" },
+            form_scan: { status: "done" },
+            resume_choice: { status: "done" },
+            tailor: { status: "running" },
+          }),
+        }),
+      );
+      expect(await screen.findByText("Working résumé is being prepared…")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Open working résumé in Studio" })).toBeNull();
+    });
+
+    it("keeps polling after an action cuts a poll short, so the link appears when the tailor step finishes", async () => {
+      vi.useFakeTimers();
+      const running = makeJob();
+      const finished = makeJob({ steps, links: { ...running.links, resume_version: link }, updated_at: "2026-12-15T10:00:30Z" });
+      let reads = 0;
+      let cancels = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (url === "/api/studio/resumes") return Response.json([]);
+          if (url.startsWith("/api/studio/review")) return Response.json(wordingReview);
+          if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+          if (url === `/api/applications/${APP_ID}/preparation/cancel` && init?.method === "POST") {
+            cancels += 1;
+            // Same job, same time stamp: nothing in it makes the page above load again.
+            return Response.json({ job: { ...running, cancel_requested: true }, auto_prepare: true, ai_connected: true });
+          }
+          if (url === `/api/applications/${APP_ID}/preparation`) {
+            reads += 1;
+            if (reads === 2) return new Promise<Response>(() => undefined); // a poll still out when Cancel is clicked
+            return Response.json({ job: reads === 1 ? running : finished, auto_prepare: true, ai_connected: true });
+          }
+          return Response.json({});
+        }),
+      );
+      render(
+        <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+          <Routes>
+            <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await act(async () => {});
+      expect(screen.getByText("Working résumé is being prepared…")).toBeTruthy();
+      await advance(1500);
+      expect(reads).toBe(2);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await advance(0);
+      expect(cancels).toBe(1);
+      await advance(1500);
+      await advance(1500);
+      expect(reads).toBeGreaterThanOrEqual(3);
+      expect(screen.getByRole("link", { name: "Open working résumé in Studio" }).getAttribute("href")).toBe(
+        "/resumes/ver_tailored",
+      );
+      expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+    });
   });
 });
