@@ -1,0 +1,732 @@
+"""Find roles and companies for the student: the shared search contract and the local search.
+
+A search reads what is already in the selected workspace: the collected roles, the
+postings the student added, the companies saved in Outreach and the companies an
+earlier web search surfaced. It never creates a company, job or application.
+
+The contract, agreed once for every entry point (Opportunities, Outreach and the
+Assistant):
+
+- **Search**: a run ID, the explicit filters, the profile-derived defaults and where
+  each came from, the term, the mode and the status of each source.
+- **Result**: a stable role or company ID, its kind, employer, official and source
+  URLs, the observed date and the evidence for location, size and work. Roles also
+  carry term, pay with its units, deadline and opening status when a source states
+  them. Anything no source states is `unknown`.
+- **Fit**: see `fit.py`. Company-only observations describe relevance, never job
+  eligibility.
+- **Saved idea**: see `ideas.py`.
+
+Public page facts and private matches are kept apart: public facts in
+`finder/public.json`, a run's private matches only in its own run file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import threading
+from collections.abc import Callable, Iterable
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from student_workspace.state import (
+    WorkspaceStateError,
+    atomic_json,
+    read_json,
+    require_workspace,
+    state_file,
+    utc_now,
+    workspace_lock,
+)
+
+from .availability import ENGAGEMENT_TYPES
+from .config import COLLECTOR_STATE
+from .urlnorm import normalize_url
+
+FOLDER = f"{COLLECTOR_STATE}/finder"
+RUN_ID = re.compile(r"^find_[0-9a-f]{16}$")
+Kind = Literal["role", "company"]
+Mode = Literal["local", "combined"]
+Keyword = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
+
+# Sites that need a sign-in or only repeat other sites' postings; their pages are never read.
+GATED_DOMAINS = frozenset(
+    {
+        "linkedin.com",
+        "indeed.com",
+        "glassdoor.com",
+        "joinhandshake.com",
+        "handshake.com",
+        "ziprecruiter.com",
+        "monster.com",
+        "simplyhired.com",
+        "facebook.com",
+        "instagram.com",
+        "x.com",
+        "twitter.com",
+    }
+)
+OPENING_STATES = ("verified-opening", "listed", "no-opening-found", "closed", "unknown")
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _both() -> list[Kind]:
+    return ["role", "company"]
+
+
+class Filters(Record):
+    """What the student is looking for. Every field is shown and editable before a search."""
+
+    location: Short | None = None
+    term: Short | None = None
+    interests: list[Keyword] = Field(default_factory=list, max_length=12)
+    category: Short | None = None
+    kinds: list[Kind] = Field(default_factory=lambda: _both(), min_length=1, max_length=2)
+    engagement: list[str] = Field(default_factory=list, max_length=len(ENGAGEMENT_TYPES))
+    smaller_companies: bool = False
+    hands_on: bool = False
+    include_closed: bool = False
+
+
+class Limits(Record):
+    """Run limits. Defaults follow the original design; the hard ceilings can't be exceeded."""
+
+    searches: int = Field(default=6, ge=1, le=15)
+    hits_per_search: int = Field(default=10, ge=1, le=10)
+    candidates: int = Field(default=40, ge=1, le=100)
+    companies: int = Field(default=10, ge=1, le=25)
+    pages_per_company: int = Field(default=6, ge=1, le=10)
+    excerpt_chars: int = Field(default=8000, ge=500, le=8000)
+    fallback_companies: int = Field(default=3, ge=0, le=10)
+    tool_calls: int = Field(default=100, ge=1, le=250)
+
+
+class SearchRequest(Record):
+    # The student's own words stay in the workspace; they are never sent to a search service.
+    text: Annotated[str, StringConstraints(max_length=2000)] = ""
+    filters: Filters
+    mode: Mode = "local"
+    limits: Limits = Limits()
+
+
+# ---------- interpreting a request ----------
+
+_SEASONS = ("spring", "summer", "fall", "autumn", "winter")
+_LOCATION = re.compile(
+    r"\b(?:near|in|around|based in)\s+((?:[A-Z][\w.'-]*)(?:\s+[A-Z][\w.'-]*){0,3})(?=$|[\s,.;!?])"
+)
+_NOT_PLACES = {"My", "The", "A", "An", "Summer", "Spring", "Fall", "Winter", "Autumn", "June", "July"}
+_CATEGORIES = (
+    "engineering",
+    "research",
+    "design",
+    "marketing",
+    "finance",
+    "software",
+    "hardware",
+    "operations",
+    "data",
+    "biology",
+    "chemistry",
+    "education",
+    "policy",
+)
+
+
+def resolve_term(text: str, today: date) -> tuple[str | None, str | None]:
+    """A season and year, and a visible note when a relative date was resolved."""
+    lowered = text.lower()
+    explicit = re.search(r"\b(spring|summer|fall|autumn|winter)\s+(20\d\d)\b", lowered)
+    if explicit:
+        season = "fall" if explicit.group(1) == "autumn" else explicit.group(1)
+        return f"{season} {explicit.group(2)}", None
+    relative = re.search(r"\b(this|next|coming)\s+(spring|summer|fall|autumn|winter)\b", lowered)
+    if not relative:
+        return None, None
+    season = "fall" if relative.group(2) == "autumn" else relative.group(2)
+    start = {"spring": 3, "summer": 6, "fall": 9, "winter": 12}[season]
+    year = today.year if today.month <= start else today.year + 1
+    if relative.group(1) == "next" and today.month <= start:
+        year += 1
+    term = f"{season} {year}"
+    return term, f'"{relative.group(0)}" read as {term.capitalize()}.'
+
+
+def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[str, Any]:
+    """Editable filters from the request, with profile defaults labeled as such.
+
+    The student's home town is never assumed to be where they want to work: only a
+    place they name, or a region they chose in their screening profile, is used.
+    """
+    profile = profile or {}
+    origins: dict[str, str] = {}
+    notes: list[str] = []
+    location = next(
+        (
+            match.group(1)
+            for match in _LOCATION.finditer(text)
+            if match.group(1).split()[0] not in _NOT_PLACES
+        ),
+        None,
+    )
+    if location:
+        origins["location"] = "request"
+    elif re.search(r"\bremote\b", text, re.I):
+        location, origins["location"] = "Remote", "request"
+    else:
+        regions = [region["label"] for region in profile.get("location_regions") or []]
+        if regions:
+            location, origins["location"] = regions[0], "profile"
+            notes.append(
+                f"Using {regions[0]} from your opportunity profile. Change it if you want elsewhere."
+            )
+    term, note = resolve_term(text, today)
+    if term:
+        origins["term"] = "request"
+    if note:
+        notes.append(note)
+    interests: list[str] = []
+    named = re.search(r"\brelated to ([\w ,/+-]{3,80}?)(?:[.?!]|$| even| near| in )", text, re.I)
+    if named and "my interests" not in named.group(1).lower():
+        interests = [part.strip() for part in re.split(r",|/| and ", named.group(1)) if part.strip()]
+        origins["interests"] = "request"
+    elif re.search(r"\bmy interests\b", text, re.I) or not text.strip():
+        interests = list(profile.get("interest_keywords") or [])[:12]
+        if interests:
+            origins["interests"] = "profile"
+    lowered = text.lower()
+    category = next((word for word in _CATEGORIES if re.search(rf"\b{word}\b", lowered)), None)
+    kinds: list[str] = ["role"]
+    if re.search(r"\bcompan(?:y|ies)\b|\bstartups?\b|\beven if\b|\bnot posted\b|\bprospects?\b", lowered):
+        kinds.append("company")
+    engagement = [kind for kind in ("internship", "co-op", "research", "fellowship") if kind in lowered]
+    filters = Filters(
+        location=location,
+        term=term,
+        interests=interests,
+        category=category,
+        kinds=kinds,  # type: ignore[arg-type]
+        engagement=engagement,
+        smaller_companies=bool(re.search(r"\bsmall(?:er)?\s+compan|\bstartups?\b", lowered)),
+        hands_on=bool(re.search(r"\bhands[- ]on\b", lowered)),
+    )
+    question = None
+    if filters.location is None:
+        question = "Where should I look? Name a city or region, or say remote."
+    elif not filters.interests and filters.category is None:
+        question = "What kind of work should I look for?"
+    return {"filters": filters.model_dump(), "origins": origins, "notes": notes, "question": question}
+
+
+# ---------- the corpus ----------
+
+
+def _registrable(host: str) -> str:
+    parts = host.lower().strip(".").split(".")
+    if parts and parts[0] == "www":
+        parts = parts[1:]
+    if len(parts) > 2 and parts[-2] in {"co", "com", "ac", "org", "net", "edu"} and len(parts[-1]) == 2:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def domain_of(url: str | None) -> str:
+    if not url:
+        return ""
+    return _registrable(urlsplit(url).hostname or "")
+
+
+def company_id(domain: str, name: str = "") -> str:
+    """A company's stable ID: its website's domain, or its name when no website is known."""
+    key = domain or "name:" + re.sub(r"\W+", " ", name.lower()).strip()
+    return "co_" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def gated(url: str) -> bool:
+    return domain_of(url) in GATED_DOMAINS
+
+
+def _first(*values: Any) -> Any:
+    return next((value for value in values if value not in (None, "", [])), None)
+
+
+def _pay(text: Any) -> dict[str, Any] | None:
+    """Pay only as the source states it, with its unit; nothing is estimated."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    match = re.search(r"\b(?:per|an|/)\s*(hour|hr|year|yr|month|week)\b", text, re.I)
+    unit = {"hr": "hour", "yr": "year"}.get(match.group(1).lower(), match.group(1).lower()) if match else None
+    return {"text": text.strip()[:200], "unit": unit}
+
+
+def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
+    provenance = [row for row in candidate.get("provenance") or [] if isinstance(row, dict)]
+    official = _first(candidate.get("official_url"), candidate.get("canonical_url"))
+    source_url = _first(*(row.get("source_url") for row in provenance), official)
+    observed = _first(
+        *(row.get("last_seen") for row in provenance),
+        candidate.get("last_seen"),
+        candidate.get("observed_at"),
+    )
+    state = candidate.get("application_state")
+    if candidate.get("active") is False or state == "closed":
+        opening = "closed"
+    elif candidate.get("opening") in OPENING_STATES:
+        opening = candidate["opening"]
+    else:
+        opening = "listed"
+    employer = candidate.get("organization") or "Unknown organization"
+    return {
+        "id": candidate["opportunity_id"],
+        "kind": "role",
+        "origin": origin,
+        "employer": employer,
+        "company_id": company_id(domain_of(official), employer),
+        "title": candidate.get("title") or "Untitled",
+        "official_url": official,
+        "source_url": source_url,
+        "source": _first(*(row.get("source_id") for row in provenance), origin),
+        "observed_at": observed,
+        "evidence": {
+            "location": {"value": candidate.get("location_text") or "unknown", "source": source_url},
+            "size": {"value": candidate.get("company_size") or "unknown", "source": None},
+            "work": {
+                "value": (candidate.get("description_excerpt") or candidate.get("requirements_text") or "")[
+                    :400
+                ]
+                or "unknown",
+                "source": source_url,
+            },
+        },
+        "term": candidate.get("season") or "unknown",
+        "pay": _pay(candidate.get("compensation_text")),
+        "deadline": candidate.get("stated_deadline") or candidate.get("deadline") or "unknown",
+        "opening": opening,
+        "engagement": candidate.get("engagement_type") or "unknown",
+        "requirements_text": candidate.get("requirements_text") or "",
+    }
+
+
+def company_result(company: dict[str, Any], *, origin: str) -> dict[str, Any]:
+    website = company.get("website") or company.get("official_url") or None
+    name = company.get("name") or company.get("employer") or "Unknown company"
+    return {
+        "id": company.get("id")
+        if str(company.get("id", "")).startswith("co_")
+        else company_id(domain_of(website), name),
+        "kind": "company",
+        "origin": origin,
+        "employer": name,
+        "company_id": company_id(domain_of(website), name),
+        "title": None,
+        "official_url": website,
+        "source_url": company.get("source_url") or website,
+        "source": origin,
+        "observed_at": company.get("observed_at"),
+        "evidence": {
+            "location": {"value": company.get("location") or "unknown", "source": company.get("source_url")},
+            "size": {"value": company.get("size") or "unknown", "source": company.get("size_source")},
+            "work": {
+                "value": (company.get("work") or "")[:400] or "unknown",
+                "source": company.get("work_source") or company.get("source_url"),
+            },
+        },
+        "opening": company.get("opening") if company.get("opening") in OPENING_STATES else "unknown",
+        "contact": company.get("contact"),
+        "pages": company.get("pages") or [],
+        "outreach_id": company.get("outreach_id"),
+    }
+
+
+class Corpus(BaseModel):
+    """What a local search reads; tests pass a synthetic corpus."""
+
+    roles: list[dict[str, Any]] = Field(default_factory=list)
+    companies: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def workspace_corpus(root: Path) -> Corpus:
+    from . import outreach
+    from .adding import collected, with_added
+
+    try:
+        roles = with_added(root, collected(root))
+    except WorkspaceStateError:
+        roles = []
+    companies = [
+        {
+            "name": company.name,
+            "website": company.website,
+            "location": company.location,
+            "outreach_id": str(company.id),
+            "origin": "outreach",
+        }
+        for company in outreach.load(root).companies
+    ]
+    companies += [{**item, "origin": "web"} for item in public_facts(root)["companies"].values()]
+    return Corpus(roles=roles, companies=companies)
+
+
+# ---------- matching ----------
+
+
+def _words(value: str) -> list[str]:
+    return [word for word in re.split(r"[^a-z0-9+#]+", value.lower()) if word]
+
+
+def _location_terms(location: str) -> list[str]:
+    # A city name, its common short form and its state or region, all matched as whole words.
+    parts = [part.strip() for part in re.split(r",", location) if part.strip()]
+    terms = [location.strip(), *parts]
+    known = {"los angeles": ["la", "los angeles", "southern california", "socal"], "new york": ["nyc"]}
+    for name, extra in known.items():
+        if name in location.lower():
+            terms += extra
+    return list(dict.fromkeys(term.lower() for term in terms))
+
+
+def location_match(location: str | None, text: str) -> str:
+    """`match`, `mismatch` or `unknown` for a stated place against the requested one."""
+    if not location:
+        return "match"
+    text = (text or "").lower().strip()
+    if not text or text == "unknown":
+        return "unknown"
+    if location.lower() == "remote":
+        return "match" if "remote" in text else "mismatch"
+    if any(re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", text) for term in _location_terms(location)):
+        return "match"
+    if "remote" in text:
+        return "match"
+    return "mismatch"
+
+
+def term_match(term: str | None, season: Any) -> str:
+    if not term:
+        return "match"
+    if not isinstance(season, str) or not season or season == "unknown":
+        return "unknown"
+    wanted = term.lower().replace(" ", "-")
+    return "match" if season.lower().replace(" ", "-") == wanted else "mismatch"
+
+
+def interest_hits(interests: Iterable[str], *texts: Any) -> list[str]:
+    body = " ".join(str(text or "") for text in texts).lower()
+    hits = []
+    for interest in interests:
+        words = _words(interest)
+        if words and all(re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", body) for word in words):
+            hits.append(interest)
+    return hits
+
+
+def _role_text(candidate: dict[str, Any]) -> list[Any]:
+    return [
+        candidate.get("title"),
+        candidate.get("requirements_text"),
+        candidate.get("description_excerpt"),
+        candidate.get("organization"),
+    ]
+
+
+def local_search(filters: Filters, corpus: Corpus, *, dismissed: Iterable[str] = ()) -> dict[str, Any]:
+    """Roles and companies in the workspace that fit the filters, with what was excluded and why."""
+    dismissed = set(dismissed)
+    excluded: dict[str, int] = {}
+    results: list[dict[str, Any]] = []
+    seen_urls: dict[str, str] = {}
+    seen_ids: set[str] = set()
+    duplicates = 0
+
+    def exclude(reason: str) -> None:
+        excluded[reason] = excluded.get(reason, 0) + 1
+
+    if "role" in filters.kinds:
+        for candidate in corpus.roles:
+            identifier = candidate.get("opportunity_id")
+            if not isinstance(identifier, str):
+                continue
+            url = normalize_url(
+                str(_first(candidate.get("official_url"), candidate.get("canonical_url")) or "")
+            )
+            if (
+                identifier in seen_ids
+                or (url and url in seen_urls)
+                or candidate.get("duplicate_state")
+                in {
+                    "duplicate",
+                    "probable-duplicate",
+                }
+            ):
+                duplicates += 1
+                continue
+            seen_ids.add(identifier)
+            if url:
+                seen_urls[url] = identifier
+            if identifier in dismissed:
+                exclude("dismissed")
+                continue
+            result = role_result(candidate, origin="added" if candidate.get("added") else "collected")
+            if result["opening"] == "closed" and not filters.include_closed:
+                exclude("closed")
+                continue
+            place = location_match(filters.location, candidate.get("location_text") or "")
+            if place == "mismatch":
+                exclude("outside the location")
+                continue
+            if filters.engagement and candidate.get("engagement_type") not in {
+                *filters.engagement,
+                "unknown",
+                None,
+            }:
+                exclude("another kind of opportunity")
+                continue
+            when = term_match(filters.term, candidate.get("season"))
+            if when == "mismatch":
+                exclude("another term")
+                continue
+            hits = interest_hits(filters.interests, *_role_text(candidate))
+            category = bool(filters.category) and bool(
+                interest_hits([filters.category or ""], *_role_text(candidate))
+            )
+            if (filters.interests or filters.category) and not hits and not category:
+                exclude("no match for the interests")
+                continue
+            result["matched"] = {"interests": hits, "location": place, "term": when}
+            results.append(result)
+    if "company" in filters.kinds:
+        by_id: dict[str, dict[str, Any]] = {}
+        for company in corpus.companies:
+            result = company_result(company, origin=company.get("origin", "outreach"))
+            if result["id"] in dismissed:
+                exclude("dismissed")
+                continue
+            if result["id"] in by_id:
+                # A company saved in Outreach and surfaced by a search is one company.
+                by_id[result["id"]]["outreach_id"] = (
+                    by_id[result["id"]]["outreach_id"] or result["outreach_id"]
+                )
+                duplicates += 1
+                continue
+            place = location_match(filters.location, result["evidence"]["location"]["value"])
+            if place == "mismatch":
+                exclude("outside the location")
+                continue
+            hits = interest_hits(filters.interests, result["evidence"]["work"]["value"], result["employer"])
+            if filters.interests and not hits and result["origin"] != "outreach":
+                exclude("no match for the interests")
+                continue
+            result["matched"] = {"interests": hits, "location": place, "term": "match"}
+            by_id[result["id"]] = result
+        results += by_id.values()
+    return {"results": results, "excluded": excluded, "duplicates": duplicates}
+
+
+def explain_empty(filters: Filters, counts: dict[str, int], excluded: dict[str, int]) -> str:
+    """What was searched when nothing came back, so an empty list is never a silent answer."""
+    looked = []
+    if "role" in filters.kinds:
+        looked.append(f"{counts.get('roles', 0)} collected or added roles")
+    if "company" in filters.kinds:
+        looked.append(f"{counts.get('companies', 0)} saved or surfaced companies")
+    wanted = [
+        value
+        for value in (
+            ", ".join(filters.interests) or filters.category,
+            filters.location and f"near {filters.location}",
+            filters.term,
+        )
+        if value
+    ]
+    text = "I searched " + " and ".join(looked or ["nothing"])
+    if wanted:
+        text += " for " + ", ".join(wanted)
+    text += "."
+    if excluded:
+        text += (
+            " Left out: " + ", ".join(f"{count} {reason}" for reason, count in sorted(excluded.items())) + "."
+        )
+    return text
+
+
+# ---------- private state: runs, decisions and public facts ----------
+
+
+def _file(root: Path, name: str, *, create: bool = False) -> Path:
+    return state_file(root, FOLDER, name, create=create)
+
+
+def public_facts(root: Path) -> dict[str, Any]:
+    """Facts public pages stated, by company ID. No profile data or match is stored here."""
+    return read_json(_file(root, "public.json"), {"companies": {}, "roles": {}})
+
+
+def save_public_facts(root: Path, update: Callable[[dict[str, Any]], None]) -> None:
+    with workspace_lock(root, "finder-public"):
+        facts = public_facts(root)
+        update(facts)
+        atomic_json(_file(root, "public.json", create=True), facts)
+
+
+def decisions(root: Path) -> dict[str, Any]:
+    return read_json(_file(root, "decisions.json"), {"dismissed": {}, "surfaced": {}})
+
+
+def set_dismissed(root: Path, identifier: str, dismissed: bool) -> dict[str, Any]:
+    if not re.fullmatch(r"(?:opp|co)_[0-9a-f]{16,32}", identifier):
+        raise WorkspaceStateError("Choose a result from the list.")
+    with workspace_lock(root, "finder-decisions"):
+        state = decisions(root)
+        if dismissed:
+            state["dismissed"][identifier] = utc_now()
+        else:
+            state["dismissed"].pop(identifier, None)
+        atomic_json(_file(root, "decisions.json", create=True), state)
+    return state
+
+
+def remember_surfaced(root: Path, results: list[dict[str, Any]]) -> dict[str, bool]:
+    """Remember surfaced companies and roles apart from saved ones; return which roles are new."""
+    new: dict[str, bool] = {}
+    now = utc_now()
+    with workspace_lock(root, "finder-decisions"):
+        state = decisions(root)
+        surfaced = state.setdefault("surfaced", {})
+        for result in results:
+            entry = surfaced.setdefault(result["company_id"], {"first_seen": now, "roles": []})
+            entry["last_seen"] = now
+            if result["kind"] == "role":
+                new[result["id"]] = result["id"] not in entry["roles"] and bool(entry.get("searched"))
+                if result["id"] not in entry["roles"]:
+                    entry["roles"].append(result["id"])
+            entry["searched"] = True
+        atomic_json(_file(root, "decisions.json", create=True), state)
+    return new
+
+
+def _run_path(root: Path, run_id: str, *, create: bool = False) -> Path:
+    if not RUN_ID.fullmatch(run_id):
+        raise WorkspaceStateError("That search can't be found. Start it again.")
+    return state_file(root, FOLDER + "/runs", run_id + ".json", create=create)
+
+
+def read_run(root: Path, run_id: str) -> dict[str, Any]:
+    run = read_json(_run_path(root, run_id), {})
+    if not run:
+        raise WorkspaceStateError("That search can't be found. Start it again.")
+    return run
+
+
+_CANCELLED: set[str] = set()
+_CANCEL_LOCK = threading.Lock()
+
+
+def cancel(root: Path, run_id: str) -> dict[str, Any]:
+    with _CANCEL_LOCK:
+        _CANCELLED.add(run_id)
+    run = read_run(root, run_id)
+    if run["status"] == "running":
+        run["cancel_requested"] = True
+        atomic_json(_run_path(root, run_id), run)
+    return run
+
+
+def cancelled(run_id: str) -> bool:
+    with _CANCEL_LOCK:
+        return run_id in _CANCELLED
+
+
+def new_run(
+    root: Path, request: SearchRequest, interpretation: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    root, _metadata = require_workspace(root)
+    run = {
+        "id": "find_" + secrets.token_hex(8),
+        "created_at": utc_now(),
+        "status": "running",
+        "mode": request.mode,
+        "request_text": request.text,
+        "filters": request.filters.model_dump(),
+        "limits": request.limits.model_dump(),
+        "origins": (interpretation or {}).get("origins", {}),
+        "notes": (interpretation or {}).get("notes", []),
+        "sources": {"local": {"status": "running"}},
+        "results": [],
+        "explanation": None,
+        "usage": {"searches": 0, "pages": 0, "calls": 0},
+        "trail": [],
+    }
+    if request.mode == "combined":
+        run["sources"]["web"] = {"status": "waiting"}
+    atomic_json(_run_path(root, run["id"], create=True), run)
+    return run
+
+
+def write_run(root: Path, run: dict[str, Any]) -> None:
+    atomic_json(_run_path(root, run["id"]), run)
+
+
+def rank(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hard conflicts last, then more supported matches, then verified openings, then ID.
+
+    There is no match percentage: the order only reflects evidence the student can inspect.
+    """
+    opening_order = {"verified-opening": 0, "listed": 1, "no-opening-found": 2, "unknown": 3, "closed": 4}
+
+    def key(result: dict[str, Any]) -> tuple[Any, ...]:
+        fit = result.get("fit") or {}
+        return (
+            1 if fit.get("hard_conflicts") else 0,
+            -len(fit.get("supported") or []),
+            opening_order.get(result.get("opening", "unknown"), 3),
+            result["id"],
+        )
+
+    return sorted(results, key=key)
+
+
+def run_local(
+    root: Path,
+    request: SearchRequest,
+    *,
+    corpus: Corpus | None = None,
+    profile: dict[str, Any] | None = None,
+    projects: list[dict[str, Any]] | None = None,
+    interpretation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A complete local-only search, saved as a run in the private workspace."""
+    from .fit import explain
+
+    run = new_run(root, request, interpretation)
+    corpus = corpus if corpus is not None else workspace_corpus(root)
+    found = local_search(request.filters, corpus, dismissed=decisions(root)["dismissed"])
+    for result in found["results"]:
+        result["fit"] = explain(result, request.filters, profile, projects or [])
+    run["results"] = rank(found["results"])
+    run["excluded"] = found["excluded"]
+    run["duplicates"] = found["duplicates"]
+    run["sources"]["local"] = {
+        "status": "ok",
+        "roles": len(corpus.roles),
+        "companies": len(corpus.companies),
+        "checked_at": utc_now(),
+    }
+    if not run["results"]:
+        run["explanation"] = explain_empty(
+            request.filters,
+            {"roles": len(corpus.roles), "companies": len(corpus.companies)},
+            found["excluded"],
+        )
+    if request.mode == "local":
+        run["status"] = "done"
+    write_run(root, run)
+    return run
