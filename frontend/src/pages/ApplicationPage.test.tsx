@@ -77,7 +77,7 @@ it("shows the status, deadline, notes, posting and a deleted resume", async () =
   expect(screen.getByText(/2027-01-20/).textContent).toContain("2027-01-20");
   expect(screen.getByText("verified on the board")).toBeTruthy();
   expect(screen.getByText("We build sensors.")).toBeTruthy();
-  expect(screen.getByRole("alert").textContent).toContain("was deleted");
+  expect(screen.getAllByRole("alert").some((node) => node.textContent?.includes("was deleted"))).toBe(true);
 });
 
 it("saves a status change with its date", async () => {

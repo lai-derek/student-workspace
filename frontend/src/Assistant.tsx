@@ -4,8 +4,8 @@ import { request } from "./api";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
+import { ModelChooser, refreshModelChoice, useModelChoice } from "./modelChoice";
 
-type Source = "chatgpt" | "api_key";
 interface Settings {
   chatgpt: boolean;
   chatgpt_signed_in: boolean;
@@ -70,9 +70,7 @@ export function AssistantLink({ previous }: { previous?: string }) {
 
 export default function Assistant() {
   const [settings, setSettings] = useState<Settings>();
-  const [source, setSource] = useState<Source>("chatgpt");
-  const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  const choice = useModelChoice();
   const [key, setKey] = useState("");
   const [signInUrl, setSignInUrl] = useState("");
   const [activity, setActivity] = useState("");
@@ -97,7 +95,9 @@ export default function Assistant() {
   const task = query.get("task");
   const kind = task === "wording" || task === "comments" || task === "posting" || task === "opportunity_profile" || task === "opportunity_refresh" ? task : "chat";
   const focus = Object.fromEntries(query.entries());
-  const connected = settings?.[source] ?? false;
+  // Runs use the saved model choice (or Sol when nothing is saved); the chooser is at the top.
+  const connected = !!settings && (settings.chatgpt || settings.api_key);
+  const effective = choice.view?.effective;
 
   const currentScreen = `${location.pathname}|${kind}`;
   const currentScreenRef = useRef(currentScreen);
@@ -113,10 +113,7 @@ export default function Assistant() {
   }, []);
 
   useEffect(() => {
-    get<Settings>("/settings").then((value) => {
-      setSettings(value);
-      if (!value.chatgpt && value.api_key) setSource("api_key");
-    }, (reason: Error) => setError(reason.message));
+    get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
     get<Tools>("/tools").then(setTools, (reason: Error) => setError(reason.message));
     get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
   }, []);
@@ -135,21 +132,10 @@ export default function Assistant() {
     return () => window.clearInterval(timer);
   }, [settings?.pending, visible]);
 
+  // A connection that appears or goes away can change what the next run uses.
   useEffect(() => {
-    let active = true;
-    if (!connected) {
-      setModels([]);
-      setModel("");
-      return;
-    }
-    get<{ models: string[] }>("/models/" + source).then((value) => {
-      if (active) {
-        setModels(value.models);
-        setModel(value.models.find((item) => item === "gpt-6.2-sol") ?? value.models[0] ?? "");
-      }
-    }, (reason: Error) => { if (active) setError(reason.message); });
-    return () => { active = false; };
-  }, [connected, source]);
+    if (settings) void refreshModelChoice();
+  }, [settings?.chatgpt, settings?.api_key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function perform(label: string, action: () => Promise<void>, originScreen = currentScreenRef.current) {
     setActivity(label);
@@ -191,7 +177,7 @@ export default function Assistant() {
       setError(null);
       setStatus("");
       try {
-        const body: Record<string, unknown> = { source, model, kind: startKind, focus };
+        const body: Record<string, unknown> = { kind: startKind, focus };
         if (startKind === "posting") {
           body.employer_domain = employerDomain;
           if (input === "image") {
@@ -233,6 +219,7 @@ export default function Assistant() {
   return (
     <>
       <h1>Assistant</h1>
+      {settings && <ModelChooser connected={{ chatgpt: settings.chatgpt, api_key: settings.api_key }} />}
       <ErrorNote error={error ?? settings?.error ?? null} />
       {activity && <p role="status">{activity}</p>}
       {status && <p role="status">{status}</p>}
@@ -276,7 +263,6 @@ export default function Assistant() {
             <Button disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
               setSettings(await post<Settings>("/connect-key", { key }));
               setKey("");
-              setSource("api_key");
             })}>Connect key</Button>
           </div>
         )}
@@ -302,21 +288,6 @@ export default function Assistant() {
             </div>
             {focus.focus && focus.focus !== "/assistant" && <p>Focus {focus.focus}</p>}
           </>
-        )}
-        {settings?.chatgpt && settings.api_key && (
-          <Field label="Connection">
-            <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
-              <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
-            </select>
-          </Field>
-        )}
-        {connected && (
-          <Field label="Model">
-            <select value={model} onChange={(event) => setModel(event.target.value)}>
-              <option value="">Select a model</option>
-              {models.map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </Field>
         )}
         {kind === "posting" && (
           <Field label="Posting source">
@@ -346,7 +317,7 @@ export default function Assistant() {
             <input value={employerDomain} onChange={(event) => setEmployerDomain(event.target.value)} />
           </Field>
         )}
-        <Button variant="primary" onClick={start} disabled={!connected || !model || !!activity}>
+        <Button variant="primary" onClick={start} disabled={!connected || !effective || !!activity}>
           {kind === "posting" && input === "url" ? "Fetch and read this URL" : "Start run"}
         </Button>
       </Card>

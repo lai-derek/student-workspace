@@ -34,7 +34,7 @@ it("tolerates missing highlights and warnings on existing proposals", async () =
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
 
@@ -74,7 +74,7 @@ it("allows preview inspection when blocking errors exist, while disabling save",
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="api_key" model="gpt-5" />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
 
@@ -156,7 +156,7 @@ it("allows saving with advisory warnings only and preserves wording review links
   const onSaved = vi.fn();
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" onSaved={onSaved} />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" onSaved={onSaved} />
     </MemoryRouter>,
   );
 
@@ -208,7 +208,7 @@ it("keeps save disabled without a binding and handles empty wording reviews", as
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
 
@@ -237,7 +237,7 @@ it("notes when a saved tailored version has no pending wording reviews", async (
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
 
@@ -269,7 +269,7 @@ it("keeps review links available on return without claiming every link is still 
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
 
@@ -305,7 +305,7 @@ it("reports save failures without notifying the parent", async () => {
 
   render(
     <MemoryRouter>
-      <TailoredResume endpoint={ENDPOINT} source="chatgpt" model="gpt-5" onSaved={onSaved} />
+      <TailoredResume endpoint={ENDPOINT} model="gpt-5" onSaved={onSaved} />
     </MemoryRouter>,
   );
 
@@ -319,7 +319,7 @@ it("sends a student with no pinned starting point to pick one, then back to this
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ starting_points: [], binding: null, proposal: null })));
   render(
     <MemoryRouter>
-      <TailoredResume applicationId="example" endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume applicationId="example" endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
   const link = await screen.findByRole("link", { name: "Resumes" });
@@ -344,7 +344,7 @@ it("opens the wording review of a saved version on the application page", async 
   );
   render(
     <MemoryRouter>
-      <TailoredResume applicationId="example" endpoint={ENDPOINT} source="chatgpt" model="gpt-5" />
+      <TailoredResume applicationId="example" endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
   const link = await screen.findByRole("link", { name: "Review suggested wording 1" });

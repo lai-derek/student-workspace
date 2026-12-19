@@ -24,11 +24,11 @@ import {
 import { Badge, Button, Card, ErrorNote, Field, Section, words } from "../kit";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
+import { useModelChoice } from "../modelChoice";
 
 // Loaded only when the attached résumé is shown: pdf.js is large.
 const PdfView = lazy(() => import("../PdfView"));
 
-type Source = "chatgpt" | "api_key";
 interface FieldConflict {
   kind: "field";
   key: string;
@@ -226,9 +226,11 @@ export default function DraftApplication({
   const [sent, setSent] = useState(false);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
-  const [source, setSource] = useState<Source>("chatgpt");
-  const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  // AI actions use the one saved model choice from Assistant; the server resolves it.
+  const choice = useModelChoice({ load: false });
+  const model = choice.view?.effective?.model ?? "";
+  // The server resolves the model; it refuses with the choices when none can be used.
+  const aiLabel = model || "your saved model";
 
   const scoutedRef = useRef(0);
   const mountedRef = useRef(true);
@@ -347,7 +349,6 @@ export default function DraftApplication({
       (value) => {
         if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
         setSettings(value);
-        if (!value.chatgpt && value.api_key) setSource("api_key");
       },
       (reason: Error) => {
         if (mountedRef.current && activeAppIdRef.current === targetId) {
@@ -357,21 +358,7 @@ export default function DraftApplication({
     );
   }, [base, applicationId]);
 
-  const connected = !!settings?.[source];
-  useEffect(() => {
-    let active = true;
-    setModels([]);
-    setModel("");
-    if (connected) {
-      request<{ models: string[] }>("GET", "/api/ai/models/" + source).then((value) => {
-        if (active) {
-          setModels(value.models);
-          setModel(value.models.find((item) => item === "gpt-6.2-sol") ?? value.models[0] ?? "");
-        }
-      }, (reason: Error) => { if (active) setError(reason.message); });
-    }
-    return () => { active = false; };
-  }, [connected, source]);
+  const connected = !!settings && (settings.chatgpt || settings.api_key);
 
   async function perform(label: string, work: (targetId: string, targetBase: string) => Promise<void>) {
     const targetId = activeAppIdRef.current;
@@ -851,9 +838,8 @@ export default function DraftApplication({
   }, [applicationId, base, browser?.state]);
 
   async function browserAction(action: string, targetId: string, targetBase: string) {
-    const selection = action === "start" && connected && model ? { source, model } : {};
     const result = await request<BrowserRun>("POST", targetBase + "/browser/" + action, {
-      binding: view?.hash, ...selection,
+      binding: view?.hash,
     });
     if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
     if (result.draft) show(result.draft, targetId);
@@ -1103,10 +1089,10 @@ export default function DraftApplication({
             {view?.valid === false && <p role="status">The saved link or personal details changed. Scan the current form or save the updated package before confirming.</p>}
             <div className="row">
               {connected ? (
-                <Button disabled={!model || !view?.hash || dirty || busy} onClick={() => {
+                <Button disabled={!view?.hash || dirty || busy} onClick={() => {
                   const draftBinding = view!.hash;
                   void perform("Drafting answers…", async (targetId, targetBase) => {
-                    show(await request<DraftView>("POST", targetBase + "/draft", { source, model, binding: draftBinding }), targetId);
+                    show(await request<DraftView>("POST", targetBase + "/draft", { binding: draftBinding }), targetId);
                   });
                 }}>Draft answers</Button>
               ) : <Link to="/assistant">Connect AI to draft answers</Link>}
@@ -1367,7 +1353,7 @@ export default function DraftApplication({
           }}>Record manual submission</Button>
         </Card>
       )}
-      <TailoredResume applicationId={applicationId} endpoint={base + "/tailoring"} source={source} model={model} onSaved={() => {
+      <TailoredResume applicationId={applicationId} endpoint={base + "/tailoring"} model={connected ? aiLabel : ""} onSaved={() => {
         const targetId = applicationId;
         request<DraftView>("GET", base + "?refresh=1").then((updated) => {
           if (mountedRef.current && activeAppIdRef.current === targetId) {
@@ -1377,7 +1363,7 @@ export default function DraftApplication({
           if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
         });
       }} />
-      <DraftDocument endpoint={base + "/document"} source={source} model={model} onFilesChanged={() => {
+      <DraftDocument endpoint={base + "/document"} model={connected ? aiLabel : ""} onFilesChanged={() => {
         const targetId = applicationId;
         request<DraftView>("GET", base + "?refresh=1").then((updated) => {
           if (mountedRef.current && activeAppIdRef.current === targetId) {
@@ -1387,21 +1373,11 @@ export default function DraftApplication({
           if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
         });
       }} />
-      {((settings?.chatgpt && settings.api_key) || connected) && (
-        <Section id="drafting-ai" title="AI connection and model" done>
-          {settings?.chatgpt && settings.api_key && (
-            <Field label="AI connection">
-              <select value={source} onChange={(event) => setSource(event.target.value as Source)}>
-                <option value="chatgpt">ChatGPT</option><option value="api_key">OpenAI API key</option>
-              </select>
-            </Field>
-          )}
-          {connected && <Field label="Model">
-            <select value={model} onChange={(event) => setModel(event.target.value)}>
-              {models.map((item) => <option key={item}>{item}</option>)}
-            </select>
-          </Field>}
-        </Section>
+      {connected && (
+        <p className="muted" id="drafting-ai">
+          {model ? `AI uses ${model}. ` : choice.view?.problem?.message ?? ""}
+          <Link to="/assistant">Change the model in Assistant</Link>
+        </p>
       )}
     </div>
   );

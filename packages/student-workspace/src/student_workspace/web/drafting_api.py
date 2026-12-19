@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
 from .. import application_drafts, diagnostics, drafting, form_map, preparation, scout
-from ..agent.provider import OpenAI
+from ..agent import model_choice
+from ..agent.provider import OpenAI, ProviderError
 from ..agent.runner import Source
 from ..agent.runs import Run
 from ..application_browser import browser_for
@@ -28,8 +30,9 @@ class PackageHash(BaseModel):
 
 
 class DraftBody(PackageHash):
-    source: Source
-    model: str = Field(min_length=1, max_length=128)
+    # Optional: without them the student's saved model choice is used.
+    source: Source | None = None
+    model: str | None = Field(default=None, max_length=128)
 
 
 class EditBody(PackageHash):
@@ -55,8 +58,8 @@ class ManualBody(PackageHash):
 
 
 class DocumentDraftBody(BaseModel):
-    source: Source
-    model: str = Field(min_length=1, max_length=128)
+    source: Source | None = None
+    model: str | None = Field(default=None, max_length=128)
     instruction: str = Field(min_length=1, max_length=1500)
 
 
@@ -71,14 +74,19 @@ class DocumentPdfBody(BaseModel):
 
 
 class TailorBody(BaseModel):
-    source: Source
-    model: str = Field(min_length=1, max_length=128)
+    source: Source | None = None
+    model: str | None = Field(default=None, max_length=128)
     starting_point: str | None = None
 
 
 def drafting_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications/{application_id}/drafting")
     provider = OpenAI(root)
+
+    def started(kind: str, source: str | None, model: str | None) -> Run:
+        """A run on the explicit model, or the saved default. Never the first listed model."""
+        choice = model_choice.resolve(root, provider.status(), provider.models, source=source, model=model)
+        return Run(root, kind, choice.source, choice.model, model_origin=choice.origin)
 
     @router.get("")
     def read(application_id: str, refresh: bool = False) -> dict[str, Any]:
@@ -123,9 +131,7 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/draft")
     def draft(application_id: str, body: DraftBody) -> dict[str, Any]:
-        if not provider.status()[body.source]:
-            raise WorkspaceStateError("Connect the selected AI provider before drafting answers.")
-        run = Run(root, "application-answers", body.source, body.model)
+        run = started("application-answers", body.source, body.model)
         try:
             result = drafting.draft(provider, run, application_id, body.binding)
         except (WorkspaceStateError, OSError, ValueError) as exc:
@@ -162,7 +168,14 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/browser/start")
     def start_browser(application_id: str, body: BrowserStart) -> dict[str, Any]:
-        selection = (body.source, body.model) if body.source and body.model else None
+        selection: tuple[Source, str] | None = (
+            (body.source, body.model) if body.source and body.model else None
+        )
+        if selection is None:
+            # The browser reads unusual controls with AI only when a model resolves without asking.
+            with suppress(model_choice.ModelChoiceError, ProviderError):
+                choice = model_choice.resolve(root, provider.status(), provider.models)
+                selection = (cast(Source, choice.source), choice.model)
         return browser_for(root).call("start", application_id, body.binding, selection)
 
     @router.get("/browser")
@@ -214,9 +227,7 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/document/draft")
     def draft_document(application_id: str, body: DocumentDraftBody) -> dict[str, Any]:
-        if not provider.status()[body.source]:
-            raise WorkspaceStateError("Connect the selected AI provider before drafting.")
-        run = Run(root, "application-document", body.source, body.model)
+        run = started("application-document", body.source, body.model)
         try:
             result = application_drafts.generate(provider, run, application_id, body.instruction)
         except (WorkspaceStateError, ValueError, OSError) as exc:
@@ -240,9 +251,7 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/tailoring")
     def tailor(application_id: str, body: TailorBody) -> dict[str, Any]:
-        if not provider.status()[body.source]:
-            raise WorkspaceStateError("Connect the selected AI provider before tailoring the résumé.")
-        run = Run(root, "resume-tailoring", body.source, body.model)
+        run = started("resume-tailoring", body.source, body.model)
         try:
             tailoring.tailor(provider, run, application_id, body.starting_point)
         except (WorkspaceStateError, ValueError, OSError) as exc:

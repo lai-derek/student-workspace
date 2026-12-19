@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { PreparationJob, PreparationStep } from "../api";
 import { resetDraftStore } from "../draftStore";
 import { CopyDebugContextButton } from "./ApplicationParts";
+import { resetModelChoiceForTests } from "../modelChoice";
 import DraftApplication from "./DraftApplication";
 
 // The drafting part sits on the application page; these tests mount it alone on a route.
@@ -19,6 +20,7 @@ vi.mock("../PdfView", () => ({
 afterEach(() => {
   cleanup();
   resetDraftStore();
+  resetModelChoiceForTests();
   vi.unstubAllGlobals();
 });
 
@@ -313,6 +315,7 @@ it("builds and saves a tailored résumé, offers the new version for manual PDF 
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {
     if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: true, api_key: false });
     if (path.endsWith("/ai/models/chatgpt")) return Response.json({ models: ["gpt-6.2-sol"] });
+    if (path.endsWith("/ai/model-choice")) return Response.json({ connection: "chatgpt", models: {}, revision: 0, updated_at: null, effective: { source: "chatgpt", model: "gpt-6.2-sol", origin: "suggested" }, problem: null });
     if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
     if (init?.method === "POST" && path.endsWith("/tailoring")) {
       tailoringState = tailoringProposed;

@@ -7,9 +7,8 @@ interface DocumentView {
   files: { path: string }[];
 }
 
-export default function DraftDocument({ endpoint, source, model, onFilesChanged }: {
+export default function DraftDocument({ endpoint, model, onFilesChanged }: {
   endpoint: string;
-  source: "chatgpt" | "api_key";
   model: string;
   onFilesChanged: () => void;
 }) {
@@ -67,7 +66,7 @@ export default function DraftDocument({ endpoint, source, model, onFilesChanged 
         <textarea rows={2} maxLength={1500} value={instruction} onChange={(event) => setInstruction(event.target.value)} />
       </Field>
       <Button disabled={!model || !instruction.trim() || busy} onClick={() => void perform(async () => {
-        show(await request<DocumentView>("POST", endpoint + "/draft", { source, model, instruction }));
+        show(await request<DocumentView>("POST", endpoint + "/draft", { instruction }));
         setNotice("AI draft ready to edit.");
       })}>Draft document</Button>
       <Field label="Document title">

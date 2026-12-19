@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
+import { resetModelChoiceForTests } from "./modelChoice";
 import Assistant, { AssistantLink, RunReview } from "./Assistant";
 import { resetAssistantStore } from "./assistantStore";
 
@@ -12,6 +13,8 @@ afterEach(() => {
   resetAssistantStore();
   vi.unstubAllGlobals();
 });
+
+beforeEach(() => resetModelChoiceForTests());
 
 it("shows every proposal and the complete URL before the student confirms a fetch", async () => {
   const run = {
@@ -73,6 +76,7 @@ it("starts the opportunity profile task with an optional follow-up", async () =>
         { kind: "opportunity_refresh", title: "Refresh recommendations" },
       ] };
       if (url.endsWith("/models/chatgpt")) return { models: ["synthetic-model"] };
+      if (url.endsWith("/model-choice")) return { connection: "chatgpt", models: {}, revision: 0, updated_at: null, effective: { source: "chatgpt", model: "synthetic-sol", origin: "suggested" }, problem: null };
       if (url.endsWith("/runs")) return _options?.method === "POST" ? { id: "airun_new" } : [];
       return {};
     },
@@ -108,6 +112,7 @@ it("does not hijack navigation when moving to another screen while Assistant is 
     if (url.endsWith("/settings")) return Promise.resolve(Response.json({ chatgpt: true, api_key: false, autosave: false }));
     if (url.endsWith("/tools")) return Promise.resolve(Response.json({ tasks: [] }));
     if (url.endsWith("/models/chatgpt")) return Promise.resolve(Response.json({ models: ["synthetic-model"] }));
+    if (url.endsWith("/model-choice")) return Promise.resolve(Response.json({ connection: "chatgpt", models: {}, revision: 0, updated_at: null, effective: { source: "chatgpt", model: "synthetic-sol", origin: "suggested" }, problem: null }));
     if (url.endsWith("/runs") && options?.method === "POST") {
       return new Promise<Response>((resolve) => {
         resolveRun = resolve;
@@ -162,6 +167,7 @@ it("does not hijack navigation when switching to another Assistant task while a 
     if (url.endsWith("/settings")) return Promise.resolve(Response.json({ chatgpt: true, api_key: false, autosave: false }));
     if (url.endsWith("/tools")) return Promise.resolve(Response.json({ tasks: [] }));
     if (url.endsWith("/models/chatgpt")) return Promise.resolve(Response.json({ models: ["synthetic-model"] }));
+    if (url.endsWith("/model-choice")) return Promise.resolve(Response.json({ connection: "chatgpt", models: {}, revision: 0, updated_at: null, effective: { source: "chatgpt", model: "synthetic-sol", origin: "suggested" }, problem: null }));
     if (url.endsWith("/runs") && options?.method === "POST") {
       return new Promise<Response>((resolve) => {
         resolveRun = resolve;

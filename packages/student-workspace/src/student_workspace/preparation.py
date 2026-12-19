@@ -165,8 +165,16 @@ from pathlib import Path
 from typing import Any, cast
 
 from . import application_drafts, applications, changes, drafting, form_map, scout
+from .agent import model_choice
 from .agent import posting as posting_reader
-from .agent.failures import Failure, Reason, bounded_call, connection_failure, failure, provider_failure
+from .agent.failures import (
+    Failure,
+    Reason,
+    bounded_call,
+    choice_failure,
+    failure,
+    provider_failure,
+)
 from .agent.provider import OpenAI, ProviderError
 from .agent.runs import Run
 from .state import (
@@ -222,7 +230,6 @@ DEPENDENTS: dict[str, tuple[str, ...]] = {
     "answers": ("package",),
     "attach": ("package",),
 }
-PREFERRED_MODELS = ("gpt-5.2", "gpt-5.1", "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4o")
 _DOCUMENT = re.compile(
     r"\b(?:cover\s*letter|letter of (?:interest|motivation|intent)|motivation letter)\b", re.I
 )
@@ -874,8 +881,10 @@ class Preparations:
             try:
                 view_now = drafting.read(self.root, application_id)
                 job = _new_job(application, trigger, view_now["hash"])
+                # The default as it is now: a later change affects the next run, not this one.
+                job["ai_preference"] = model_choice.preference(self.root)
                 if source and model:
-                    job["ai"] = {"source": source, "model": model}
+                    job["ai"] = {"source": source, "model": model, "origin": "run"}
                 with workspace_lock(self.root, STATE_LOCK):
                     # Another server may have started, run or replaced a job since it was read.
                     stale = _identity(_read_job(self.root, application)) != _identity(existing)
@@ -973,8 +982,13 @@ class Preparations:
                 run_trigger=run_trigger,
             )
             if source and model:
-                job["ai"] = {"source": source, "model": model}
+                job["ai"] = {"source": source, "model": model, "origin": "run"}
+            elif explicit and (job.get("ai") or {}).get("origin") != "run":
+                # A retry is a new run: it uses the default saved now, and says if that changed.
+                job["ai_previous"] = job.pop("ai", None)
+                job["ai_preference"] = preference_now
 
+        preference_now = model_choice.preference(self.root) if explicit else None
         try:
             if resume_choice is not None:
                 _same_job(_read_job(self.root, application), job_id)
@@ -1495,25 +1509,43 @@ class _Worker:
             raise _Paused
 
     def _connect(self, job: dict[str, Any]) -> None:
-        """Choose the connection and model once per run; pause when AI isn't available."""
+        """Choose the connection and model once per run; pause when AI isn't available.
+
+        The job keeps the model it recorded (an explicit choice, or the default it started
+        with). A job without one resolves the default saved when it started, so changing the
+        default mid-run affects only later runs. Nothing is chosen silently: a missing model or
+        connection pauses with the student's choices instead.
+        """
         if self.ai is not None:
             return
         status = self.provider.status()
         chosen = job.get("ai") or {}
-        source = chosen.get("source")
-        if not (source and status.get(source)):
-            source = "chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None
-        if source is None:
-            self._pause(connection_failure(status))
+        try:
+            if chosen.get("source") and chosen.get("model"):
+                choice = model_choice.resolve(
+                    self.root,
+                    status,
+                    self.provider.models,
+                    source=chosen["source"],
+                    model=chosen["model"],
+                    saved=job.get("ai_preference"),
+                )
+                choice = model_choice.Choice(choice.source, choice.model, chosen.get("origin") or "run")
+            else:
+                choice = model_choice.resolve(
+                    self.root, status, self.provider.models, saved=job.get("ai_preference")
+                )
+        except model_choice.ModelChoiceError as exc:
+            self._pause(choice_failure(exc))
             return
-        model = chosen.get("model") if chosen.get("source") == source else None
-        if not model:
-            models = self.provider.models(source)
-            model = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
-            if model is None:
-                raise ProviderError("The AI connection offers no model to prepare applications with.")
-        self.ai = (source, model)
-        ai = {"source": source, "model": model}
+        self.ai = (choice.source, choice.model)
+        ai: dict[str, Any] = choice.record()
+        previous = job.get("ai_previous") or {}
+        if previous.get("model") and previous.get("model") != choice.model:
+            ai["change"] = (
+                f"This retry uses {choice.model}. The earlier attempt used {previous['model']}, "
+                "and your saved model changed since."
+            )
         self._change(lambda job: job.update(ai=ai))
 
     def _pause(self, problem: Failure) -> None:

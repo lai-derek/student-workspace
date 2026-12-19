@@ -21,6 +21,7 @@ Reason = Literal[
     "human_check",
     "needs_code",
     "call_limit",
+    "choose_model",
 ]
 
 
@@ -70,6 +71,12 @@ _DETAILS: dict[Reason, tuple[str, tuple[str, ...]]] = {
         "then select Continue.",
         ("continue", "fill_myself"),
     ),
+    # The saved model is gone, nothing is saved and Sol isn't offered, or the saved connection
+    # isn't connected. The message from `model_choice` names the model; Assistant has the chooser.
+    "choose_model": (
+        "Choose an AI model in Assistant, then retry.",
+        ("choose_model", "retry", "open_workspace"),
+    ),
     "call_limit": (
         "The scout used its AI calls on this application. Select Continue to allow more.",
         ("continue", "fill_myself"),
@@ -96,6 +103,16 @@ def provider_failure(exc: ProviderError) -> Failure:
     ):
         reason = "disconnected"
     return failure(reason, retry_after=exc.retry_after)
+
+
+def choice_failure(exc: Any) -> Failure:
+    """A `model_choice.ModelChoiceError` as a pause the student can act on."""
+    if getattr(exc, "problem", "") == "no_connection":
+        result = failure("disconnected")
+    else:
+        result = failure("choose_model")
+    result["message"] = str(exc) or result["message"]
+    return result
 
 
 def connection_failure(status: dict[str, Any]) -> Failure:
