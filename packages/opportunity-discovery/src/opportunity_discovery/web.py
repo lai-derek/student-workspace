@@ -24,7 +24,7 @@ from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.context import tool_records
 from student_workspace.state import STATE_DIR, WorkspaceStateError, state_file
 
-from . import adding, outreach_web, screening_worker
+from . import adding, finder_web, outreach_web, screening_worker
 from . import collection as collection_job
 from . import home as home_module
 from .actions import (
@@ -233,6 +233,7 @@ def router(root: Path) -> APIRouter:
 
     api = APIRouter(lifespan=lifespan)
     api.include_router(outreach_web.router(root))
+    api.include_router(finder_web.router(root))
     # Waiting for screening or its cache must not consume the workers serving ordinary saves.
     screening_reads = CapacityLimiter(4)
     explore_cache: dict[tuple[Any, ...], tuple[float, _ExploreResult]] = {}
