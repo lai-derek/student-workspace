@@ -231,6 +231,26 @@ export interface AddResult {
   status: "added" | "existing" | "needs-input";
   opportunity_id: string | null;
   reason: string | null;
+  origins?: string[];
+}
+
+export type Origin = "google-jobs" | "handshake" | "wellfound" | "work-at-a-startup" | "other";
+
+export interface Shortcut {
+  origin: Origin;
+  label: string;
+  url: string;
+  note: string;
+  sends: string | null;
+}
+
+export interface Reference {
+  origin: Origin;
+  company: string;
+  role: string;
+  link?: string;
+  deadline?: string;
+  notes?: string;
 }
 
 export interface Draft {
@@ -280,6 +300,8 @@ export const discovery = {
   originalUrl: (id: string) => item(id, "/original"),
 
   addLink: (link: string, name?: string) => request<AddResult>("POST", `${base}/add/link`, { link, name }),
+  addReference: (body: Reference) => request<AddResult>("POST", `${base}/add/reference`, body),
+  shortcuts: (filters: Record<string, unknown>) => request<Shortcut[]>("POST", `${base}/elsewhere/shortcuts`, filters),
   addCollected: (opportunity_id: string) => request<AddResult>("POST", `${base}/add/collected`, { opportunity_id }),
   drafts: () => request<Draft[]>("GET", `${base}/add/drafts`),
   saveOriginal: (body: { text?: string; image_base64?: string; link?: string }) =>

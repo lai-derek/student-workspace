@@ -62,6 +62,10 @@ export interface Result {
   deadline?: string;
   contact?: { email: string; source: string } | null;
   pages?: { url: string; kind: string; status: string; read_at: string; reason: string }[];
+  opening_reason?: string | null;
+  stale_since?: string | null;
+  last_success?: string | null;
+  closed_roles?: { title: string; url: string }[];
   outreach_id?: string | null;
   fit?: Fit;
   new?: boolean;

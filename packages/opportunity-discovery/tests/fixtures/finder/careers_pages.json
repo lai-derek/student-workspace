@@ -1,5 +1,5 @@
 {
- "_note": "Synthetic careers pages. The first has only team and culture headings and no posting; the second lists one real posting with its own link.",
+ "_note": "Synthetic careers pages for opening detection: team headings only, a bare title, a real posting, a page that says no openings, a closed role, two same-title requisitions with their own links, two same-title requisitions on one list page, and a page with company-wide pay.",
  "team_headings": {
   "url": "https://heading-only.invalid/careers",
   "html": "<html><body><h1>Careers</h1><h2>Our Engineering Team</h2><p>We build analog boards in Los Angeles.</p><h2>Engineering</h2><h2>Research and Development</h2><h2>Life as an Intern</h2><p>Interns build real hardware with mentors.</p><h2>Join our engineering team</h2><h2>Meet the Test Engineers</h2><p>Send us a note at careers@heading-only.invalid. Apply anytime.</p></body></html>"
@@ -11,5 +11,25 @@
  "real_posting": {
   "url": "https://real-posting.invalid/careers",
   "html": "<html><body><h1>Careers</h1><h2>Our Engineering Team</h2><ul><li><a href='https://boards.greenhouse.io/realposting/jobs/4000123'>Analog Design Intern</a></li></ul><p>Los Angeles, CA · Internship</p></body></html>"
+ },
+ "no_openings_stated": {
+  "url": "https://no-openings.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><h2>Our Engineering Team</h2><h2>Research and Development</h2><p>No internship openings at this time.</p><p>Check back in the spring.</p></body></html>"
+ },
+ "closed_role": {
+  "url": "https://closed-role.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><ul><li><a href='https://closed-role.invalid/jobs/analog-test-intern'>Analog Test Intern</a></li><li>Position filled</li></ul></body></html>"
+ },
+ "two_links": {
+  "url": "https://two-links.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><ul><li><a href='https://jobs.lever.co/twolinks/a1b2c3'>Test Engineer</a></li><li>Pasadena, CA · Full-time</li><li><a href='https://jobs.lever.co/twolinks/d4e5f6'>Test Engineer</a></li><li>Irvine, CA · Full-time</li></ul></body></html>"
+ },
+ "two_reqs": {
+  "url": "https://two-reqs.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><h3>Hardware Intern</h3><p>Req ID: HW-1041 · Apply by email</p><h3>Hardware Intern</h3><p>Req ID: HW-1042 · Apply by email</p></body></html>"
+ },
+ "company_pay": {
+  "url": "https://company-pay.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><p>Interns at our company earn $40 per hour.</p><ul><li><a href='https://company-pay.invalid/jobs/firmware-intern-2027'>Firmware Intern</a></li><li><a href='https://company-pay.invalid/jobs/layout-intern-2027'>Layout Intern</a></li></ul></body></html>"
  }
 }

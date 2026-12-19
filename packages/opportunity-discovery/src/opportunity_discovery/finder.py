@@ -70,6 +70,11 @@ GATED_DOMAINS = frozenset(
         "instagram.com",
         "x.com",
         "twitter.com",
+        # Opened only by the student; their terms don't allow automated reading (see single.NOT_READ).
+        "wellfound.com",
+        "angel.co",
+        "workatastartup.com",
+        "ycombinator.com",
     }
 )
 OPENING_STATES = ("verified-opening", "listed", "no-opening-found", "closed", "unknown")
@@ -313,6 +318,7 @@ def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
         "opening": opening,
         "engagement": candidate.get("engagement_type") or "unknown",
         "requirements_text": candidate.get("requirements_text") or "",
+        "stale_since": candidate.get("stale_since"),
     }
 
 
@@ -341,8 +347,12 @@ def company_result(company: dict[str, Any], *, origin: str) -> dict[str, Any]:
             },
         },
         "opening": company.get("opening") if company.get("opening") in OPENING_STATES else "unknown",
+        "opening_reason": company.get("opening_reason"),
+        "stale_since": company.get("stale_since"),
+        "last_success": company.get("last_success"),
         "contact": company.get("contact"),
         "possible_roles": company.get("possible_roles") or [],
+        "closed_roles": company.get("closed_roles") or [],
         "pages": company.get("pages") or [],
         "outreach_id": company.get("outreach_id"),
     }

@@ -24,7 +24,7 @@ from student_workspace.agent_requests import ARTIFACT_TYPES
 from student_workspace.context import tool_records
 from student_workspace.state import STATE_DIR, WorkspaceStateError, state_file
 
-from . import adding, finder_web, outreach_web, screening_worker
+from . import adding, elsewhere, finder, finder_web, outreach_web, screening_worker
 from . import collection as collection_job
 from . import home as home_module
 from .actions import (
@@ -78,6 +78,15 @@ class ConfirmBody(BaseModel):
 class LinkBody(BaseModel):
     link: str
     name: str | None = None
+
+
+class ReferenceBody(BaseModel):
+    origin: str
+    company: str
+    role: str | None = None
+    link: str | None = None
+    deadline: str | None = None
+    notes: str | None = None
 
 
 class CollectedBody(BaseModel):
@@ -581,6 +590,18 @@ def router(root: Path) -> APIRouter:
     @api.post("/add/link")
     def add_link(body: LinkBody) -> dict[str, Any]:
         return adding.add_link(root, body.link, name=body.name)
+
+    @api.post("/add/reference")
+    def add_reference(body: ReferenceBody) -> dict[str, Any]:
+        return elsewhere.add_reference(root, **body.model_dump())
+
+    @api.post("/elsewhere/shortcuts")
+    def shortcuts(body: finder.Filters) -> list[dict[str, Any]]:
+        return elsewhere.shortcuts(body)
+
+    @api.get("/elsewhere/coverage")
+    def coverage() -> dict[str, Any]:
+        return elsewhere.coverage(root)
 
     @api.post("/add/collected")
     def add_collected(body: CollectedBody) -> dict[str, Any]:

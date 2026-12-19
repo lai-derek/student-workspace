@@ -265,15 +265,7 @@ def explain(
                 "requirement": "Open roles",
                 "kind": "relevance",
                 "mandatory": False,
-                "posting_evidence": {
-                    "no-opening-found": "No opening found in checked sources.",
-                    "verified-opening": "An opening is listed on the company's own pages.",
-                }.get(
-                    result.get("opening", "unknown"),
-                    "The careers page may name a role, but nothing shows it's open. Check the page."
-                    if result.get("possible_roles")
-                    else "Not checked yet.",
-                ),
+                "posting_evidence": _opening_evidence(result),
                 "profile_evidence": None,
                 "status": "unknown" if result.get("opening") != "verified-opening" else "supported",
             }
@@ -295,6 +287,25 @@ def explain(
         "gap": gap["requirement"] if gap else None,
         "summary": _summary(result, supported, missing, hard, unknown),
     }
+
+
+def _opening_evidence(result: dict[str, Any]) -> str:
+    """One sentence on why the company's opening status is what it is."""
+    from .web_search import OPENING_REASONS
+
+    reason = result.get("opening_reason")
+    if reason in OPENING_REASONS:
+        text = OPENING_REASONS[reason]
+        if reason == "stale" and result.get("last_success"):
+            text += f" Last successful read: {str(result['last_success'])[:10]}."
+        return text
+    return {
+        "no-opening-found": "No opening found in checked sources.",
+        "verified-opening": "An opening is listed on the company's own pages.",
+    }.get(
+        result.get("opening", "unknown"),
+        OPENING_REASONS["needs-check"] if result.get("possible_roles") else "Not checked yet.",
+    )
 
 
 def _quote(text: str, term: str) -> str:
