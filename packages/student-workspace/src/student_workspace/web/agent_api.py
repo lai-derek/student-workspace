@@ -206,13 +206,12 @@ def agent_router(root: Path) -> APIRouter:
                 focus.pop("task", None)
                 if not body.prompt.strip():
                     raise WorkspaceStateError("Enter a request for the assistant.")
-                output = runner.chat(
-                    provider,
-                    run,
-                    body.prompt,
-                    focus,
-                    earlier=[turn.model_dump() for turn in body.history],
-                )
+                # A follow-up carries the conversation's earlier turns; a first message carries none.
+                if body.history:
+                    turns = [turn.model_dump() for turn in body.history]
+                    output = runner.chat(provider, run, body.prompt, focus, earlier=turns)
+                else:
+                    output = runner.chat(provider, run, body.prompt, focus)
         except (WorkspaceStateError, OSError, ValueError) as exc:
             message = (
                 str(exc) if isinstance(exc, WorkspaceStateError) else "The AI run could not use this input."
