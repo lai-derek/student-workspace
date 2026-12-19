@@ -22,6 +22,7 @@ import { setPreparationRecord } from "../preparationStore";
 import { CopyDebugContextButton, FilesCard, FormMapCard, SubmissionsCard } from "./ApplicationParts";
 import DraftApplication from "./DraftApplication";
 import PreparationCard from "./PreparationCard";
+import { ReferencePane, useReadiness, useWide, WorkbenchNav } from "./Workbench";
 import { WordingReviewPanel } from "./WordingReview";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
@@ -192,6 +193,9 @@ export default function ApplicationPage() {
   // résumé's version, and a saved answer settles a question of the preparation.
   const [wordingChoices, setWordingChoices] = useState(0);
   const [packageRevision, setPackageRevision] = useState(0);
+  // One readiness result for the section links' counts (the same the final check uses).
+  const issues = useReadiness(applicationId, `${packageRevision}|${prepJob?.status ?? ""}|${prepJob?.updated_at ?? ""}`);
+  const wide = useWide();
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -335,7 +339,11 @@ export default function ApplicationPage() {
           ))}
         </div>
       )}
-      <OverviewCard key={`overview-${application.application_id}`} application={application} run={run} />
+      <WorkbenchNav issues={issues} />
+      <div className={wide ? "workbench" : undefined}>
+      <div className="workbench-main">
+      {!wide && <InlineReference application={application} />}
+      <div id="overview"><OverviewCard key={`overview-${application.application_id}`} application={application} run={run} /></div>
       <PreparationCard
         key={`preparation-${application.application_id}`}
         application={application}
@@ -383,7 +391,21 @@ export default function ApplicationPage() {
         reload={load}
         onForgotten={() => navigate("/applications")}
       />
+      </div>
+      {wide && <aside className="workbench-aside"><ReferencePane application={application} /></aside>}
+      </div>
     </>
+  );
+}
+
+/** On a narrow window the reference opens inline, and only when asked (no PDF loads otherwise). */
+function InlineReference({ application }: { application: FullApplication }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="card reference-inline" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="disclosure-summary">Reference: résumé, posting, documents</summary>
+      {open && <ReferencePane application={application} />}
+    </details>
   );
 }
 
