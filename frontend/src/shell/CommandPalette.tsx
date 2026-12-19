@@ -1,0 +1,152 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { api, request } from "../api";
+import { setPreferences, usePreferences } from "./prefs";
+
+/**
+ * Ctrl+K: one palette with records and commands grouped separately. Opening or searching never
+ * saves, starts AI or submits anything; a command does what its own control does, with its checks.
+ */
+interface Item {
+  id: string;
+  group: "Records" | "Files" | "Commands";
+  label: string;
+  detail?: string;
+  run: () => void;
+}
+
+// The last query is kept, so reopening the palette (or coming Back) shows the same results.
+let lastQuery = "";
+
+const PAGES: [string, string][] = [
+  ["Home", "/home"], ["Opportunities", "/opportunities"], ["Applications", "/applications"],
+  ["Résumés", "/resumes"], ["Assistant", "/assistant"], ["Workspace", "/workspace"],
+  ["Profile", "/profile"], ["Settings", "/settings"],
+];
+
+export default function CommandPalette({ onClose }: { onClose: () => void }) {
+  const navigate = useNavigate();
+  const { prefs } = usePreferences();
+  const [query, setQuery] = useState(lastQuery);
+  const [records, setRecords] = useState<Item[]>([]);
+  const [files, setFiles] = useState<Item[]>([]);
+  const [index, setIndex] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const seq = useRef(0);
+  const opened = useRef<{ apps: { id: string; title: string; status: string }[]; resumes: { id: string; name: string }[] } | null>(null);
+
+  const go = (to: string) => () => { onClose(); navigate(to); };
+
+  useEffect(() => { input.current?.focus(); }, []);
+  // Records the app already lists are read once per opening and filtered here.
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([api.applications(), api.resumes()]).then(([apps, resumes]) => {
+      if (!active) return;
+      opened.current = {
+        apps: apps.status === "fulfilled" && Array.isArray(apps.value?.applications)
+          ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, status: app.status }))
+          : [],
+        resumes: resumes.status === "fulfilled" && Array.isArray(resumes.value)
+          ? resumes.value.flatMap((resume) => (resume.versions ?? []).map((version) => ({
+            id: version.id, name: `${resume.name} · ${version.name}`,
+          })))
+          : [],
+      };
+      filterLocal(lastQuery); // the query typed while the lists loaded
+    });
+    return () => { active = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function filterLocal(text: string) {
+    const words = text.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (value: string) => words.every((word) => value.toLocaleLowerCase().includes(word));
+    const lists = opened.current;
+    if (!lists || !words.length) { setRecords([]); return; }
+    setRecords([
+      ...lists.apps.filter((app) => matches(app.title)).slice(0, 6).map((app): Item => ({
+        id: "app:" + app.id, group: "Records", label: app.title, detail: `Application · ${app.status}`,
+        run: go("/applications/" + encodeURIComponent(app.id)),
+      })),
+      ...lists.resumes.filter((resume) => matches(resume.name)).slice(0, 4).map((resume): Item => ({
+        id: "resume:" + resume.id, group: "Records", label: resume.name, detail: "Résumé version",
+        run: go("/resumes/" + encodeURIComponent(resume.id)),
+      })),
+    ]);
+  }
+
+  // Workspace files: after typing pauses, and a newer query discards an older answer.
+  useEffect(() => {
+    lastQuery = query;
+    filterLocal(query);
+    setIndex(0);
+    const current = ++seq.current;
+    if (query.trim().length < 2) { setFiles([]); return; }
+    const timer = window.setTimeout(() => {
+      request<{ records: { id: string; title: string; kind: string; path: string }[]; files: { path: string }[] }>(
+        "GET", "/api/search?" + new URLSearchParams({ q: query, limit: "6" }),
+      ).then((found) => {
+        if (current !== seq.current) return;
+        setFiles((found.files ?? []).map((file): Item => ({
+          id: "file:" + file.path, group: "Files", label: file.path.split("/").pop() ?? file.path, detail: file.path,
+          run: go("/workspace?" + new URLSearchParams({ file: file.path })),
+        })));
+      }, () => { if (current === seq.current) setFiles([]); });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const commands = useMemo((): Item[] => {
+    const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const all: Item[] = [
+      ...PAGES.map(([label, to]): Item => ({ id: "go:" + to, group: "Commands", label: `Go to ${label}`, run: go(to) })),
+      {
+        id: "theme", group: "Commands", label: prefs.theme === "dark" ? "Use light theme" : "Use dark theme",
+        run: () => { onClose(); void setPreferences({ theme: prefs.theme === "dark" ? "light" : "dark" }); },
+      },
+    ];
+    return all.filter((item) => words.every((word) => item.label.toLocaleLowerCase().includes(word))).slice(0, 8);
+  }, [query, prefs.theme]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const items = [...records, ...files, ...commands];
+  const selected = items[Math.min(index, items.length - 1)];
+
+  function onKey(event: React.KeyboardEvent) {
+    if (event.key === "Escape") { event.preventDefault(); onClose(); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); setIndex((i) => Math.min(i + 1, items.length - 1)); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); }
+    else if (event.key === "Enter" && selected) { event.preventDefault(); selected.run(); }
+  }
+
+  let lastGroup = "";
+  return (
+    <div className="palette-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search">
+        <input ref={input} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={onKey}
+          placeholder="Search applications, résumés, files and commands" aria-label="Search"
+          role="combobox" aria-expanded="true" aria-controls="palette-list"
+          aria-activedescendant={selected ? "palette-" + items.indexOf(selected) : undefined} />
+        <ul className="palette-list" id="palette-list" role="listbox" aria-label="Results">
+          {items.map((item, position) => {
+            const heading = item.group !== lastGroup ? item.group : null;
+            lastGroup = item.group;
+            return (
+              <li key={item.id} role="presentation">
+                {heading && <div className="palette-group" role="presentation">{heading}</div>}
+                <div id={"palette-" + position} role="option" aria-selected={item === selected} className="palette-item"
+                  onMouseEnter={() => setIndex(position)} onClick={item.run}>
+                  <span>{item.label}</span>{item.detail && <small>{item.detail}</small>}
+                </div>
+              </li>
+            );
+          })}
+          {!items.length && <li className="palette-item muted">No matches</li>}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+export function resetPaletteForTests() {
+  lastQuery = "";
+}

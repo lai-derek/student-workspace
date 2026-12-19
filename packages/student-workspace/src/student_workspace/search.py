@@ -288,8 +288,14 @@ def _update(db: sqlite3.Connection, root: Path) -> dict[str, int]:
     return {"files": total, "read": read, "removed": len(known), "unreadable": skipped}
 
 
-def open_index(root: Path, path: Path | None = None) -> tuple[sqlite3.Connection, dict[str, int]]:
-    """An up-to-date index; a damaged one is rebuilt, since it holds nothing of its own."""
+def open_index(
+    root: Path, path: Path | None = None, *, refresh: bool = True
+) -> tuple[sqlite3.Connection, dict[str, int]]:
+    """An up-to-date index; a damaged one is rebuilt, since it holds nothing of its own.
+
+    With `refresh=False` an existing index is read as it is (the search palette refreshes it at
+    most every few seconds, never on every keystroke).
+    """
     path = path or index_path(root)
     for last_try in (False, True):
         db = None
@@ -300,6 +306,9 @@ def open_index(root: Path, path: Path | None = None) -> tuple[sqlite3.Connection
             if 0 < db.execute("PRAGMA user_version").fetchone()[0] < INDEX_VERSION:
                 # Clear free pages from earlier deletions before securely replacing the old tables.
                 db.execute("VACUUM")
+            if not refresh and db.execute("PRAGMA user_version").fetchone()[0] == INDEX_VERSION:
+                total, skipped = db.execute("SELECT count(*), count(skipped) FROM files").fetchone()
+                return db, {"files": total, "read": 0, "removed": 0, "unreadable": skipped}
             return db, _update(db, root)
         except sqlite3.DatabaseError as exc:
             if db is not None:
@@ -414,7 +423,9 @@ def group_by_file(rows: list[sqlite3.Row], rules: StatusRules, limit: int) -> li
     return results[:limit]
 
 
-def find(root: Path, query: str, *, limit: int = 10, database: Path | None = None) -> dict[str, Any]:
+def find(
+    root: Path, query: str, *, limit: int = 10, database: Path | None = None, refresh: bool = True
+) -> dict[str, Any]:
     """Current records the query names, then the passages that mention it."""
     root, _metadata = require_workspace(root)
     if not words(query):
@@ -424,7 +435,7 @@ def find(root: Path, query: str, *, limit: int = 10, database: Path | None = Non
     started = time.perf_counter()
     found = all_records(root)
     rules = StatusRules(root, found)
-    db, report = open_index(root, database)
+    db, report = open_index(root, database, refresh=refresh)
     with closing(db):
         evidence = group_by_file(keyword_passages(db, query), rules, limit)
         skipped = [

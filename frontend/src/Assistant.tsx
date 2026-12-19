@@ -5,6 +5,7 @@ import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
 import { ModelChooser, refreshModelChoice, useModelChoice } from "./modelChoice";
+import ConversationView from "./shell/ConversationView";
 
 interface Settings {
   chatgpt: boolean;
@@ -224,6 +225,12 @@ export default function Assistant() {
     <>
       <h1>Assistant</h1>
       {settings && <ModelChooser connected={{ chatgpt: settings.chatgpt, api_key: settings.api_key }} />}
+      {/* The same conversation as the floating Assistant opened from the status bar. */}
+      {connected && (
+        <Card title="Conversation">
+          <div style={{ display: "flex", flexDirection: "column", minHeight: 240 }}><ConversationView /></div>
+        </Card>
+      )}
       <ErrorNote error={error ?? settings?.error ?? null} />
       {activity && <p role="status">{activity}</p>}
       {status && <p role="status">{status}</p>}

@@ -364,8 +364,35 @@ def _continue_with_tools(
     return True
 
 
+PRIOR_TURNS = 6
+PRIOR_CHARS = 2000
+
+
+def prior_turns(turns: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Earlier turns of the selected conversation, bounded and as plain text.
+
+    Only the student's messages and the Assistant's replies are carried, never tool calls or
+    earlier approvals; each is cut to `PRIOR_CHARS` and only the last `PRIOR_TURNS` are kept.
+    The caller filters them through the run's privacy filter.
+    """
+    kept: list[dict[str, Any]] = []
+    for turn in turns[-PRIOR_TURNS:]:
+        role = turn.get("role")
+        text = str(turn.get("text") or "").strip()[:PRIOR_CHARS]
+        if role not in {"user", "assistant"} or not text:
+            continue
+        kept.append({"role": role, "content": text})
+    return kept
+
+
 def chat(
-    provider: OpenAI, run: Run, prompt: str, focus: dict[str, str], *, task_kind: str | None = None
+    provider: OpenAI,
+    run: Run,
+    prompt: str,
+    focus: dict[str, str],
+    *,
+    task_kind: str | None = None,
+    earlier: list[dict[str, str]] | None = None,
 ) -> str:
     modules, _errors = discover(run.root)
     task: Task | None = None
@@ -392,12 +419,16 @@ def chat(
     if task:
         instructions += "\n\n" + task.instructions
     clean, clean_text = run.privacy.data, run.privacy.text
+    # Earlier turns of this conversation only (plain text, privacy-filtered), then the request.
     history: list[dict[str, Any]] = [
+        {**turn, "content": clean_text(turn["content"])} for turn in prior_turns(earlier or [])
+    ]
+    history.append(
         {
             "role": "user",
             "content": f"Current selection: {json.dumps(clean(focus))}\n\n{clean_text(prompt)}",
         }
-    ]
+    )
     with run.resources:
         for _turn in range(32 if task else 12):
             run.scratch["_diag_turns"] = int(run.scratch.get("_diag_turns", 0)) + 1

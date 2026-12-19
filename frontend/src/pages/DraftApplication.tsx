@@ -26,6 +26,7 @@ import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 import { useModelChoice } from "../modelChoice";
 import { profileFacts } from "../profileFacts";
+import { setSaveState } from "../notifications";
 
 // Loaded only when the attached résumé is shown: pdf.js is large.
 const PdfView = lazy(() => import("../PdfView"));
@@ -520,6 +521,7 @@ export default function DraftApplication({
     const capturedMeta = { ...(getDraftingDraft(targetId).editMeta ?? {}) };
 
     setPending(refreshResume ? "Attaching the current résumé PDF…" : "Saving package…");
+    setSaveState("saving");
     setError(null);
     setNotice("");
     setConflicts([]);
@@ -776,7 +778,9 @@ export default function DraftApplication({
         setConflicts([]);
         onPackageChange?.();
       }
+      setSaveState("saved");
     } catch (reason) {
+      setSaveState("failed");
       const message = reason instanceof Error ? reason.message : "The application package could not be updated.";
       updateDraftingDraft(targetId, (draft) => ({
         ...draft,
