@@ -25,6 +25,7 @@ import { Badge, Button, Card, ErrorNote, Field, Section, words } from "../kit";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 import { useModelChoice } from "../modelChoice";
+import { profileFacts } from "../profileFacts";
 
 // Loaded only when the attached résumé is shown: pdf.js is large.
 const PdfView = lazy(() => import("../PdfView"));
@@ -178,6 +179,54 @@ function serverUploadsMap(value: DraftView): Record<string, string> {
   );
 }
 
+/** A written answer: long text, or a limit that allows a paragraph (matches readiness.is_essay). */
+function isEssay(field: FormField): boolean {
+  if (field.options?.length || (field.kind !== "textarea" && field.kind !== "text")) return false;
+  if ((field.max_words ?? 0) >= 60 || (field.max_length ?? 0) >= 500) return true;
+  return field.kind === "textarea" && field.max_length == null;
+}
+
+type ProfileNoteState =
+  | { kind: "saved"; key: string; value: string; undo: string }
+  | { kind: "conflict"; key: string; value: string; profile: string; applicationId: string };
+
+/** After a reusable answer is saved: "Saved to Profile" with Undo, or the conflict question. */
+function ProfileNote({ note, onDone }: { note: ProfileNoteState; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  async function act(work: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    try { await work(); setMessage(done); window.setTimeout(onDone, 2500); }
+    catch (reason) { setMessage(reason instanceof Error ? reason.message : "That didn't work."); }
+    finally { setBusy(false); }
+  }
+  if (message) return <p className="small" role="status">{message}</p>;
+  return note.kind === "saved" ? (
+    <p className="small" role="status">
+      Saved to Profile.{" "}
+      <button type="button" className="link" disabled={busy}
+        onClick={() => void act(() => profileFacts.undo(note.key, note.undo), "Profile restored. This answer stays here.")}>Undo</button>
+      {" · "}
+      <button type="button" className="link" disabled={busy}
+        onClick={() => void act(() => profileFacts.undo(note.key, note.undo), "Kept for this application only.")}>Only this application</button>
+    </p>
+  ) : (
+    <p className="small" role="status">
+      Profile has {note.profile}.{" "}
+      <button type="button" className="link" disabled={busy}
+        onClick={() => void act(() => profileFacts.remember({ key: note.key, value: note.value, application_id: note.applicationId, replace: true }), "Profile updated.")}>Update Profile</button>
+      {" · "}
+      <button type="button" className="link" disabled={busy} onClick={onDone}>Keep for this application</button>
+    </p>
+  );
+}
+
+let autosaveDelay = 1500;
+/** Tests that drive saving by hand turn autosave off (a negative delay). */
+export function setAutosaveDelayForTests(milliseconds: number) {
+  autosaveDelay = milliseconds;
+}
+
 function unavailable(field: FormField) {
   if (field.never_held) return "Fill this in yourself";
   if (field.agreement) return "Check this yourself in the application browser";
@@ -226,6 +275,8 @@ export default function DraftApplication({
   const [sent, setSent] = useState(false);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
+  const [saved, setSaved] = useState<Record<string, ProfileNoteState>>({});
+  const stickyNeeds = useRef<{ app: string; ids: Set<string> }>({ app: "", ids: new Set() });
   // AI actions use the one saved model choice from Assistant; the server resolves it.
   const choice = useModelChoice({ load: false });
   const model = choice.view?.effective?.model ?? "";
@@ -657,6 +708,18 @@ export default function DraftApplication({
         ...assignment,
         ...(submittedResumeMark === undefined ? {} : { resume: submittedResumeMark }),
       });
+      // A reusable fact the student typed is offered to Profile once the answer is saved.
+      for (const [fieldId, value] of Object.entries(submittedEdits)) {
+        const key = (result.reusable_keys ?? activeView?.reusable_keys ?? {})[fieldId];
+        if (!key || !value.trim() || value.startsWith("{{")) continue;
+        profileFacts.remember({ key, value, application_id: targetId }).then((outcome) => {
+          if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
+          if (outcome.status === "saved") setSaved((now) => ({ ...now, [fieldId]: { kind: "saved", key, value, undo: outcome.undo } }));
+          if (outcome.status === "conflict") {
+            setSaved((now) => ({ ...now, [fieldId]: { kind: "conflict", key, value, profile: outcome.profile_value, applicationId: targetId } }));
+          }
+        }, () => undefined);
+      }
 
       // Acknowledge only exact submitted values in the scoped store, even if unmounted or on another screen.
       updateDraftingDraft(targetId, (draft) => {
@@ -751,6 +814,15 @@ export default function DraftApplication({
     (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
   const approved = !!view?.confirmed && !dirty && conflicts.length === 0 && view.valid !== false;
+
+  // Autosave permitted edits shortly after typing stops. A confirmed package, a conflict or a
+  // failed save waits for the student (Save package / Retry save stay visible).
+  const autosaveKey = JSON.stringify([edits, files, uploads, resumeMark]);
+  useEffect(() => {
+    if (!dirty || busy || conflicts.length || error || !view?.hash || view.confirmed || autosaveDelay < 0) return;
+    const timer = window.setTimeout(() => { void savePackage(staleSave); }, autosaveDelay);
+    return () => window.clearTimeout(timer);
+  }, [autosaveKey, dirty, busy, conflicts.length, error, view?.hash, view?.confirmed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // What must be resolved before this exact package can be confirmed: a stale attached
   // résumé, preparation questions still waiting, and required answers or uploads missing.
@@ -921,10 +993,15 @@ export default function DraftApplication({
       <h2 className="drafting-title" tabIndex={-1}>Review and confirm</h2>
       {uniqueBlockers.length > 0 && (
         <section aria-label="Blockers" className="prep-issue">
-          <p>
-            <Badge tone="error">Blocked</Badge> <strong>Resolve before confirming</strong>
-          </p>
-          <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
+          {/* One linked count; the details stay at the fields they belong to. */}
+          <details>
+            <summary>
+              <Badge tone="error">Blocked</Badge>{" "}
+              <a href="#needs-input">{uniqueBlockers.length} {uniqueBlockers.length === 1 ? "item needs" : "items need"} your input</a>
+              {" "}before confirming
+            </summary>
+            <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
+          </details>
         </section>
       )}
       <ErrorNote
@@ -1097,7 +1174,8 @@ export default function DraftApplication({
                 }}>Draft answers</Button>
               ) : <Link to="/assistant">Connect AI to draft answers</Link>}
             </div>
-            {current.fields.map((field) => {
+            {(() => {
+            const renderField = (field: FormField) => {
               const value = edits[field.id] ?? current.answers[field.id] ?? "";
               const blocked = unavailable(field);
               const update = (text: string) => updateFieldEdit(field, text);
@@ -1153,15 +1231,59 @@ export default function DraftApplication({
                           <option value="Check">Check</option>
                           <option value="Leave unchecked">Leave unchecked</option>
                         </select>
+                      ) : field.kind === "date" ? (
+                        <input type="date" value={value} onChange={(event) => update(event.target.value)} />
+                      ) : isEssay(field) ? (
+                        <textarea value={value} rows={5} maxLength={field.max_length ?? 60000}
+                          onChange={(event) => update(event.target.value)} />
                       ) : (
-                        <textarea value={value} rows={2} maxLength={field.max_length ?? 60000}
+                        <input type="text" value={value} maxLength={field.max_length ?? 2000}
                           onChange={(event) => update(event.target.value)} />
                       )}
                     </Field>
                   )}
+                  {field.attestation && (
+                    <p className="small" role="note">This is a statement about you. Check that the answer is true before confirming.</p>
+                  )}
+                  {saved[field.id] && <ProfileNote note={saved[field.id]} onDone={() => setSaved(({ [field.id]: _gone, ...rest }) => rest)} />}
                 </section>
               );
-            })}
+            };
+            // Unresolved required questions first, written answers always editable, and the
+            // completed ordinary answers folded into one list.
+            const answerOf = (field: FormField) => edits[field.id] ?? current.answers[field.id] ?? "";
+            // A question listed under Needs your input stays there while this page is open, so
+            // answering it never moves or remounts the field mid-keystroke.
+            if (stickyNeeds.current.app !== applicationId) stickyNeeds.current = { app: applicationId, ids: new Set() };
+            for (const field of current.fields) {
+              if (field.required && !unavailable(field) && field.kind !== "file" && !field.student_only &&
+                !current.answers[field.id]) stickyNeeds.current.ids.add(field.id);
+            }
+            const needs = current.fields.filter((field) => stickyNeeds.current.ids.has(field.id) && !unavailable(field));
+            const open = needs.filter((field) => !answerOf(field)).length;
+            const essays = current.fields.filter((field) => !needs.includes(field) && isEssay(field) && !unavailable(field));
+            const completed = current.fields.filter((field) => !needs.includes(field) && !essays.includes(field) &&
+              !!answerOf(field) && !field.attestation);
+            const rest = current.fields.filter((field) => !needs.includes(field) && !essays.includes(field) && !completed.includes(field));
+            return (
+              <>
+                {needs.length > 0 && (
+                  <section id="needs-input" aria-label="Needs your input" className="needs-input">
+                    <h3>Needs your input {open > 0 ? <Badge tone="warning">{open}</Badge> : <Badge tone="ok">Done</Badge>}</h3>
+                    {needs.map(renderField)}
+                  </section>
+                )}
+                {essays.map(renderField)}
+                {rest.map(renderField)}
+                {completed.length > 0 && (
+                  <details className="completed-answers">
+                    <summary>{completed.length} completed {completed.length === 1 ? "answer" : "answers"}</summary>
+                    {completed.map(renderField)}
+                  </details>
+                )}
+              </>
+            );
+            })()}
           </Section>
           <Section
             id="attachments"

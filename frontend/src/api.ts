@@ -637,6 +637,18 @@ export interface DraftingView {
   selectable_files: { path: string }[];
   resume_versions?: { version_id: string; label: string }[];
   recovery?: DraftingRecoveryItem[];
+  /** Questions that ask for a reusable profile fact (field id → fact key). */
+  reusable_keys?: Record<string, string>;
+}
+
+/** The one readiness result the page's counts, links and final check share (F4). */
+export interface ReadinessIssue {
+  key: string;
+  severity: "blocking" | "caution" | "info";
+  message: string;
+  action: string;
+  field: string | null;
+  file: string | null;
 }
 
 export interface Application {

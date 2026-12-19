@@ -9,7 +9,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .. import application_drafts, diagnostics, drafting, form_map, preparation, scout
+from .. import application_drafts, diagnostics, drafting, form_map, preparation, readiness, scout
 from ..agent import model_choice
 from ..agent.provider import OpenAI, ProviderError
 from ..agent.runner import Source
@@ -98,6 +98,11 @@ def drafting_router(root: Path) -> APIRouter:
         if not refresh:
             diagnostics.record(root, application_id, "navigation.prepare", deduplicate_nav=True)
         return result
+
+    @router.get("/readiness")
+    def readiness_view(application_id: str) -> dict[str, Any]:
+        """One readiness result: issue keys, counts, editors per field and the next action."""
+        return readiness.compute(root, application_id)
 
     @router.post("/scan")
     def scan(application_id: str, body: ScanBody) -> dict[str, Any]:
