@@ -258,6 +258,8 @@ def test_a_real_posting_with_its_own_link_stays_verified():
         "url": "https://boards.greenhouse.io/realposting/jobs/4000123",
         "page": "https://real-posting.invalid/careers",
         "evidence": "job-board",
+        "requisition": None,
+        "closed": False,
     }
     facts = web_search.company_facts("Real Posting", "https://real-posting.invalid/", [page], FILTERS)
     assert facts["opening"] == "verified-opening"
@@ -269,3 +271,95 @@ def test_a_real_posting_with_its_own_link_stays_verified():
         "careers",
     )
     assert web_search.roles_on(text)[0]["evidence"] == "posting-link"
+
+
+def test_a_page_that_says_no_openings_never_verifies_one():
+    page = careers_page("no_openings_stated")
+    assert web_search.roles_on(page) == []
+    facts = web_search.company_facts("No Openings", "https://no-openings.invalid/", [page], FILTERS)
+    assert facts["opening"] == "no-opening-found" and facts["opening_reason"] == "no-openings-stated"
+    assert facts["roles"] == [] and web_search.web_roles(facts) == []
+    result = finder.company_result(facts, origin="web")
+    from opportunity_discovery.fit import explain
+
+    opening = next(i for i in explain(result, FILTERS, None, [])["items"] if i["requirement"] == "Open roles")
+    assert opening["posting_evidence"] == web_search.OPENING_REASONS["no-openings-stated"]
+
+
+def test_closed_inaccessible_and_unchecked_are_told_apart():
+    closed = web_search.company_facts(
+        "Closed Role", "https://closed-role.invalid/", [careers_page("closed_role")], FILTERS
+    )
+    assert closed["opening"] == "no-opening-found" and closed["opening_reason"] == "closed-only"
+    assert closed["roles"] == [] and closed["closed_roles"][0]["title"] == "Analog Test Intern"
+    blocked = Page("https://blocked.invalid/careers", "failed", reason="status 403", kind="careers")
+    home = web_search.page_from_html("https://blocked.invalid/", "<p>Analog boards.</p>")
+    inaccessible = web_search.company_facts("Blocked", "https://blocked.invalid/", [home, blocked], FILTERS)
+    assert inaccessible["opening"] == "unknown" and inaccessible["opening_reason"] == "inaccessible"
+    nothing = web_search.company_facts("Nothing", "https://nothing.invalid/", [], FILTERS)
+    assert nothing["opening"] == "unknown" and nothing["opening_reason"] == "not-checked"
+    # "Closes March 1" is a deadline, not a closed role.
+    page = web_search.page_from_text(
+        "https://deadline.invalid/careers",
+        "Careers\n[Bench Tech Intern](https://deadline.invalid/jobs/bench-tech-intern)\n"
+        "Applications closes March 1",
+        "careers",
+    )
+    assert web_search.roles_on(page)[0]["closed"] is False
+
+
+def test_two_requisitions_with_one_title_stay_two_roles():
+    linked = web_search.company_facts(
+        "Two Links", "https://two-links.invalid/", [careers_page("two_links")], FILTERS
+    )
+    assert [role["url"] for role in linked["roles"]] == [
+        "https://jobs.lever.co/twolinks/a1b2c3",
+        "https://jobs.lever.co/twolinks/d4e5f6",
+    ]
+    assert len({result["id"] for result in web_search.web_roles(linked)}) == 2
+    listed = web_search.company_facts(
+        "Two Reqs", "https://two-reqs.invalid/", [careers_page("two_reqs")], FILTERS
+    )
+    assert [role["requisition"] for role in listed["roles"]] == ["HW-1041", "HW-1042"]
+    assert len({result["id"] for result in web_search.web_roles(listed)}) == 2
+    # The same page read twice gives the same IDs, so dismissals and saves survive.
+    again = web_search.company_facts(
+        "Two Reqs", "https://two-reqs.invalid/", [careers_page("two_reqs")], FILTERS
+    )
+    assert [r["id"] for r in web_search.web_roles(again)] == [r["id"] for r in web_search.web_roles(listed)]
+
+
+def test_company_wide_pay_is_not_copied_to_each_role():
+    facts = web_search.company_facts(
+        "Company Pay", "https://company-pay.invalid/", [careers_page("company_pay")], FILTERS
+    )
+    roles = web_search.web_roles(facts)
+    assert len(roles) == 2 and all(role["pay"] is None for role in roles)
+
+
+def test_a_stale_role_never_upgrades_a_listed_or_closed_one():
+    local = [
+        {"id": "r1", "kind": "role", "official_url": "https://x.invalid/jobs/one", "opening": "listed"},
+        {"id": "r2", "kind": "role", "official_url": "https://x.invalid/jobs/two", "opening": "closed"},
+    ]
+    web = [
+        {
+            "id": "w1",
+            "kind": "role",
+            "official_url": "https://x.invalid/jobs/one",
+            "opening": "verified-opening",
+            "stale_since": "2026-12-01T00:00:00Z",
+            "source_url": "https://x.invalid/careers",
+        },
+        {
+            "id": "w2",
+            "kind": "role",
+            "official_url": "https://x.invalid/jobs/two",
+            "opening": "verified-opening",
+            "stale_since": None,
+            "source_url": "https://x.invalid/careers",
+        },
+    ]
+    merged, duplicates = web_search.merge(local, web)
+    by_id = {result["id"]: result for result in merged}
+    assert duplicates == 2 and by_id["r1"]["opening"] == "listed" and by_id["r2"]["opening"] == "closed"

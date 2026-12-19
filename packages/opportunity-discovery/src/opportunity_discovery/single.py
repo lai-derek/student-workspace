@@ -31,6 +31,12 @@ from .models import RawOpportunity
 
 # These show a posting only to people who are signed in, so they are not fetched.
 LOGIN_ONLY = ("linkedin.com", "joinhandshake.com", "glassdoor.com")
+# These are opened only by the student. Their terms don't allow automated reading, so nothing here,
+# web search or a fallback read included, ever fetches them. The student adds what they find there.
+NOT_READ = ("wellfound.com", "angel.co", "workatastartup.com", "ycombinator.com")
+NOT_READ_REASON = (
+    "this site is only opened by you, so its postings are not read; add the role's details yourself"
+)
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 
@@ -110,6 +116,11 @@ def link_identity(url: str) -> str:
 def login_only(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return any(host == name or host.endswith("." + name) for name in LOGIN_ONLY)
+
+
+def not_read(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == name or host.endswith("." + name) for name in NOT_READ)
 
 
 @dataclass(frozen=True)
@@ -359,6 +370,8 @@ def _ai_page(fetcher: Fetcher, url: str, link: PostingLink) -> FetchedPosting | 
     final = out.final_url or url
     if login_only(final):
         return FetchedPosting(None, "this site needs a sign-in", login=True)
+    if not_read(final):
+        return FetchedPosting(None, NOT_READ_REASON)
     if script_only(out.text):
         return None  # a job site's own listing may still answer; otherwise the student pastes it
     raw = read_page(out.text, final, link)
@@ -389,6 +402,8 @@ def fetch_posting(fetcher: Fetcher, url: str, *, for_ai: bool = False) -> Fetche
     """One posting from its link, or the reason there isn't one."""
     if login_only(url):
         return FetchedPosting(None, "this site needs a sign-in, so its postings are not read", login=True)
+    if not_read(url):
+        return FetchedPosting(None, NOT_READ_REASON)
     link = parse_link(url)
     if for_ai:
         page = _ai_page(fetcher, url, link)
