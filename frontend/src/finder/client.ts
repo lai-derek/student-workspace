@@ -1,0 +1,197 @@
+// Types and routes for finding roles and companies, shared by Opportunities, Outreach and the Assistant.
+import { request } from "../api";
+
+const base = "/api/tools/opportunity-discovery/finder";
+
+export type Kind = "role" | "company";
+export type Mode = "local" | "combined";
+export type Opening = "verified-opening" | "listed" | "no-opening-found" | "closed" | "unknown";
+export type FitStatus = "supported" | "missing-evidence" | "mismatch" | "unknown";
+
+export interface Filters {
+  location: string | null;
+  term: string | null;
+  interests: string[];
+  category: string | null;
+  kinds: Kind[];
+  engagement: string[];
+  smaller_companies: boolean;
+  hands_on: boolean;
+  include_closed: boolean;
+}
+
+export interface Evidence {
+  value: string;
+  source: string | null;
+}
+
+export interface FitItem {
+  requirement: string;
+  kind: "constraint" | "interest" | "requirement" | "preferred" | "relevance";
+  mandatory: boolean;
+  posting_evidence: string;
+  profile_evidence: { kind: string; id: string; title: string; terms: string[] } | null;
+  status: FitStatus;
+}
+
+export interface Fit {
+  items: FitItem[];
+  supported: string[];
+  missing: string[];
+  hard_conflicts: string[];
+  unknown: string[];
+  gap: string | null;
+  summary: string;
+}
+
+export interface Result {
+  id: string;
+  kind: Kind;
+  origin: string;
+  employer: string;
+  company_id: string;
+  title: string | null;
+  official_url: string | null;
+  source_url: string | null;
+  source: string;
+  observed_at: string | null;
+  evidence: { location: Evidence; size: Evidence; work: Evidence };
+  opening: Opening;
+  term?: string;
+  pay?: { text: string; unit: string | null } | null;
+  deadline?: string;
+  contact?: { email: string; source: string } | null;
+  pages?: { url: string; kind: string; status: string; read_at: string; reason: string }[];
+  outreach_id?: string | null;
+  fit?: Fit;
+  new?: boolean;
+}
+
+export interface SourceStatus {
+  status: string;
+  detail?: string;
+  checked_at?: string;
+  queries?: string[];
+  roles?: number;
+  companies?: number;
+}
+
+export interface Run {
+  id: string;
+  status: "running" | "done" | "partial" | "cancelled";
+  mode: Mode;
+  filters: Filters;
+  origins: Record<string, string>;
+  notes: string[];
+  sources: Record<string, SourceStatus>;
+  results: Result[];
+  explanation: string | null;
+  excluded?: Record<string, number>;
+  duplicates?: number;
+  usage: { searches: number; pages: number; calls: number };
+  cancel_requested?: boolean;
+}
+
+export interface Estimate {
+  queries: string[];
+  searches: number;
+  results_per_search: number;
+  companies_read: number;
+  pages_per_company: number;
+  most_calls: number;
+  sent: string;
+  price: null;
+  price_note: string;
+}
+
+export interface Settings {
+  external_search: boolean;
+  configured: boolean;
+  provider: string;
+  price_note: string;
+}
+
+export interface Interpretation {
+  filters: Filters;
+  origins: Record<string, string>;
+  notes: string[];
+  question: string | null;
+  estimate: Estimate;
+  settings: Settings;
+}
+
+export interface Idea {
+  project_id: string;
+  project_title: string;
+  skill: string;
+  experiment: string;
+  deliverable: string;
+  validation: string;
+  notes: string;
+  origin: "ai" | "manual" | "none";
+}
+
+export interface SavedItem {
+  id: string;
+  target: {
+    kind: Kind;
+    employer: string;
+    title: string | null;
+    official_url: string | null;
+    source_url: string | null;
+    source: string;
+    observed_at: string | null;
+    opening: Opening;
+    fit_summary: string | null;
+  };
+  links: { board_id?: string; outreach_id?: string | null };
+  idea: Idea;
+  label: string;
+  revision: number;
+  saved_at: string;
+  updated_at: string;
+  outreach_missing?: boolean;
+}
+
+export const emptyIdea: Idea = {
+  project_id: "",
+  project_title: "",
+  skill: "",
+  experiment: "",
+  deliverable: "",
+  validation: "",
+  notes: "",
+  origin: "manual",
+};
+
+export const openingLabels: Record<Opening, string> = {
+  "verified-opening": "Opening on the employer's site",
+  listed: "Listed on a board",
+  "no-opening-found": "No opening found in checked sources",
+  closed: "Closed",
+  unknown: "Opening unknown",
+};
+
+export const finder = {
+  settings: (signal?: AbortSignal) => request<Settings>("GET", `${base}/settings`, undefined, signal),
+  setExternal: (external_search: boolean) => request<Settings>("POST", `${base}/settings`, { external_search }),
+  interpret: (text: string) => request<Interpretation>("POST", `${base}/interpret`, { text }),
+  estimate: (filters: Filters, mode: Mode) => request<Estimate>("POST", `${base}/estimate`, { filters, mode }),
+  start: (body: { text: string; filters: Filters; mode: Mode; client_key: string }) =>
+    request<Run>("POST", `${base}/runs`, body),
+  run: (id: string, signal?: AbortSignal) => request<Run>("GET", `${base}/runs/${id}`, undefined, signal),
+  cancel: (id: string) => request<Run>("POST", `${base}/runs/${id}/cancel`),
+  dismiss: (id: string, dismissed = true) => request<{ id: string }>("POST", `${base}/dismiss`, { id, dismissed }),
+  companyUrl: (url: string, filters: Filters) => request<Run>("POST", `${base}/company-url`, { url, filters }),
+  projects: () => request<{ id: string; title: string }[]>("GET", `${base}/projects`),
+  saved: (signal?: AbortSignal) => request<SavedItem[]>("GET", `${base}/saved`, undefined, signal),
+  savedItem: (id: string) => request<SavedItem>("GET", `${base}/saved/${id}`),
+  save: (run_id: string, result_id: string, idea: Idea | null) =>
+    request<{ status: string; item: SavedItem }>("POST", `${base}/saved`, { run_id, result_id, idea }),
+  editIdea: (id: string, idea: Idea, expect_revision: number) =>
+    request<SavedItem>("POST", `${base}/saved/${id}/idea`, { idea, expect_revision }),
+  undo: (id: string, revision: number) =>
+    request<{ status: string; kept: string[] }>("POST", `${base}/saved/${id}/undo`, { revision }),
+  propose: (body: { run_id: string; result_id: string; requirement: string; project_id: string }) =>
+    request<{ status: "proposed" | "manual"; idea?: Idea; message?: string }>("POST", `${base}/propose`, body),
+};

@@ -6,6 +6,7 @@ import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantS
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
 import { ModelChooser, refreshModelChoice, useModelChoice } from "./modelChoice";
 import ConversationView from "./shell/ConversationView";
+import CurrentSearch from "./finder/CurrentSearch";
 
 interface Settings {
   chatgpt: boolean;
@@ -231,6 +232,7 @@ export default function Assistant() {
           <div style={{ display: "flex", flexDirection: "column", minHeight: 240 }}><ConversationView /></div>
         </Card>
       )}
+      <CurrentSearch />
       <ErrorNote error={error ?? settings?.error ?? null} />
       {activity && <p role="status">{activity}</p>}
       {status && <p role="status">{status}</p>}
