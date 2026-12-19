@@ -8,6 +8,7 @@ import io
 import ipaddress
 import json
 import re
+import secrets
 import socket
 import time
 from collections.abc import Callable
@@ -1077,8 +1078,15 @@ def save_for_review(
     binding: str,
     *,
     guard: Callable[[], AbstractContextManager[None]] | None = None,
+    apply_wording: bool = False,
 ) -> dict[str, Any]:
-    """Save the reviewed proposal as a new version. `guard` is entered around the save."""
+    """Save the reviewed proposal as a new version. `guard` is entered around the save.
+
+    With `apply_wording` (automatic application tailoring) rewritten bullets are applied to the
+    new working version directly, instead of waiting for per-bullet approval. The base résumé,
+    other versions and locked wording stay as they are. Each applied rewrite is recorded with
+    its before and after text, so the run (or one change) can be undone and reviewed later.
+    """
     t0 = time.monotonic()
     try:
         with workspace_lock(root, "application-drafting"), Studio(root) as studio:
@@ -1099,8 +1107,21 @@ def save_for_review(
                     if checked["errors"]:
                         raise WorkspaceStateError(checked["errors"][0])
                     new = studio.new_version(old["id"])
-                    reviews = _save_content(studio, old, new, candidate, plan, identifier)
-                saved = {"version": new, "wording_reviews": reviews}
+                    applied: list[dict[str, Any]] | None = [] if apply_wording else None
+                    reviews = _save_content(
+                        studio,
+                        old,
+                        new,
+                        candidate,
+                        plan,
+                        identifier,
+                        applied=applied,
+                        findings=proposal.get("findings") or [],
+                    )
+                saved: dict[str, Any] = {"version": new, "wording_reviews": reviews}
+                if applied is not None:
+                    saved["applied"] = applied
+                    saved["run"] = "tailor_" + secrets.token_hex(6)
                 atomic_json(_path(root, identifier), {**proposal, "saved": saved})
     except Exception as exc:
         with suppress(Exception):
@@ -1136,6 +1157,99 @@ def save_for_review(
     return saved
 
 
+def _change(
+    bullet_id: str, before: str, after: str | None, findings: list[Any], status: str = "applied"
+) -> dict[str, Any]:
+    """One logged rewrite, with the reviewers' unsupported-claim notes that quote its text."""
+    text = plain(after or before).casefold()
+    flags = [
+        str(item.get("comment") or item.get("kind") or "")
+        for item in findings
+        if isinstance(item, dict)
+        and isinstance(item.get("quote"), str)
+        and len(item["quote"]) >= 8
+        and plain(item["quote"]).casefold() in text
+    ]
+    return {
+        "id": "chg_" + secrets.token_hex(5),
+        "bullet_id": bullet_id,
+        "before": before,
+        "after": after,
+        "status": status,
+        "flags": [flag for flag in flags if flag][:3],
+    }
+
+
+def applied_changes(root: Path, identifier: str) -> dict[str, Any]:
+    """What automatic tailoring changed in the working version, and what can still be undone."""
+    proposal = read_json(_path(root, identifier), {})
+    saved = proposal.get("saved") or {}
+    changes = saved.get("applied")
+    if not isinstance(changes, list):
+        return {"version": saved.get("version"), "changes": [], "run": None}
+    return {"version": saved.get("version"), "changes": changes, "run": saved.get("run")}
+
+
+def undo_applied(root: Path, identifier: str, change_ids: list[str] | None = None) -> dict[str, Any]:
+    """Undo a tailoring run's rewrites (all, or the ones named). Later edits are never reverted.
+
+    A bullet whose wording changed after the run (by hand or with Assistant) keeps that wording
+    and is reported as skipped. The attached PDF is rebuilt from the working version; if it can't
+    be, the reply says so and the package's résumé no longer matches its source.
+    """
+    with workspace_lock(root, "application-drafting"), Studio(root) as studio:
+        path = _path(root, identifier)
+        proposal = read_json(path, {})
+        saved = dict(proposal.get("saved") or {})
+        changes = saved.get("applied")
+        if not isinstance(changes, list) or not saved.get("version"):
+            raise WorkspaceStateError("There are no applied résumé changes to undo.")
+        version_id = saved["version"]
+        with studio.transaction():
+            current = {
+                bullet["id"]: bullet
+                for section in studio.version(version_id)["sections"]
+                for entry in section["entries"]
+                for bullet in entry["bullets"]
+            }
+            undone, skipped = [], []
+            for change in changes:
+                if change.get("status") != "applied" or (change_ids and change["id"] not in change_ids):
+                    continue
+                now = current.get(change["bullet_id"])
+                if now is None or now["text"] != change["after"]:
+                    skipped.append(change["id"])
+                    continue
+                studio.edit_bullet(version_id, change["bullet_id"], change["before"])
+                change["status"] = "undone"
+                undone.append(change["id"])
+        saved["applied"] = changes
+        atomic_json(path, {**proposal, "saved": saved})
+    pdf = _refresh_attachment(root, identifier, version_id) if undone else None
+    return {"version": version_id, "undone": undone, "skipped": skipped, "pdf": pdf}
+
+
+def _refresh_attachment(root: Path, identifier: str, version_id: str) -> dict[str, Any]:
+    """Rebuild the attached PDF when the package's résumé is this working version."""
+    from .. import drafting
+
+    try:
+        package = drafting.read(root, identifier).get("package") or {}
+    except WorkspaceStateError:
+        return {"status": "not_attached"}
+    designated = package.get("resume") or {}
+    if designated.get("version_id") != version_id or not designated.get("path"):
+        return {"status": "not_attached"}
+    try:
+        drafting.attach_resume(root, identifier, version_id, replace_path=designated["path"])
+    except (WorkspaceStateError, OSError) as exc:
+        return {
+            "status": "stale",
+            "message": f"The attached PDF couldn't be rebuilt ({exc}). Rebuild it before confirming.",
+        }
+    return {"status": "rebuilt"}
+
+
 def _save_content(
     studio: Studio,
     old: dict[str, Any],
@@ -1143,7 +1257,11 @@ def _save_content(
     candidate: dict[str, Any],
     plan: dict[str, Any],
     identifier: str,
+    *,
+    applied: list[dict[str, Any]] | None = None,
+    findings: list[Any] | None = None,
 ) -> list[str]:
+    """Copy the plan into the new version. With `applied`, rewrites go straight in (and are logged)."""
     copied = studio.version(new)["sections"]
     section_ids = {before["id"]: after["id"] for before, after in zip(old["sections"], copied, strict=True)}
     original_bullets = {
@@ -1178,7 +1296,18 @@ def _save_content(
                 else:
                     studio.include_bullet(new, bullet_id)
                     original = original_bullets.get(bullet_id)
-                    if original and rendered_bullet["text"] != original["text"]:
+                    if original and rendered_bullet["text"] != original["text"] and applied is not None:
+                        if original.get("keep_wording"):
+                            # Locked wording stays; the rewrite isn't applied.
+                            applied.append(
+                                _change(bullet_id, original["text"], None, findings or [], "locked")
+                            )
+                        else:
+                            studio.edit_bullet(new, bullet_id, rendered_bullet["text"])
+                            applied.append(
+                                _change(bullet_id, original["text"], rendered_bullet["text"], findings or [])
+                            )
+                    elif original and rendered_bullet["text"] != original["text"]:
                         variants.append(
                             {
                                 "bullet_id": bullet_id,

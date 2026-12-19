@@ -73,6 +73,10 @@ class DocumentPdfBody(BaseModel):
     source: str
 
 
+class UndoBody(BaseModel):
+    changes: list[str] = Field(default_factory=list, max_length=200)
+
+
 class TailorBody(BaseModel):
     source: Source | None = None
     model: str | None = Field(default=None, max_length=128)
@@ -268,5 +272,17 @@ def drafting_router(root: Path) -> APIRouter:
     @router.post("/tailoring/save")
     def save_tailored(application_id: str, body: PackageHash) -> dict[str, Any]:
         return tailoring.save_for_review(root, application_id, body.binding)
+
+    @router.get("/tailoring/changes")
+    def tailoring_changes(application_id: str) -> dict[str, Any]:
+        """What automatic tailoring applied to the working résumé (View changes)."""
+        return tailoring.applied_changes(root, application_id)
+
+    @router.post("/tailoring/undo")
+    def undo_tailoring(application_id: str, body: UndoBody) -> dict[str, Any]:
+        """Undo the whole run, or the changes named. Later edits are kept."""
+        manager = preparation.manager_for(root)
+        with manager.write_lock(application_id):
+            return tailoring.undo_applied(root, application_id, body.changes or None)
 
     return router
