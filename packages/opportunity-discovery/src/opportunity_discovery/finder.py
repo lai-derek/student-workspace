@@ -731,3 +731,49 @@ def run_local(
         run["status"] = "done"
     write_run(root, run)
     return run
+
+
+def metrics(run: dict[str, Any]) -> dict[str, Any]:
+    """Observed counts for one run, each with its denominator. Nothing is extrapolated."""
+    results = run.get("results") or []
+    local = run.get("sources", {}).get("local", {})
+    web = run.get("sources", {}).get("web", {})
+    relevant = [result for result in results if (result.get("fit") or {}).get("supported")]
+    cited = 0
+    unsupported = 0
+    for result in results:
+        for item in (result.get("fit") or {}).get("items", []):
+            if item["status"] == "supported" and item.get("posting_evidence"):
+                cited += 1
+        size = result["evidence"]["size"]
+        # A stated fact must carry its source; an unsourced claim is counted, never hidden.
+        if size["value"] != "unknown" and not size.get("source") and result.get("origin") == "web":
+            unsupported += 1
+        if result.get("opening") == "verified-opening" and not result.get("official_url"):
+            unsupported += 1
+        if result.get("pay") and not result.get("source_url"):
+            unsupported += 1
+    share = sum(1 for result in relevant if result.get("origin") == "web")
+    return {
+        "status": run.get("status"),
+        "sources": {
+            "local": {
+                "status": local.get("status"),
+                "roles": local.get("roles", 0),
+                "companies": local.get("companies", 0),
+            },
+            "web": {
+                "status": web.get("status", "not used"),
+                "hits": web.get("hits", 0),
+                "companies_read": web.get("companies_read", 0),
+            },
+        },
+        "results": len(results),
+        "relevant": f"{len(relevant)} of {len(results)}",
+        "beyond_boards": f"{share} of {len(relevant)} relevant",
+        "duplicates_combined": run.get("duplicates", 0),
+        "cited_facts": cited,
+        "unsupported_claims": unsupported,
+        "calls": (run.get("usage") or {}).get("calls", 0),
+        "elapsed_ms": web.get("elapsed_ms", 0),
+    }
