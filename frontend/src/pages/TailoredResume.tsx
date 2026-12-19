@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { request } from "../api";
 import { inlineWordingHref, resumePickerHref } from "../inlineLinks";
 import { Badge, Button, ErrorNote, Field, Section } from "../kit";
+import AppliedChanges, { type AppliedChange } from "./AppliedChanges";
 
 const PdfView = lazy(() => import("../PdfView"));
 
@@ -22,7 +23,7 @@ interface TailoringView {
       coverage: { covered: number; missing: number };
     };
     findings: { id: string; reader: string; quote: string; comment: string }[];
-    saved?: { version: string; wording_reviews?: string[] };
+    saved?: { version: string; wording_reviews?: string[]; applied?: AppliedChange[] };
   } | null;
 }
 
@@ -131,8 +132,15 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
               });
             }}>Save structure as a new version</Button>
           )}
+          {proposal.saved?.applied && (
+            <AppliedChanges endpoint={endpoint} version={proposal.saved.version} changes={proposal.saved.applied}
+              onChanged={() => {
+                void perform(() => request<TailoringView>("GET", endpoint));
+                onSaved?.();
+              }} />
+          )}
           {proposal.saved && <div>
-            <p><Link to={"/resumes/" + proposal.saved.version}>Open the new version</Link></p>
+            {!proposal.saved.applied && <p><Link to={"/resumes/" + proposal.saved.version}>Open the new version</Link></p>}
             {wordingReviews.length > 0 ? (
               <section aria-label="Wording reviews">
                 <p>

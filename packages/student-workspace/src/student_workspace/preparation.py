@@ -1912,22 +1912,44 @@ class _Worker:
             )
         else:
             binding = tailoring._binding(proposal)
+            # Automatic tailoring applies validated rewrites to a new working version at once;
+            # View changes and Undo replace per-bullet approval.
             saved = tailoring.save_for_review(
-                self.root, self.application_id, binding, guard=partial(self._guard_inputs, inputs)
+                self.root,
+                self.application_id,
+                binding,
+                guard=partial(self._guard_inputs, inputs),
+                apply_wording=True,
             )
         version_id = saved["version"]
         with Studio(self.root) as studio:
             label = resume_label(studio.version(version_id))
         self._link_tailored(proposal["starting_point"], version_id, label)
         reviews = list(saved.get("wording_reviews") or [])
-        message = "Saved a new tailored résumé version. Your original is unchanged."
+        applied = [row for row in saved.get("applied") or [] if row.get("status") == "applied"]
+        flagged = [row for row in applied if row.get("flags")]
+        message = "Saved a new working résumé. Your original is unchanged."
+        if applied:
+            message = (
+                f"Applied {len(applied)} change(s) to a new working résumé. Your original is unchanged. "
+                "View changes to undo any of them."
+            )
+        if flagged:
+            message += f" {len(flagged)} change(s) mention a claim to check."
         if reviews:
             message += f" {len(reviews)} wording change(s) are waiting for your review."
         return Outcome(
             "done",
             message,
-            {**produced, "version_id": version_id, "label": label, "wording_reviews": reviews},
-            needs_review=bool(reviews),
+            {
+                **produced,
+                "version_id": version_id,
+                "label": label,
+                "wording_reviews": reviews,
+                "applied": len(applied),
+                "flagged": len(flagged),
+            },
+            needs_review=bool(reviews or flagged),
         )
 
     def _link_tailored(self, starting_point: str, version_id: str, label: str) -> None:
