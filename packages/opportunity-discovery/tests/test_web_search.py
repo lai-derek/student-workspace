@@ -1,0 +1,211 @@
+"""Bounded public web search (D2) against recorded synthetic provider responses only.
+
+A fixture pass proves adapter behavior, not live discovery.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from student_workspace import reusable_facts
+
+from opportunity_discovery import finder, web_search
+from opportunity_discovery.finder import Filters, SearchRequest
+from opportunity_discovery.web_search import Page, SearchStop
+from tests.test_finder import corpus
+from tests.test_review import make_workspace
+
+RECORDED = json.loads((Path(__file__).parent / "fixtures/finder/exa_recorded.json").read_text("utf-8"))
+FILTERS = Filters(location="Los Angeles", interests=["analog", "oscillator"], kinds=["role", "company"])
+TEXT = "Find me a hands-on engineering role near Los Angeles this summer, my name is Avery Example."
+
+
+class Recorded:
+    """Answers like the provider did in the recording, and keeps every payload it was sent."""
+
+    def __init__(self, fail: dict | None = None) -> None:
+        self.sent: list[tuple[str, dict, dict]] = []
+        self.fail = fail or {}
+
+    def __call__(self, url, headers, body, timeout):
+        self.sent.append((url, headers, body))
+        kind = "search" if url == web_search.SEARCH_URL else "contents"
+        failure = self.fail.get(kind)
+        if failure == "timeout":
+            raise SearchStop("timeout", "Web search took too long to answer.")
+        if isinstance(failure, int):
+            return failure, {"error": "synthetic"}
+        if kind == "search":
+            if failure == "empty":
+                return 200, {"requestId": "synthetic-empty", "results": []}
+            entry = next((item for item in RECORDED["search"] if item["match"] in body["query"]), None)
+            return 200, entry["body"] if entry else {"results": []}
+        return 200, {
+            "results": [
+                {"url": url, "text": RECORDED["contents"][url]}
+                for url in body["urls"]
+                if url in RECORDED["contents"]
+            ]
+        }
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setenv(web_search.ENV_KEY, "synthetic-key-not-real")
+    web_search.set_external_search(root, True)
+    reusable_facts.correct(root, "given_name", "Avery")
+    reusable_facts.correct(root, "family_name", "Example")
+    return root
+
+
+def search(root, transport, *, filters=FILTERS, text=TEXT, reader=None):
+    request = SearchRequest(text=text, filters=filters, mode="combined")
+    return web_search.run_search(root, request, corpus=corpus(), transport=transport, reader=reader)
+
+
+def test_off_and_unconfigured_keep_local_results(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    transport = Recorded()
+    run = search(root, transport)
+    assert run["sources"]["web"]["status"] == "off" and run["status"] == "done"
+    assert {result["employer"] for result in run["results"]} >= {"Example Circuits"}
+    web_search.set_external_search(root, True)
+    monkeypatch.delenv(web_search.ENV_KEY, raising=False)
+    run = search(root, transport)
+    assert run["sources"]["web"]["status"] == "not_configured"
+    assert "enter a company's website" in run["sources"]["web"]["detail"]
+    assert transport.sent == []
+
+
+def test_finds_companies_beyond_the_boards_and_verifies_only_official_openings(root):
+    transport = Recorded()
+    run = search(root, transport)
+    web = run["sources"]["web"]
+    assert web["status"] == "ok" and run["status"] == "done"
+    by_name = {result["employer"]: result for result in run["results"] if result["kind"] == "company"}
+    bench = by_name["Bench Filter Co"]
+    assert bench["opening"] == "verified-opening"
+    assert bench["contact"] == {
+        "email": "careers@bench-filter.invalid",
+        "source": "https://bench-filter.invalid/careers",
+    }
+    assert bench["evidence"]["size"]["value"] == "12 employees"
+    garden = by_name["Signal Garden"]
+    assert garden["opening"] == "no-opening-found" and garden["evidence"]["size"]["value"] == "unknown"
+    (role,) = [r for r in run["results"] if r["kind"] == "role" and r["origin"] == "web"]
+    assert (
+        role["title"] == "Analog Test Intern"
+        and role["official_url"] == "https://bench-filter.invalid/careers"
+    )
+    assert role["pay"] is None and role["opening"] == "verified-opening"
+    # The board role a search hit repeated is one result, and the gated site was never read.
+    assert run["duplicates"] >= 1
+    assert sum(r["employer"] == "Example Circuits" for r in run["results"]) == 1
+    assert all(
+        "linkedin" not in str(body) or url == web_search.SEARCH_URL for url, _h, body in transport.sent
+    )
+    # Searched pages are explicit picks: no blog post, at most the chosen kinds.
+    read = [url for url, _h, body in transport.sent if url == web_search.CONTENTS_URL for url in body["urls"]]
+    assert "https://bench-filter.invalid/blog/post-1" not in read
+    # Public facts and private matches are stored apart.
+    public = finder.public_facts(root)["companies"][bench["id"]]
+    assert "fit" not in public and "analog" not in json.dumps(public.get("matched", ""))
+    assert run["usage"]["searches"] == len(web["queries"]) == 4 and run["usage"]["calls"] <= 100
+
+
+def test_outbound_payloads_carry_no_private_data(root):
+    transport = Recorded()
+    search(root, transport)
+    assert transport.sent
+    for _url, headers, body in transport.sent:
+        text = json.dumps(body)
+        assert "Avery" not in text and "Example" not in text.replace("example-circuits", "")
+        assert "my name" not in text and "hands-on engineering role" not in text
+        assert headers["x-api-key"] == "synthetic-key-not-real"
+    queries = [body["query"] for url, _h, body in transport.sent if url == web_search.SEARCH_URL]
+    assert queries == web_search.build_queries(FILTERS, finder.Limits())
+    # A keyword that is the student's name is refused before anything is sent.
+    blocked = Recorded()
+    run = search(root, blocked, filters=FILTERS.model_copy(update={"interests": ["Avery"]}))
+    assert blocked.sent == [] and run["sources"]["web"]["status"] == "blocked"
+    assert web_search.coarse_place("12 Synthetic Street, Los Angeles") is None
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [({"search": 429}, "rate_limited"), ({"search": "timeout"}, "timeout"), ({"search": 503}, "failed")],
+)
+def test_provider_failures_never_become_empty_answers(root, failure, status):
+    run = search(root, Recorded(failure))
+    assert run["sources"]["web"]["status"] == status and run["status"] == "partial"
+    assert any(result["employer"] == "Example Circuits" for result in run["results"])
+    assert run["explanation"] is None
+
+
+def test_valid_empty_success_is_reported_as_empty(root):
+    run = search(
+        root, Recorded({"search": "empty"}), filters=Filters(location="Seattle", interests=["photonics"])
+    )
+    assert run["sources"]["web"]["status"] == "empty" and run["status"] == "done"
+    assert run["results"] == [] and "Web search found nothing" in run["explanation"]
+
+
+def test_failed_reread_keeps_last_success_marked_stale_and_new_openings_are_recognized(root):
+    first = search(root, Recorded())
+    bench_id = next(r["id"] for r in first["results"] if r["employer"] == "Bench Filter Co")
+    assert not any(result.get("new") for result in first["results"])
+    second = search(root, Recorded({"contents": 503}))
+    bench = next(r for r in second["results"] if r["id"] == bench_id)
+    assert bench["opening"] == "verified-opening"  # the failed read closed nothing
+    assert finder.public_facts(root)["companies"][bench_id]["stale_since"]
+    # A new requisition at a company seen before is marked new; the known one is not.
+    original = RECORDED["contents"]["https://bench-filter.invalid/careers"]
+    RECORDED["contents"]["https://bench-filter.invalid/careers"] = original.replace(
+        "Analog Test Intern", "Analog Test Intern\nPower Electronics Intern"
+    )
+    try:
+        third = search(root, Recorded())
+    finally:
+        RECORDED["contents"]["https://bench-filter.invalid/careers"] = original
+    new = {r["title"] for r in third["results"] if r.get("new")}
+    assert new == {"Power Electronics Intern"}
+
+
+def test_cancel_and_limits(root):
+    request = SearchRequest(filters=FILTERS, mode="combined")
+    run = finder.run_local(root, request, corpus=corpus())
+    finder.cancel(root, run["id"])
+    transport = Recorded()
+    run = web_search.run_search(root, request, transport=transport, run=run)
+    assert run["status"] == "cancelled" and transport.sent == []
+    limited = SearchRequest(filters=FILTERS, mode="combined", limits=finder.Limits(searches=1, companies=1))
+    transport = Recorded()
+    run = web_search.run_search(root, limited, corpus=corpus(), transport=transport)
+    assert run["usage"]["searches"] == 1 and run["sources"]["web"]["companies_read"] == 1
+    with pytest.raises(ValueError):
+        finder.Limits(searches=16)
+    estimate = web_search.estimate(FILTERS, finder.Limits())
+    assert estimate["price"] is None and "Avery" not in json.dumps(estimate)
+
+
+def test_manual_company_url_entry(root):
+    pages = {
+        "https://quiet-shop.invalid/": "<html><body><h1>Quiet Shop</h1>"
+        "<p>Analog pedal kits in Los Angeles.</p><a href='/careers'>Careers</a><a href='https://www.linkedin.com/x'>in</a></body></html>",
+        "https://quiet-shop.invalid/careers": "<html><body><p>No openings at the moment.</p></body></html>",
+    }
+
+    def reader(url):
+        if url not in pages:
+            return Page(url, "failed", reason="synthetic failure")
+        return web_search.page_from_html(url, pages[url])
+
+    found = web_search.add_company_url(root, "https://quiet-shop.invalid/", FILTERS, reader)
+    company = found["company"]
+    assert company["employer"] == "Quiet Shop" and company["opening"] == "no-opening-found"
+    assert found["roles"] == []
+    with pytest.raises(Exception, match="sign-in"):
+        web_search.add_company_url(root, "https://www.linkedin.com/company/x", FILTERS, reader)
+    unreadable = web_search.add_company_url(root, "https://gone.invalid/", FILTERS, reader)
+    assert unreadable["company"]["opening"] == "unknown"

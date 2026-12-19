@@ -601,11 +601,12 @@ def remember_surfaced(root: Path, results: list[dict[str, Any]]) -> dict[str, bo
     with workspace_lock(root, "finder-decisions"):
         state = decisions(root)
         surfaced = state.setdefault("surfaced", {})
+        known = {key for key, entry in surfaced.items() if entry.get("searched")}
         for result in results:
             entry = surfaced.setdefault(result["company_id"], {"first_seen": now, "roles": []})
             entry["last_seen"] = now
             if result["kind"] == "role":
-                new[result["id"]] = result["id"] not in entry["roles"] and bool(entry.get("searched"))
+                new[result["id"]] = result["id"] not in entry["roles"] and result["company_id"] in known
                 if result["id"] not in entry["roles"]:
                     entry["roles"].append(result["id"])
             entry["searched"] = True
