@@ -1,0 +1,15 @@
+{
+ "_note": "Synthetic careers pages. The first has only team and culture headings and no posting; the second lists one real posting with its own link.",
+ "team_headings": {
+  "url": "https://heading-only.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><h2>Our Engineering Team</h2><p>We build analog boards in Los Angeles.</p><h2>Engineering</h2><h2>Research and Development</h2><h2>Life as an Intern</h2><p>Interns build real hardware with mentors.</p><h2>Join our engineering team</h2><h2>Meet the Test Engineers</h2><p>Send us a note at careers@heading-only.invalid. Apply anytime.</p></body></html>"
+ },
+ "bare_title": {
+  "url": "https://bare-title.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><h2>Hardware Test Engineer</h2><p>We sometimes hire for hardware testing.</p></body></html>"
+ },
+ "real_posting": {
+  "url": "https://real-posting.invalid/careers",
+  "html": "<html><body><h1>Careers</h1><h2>Our Engineering Team</h2><ul><li><a href='https://boards.greenhouse.io/realposting/jobs/4000123'>Analog Design Intern</a></li></ul><p>Los Angeles, CA · Internship</p></body></html>"
+ }
+}
