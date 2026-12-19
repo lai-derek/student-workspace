@@ -35,7 +35,7 @@ from .applications_api import applications_router
 from .drafting_api import drafting_router
 from .personal_details_api import personal_details_router
 from .preparation_api import preparation_router
-from .profile_api import profile_router
+from .profile_api import profile_router, ui_router
 from .security import LocalGuard
 from .studio_api import studio_router
 from .tool_routes import mount_tools
@@ -169,6 +169,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(agent_router(root))
     app.include_router(personal_details_router(root))
     app.include_router(profile_router(root))
+    app.include_router(ui_router(root))
     app.include_router(drafting_router(root))
     app.include_router(preparation_router(root))
     tools = mount_tools(app, root)
