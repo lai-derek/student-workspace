@@ -209,3 +209,63 @@ def test_manual_company_url_entry(root):
         web_search.add_company_url(root, "https://www.linkedin.com/company/x", FILTERS, reader)
     unreadable = web_search.add_company_url(root, "https://gone.invalid/", FILTERS, reader)
     assert unreadable["company"]["opening"] == "unknown"
+
+
+CAREERS = json.loads((Path(__file__).parent / "fixtures/finder/careers_pages.json").read_text("utf-8"))
+
+
+def careers_page(name):
+    page = web_search.page_from_html(CAREERS[name]["url"], CAREERS[name]["html"])
+    page.kind = "careers"
+    return page
+
+
+def test_team_headings_are_never_openings():
+    page = careers_page("team_headings")
+    assert web_search.roles_on(page) == []
+    for heading in (
+        "Our Engineering Team",
+        "Engineering",
+        "Research and Development",
+        "Life as an Intern",
+        "Join our engineering team",
+        "Meet the Test Engineers",
+    ):
+        assert not web_search.role_title(heading), heading
+    facts = web_search.company_facts("Heading Only", "https://heading-only.invalid/", [page], FILTERS)
+    assert facts["opening"] == "no-opening-found" and facts["roles"] == []
+
+
+def test_a_bare_title_is_only_a_possible_opening():
+    page = careers_page("bare_title")
+    (role,) = web_search.roles_on(page)
+    assert role["title"] == "Hardware Test Engineer" and role["evidence"] is None
+    facts = web_search.company_facts("Bare Title", "https://bare-title.invalid/", [page], FILTERS)
+    assert facts["opening"] == "unknown" and facts["roles"] == []
+    assert facts["possible_roles"] == ["Hardware Test Engineer"]
+    result = finder.company_result(facts, origin="web")
+    from opportunity_discovery.fit import explain
+
+    opening = next(i for i in explain(result, FILTERS, None, [])["items"] if i["requirement"] == "Open roles")
+    assert "Check the page" in opening["posting_evidence"]
+
+
+def test_a_real_posting_with_its_own_link_stays_verified():
+    page = careers_page("real_posting")
+    (role,) = web_search.roles_on(page)
+    assert role == {
+        "title": "Analog Design Intern",
+        "url": "https://boards.greenhouse.io/realposting/jobs/4000123",
+        "page": "https://real-posting.invalid/careers",
+        "evidence": "job-board",
+    }
+    facts = web_search.company_facts("Real Posting", "https://real-posting.invalid/", [page], FILTERS)
+    assert facts["opening"] == "verified-opening"
+    (result,) = web_search.web_roles(facts)
+    assert result["official_url"] == "https://boards.greenhouse.io/realposting/jobs/4000123"
+    text = web_search.page_from_text(
+        "https://x.invalid/careers",
+        "Careers\n[Bench Tech Intern](https://x.invalid/jobs/bench-tech-intern)",
+        "careers",
+    )
+    assert web_search.roles_on(text)[0]["evidence"] == "posting-link"

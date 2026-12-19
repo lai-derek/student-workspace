@@ -58,11 +58,48 @@ PAGE_KINDS = (
     ("products", re.compile(r"product|solutions|services|technology|what-we-do", re.I)),
     ("contact", re.compile(r"contact|reach", re.I)),
 )
-_ROLE_LINE = re.compile(
-    r"^(?=.{6,120}$)(?=.*\b(?i:intern(?:ship)?|co-?op|engineer(?:ing)?|technician|assistant|associate|"
-    r"apprentice|fellow(?:ship)?|research(?:er)?|developer|designer|analyst)\b)[A-Z][\w ,/&()+.'-]+$"
+# A role title ends in a role noun ("Analog Test Intern", "Test Engineer - Glendale"). Words like
+# "engineering" or "research" alone describe a team or a subject, not a vacancy.
+ROLE_NOUNS = frozenset(
+    {
+        "intern",
+        "internship",
+        "co-op",
+        "coop",
+        "engineer",
+        "technician",
+        "assistant",
+        "associate",
+        "apprentice",
+        "apprenticeship",
+        "fellow",
+        "fellowship",
+        "researcher",
+        "scientist",
+        "developer",
+        "designer",
+        "analyst",
+        "specialist",
+        "coordinator",
+        "operator",
+        "machinist",
+        "programmer",
+        "trainee",
+    }
 )
-_NOT_ROLE = re.compile(r"\b(?:apply|benefits|culture|about|blog|news|privacy|cookie|learn more)\b", re.I)
+_HEADING_WORDS = re.compile(
+    r"\b(?:our|we|us|team|teams|life|meet|join|department|departments|culture|values|benefits|perks|"
+    r"about|why|how|what|who|people|careers|blog|news|privacy|cookies?|learn|stories|story|programs)\b",
+    re.I,
+)
+_TITLE_SHAPE = re.compile(r"^[A-Z][\w ,/&()+.'-]{4,118}$")
+_DETAILS = re.compile(
+    r"\b(?:apply(?: now| by| here)?|location\s*:|full[- ]time|part[- ]time|contract|temporary|seasonal|"
+    r"remote|hybrid|on[- ]site|in[- ]person|posted|deadline|closes|req(?:uisition)?\s*(?:id|#)|"
+    r"per hour|/hr|stipend|salary|summer \d{4}|fall \d{4}|spring \d{4})\b|\$\d",
+    re.I,
+)
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{2,120})\]\((https?://[^)\s]+)\)")
 _GENERIC_CONTACT = re.compile(
     r"\b((?:careers|jobs|hiring|recruiting|talent|hr|info|hello|contact|team|internships?)"
     r"@[a-z0-9-]+(?:\.[a-z0-9-]+)+)\b",
@@ -221,6 +258,8 @@ class Page:
     read_at: str = ""
     kind: str = "home"
     reason: str = ""
+    # Link text and target, when the page gave them, so a title can be tied to its own posting.
+    anchors: list[tuple[str, str]] = field(default_factory=list)
 
 
 class _Links(HTMLParser):
@@ -229,7 +268,10 @@ class _Links(HTMLParser):
         self.base = base
         self.links: list[str] = []
         self.text: list[str] = []
+        self.anchors: list[tuple[str, str]] = []
         self._skip = 0
+        self._href: str | None = None
+        self._anchor: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"script", "style", "noscript"}:
@@ -237,20 +279,37 @@ class _Links(HTMLParser):
         href = dict(attrs).get("href") if tag == "a" else None
         if href:
             self.links.append(urljoin(self.base, href))
+            self._href, self._anchor = urljoin(self.base, href), []
 
     def handle_endtag(self, tag: str) -> None:
         if tag in {"script", "style", "noscript"} and self._skip:
             self._skip -= 1
+        if tag == "a" and self._href:
+            text = " ".join(self._anchor).strip()
+            if text:
+                self.anchors.append((text, self._href))
+            self._href = None
 
     def handle_data(self, data: str) -> None:
         if not self._skip and data.strip():
             self.text.append(data.strip())
+            if self._href:
+                self._anchor.append(data.strip())
 
 
 def page_from_html(url: str, html: str) -> Page:
     parser = _Links(url)
     parser.feed(html)
-    return Page(url, "ok", "\n".join(parser.text), parser.links, utc_now())
+    page = Page(url, "ok", "\n".join(parser.text), parser.links, utc_now())
+    page.anchors = parser.anchors
+    return page
+
+
+def page_from_text(url: str, text: str, kind: str) -> Page:
+    """A page read as text; Markdown links in it keep their text so titles can be tied to postings."""
+    anchors = [(match.group(1).strip(), match.group(2)) for match in _MARKDOWN_LINK.finditer(text)]
+    plain = _MARKDOWN_LINK.sub(lambda match: match.group(1), text)
+    return Page(url, "ok", plain, [target for _text, target in anchors], utc_now(), kind, anchors=anchors)
 
 
 Reader = Callable[[str], Page]
@@ -310,15 +369,70 @@ def choose_links(home: str, links: list[str], limit: int) -> list[str]:
     return [chosen[kind] for kind in order if kind in chosen][: max(0, limit - 1)]
 
 
-def roles_on(page: Page) -> list[str]:
+def role_title(line: str) -> bool:
+    """A line shaped like a vacancy's title: it ends in a role noun and isn't a team or culture heading."""
+    line = line.strip()
+    if not _TITLE_SHAPE.match(line) or _HEADING_WORDS.search(line) or line.endswith((".", ":", "!", "?")):
+        return False
+    head = re.split(r"\s+[-–|·]\s+|,|\(", line)[0].strip()
+    words = head.lower().split()
+    return bool(words) and words[-1] in ROLE_NOUNS and len(words) <= 8
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _ats(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == name or host.endswith("." + name) for name in ATS_HOSTS)
+
+
+def _posting_link(title: str, page: Page) -> tuple[str, str] | None:
+    """The title's own posting link, from its link text or a link whose path names it."""
+    for text, url in page.anchors:
+        if text.strip().lower() == title.lower() and url.rstrip("/") != page.url.rstrip("/"):
+            return url, "job-board" if _ats(url) else "posting-link"
+    slug = _slug(title)
+    for url in page.links:
+        if len(slug) >= 8 and slug in _slug(urlsplit(url).path):
+            return url, "job-board" if _ats(url) else "posting-link"
+    return None
+
+
+def _text_page(url: str, text: str, links: list[str]) -> Page:
+    page = page_from_text(url, text, page_kind(url))
+    page.links = list(dict.fromkeys([*page.links, *links]))
+    return page
+
+
+def roles_on(page: Page) -> list[dict[str, Any]]:
+    """Role titles on a careers page, each with the structural evidence that it is a vacancy.
+
+    `evidence` is `posting-link` (it links to its own posting), `job-board` (the page or link is a
+    known hiring board), `details` (apply, location or job-type details sit beside it) or None. A
+    title with no evidence is only a possible opening and never verifies one.
+    """
     if page.kind != "careers" or page.status != "ok":
         return []
-    titles = []
-    for line in page.text.splitlines():
-        line = line.strip()
-        if _ROLE_LINE.match(line) and not _NOT_ROLE.search(line):
-            titles.append(line)
-    return list(dict.fromkeys(titles))[:20]
+    lines = [line.strip() for line in page.text.splitlines() if line.strip()]
+    found: dict[str, dict[str, Any]] = {}
+    for index, line in enumerate(lines):
+        if not role_title(line) or line in found:
+            continue
+        link = _posting_link(line, page)
+        neighbors = [lines[i] for i in (index - 1, index + 1, index + 2) if 0 <= i < len(lines)]
+        details = any(_DETAILS.search(near) and not role_title(near) for near in neighbors)
+        url: str = page.url
+        evidence: str | None = None
+        if link:
+            url, evidence = link
+        elif _ats(page.url):
+            evidence = "job-board"
+        elif details:
+            evidence = "details"
+        found[line] = {"title": line, "url": url, "page": page.url, "evidence": evidence}
+    return list(found.values())[:20]
 
 
 def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> dict[str, Any]:
@@ -326,10 +440,15 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
     read = [page for page in pages if page.status == "ok"]
     text = "\n".join(page.text for page in read)
     careers = [page for page in read if page.kind == "careers"]
-    titles = [title for page in careers for title in roles_on(page)]
+    found = [role for page in careers for role in roles_on(page)]
+    verified = [role for role in found if role["evidence"]]
+    possible = [role for role in found if not role["evidence"]]
     failed = any(page.status == "failed" for page in pages)
-    if titles:
+    if verified:
         opening = "verified-opening"
+    elif possible:
+        # A role-like line with nothing around it that shows a vacancy: the page needs a look.
+        opening = "unknown"
     elif careers or (read and not failed):
         # Every chosen page was read, or the careers page itself was, and none lists a role.
         opening = "no-opening-found"
@@ -352,10 +471,8 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
         "size": size.group(0) if size else "unknown",
         "size_source": next((page.url for page in read if size and size.group(0) in page.text), None),
         "opening": opening,
-        "roles": [
-            {"title": title, "url": next(page.url for page in careers if title in roles_on(page))}
-            for title in titles
-        ],
+        "roles": [{key: role[key] for key in ("title", "url", "evidence")} for role in verified],
+        "possible_roles": [role["title"] for role in possible],
         "contact": {
             "email": contact,
             "source": next(p.url for p in read if contact and contact in p.text.lower()),
@@ -482,14 +599,7 @@ def search_web(
                 candidates[domain] = {
                     "name": _name_from(str(item.get("title") or ""), domain),
                     "home": home,
-                    "first": Page(
-                        url,
-                        "ok",
-                        str(item.get("text") or "")[: limits.excerpt_chars],
-                        links,
-                        utc_now(),
-                        page_kind(url),
-                    ),
+                    "first": _text_page(url, str(item.get("text") or "")[: limits.excerpt_chars], links),
                     "snippet": str(item.get("text") or "")[:400],
                     "score": len(
                         finder.interest_hits(filters.interests, item.get("title"), item.get("text"))
@@ -511,7 +621,11 @@ def search_web(
         try:
             if wanted:
                 meter.take("page")
-                payload = {"urls": wanted, "text": {"maxCharacters": limits.excerpt_chars}}
+                payload = {
+                    "urls": wanted,
+                    "text": {"maxCharacters": limits.excerpt_chars},
+                    "extras": {"links": 50},
+                }
                 check_outbound(root, payload, markers)
                 status, body = transport(CONTENTS_URL, headers, payload, TIMEOUT_SECONDS)
                 got = {
@@ -524,7 +638,15 @@ def search_web(
                     text = str((answer or {}).get("text") or "")
                     if answer and len(text) >= 200:
                         pages.append(
-                            Page(url, "ok", text[: limits.excerpt_chars], [], utc_now(), page_kind(url))
+                            _text_page(
+                                url,
+                                text[: limits.excerpt_chars],
+                                [
+                                    link
+                                    for link in (answer.get("extras") or {}).get("links") or []
+                                    if isinstance(link, str)
+                                ],
+                            )
                         )
                     elif reader is not None and fallbacks < limits.fallback_companies:
                         # A thin or unreadable page gets one read through the safe fetch boundary.
@@ -587,7 +709,10 @@ def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
             if company["opening"] == "unknown" and previous and previous.get("opening") != "unknown":
                 previous["stale_since"] = company["observed_at"]
                 company.update(
-                    {key: previous[key] for key in ("opening", "roles", "work", "size", "contact")}
+                    {
+                        key: previous.get(key)
+                        for key in ("opening", "roles", "possible_roles", "work", "size", "contact")
+                    }
                 )
                 company["stale_since"] = company["observed_at"]
                 company["last_success"] = previous.get("last_success") or previous.get("observed_at")

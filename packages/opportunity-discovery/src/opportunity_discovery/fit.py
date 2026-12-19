@@ -268,7 +268,12 @@ def explain(
                 "posting_evidence": {
                     "no-opening-found": "No opening found in checked sources.",
                     "verified-opening": "An opening is listed on the company's own pages.",
-                }.get(result.get("opening", "unknown"), "Not checked yet."),
+                }.get(
+                    result.get("opening", "unknown"),
+                    "The careers page may name a role, but nothing shows it's open. Check the page."
+                    if result.get("possible_roles")
+                    else "Not checked yet.",
+                ),
                 "profile_evidence": None,
                 "status": "unknown" if result.get("opening") != "verified-opening" else "supported",
             }

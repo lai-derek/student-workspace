@@ -342,6 +342,7 @@ def company_result(company: dict[str, Any], *, origin: str) -> dict[str, Any]:
         },
         "opening": company.get("opening") if company.get("opening") in OPENING_STATES else "unknown",
         "contact": company.get("contact"),
+        "possible_roles": company.get("possible_roles") or [],
         "pages": company.get("pages") or [],
         "outreach_id": company.get("outreach_id"),
     }
