@@ -1,0 +1,84 @@
+{
+ "_note": "Recorded synthetic Exa-shaped responses. Every company, domain, address and person is invented.",
+ "search": [
+  {
+   "match": "analog",
+   "body": {
+    "requestId": "synthetic-1",
+    "results": [
+     {
+      "id": "https://bench-filter.invalid/",
+      "url": "https://bench-filter.invalid/",
+      "title": "Bench Filter Co | Analog filters for audio labs",
+      "publishedDate": "2026-11-02T00:00:00.000Z",
+      "text": "Bench Filter Co is a small analog electronics company in Glendale, Los Angeles. We build analog filter modules and oscillator test rigs. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+      "extras": {
+       "links": [
+        "https://bench-filter.invalid/about",
+        "https://bench-filter.invalid/careers",
+        "https://bench-filter.invalid/contact",
+        "https://bench-filter.invalid/blog/post-1",
+        "https://www.linkedin.com/company/bench-filter"
+       ]
+      }
+     },
+     {
+      "id": "https://signal-garden.invalid/",
+      "url": "https://signal-garden.invalid/",
+      "title": "Signal Garden",
+      "publishedDate": "2024-03-01T00:00:00.000Z",
+      "text": "Signal Garden makes analog synthesizer kits in Los Angeles. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+      "extras": {
+       "links": [
+        "https://signal-garden.invalid/about-us",
+        "https://signal-garden.invalid/jobs"
+       ]
+      }
+     },
+     {
+      "id": "https://careers.example-circuits.invalid/jobs/101",
+      "url": "https://careers.example-circuits.invalid/jobs/101",
+      "title": "Analog Hardware Intern - Example Circuits",
+      "text": "Analog Hardware Intern at Example Circuits in Pasadena. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+      "extras": {
+       "links": []
+      }
+     },
+     {
+      "id": "https://www.linkedin.com/jobs/view/1",
+      "url": "https://www.linkedin.com/jobs/view/1",
+      "title": "Analog intern",
+      "text": "Sign in to view",
+      "extras": {
+       "links": []
+      }
+     }
+    ]
+   }
+  },
+  {
+   "match": "oscillator",
+   "body": {
+    "requestId": "synthetic-2",
+    "results": [
+     {
+      "id": "https://bench-filter.invalid/careers",
+      "url": "https://bench-filter.invalid/careers",
+      "title": "Careers at Bench Filter Co",
+      "text": "Open roles\nAnalog Test Intern\nApply by email. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+      "extras": {
+       "links": []
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "contents": {
+  "https://bench-filter.invalid/careers": "Careers at Bench Filter Co\nOpen roles\nAnalog Test Intern\nWe are a team of 12 employees in Glendale, Los Angeles. Email careers@bench-filter.invalid with a resume. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+  "https://bench-filter.invalid/about": "About Bench Filter Co\nWe design analog filter modules and oscillator test rigs for audio labs in Los Angeles. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+  "https://bench-filter.invalid/contact": "Contact\nWrite to hello@bench-filter.invalid or call the lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+  "https://signal-garden.invalid/about-us": "About Signal Garden\nWe make analog synthesizer kits in Los Angeles. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab.",
+  "https://signal-garden.invalid/jobs": "Jobs at Signal Garden\nWe have no open positions right now. Check back later. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab. Our team designs and builds measurement hardware in a small lab."
+ }
+}

@@ -1,0 +1,777 @@
+"""Bounded public web search for companies and roles beyond the collected boards (D2).
+
+The searcher receives only an approved public request: the generic interest
+keywords and role category the student confirmed and a coarse place. Queries are
+built from that alone. The student's words, name, contact details, résumé and
+projects never leave the workspace, and every payload is checked for them before it
+is sent. Matching against the profile happens afterwards, privately (`fit.py`).
+
+Exa is used for search and page contents (the December 9 design). Its API shape
+follows Exa's public documentation; live behavior is unverified until an
+authorized run. The key is read from the EXA_API_KEY environment variable at the
+moment of use and is never written to the workspace. External search is off until
+the student turns it on, and the queries are shown before a run starts.
+
+Untrusted pages are evidence only. A search snippet never verifies a vacancy: only
+an official page that lists the role does. A company page read without an opening
+is "No opening found in checked sources". A failed read is unknown, and the last
+successful facts are kept, marked stale. Nothing here closes a posting, edits the
+shipped source registry or writes to a third party.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now, valid_url
+
+from . import finder
+from .finder import Filters, Limits, company_id, domain_of, gated
+
+SEARCH_URL = "https://api.exa.ai/search"
+CONTENTS_URL = "https://api.exa.ai/contents"
+ENV_KEY = "EXA_API_KEY"
+TIMEOUT_SECONDS = 30.0
+PRICE_NOTE = "This app doesn't show a price. Check Exa's current pricing before you turn on web search."
+ATS_HOSTS = (
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "myworkdayjobs.com",
+    "workable.com",
+    "smartrecruiters.com",
+    "bamboohr.com",
+    "recruitee.com",
+)
+PAGE_KINDS = (
+    ("careers", re.compile(r"career|jobs?\b|join|hiring|work-with-us|openings|positions", re.I)),
+    ("about", re.compile(r"about|company|team|who-we-are", re.I)),
+    ("products", re.compile(r"product|solutions|services|technology|what-we-do", re.I)),
+    ("contact", re.compile(r"contact|reach", re.I)),
+)
+_ROLE_LINE = re.compile(
+    r"^(?=.{6,120}$)(?=.*\b(?i:intern(?:ship)?|co-?op|engineer(?:ing)?|technician|assistant|associate|"
+    r"apprentice|fellow(?:ship)?|research(?:er)?|developer|designer|analyst)\b)[A-Z][\w ,/&()+.'-]+$"
+)
+_NOT_ROLE = re.compile(r"\b(?:apply|benefits|culture|about|blog|news|privacy|cookie|learn more)\b", re.I)
+_GENERIC_CONTACT = re.compile(
+    r"\b((?:careers|jobs|hiring|recruiting|talent|hr|info|hello|contact|team|internships?)"
+    r"@[a-z0-9-]+(?:\.[a-z0-9-]+)+)\b",
+    re.I,
+)
+_SIZE = re.compile(r"\b(\d[\d,]{0,6})\+?\s+(?:employees|people|team members|engineers)\b", re.I)
+_STREET = re.compile(
+    r"\b\d{1,6}\s+\w+(?:\s+\w+)?\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct)\b",
+    re.I,
+)
+
+
+class SearchStop(Exception):
+    """The provider stopped answering; `status` is what the student sees."""
+
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class PrivacyError(WorkspaceStateError):
+    """A payload would have carried private information. Nothing was sent."""
+
+
+Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
+
+
+def http_transport(
+    url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+) -> tuple[int, Any]:
+    import httpx
+
+    try:
+        response = httpx.post(url, headers=headers, json=body, timeout=timeout, follow_redirects=False)
+    except httpx.TimeoutException:
+        raise SearchStop("timeout", "Web search took too long to answer.") from None
+    except httpx.HTTPError:
+        raise SearchStop("unavailable", "Web search couldn't be reached.") from None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    return response.status_code, payload
+
+
+# ---------- settings and estimates ----------
+
+
+def settings(root: Path) -> dict[str, Any]:
+    saved = read_json(finder._file(root, "settings.json"), {"external_search": False})
+    return {
+        "external_search": bool(saved.get("external_search")),
+        "configured": bool(os.environ.get(ENV_KEY)),
+        "provider": "Exa",
+        "price_note": PRICE_NOTE,
+    }
+
+
+def set_external_search(root: Path, enabled: bool) -> dict[str, Any]:
+    atomic_json(
+        finder._file(root, "settings.json", create=True),
+        {"external_search": enabled, "updated_at": utc_now()},
+    )
+    return settings(root)
+
+
+def coarse_place(location: str | None) -> str | None:
+    """A city, region or "remote" only. A street address or anything with digits is never sent."""
+    if not location or re.search(r"\d", location) or len(location) > 40 or _STREET.search(location):
+        return None
+    return location.strip()
+
+
+def build_queries(filters: Filters, limits: Limits) -> list[str]:
+    """Generic queries from the approved keywords, category and coarse place only."""
+    place = coarse_place(filters.location)
+    category = filters.category or "engineering"
+    suffix = f" {place}" if place and place.lower() != "remote" else (" remote" if place else "")
+    kinds = []
+    if "company" in filters.kinds:
+        size = "small " if filters.smaller_companies else ""
+        kinds.append(f"{size}{category} company")
+    if "role" in filters.kinds:
+        kinds.append(f"{(filters.engagement or ['internship'])[0]}")
+    topics = filters.interests or [category]
+    queries = [f"{topic} {kind}{suffix}" for topic in topics for kind in kinds]
+    return list(dict.fromkeys(queries))[: limits.searches]
+
+
+def estimate(filters: Filters, limits: Limits) -> dict[str, Any]:
+    queries = build_queries(filters, limits)
+    return {
+        "queries": queries,
+        "searches": len(queries),
+        "results_per_search": limits.hits_per_search,
+        "companies_read": limits.companies,
+        "pages_per_company": limits.pages_per_company,
+        "most_calls": min(
+            limits.tool_calls, len(queries) + limits.companies * (1 + limits.pages_per_company)
+        ),
+        "sent": "Only the queries above. No name, contact details, résumé, projects or your own words.",
+        "price": None,
+        "price_note": PRICE_NOTE,
+    }
+
+
+# ---------- the outbound privacy check ----------
+
+
+def private_markers(root: Path, request_text: str = "") -> list[str]:
+    """Values that must never appear in an outbound payload."""
+    from student_workspace import reusable_facts
+
+    markers: list[str] = []
+    try:
+        facts = reusable_facts.lookup(root)
+    except WorkspaceStateError:
+        facts = {}
+    for key in ("given_name", "family_name", "linkedin", "github", "portfolio"):
+        value = facts.get(key, "").strip()
+        if len(value) >= 3:
+            markers.append(value)
+    if len(request_text.strip()) >= 25:
+        markers.append(request_text.strip())
+    return markers
+
+
+def check_outbound(root: Path, payload: dict[str, Any], markers: list[str]) -> None:
+    """Refuse a payload that carries private information. It is checked before every send."""
+    from student_workspace.agent.privacy import Redactor, clean_text
+
+    text = json.dumps(payload, ensure_ascii=False)
+    lowered = text.lower()
+    for marker in markers:
+        if re.search(rf"(?<![\w]){re.escape(marker.lower())}(?![\w])", lowered):
+            raise PrivacyError("The search would have included private information, so nothing was sent.")
+    if _STREET.search(text):
+        raise PrivacyError("The search would have included an address, so nothing was sent.")
+    try:
+        redactor = Redactor(root, fail_closed=True)
+    except WorkspaceStateError:
+        raise PrivacyError("Your saved details couldn't be checked, so nothing was sent.") from None
+    if redactor.text(text) != text or clean_text(text) != text:
+        raise PrivacyError("The search would have included private information, so nothing was sent.")
+
+
+# ---------- pages ----------
+
+
+@dataclass
+class Page:
+    url: str
+    status: str  # ok, failed, skipped
+    text: str = ""
+    links: list[str] = field(default_factory=list)
+    read_at: str = ""
+    kind: str = "home"
+    reason: str = ""
+
+
+class _Links(HTMLParser):
+    def __init__(self, base: str) -> None:
+        super().__init__()
+        self.base = base
+        self.links: list[str] = []
+        self.text: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style", "noscript"}:
+            self._skip += 1
+        href = dict(attrs).get("href") if tag == "a" else None
+        if href:
+            self.links.append(urljoin(self.base, href))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style", "noscript"} and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip and data.strip():
+            self.text.append(data.strip())
+
+
+def page_from_html(url: str, html: str) -> Page:
+    parser = _Links(url)
+    parser.feed(html)
+    return Page(url, "ok", "\n".join(parser.text), parser.links, utc_now())
+
+
+Reader = Callable[[str], Page]
+
+
+def safe_reader(root: Path) -> Reader:
+    """Read one public page through the collector's safe fetch boundary (robots, size and host checks)."""
+    from .config import load_workspace_config
+    from .http_client import Fetcher
+
+    cfg, errors = load_workspace_config(root)
+    if errors:
+        raise WorkspaceStateError("configuration errors: " + "; ".join(errors))
+    cfg.fetch.max_retries = min(cfg.fetch.max_retries, 1)
+
+    def read(url: str) -> Page:
+        if gated(url):
+            return Page(url, "skipped", reason="This site needs a sign-in, so it isn't read.")
+        fetcher = Fetcher(cfg)
+        try:
+            outcome = fetcher.fetch(url, use_cache_fallback=False)
+        finally:
+            fetcher.close()
+        if not outcome.ok or not outcome.text:
+            return Page(url, "failed", reason=outcome.error or f"status {outcome.status}", read_at=utc_now())
+        return page_from_html(outcome.final_url or url, outcome.text)
+
+    return read
+
+
+def page_kind(url: str) -> str:
+    path = urlsplit(url).path
+    if any(host in (urlsplit(url).hostname or "") for host in ATS_HOSTS):
+        return "careers"
+    for kind, pattern in PAGE_KINDS:
+        if pattern.search(path):
+            return kind
+    return "home" if path in {"", "/"} else "other"
+
+
+def choose_links(home: str, links: list[str], limit: int) -> list[str]:
+    """About, products, careers, contact and hiring-board links, chosen explicitly; no crawl."""
+    domain = domain_of(home)
+    chosen: dict[str, str] = {}
+    for link in links:
+        if not valid_url(link) or gated(link):
+            continue
+        host = urlsplit(link).hostname or ""
+        own = domain_of(link) == domain
+        ats = any(host == ats_host or host.endswith("." + ats_host) for ats_host in ATS_HOSTS)
+        if not (own or ats):
+            continue
+        kind = page_kind(link)
+        if kind in {"careers", "about", "products", "contact"} and kind not in chosen:
+            chosen[kind] = link.split("#")[0]
+    order = ["careers", "about", "products", "contact"]
+    return [chosen[kind] for kind in order if kind in chosen][: max(0, limit - 1)]
+
+
+def roles_on(page: Page) -> list[str]:
+    if page.kind != "careers" or page.status != "ok":
+        return []
+    titles = []
+    for line in page.text.splitlines():
+        line = line.strip()
+        if _ROLE_LINE.match(line) and not _NOT_ROLE.search(line):
+            titles.append(line)
+    return list(dict.fromkeys(titles))[:20]
+
+
+def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> dict[str, Any]:
+    """What the company's own pages state. Size, pay and hiring are never estimated."""
+    read = [page for page in pages if page.status == "ok"]
+    text = "\n".join(page.text for page in read)
+    careers = [page for page in read if page.kind == "careers"]
+    titles = [title for page in careers for title in roles_on(page)]
+    failed = any(page.status == "failed" for page in pages)
+    if titles:
+        opening = "verified-opening"
+    elif careers or (read and not failed):
+        # Every chosen page was read, or the careers page itself was, and none lists a role.
+        opening = "no-opening-found"
+    else:
+        opening = "unknown"
+    size = _SIZE.search(text)
+    contact = next((match.group(1).lower() for match in _GENERIC_CONTACT.finditer(text)), None)
+    about = next((page for page in read if page.kind in {"about", "products", "home"}), None)
+    location = "unknown"
+    if filters.location and finder.location_match(filters.location, text) == "match":
+        location = filters.location
+    return {
+        "id": company_id(domain_of(home), name),
+        "name": name,
+        "website": home,
+        "domain": domain_of(home),
+        "location": location,
+        "work": (about.text if about else text)[:600],
+        "work_source": about.url if about else None,
+        "size": size.group(0) if size else "unknown",
+        "size_source": next((page.url for page in read if size and size.group(0) in page.text), None),
+        "opening": opening,
+        "roles": [
+            {"title": title, "url": next(page.url for page in careers if title in roles_on(page))}
+            for title in titles
+        ],
+        "contact": {
+            "email": contact,
+            "source": next(p.url for p in read if contact and contact in p.text.lower()),
+        }
+        if contact
+        else None,
+        "pages": [
+            {
+                "url": page.url,
+                "kind": page.kind,
+                "status": page.status,
+                "read_at": page.read_at,
+                "reason": page.reason,
+            }
+            for page in pages
+        ],
+        "observed_at": utc_now(),
+        "source_url": home,
+    }
+
+
+# ---------- the run ----------
+
+
+class Meter:
+    def __init__(self, limits: Limits) -> None:
+        self.limits = limits
+        self.searches = self.pages = self.calls = 0
+
+    def take(self, kind: str) -> None:
+        if self.calls >= self.limits.tool_calls:
+            raise SearchStop("exhausted", "The run reached its call limit, so it stopped with what it had.")
+        if kind == "search" and self.searches >= self.limits.searches:
+            raise SearchStop("exhausted", "The run reached its search limit.")
+        self.calls += 1
+        if kind == "search":
+            self.searches += 1
+        else:
+            self.pages += 1
+
+    def usage(self) -> dict[str, int]:
+        return {"searches": self.searches, "pages": self.pages, "calls": self.calls}
+
+
+def _provider_answer(status: int, body: Any) -> Any:
+    if status == 429:
+        raise SearchStop("rate_limited", "Web search asked us to slow down. Try again later.")
+    if status in {401, 403}:
+        raise SearchStop("not_configured", "Web search refused the key. Check EXA_API_KEY.")
+    if status >= 500 or status != 200 or not isinstance(body, dict):
+        raise SearchStop("failed", "Web search had a problem answering.")
+    return body
+
+
+def _name_from(title: str, domain: str) -> str:
+    title = re.split(r"\s+[|·–-]\s+", title.strip())[0] if title else ""
+    if 2 <= len(title) <= 60 and not re.search(r"\b(careers|jobs|home|welcome)\b", title, re.I):
+        return title
+    return domain.split(".")[0].replace("-", " ").title()
+
+
+def search_web(
+    root: Path,
+    run: dict[str, Any],
+    filters: Filters,
+    limits: Limits,
+    *,
+    transport: Transport,
+    key: str,
+    reader: Reader | None = None,
+    markers: list[str] | None = None,
+    save: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Search, shortlist, read and corroborate. Returns public company and role results.
+
+    The run's `sources.web` records ok, empty, partial, rate_limited, timeout,
+    unavailable, failed, exhausted or cancelled. Evidence found before a stop is kept.
+    """
+    meter = Meter(limits)
+    markers = markers if markers is not None else private_markers(root, run.get("request_text", ""))
+    headers = {"x-api-key": key, "content-type": "application/json"}
+    web = run["sources"].setdefault("web", {})
+    web.update({"status": "running", "queries": build_queries(filters, limits)})
+    trail = run.setdefault("trail", [])
+    started = time.monotonic()
+
+    def note(action: str, target: str, status: str) -> None:
+        trail.append({"at": utc_now(), "action": action, "target": target[:200], "status": status})
+        run["usage"] = meter.usage()
+        if save:
+            save(run)
+
+    candidates: dict[str, dict[str, Any]] = {}
+    stop: SearchStop | None = None
+    hits = 0
+    try:
+        for query in web["queries"]:
+            if finder.cancelled(run["id"]):
+                raise SearchStop("cancelled", "Stopped.")
+            meter.take("search")
+            payload = {
+                "query": query,
+                "type": "auto",
+                "numResults": limits.hits_per_search,
+                "excludeDomains": sorted(finder.GATED_DOMAINS),
+                "contents": {"text": {"maxCharacters": limits.excerpt_chars}, "extras": {"links": 30}},
+            }
+            check_outbound(root, payload, markers)
+            body = _provider_answer(*transport(SEARCH_URL, headers, payload, TIMEOUT_SECONDS))
+            results = [item for item in body.get("results") or [] if isinstance(item, dict)]
+            note("search", query, "ok" if results else "empty")
+            for item in results:
+                url = item.get("url")
+                if not isinstance(url, str) or not valid_url(url) or gated(url):
+                    continue
+                hits += 1
+                domain = domain_of(url)
+                if domain in candidates or len(candidates) >= limits.candidates:
+                    continue
+                home = f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/"
+                links = [
+                    link for link in (item.get("extras") or {}).get("links") or [] if isinstance(link, str)
+                ]
+                candidates[domain] = {
+                    "name": _name_from(str(item.get("title") or ""), domain),
+                    "home": home,
+                    "first": Page(
+                        url,
+                        "ok",
+                        str(item.get("text") or "")[: limits.excerpt_chars],
+                        links,
+                        utc_now(),
+                        page_kind(url),
+                    ),
+                    "snippet": str(item.get("text") or "")[:400],
+                    "score": len(
+                        finder.interest_hits(filters.interests, item.get("title"), item.get("text"))
+                    ),
+                }
+    except SearchStop as exc:
+        stop = exc
+    shortlist = sorted(candidates.values(), key=lambda c: (-c["score"], c["home"]))[: limits.companies]
+    companies: list[dict[str, Any]] = []
+    fallbacks = 0
+    for candidate in shortlist if stop is None or stop.status not in {"cancelled"} else []:
+        if finder.cancelled(run["id"]):
+            stop = SearchStop("cancelled", "Stopped.")
+            break
+        first: Page = candidate["first"]
+        wanted = choose_links(candidate["home"], first.links, limits.pages_per_company)
+        pages = [first]
+        try:
+            if wanted:
+                meter.take("page")
+                payload = {"urls": wanted, "text": {"maxCharacters": limits.excerpt_chars}}
+                check_outbound(root, payload, markers)
+                status, body = transport(CONTENTS_URL, headers, payload, TIMEOUT_SECONDS)
+                got = {
+                    item.get("url"): item
+                    for item in (_provider_answer(status, body).get("results") or [])
+                    if isinstance(item, dict)
+                }
+                for url in wanted:
+                    answer = got.get(url)
+                    text = str((answer or {}).get("text") or "")
+                    if answer and len(text) >= 200:
+                        pages.append(
+                            Page(url, "ok", text[: limits.excerpt_chars], [], utc_now(), page_kind(url))
+                        )
+                    elif reader is not None and fallbacks < limits.fallback_companies:
+                        # A thin or unreadable page gets one read through the safe fetch boundary.
+                        page = reader(url)
+                        page.kind = page_kind(url)
+                        page.text = page.text[: limits.excerpt_chars]
+                        pages.append(page)
+                        fallbacks += 1
+                    else:
+                        pages.append(
+                            Page(
+                                url,
+                                "failed",
+                                reason="The page couldn't be read.",
+                                read_at=utc_now(),
+                                kind=page_kind(url),
+                            )
+                        )
+                note("read", candidate["home"], "ok")
+        except SearchStop as exc:
+            note("read", candidate["home"], exc.status)
+            pages.append(Page(candidate["home"], "failed", reason=str(exc), read_at=utc_now()))
+            if exc.status in {"rate_limited", "exhausted", "not_configured"}:
+                stop = exc
+        companies.append(company_facts(candidate["name"], candidate["home"], pages, filters))
+        if stop is not None:
+            break
+    run["usage"] = meter.usage()
+    web["checked_at"] = utc_now()
+    web["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    web["hits"] = hits
+    web["companies_read"] = len(companies)
+    if stop is not None:
+        web["status"] = (
+            stop.status if not companies else ("cancelled" if stop.status == "cancelled" else "partial")
+        )
+        web["detail"] = str(stop)
+    else:
+        web["status"] = "ok" if hits else "empty"
+    _remember_public(root, companies)
+    results = []
+    for company in companies:
+        results.append(finder.company_result(company, origin="web"))
+        results += web_roles(company)
+    return results
+
+
+def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
+    """Keep the newest successful facts; a failed read keeps the last good ones, marked stale."""
+
+    def update(facts: dict[str, Any]) -> None:
+        saved = facts.setdefault("companies", {})
+        for company in companies:
+            previous = saved.get(company["id"])
+            if company["opening"] == "unknown" and previous and previous.get("opening") != "unknown":
+                previous["stale_since"] = company["observed_at"]
+                company.update(
+                    {key: previous[key] for key in ("opening", "roles", "work", "size", "contact")}
+                )
+                company["stale_since"] = company["observed_at"]
+                company["last_success"] = previous.get("last_success") or previous.get("observed_at")
+            else:
+                company["last_success"] = company["observed_at"]
+            saved[company["id"]] = company
+
+    finder.save_public_facts(root, update)
+
+
+def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
+    """Roles an official page lists, with the repository's identity rules for their IDs."""
+    from .identity import identity_key
+    from .single import link_identity
+
+    roles = []
+    listed = company.get("roles") or []
+    for role in listed:
+        url = role["url"]
+        # A page for one role is identified by its link. A list page names several roles at one link,
+        # so each title there gets the exact composite identity, never a fuzzy match.
+        alone = sum(1 for other in listed if other["url"] == url) == 1 and page_kind(url) == "careers"
+        identifier = (
+            link_identity(url)
+            if alone and urlsplit(url).path.rstrip("/").count("/") >= 2
+            else identity_key(
+                organization=company["name"], title=role["title"], location_text=company["location"]
+            )[0]
+        )
+        candidate = {
+            "opportunity_id": identifier,
+            "title": role["title"],
+            "organization": company["name"],
+            "official_url": url,
+            "location_text": company["location"],
+            "opening": "verified-opening",
+            "provenance": [
+                {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}
+            ],
+            "description_excerpt": company["work"][:300],
+        }
+        result = finder.role_result(candidate, origin="web")
+        result["company_id"] = company["id"]
+        roles.append(result)
+    return roles
+
+
+def merge(local: list[dict[str, Any]], web: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Combine local and web results by stable ID or official URL; distinct requisitions stay distinct."""
+    from .urlnorm import normalize_url
+
+    merged = {result["id"]: result for result in local}
+    urls = {
+        normalize_url(r["official_url"]): r["id"]
+        for r in local
+        if r.get("official_url") and r["kind"] == "role"
+    }
+    duplicates = 0
+    for result in web:
+        key = (
+            normalize_url(result["official_url"])
+            if result.get("official_url") and result["kind"] == "role"
+            else None
+        )
+        if result["id"] in merged or (key and key in urls):
+            existing = merged[result["id"] if result["id"] in merged else urls[key]]  # type: ignore[index]
+            existing.setdefault("also_seen", []).append(result["source_url"])
+            if result.get("opening") == "verified-opening":
+                existing["opening"] = "verified-opening"
+            if existing["kind"] == "company":
+                existing["pages"] = result.get("pages") or existing.get("pages")
+                existing["contact"] = existing.get("contact") or result.get("contact")
+            duplicates += 1
+            continue
+        merged[result["id"]] = result
+    return list(merged.values()), duplicates
+
+
+def add_company_url(root: Path, url: str, filters: Filters, reader: Reader) -> dict[str, Any]:
+    """Read a company site the student entered, when web search is unavailable or misses it."""
+    if not valid_url(url) or urlsplit(url).username is not None:
+        raise WorkspaceStateError("Enter the company's full website address, starting with https://.")
+    if gated(url):
+        raise WorkspaceStateError(
+            "That site needs a sign-in, so it can't be read. Enter the company's own site."
+        )
+    home = reader(url)
+    home.kind = page_kind(url)
+    pages = [home]
+    if home.status == "ok":
+        for link in choose_links(url, home.links, 4):
+            page = reader(link)
+            page.kind = page_kind(link)
+            pages.append(page)
+    name = _name_from(home.text.splitlines()[0] if home.text else "", domain_of(url))
+    company = company_facts(name, f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/", pages, filters)
+    company["source_url"] = url
+    _remember_public(root, [company])
+    return {"company": finder.company_result(company, origin="web"), "roles": web_roles(company)}
+
+
+def run_search(
+    root: Path,
+    request: finder.SearchRequest,
+    *,
+    corpus: finder.Corpus | None = None,
+    profile: dict[str, Any] | None = None,
+    projects: list[dict[str, Any]] | None = None,
+    interpretation: dict[str, Any] | None = None,
+    transport: Transport | None = None,
+    reader: Reader | None = None,
+    run: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A local search, then, in combined mode, the web search; one run ID throughout.
+
+    Local results are always kept. A web failure leaves them and says what failed; it
+    never becomes an empty answer or a closure.
+    """
+    from .fit import explain
+
+    run = run or finder.run_local(
+        root, request, corpus=corpus, profile=profile, projects=projects, interpretation=interpretation
+    )
+    if request.mode == "local":
+        return run
+    web = run["sources"].setdefault("web", {})
+    current = settings(root)
+    key = os.environ.get(ENV_KEY, "")
+    if finder.cancelled(run["id"]):
+        web.update({"status": "cancelled", "detail": "Stopped before web search started."})
+    elif not current["external_search"]:
+        web.update(
+            {"status": "off", "detail": "Web search is off. Turn it on to look beyond the collected boards."}
+        )
+    elif not key:
+        web.update(
+            {
+                "status": "not_configured",
+                "detail": (
+                    "Web search needs an Exa key in EXA_API_KEY. You can enter a company's website instead."
+                ),
+            }
+        )
+    else:
+        try:
+            found = search_web(
+                root,
+                run,
+                request.filters,
+                request.limits,
+                transport=transport or http_transport,
+                key=key,
+                reader=reader,
+                save=lambda state: finder.write_run(root, state),
+            )
+        except PrivacyError as exc:
+            web.update({"status": "blocked", "detail": str(exc)})
+            found = []
+        dismissed = finder.decisions(root)["dismissed"]
+        found = [result for result in found if result["id"] not in dismissed]
+        for result in found:
+            result["fit"] = explain(result, request.filters, profile, projects or [])
+        merged, duplicates = merge(run["results"], found)
+        new = finder.remember_surfaced(root, [result for result in found])
+        for result in merged:
+            result["new"] = bool(new.get(result["id"]))
+        run["results"] = finder.rank(merged)
+        run["duplicates"] = run.get("duplicates", 0) + duplicates
+        if run["results"]:
+            run["explanation"] = None
+        elif web["status"] == "empty":
+            run["explanation"] = (
+                run.get("explanation") or ""
+            ) + " Web search found nothing for the same filters."
+    status = web.get("status")
+    run["status"] = (
+        "cancelled"
+        if status == "cancelled"
+        else "partial"
+        if status
+        in {
+            "partial",
+            "rate_limited",
+            "timeout",
+            "unavailable",
+            "failed",
+            "exhausted",
+            "blocked",
+        }
+        else "done"
+    )
+    finder.write_run(root, run)
+    return run
