@@ -1,0 +1,102 @@
+import { useMemo, useState } from "react";
+import type { BoardItem, ExploreItem, RecommendedItem } from "./client";
+import { reliablePay, workSummary } from "./cardFormat";
+import { FitNotes } from "./parts";
+
+type Item = BoardItem | ExploreItem | RecommendedItem;
+type Column = "role" | "company" | "pay" | "location" | "deadline" | "fit";
+
+const COLUMNS: [Column, string][] = [
+  ["role", "Role"], ["company", "Company"], ["pay", "Pay"], ["location", "Location"], ["deadline", "Deadline"], ["fit", "Fit"],
+];
+
+function cell(item: Item, column: Column): string {
+  const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
+  switch (column) {
+    case "role": return item.title ?? "Untitled opportunity";
+    case "company": return item.organization ?? "";
+    case "pay": return reliablePay(any.card_pay ?? any.compensation_text) ?? "";
+    case "location": return any.card_location ?? any.location_text ?? "";
+    case "deadline": {
+      const deadline = any.deadline ?? (any.stated_deadline ? { date: any.stated_deadline, source: "stated" } : null);
+      return deadline ? `due ${deadline.date}${deadline.source === "stated" ? " (unverified)" : ""}` : any.exact_deadline ?? "";
+    }
+    case "fit": {
+      if (any.assessment) return `${any.assessment.assessment[0].toUpperCase()}${any.assessment.assessment.slice(1)}`;
+      if (any.eligibility?.conclusion) return any.eligibility.conclusion.replace(/_/g, " ");
+      return any.why ?? "";
+    }
+  }
+}
+
+function summary(item: Item): string | null {
+  const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
+  return workSummary({
+    work_summary: any.card_work ?? any.work_summary,
+    description_excerpt: any.description_excerpt,
+    requirements_text: any.requirements_text,
+  });
+}
+
+/**
+ * Opportunities as a sortable table. Sorting reorders the rows on this page only, and says so:
+ * the server's order across the whole result set stays as it is. A row opens the detail pane.
+ */
+export default function OpportunityTable({ items, selected, total, onSelect }: {
+  items: Item[];
+  selected: string | null;
+  total: number;
+  onSelect: (id: string) => void;
+}) {
+  const [sort, setSort] = useState<{ column: Column; ascending: boolean } | null>(null);
+  const rows = useMemo(() => {
+    if (!sort) return items;
+    const blank = (value: string) => (value ? 0 : 1);
+    return [...items].sort((a, b) => {
+      const x = cell(a, sort.column), y = cell(b, sort.column);
+      // Missing values stay last in either direction.
+      return blank(x) - blank(y) || (sort.ascending ? 1 : -1) * x.localeCompare(y, undefined, { numeric: true });
+    });
+  }, [items, sort]);
+  return (
+    <div className="table-wrap">
+      {sort && total > items.length && (
+        <p className="small muted" role="status">Sorted within this page ({items.length} of {total}). Other pages keep their order.</p>
+      )}
+      <table className="data-table">
+        <thead>
+          <tr>
+            {COLUMNS.map(([column, label]) => (
+              <th key={column} scope="col" aria-sort={sort?.column === column ? (sort.ascending ? "ascending" : "descending") : "none"}>
+                <button type="button" className="th-sort" onClick={() => setSort(
+                  sort?.column === column ? (sort.ascending ? { column, ascending: false } : null) : { column, ascending: true },
+                )}>{label}{sort?.column === column ? (sort.ascending ? " ▲" : " ▼") : ""}</button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((item) => (
+            <tr key={item.opportunity_id} className={item.opportunity_id === selected ? "selected" : undefined}
+              onClick={() => onSelect(item.opportunity_id)}>
+              <td>
+                <button type="button" className="row-link" aria-label={`View ${item.title ?? "untitled opportunity"}`}
+                  aria-current={item.opportunity_id === selected ? "true" : undefined}
+                  onClick={(event) => { event.stopPropagation(); onSelect(item.opportunity_id); }}>
+                  {cell(item, "role")}
+                </button>
+                {summary(item) && <div className="small muted card-work">{summary(item)}</div>}
+              </td>
+              {COLUMNS.slice(1, -1).map(([column]) => <td key={column}>{cell(item, column)}</td>)}
+              <td>
+                {cell(item, "fit")}
+                {/* Plan overlaps and exclusion rules stay visible in the list. */}
+                <div className="fit-notes"><FitNotes item={item} /></div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

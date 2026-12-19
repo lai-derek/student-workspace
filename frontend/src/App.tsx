@@ -120,6 +120,14 @@ export default function App() {
     else void setPreferences({ sidebar: collapsed ? "expanded" : "collapsed" });
   };
 
+  // Opening an application on purpose (from the tracker, Home or search) orders the board.
+  const openedApplication = pathname.match(/^\/applications\/([^/]+)$/)?.[1];
+  useEffect(() => {
+    if (!openedApplication) return;
+    const id = decodeURIComponent(openedApplication);
+    void setPreferences({ tracker_opened: { ...prefs.tracker_opened, [id]: new Date().toISOString() } });
+  }, [openedApplication]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const has = (id: string) => sections.some((s) => s.id === id);
   const errorOf = (id: string) => sections.find((s) => s.id === id)?.error;
 

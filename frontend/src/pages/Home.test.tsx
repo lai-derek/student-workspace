@@ -82,7 +82,8 @@ it("shows urgent deadlines first, then later dated tasks in chronological order"
   render(<MemoryRouter><Home /></MemoryRouter>);
   await screen.findByRole("heading", { name: "Due by tomorrow" });
   expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-    "Due by tomorrow", "New opportunities", "Needs attention", "Continue working",
+    // Urgent work first, then current work (left column) and recommended roles (right column).
+    "Due by tomorrow", "Needs attention", "Continue working", "New opportunities",
   ]);
   const later = screen.getByRole("heading", { name: "Needs attention" }).closest("section")!;
   expect(within(later).getAllByRole("listitem").map((item) => item.querySelector("time")?.dateTime)).toEqual([

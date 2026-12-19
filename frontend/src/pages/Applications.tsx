@@ -5,6 +5,8 @@ import { api, ApiError, type Application, type ApplicationList, type FolderTaken
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, preparationLabel, words } from "../kit";
 import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
 import { useOnSectionReturn } from "../sectionVisibility";
+import { setPreferences, usePreferences } from "../shell/prefs";
+import TrackerBoard from "./TrackerBoard";
 
 type TrackerView = "open" | "follow-up" | "history";
 type MoreForm = "manual" | "folder" | null;
@@ -191,6 +193,8 @@ export default function Applications() {
   const [folder, setFolder] = useState("");
   const [view, setView] = useState<TrackerView>("open");
   const [search, setSearch] = useState("");
+  const { prefs } = usePreferences();
+  const layout = prefs.tracker_view;
 
   const load = useCallback(
     () =>
@@ -336,7 +340,7 @@ export default function Applications() {
       )}
       <Card>
         <div className="toolbar tracker-toolbar" style={{ marginBottom: 12 }}>
-          <div className="tabs" role="tablist" aria-label="Application views" style={{ marginBottom: 0 }}>
+          <div className="tabs" role="tablist" aria-label="Application views" style={{ marginBottom: 0 }} hidden={layout === "board"}>
             <button
               type="button"
               role="tab"
@@ -365,6 +369,12 @@ export default function Applications() {
               History ({history.length})
             </button>
           </div>
+          <div className="row" role="group" aria-label="Layout">
+            <Button size="small" variant={layout === "board" ? "primary" : "secondary"} aria-pressed={layout === "board"}
+              onClick={() => void setPreferences({ tracker_view: "board" })}>Board</Button>
+            <Button size="small" variant={layout === "table" ? "primary" : "secondary"} aria-pressed={layout === "table"}
+              onClick={() => void setPreferences({ tracker_view: "table" })}>Table</Button>
+          </div>
           <input
             type="search"
             className="tracker-search"
@@ -375,7 +385,10 @@ export default function Applications() {
           />
         </div>
         {loadError && <ErrorNote error={`Could not load applications. ${loadError}`} />}
-        {list === null ? (
+        {list !== null && layout === "board" && all.some((a) => matchesSearch(a, search)) ? (
+          <TrackerBoard items={all.filter((a) => matchesSearch(a, search))} onChanged={() => void load()}
+            badge={(a) => (a.preparation ? preparationSummaryLabel(a.preparation) : null)} />
+        ) : list === null ? (
           !loadError && <p className="muted">Loading applications…</p>
         ) : visible.length === 0 ? (
           search.trim() ? (
