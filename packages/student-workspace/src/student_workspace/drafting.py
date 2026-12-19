@@ -191,12 +191,20 @@ def read(root: Path, identifier: str) -> dict[str, Any]:
     transcript = personal_details.load(root).values.get("transcript", {})
     if transcript.get("may_include"):
         files.append({"path": TRANSCRIPT, "kind": "pdf"})
+    reusable: dict[str, str] = {}
+    if stored:
+        # Which questions ask for a reusable profile fact, so an answer can be saved once.
+        for field in stored["package"].get("fields", []):
+            key = reusable_facts.match_label(str(field.get("label", "")), str(field.get("kind", "text")))
+            if key and not field.get("private") and not field.get("attestation"):
+                reusable[field["id"]] = key
     return {
         "title": app["title"],
         "saved_url": app["link"],
         **result,
         "selectable_files": files,
         "resume_versions": resume_versions(root, app),
+        "reusable_keys": reusable,
     }
 
 
@@ -1856,25 +1864,11 @@ def _fits(field: dict[str, Any], item: dict[str, Any]) -> None:
 def unresolved(package: dict[str, Any]) -> list[str]:
     """Required questions and uploads the student must still settle before confirming.
 
-    A required question counts as settled once it holds an answer, including "fill this in
-    yourself". Agreements and questions only the student answers are settled in the
-    application browser, and controls the app never fills are left out.
+    The same calculation the page's counts and "Needs your input" list use (`readiness`).
     """
-    skipped = ("hidden", "offscreen", "disabled", "voluntary", "never_held")
-    problems = []
-    for field in package["fields"]:
-        if not field.get("required") or any(field.get(key) for key in skipped):
-            continue
-        if field["kind"] == "file":
-            if not package.get("uploads", {}).get(field["id"]):
-                problems.append(f"Attach a file for {field['label']}.")
-        elif (
-            field["kind"] not in {"hidden", "password"}
-            and not student_entry(field)
-            and not package["answers"].get(field["id"])
-        ):
-            problems.append(f"Answer {field['label']} or choose to fill it in yourself.")
-    return problems
+    from .readiness import package_issues
+
+    return [row["message"] for row in package_issues(package) if row["severity"] == "blocking"]
 
 
 def confirm(root: Path, identifier: str, expected: str) -> dict[str, Any]:

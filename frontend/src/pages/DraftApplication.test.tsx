@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PreparationJob, PreparationStep } from "../api";
@@ -1035,7 +1035,8 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
   expect(await screen.findByRole("heading", { name: "Save conflict" })).toBeTruthy();
   expect(editCount).toBe(1);
   expect(screen.getByText("Other window text")).toBeTruthy();
-  expect(screen.getAllByText("My local text").length).toBeGreaterThanOrEqual(2);
+  // Shown in the conflict choice, and kept in the (single-line) field itself.
+  expect(screen.getAllByText("My local text").length).toBeGreaterThanOrEqual(1);
   expect(answer.value).toBe("My local text");
 
   fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
@@ -1517,4 +1518,56 @@ it("scans the saved link once when Prepare or Continue sends the student here, a
   );
   await screen.findByRole("button", { name: "Scan this URL" });
   expect(scans()).toHaveLength(0);
+});
+
+it("lists each missing answer once with a fitting editor, folds completed answers and autosaves", async () => {
+  const url = "https://company.example/apply";
+  const base = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const fields = [
+    { ...base, id: "start", identity: "id_start", kind: "date", label: "Earliest start date" },
+    { ...base, id: "essay", identity: "id_essay", kind: "textarea", label: "Why this team?", max_words: 250 },
+    ...Array.from({ length: 8 }, (_, n) => ({ ...base, id: `q${n}`, identity: `id_q${n}`, label: `Short question ${n}` })),
+    { ...base, id: "done", identity: "id_done", label: "Already answered" },
+    { ...base, id: "transcript", identity: "id_transcript", kind: "file", label: "Transcript" },
+  ];
+  const view = (hash: string, answers: Record<string, string>) => ({
+    saved_url: url, hash, confirmed: false, valid: true, selectable_files: [],
+    package: { url, files: [], warnings: [], answers, resume: null, fields },
+  });
+  const edits: unknown[] = [];
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    if (path.endsWith("/edit") && init?.method === "POST") {
+      edits.push(JSON.parse(String(init.body)));
+      return Response.json(view("2".repeat(64), { done: "Yes", q0: "Typed" }));
+    }
+    return Response.json(view("1".repeat(64), { done: "Yes" }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  const needs = await screen.findByRole("region", { name: "Needs your input" });
+  // Ten required questions are listed once; the upload is handled under Attachments.
+  expect(within(needs).getByText("10")).toBeTruthy();
+  expect((within(needs).getByLabelText(/Earliest start date/) as HTMLInputElement).type).toBe("date");
+  expect(within(needs).getByRole("textbox", { name: /Why this team/ }).tagName).toBe("TEXTAREA");
+  const short = within(needs).getByRole("textbox", { name: /Short question 0/ }) as HTMLInputElement;
+  expect(short.tagName).toBe("INPUT");
+  expect(screen.getByText("1 completed answer")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /items need your input/ }).getAttribute("href")).toBe("#needs-input");
+  fireEvent.change(short, { target: { value: "Typed" } });
+  // The field stays where it is while the answer is saved in the background.
+  await waitFor(() => expect(edits).toHaveLength(1), { timeout: 4000 });
+  expect(edits[0]).toMatchObject({ binding: "1".repeat(64), answers: { q0: "Typed" } });
+  expect(within(screen.getByRole("region", { name: "Needs your input" })).getByRole("textbox", { name: /Short question 0/ })).toBe(short);
 });
