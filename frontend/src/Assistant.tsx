@@ -60,12 +60,16 @@ const get = <T,>(endpoint: string) => request<T>("GET", path + endpoint);
 const post = <T,>(endpoint: string, body: unknown = {}) => request<T>("POST", path + endpoint, body);
 
 // `previous` is the Assistant page's last URL parameters, so its open task comes back.
-export function AssistantLink({ previous }: { previous?: string }) {
-  const { pathname, search } = useLocation();
+export function assistantHref(previous: string | undefined, here: string): string {
   const query = new URLSearchParams(previous);
   // A restored task keeps the page it was about; plain chat follows the current page.
-  if (!query.has("task") || !query.has("focus")) query.set("focus", pathname + search);
-  return <Link to={ "/assistant?" + query } state={previous ? { restored: true } : undefined}>Assistant</Link>;
+  if (!query.has("task") || !query.has("focus")) query.set("focus", here);
+  return "/assistant?" + query;
+}
+
+export function AssistantLink({ previous }: { previous?: string }) {
+  const { pathname, search } = useLocation();
+  return <Link to={assistantHref(previous, pathname + search)} state={previous ? { restored: true } : undefined}>Assistant</Link>;
 }
 
 export default function Assistant() {

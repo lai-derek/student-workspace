@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, matchPath, Navigate, NavLink, Route, Routes, useLocation, useParams, type Location } from "react-router";
+import { Link, matchPath, Navigate, Route, Routes, useLocation, useParams, type Location } from "react-router";
 import { api, type Section } from "./api";
-import Assistant, { AssistantLink, RunReview } from "./Assistant";
+import Assistant, { assistantHref, RunReview } from "./Assistant";
 import { dismissReadyAssistantRun, useReadyAssistantRuns } from "./assistantStore";
 import { ErrorNote, preparationLabel } from "./kit";
 import { syncPreparationsFromList, useTrackedPreparations } from "./preparationStore";
@@ -17,6 +17,15 @@ import Studio from "./pages/Studio";
 import WordingReview from "./pages/WordingReview";
 import WorkspaceView from "./pages/WorkspaceView";
 import { SectionVisible } from "./sectionVisibility";
+import SettingsPage from "./pages/SettingsPage";
+import Sidebar, { orderedItems } from "./shell/Sidebar";
+import { setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
+import TopBar from "./shell/TopBar";
+import StatusBar from "./shell/StatusBar";
+
+// Focused work (an application, a résumé, a review) collapses the sidebar once; leaving it
+// restores the browsing layout.
+const FOCUSED = /^\/(?:applications\/[^/]+|resumes\/[^/]+|review\/)/;
 
 const TOP_LEVEL_KEYS = ["home", "applications", "resumes", "opportunities", "workspace", "assistant"] as const;
 type TopKey = (typeof TOP_LEVEL_KEYS)[number];
@@ -31,6 +40,10 @@ export default function App() {
   // The last location of each visited top-level page. The page stays mounted and
   // reads only this location, so another page's URL never reaches it.
   const [pages, setPages] = useState<Partial<Record<TopKey, Location>>>({});
+  const { prefs } = usePreferences();
+  useAppliedTheme(prefs.theme);
+  // A manual expand or collapse during focused work lasts until the student leaves it.
+  const [focusOverride, setFocusOverride] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.sections().then(setSections, (e: Error) => setError(e.message));
@@ -80,6 +93,18 @@ export default function App() {
     };
   }, [anyPrepRunning]);
 
+  const focused = FOCUSED.test(pathname) && !TOP_LEVEL_KEYS.some((key) => matchPath(`/${key}`, pathname));
+  const [wasFocused, setWasFocused] = useState(focused);
+  if (wasFocused !== focused) {
+    setWasFocused(focused);
+    setFocusOverride(null);
+  }
+  const collapsed = focused ? (focusOverride ?? true) : prefs.sidebar === "collapsed";
+  const toggleSidebar = () => {
+    if (focused) setFocusOverride(!collapsed);
+    else void setPreferences({ sidebar: collapsed ? "expanded" : "collapsed" });
+  };
+
   const has = (id: string) => sections.some((s) => s.id === id);
   const errorOf = (id: string) => sections.find((s) => s.id === id)?.error;
 
@@ -123,16 +148,15 @@ export default function App() {
     }
   };
 
+  const navItems = orderedItems(
+    sections,
+    { id: "assistant", label: "Assistant", ...assistantLinkTarget(kept("assistant"), location.pathname + location.search) },
+    (s) => ({ id: s.id, label: s.label, ...sidebarLink(s.path, kept(s.id)) }),
+  );
+
   return (
-    <div className="layout">
-      <nav className="nav" aria-label="Sections">
-        <div className="nav-title">Student Workspace</div>
-        {sections.map((s) => (
-          <NavLink key={s.id} {...sidebarLink(s.path, kept(s.id))}>
-            {s.label}
-          </NavLink>
-        ))}
-        <AssistantLink previous={kept("assistant")} />
+    <div className={"shell" + (collapsed ? " shell-collapsed" : "")}>
+      <Sidebar items={navItems} collapsed={collapsed} onToggle={toggleSidebar}>
         {activePreps.length > 0 && (
           <div className="nav-ready" aria-label="Application preparation activity">
             {activePreps.map((item) => (
@@ -177,8 +201,9 @@ export default function App() {
             )}
           </div>
         )}
-      </nav>
-      <main className="main">
+      </Sidebar>
+      <TopBar />
+      <main className="main" id="main">
         <ErrorNote error={error} />
         {TOP_LEVEL_KEYS.map((key) => {
           const at = pages[key];
@@ -201,6 +226,8 @@ export default function App() {
           <Route path="/review/wording" element={<WordingReview />} />
           <Route path="/resumes/:versionId" element={<Studio />} />
           <Route path="/workspace/personal-details" element={<PersonalDetails />} />
+          <Route path="/profile" element={<PersonalDetails />} />
+          <Route path="/settings" element={<SettingsPage />} />
           <Route path="/assistant/runs/:runId" element={<RunReview />} />
           {/* Top-level pages render above, outside these routes. */}
           <Route
@@ -209,8 +236,13 @@ export default function App() {
           />
         </Routes>
       </main>
+      <StatusBar />
     </div>
   );
+}
+
+function assistantLinkTarget(previous: string | undefined, here: string): { to: string; state?: unknown } {
+  return { to: assistantHref(previous, here), state: previous ? { restored: true } : undefined };
 }
 
 // The drafting page is part of the application page now. An old link lands on its section there.

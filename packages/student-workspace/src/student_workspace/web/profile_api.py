@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from .. import applications, reusable_facts
+from .. import applications, reusable_facts, ui_preferences
 from ..state import WorkspaceStateError
 
 
@@ -26,6 +26,25 @@ class Remember(Correction):
 class Undo(BaseModel):
     key: str = Field(min_length=1, max_length=40)
     token: str = Field(min_length=1, max_length=40)
+
+
+class Preferences(BaseModel):
+    changes: dict[str, Any] = Field(max_length=10)
+
+
+def ui_router(root: Path) -> APIRouter:
+    """Display preferences for the shell: theme, sidebar, tracker view and pins, Assistant geometry."""
+    router = APIRouter(prefix="/api/ui-preferences")
+
+    @router.get("")
+    def read() -> dict[str, Any]:
+        return ui_preferences.read(root)
+
+    @router.post("")
+    def update(body: Preferences) -> dict[str, Any]:
+        return ui_preferences.update(root, body.changes)
+
+    return router
 
 
 def profile_router(root: Path) -> APIRouter:
