@@ -22,6 +22,8 @@ import Sidebar, { orderedItems } from "./shell/Sidebar";
 import { setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
 import TopBar from "./shell/TopBar";
 import StatusBar from "./shell/StatusBar";
+import CommandPalette from "./shell/CommandPalette";
+import AssistantOverlay from "./shell/AssistantOverlay";
 
 // Focused work (an application, a résumé, a review) collapses the sidebar once; leaving it
 // restores the browsing layout.
@@ -44,6 +46,19 @@ export default function App() {
   useAppliedTheme(prefs.theme);
   // A manual expand or collapse during focused work lasts until the student leaves it.
   const [focusOverride, setFocusOverride] = useState<boolean | null>(null);
+  const [palette, setPalette] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  // Ctrl+K (Cmd+K on a Mac keyboard) opens search from anywhere, mid-edit included.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPalette(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     api.sections().then(setSections, (e: Error) => setError(e.message));
@@ -202,7 +217,7 @@ export default function App() {
           </div>
         )}
       </Sidebar>
-      <TopBar />
+      <TopBar onSearch={() => setPalette(true)} />
       <main className="main" id="main">
         <ErrorNote error={error} />
         {TOP_LEVEL_KEYS.map((key) => {
@@ -236,7 +251,9 @@ export default function App() {
           />
         </Routes>
       </main>
-      <StatusBar />
+      <StatusBar assistantOpen={assistantOpen} onAssistant={() => setAssistantOpen(!assistantOpen)} />
+      {assistantOpen && <AssistantOverlay onClose={() => setAssistantOpen(false)} />}
+      {palette && <CommandPalette onClose={() => setPalette(false)} />}
     </div>
   );
 }

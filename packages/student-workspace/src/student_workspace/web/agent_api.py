@@ -38,6 +38,11 @@ class OptIn(BaseModel):
     enabled: bool
 
 
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(default="", max_length=8000)
+
+
 class RunBody(BaseModel):
     # Both are optional: without them the run uses the saved default (`model_choice`).
     source: runner.Source | None = None
@@ -52,6 +57,8 @@ class RunBody(BaseModel):
     url: str = Field(default="", max_length=4096)
     employer_domain: str = Field(default="", max_length=320)
     previous_run_id: str = Field(default="", max_length=32)
+    # Earlier turns of the selected conversation (session-scoped in the app); plain text only.
+    history: list[Turn] = Field(default_factory=list, max_length=20)
 
 
 class ModelChoiceBody(BaseModel):
@@ -199,7 +206,13 @@ def agent_router(root: Path) -> APIRouter:
                 focus.pop("task", None)
                 if not body.prompt.strip():
                     raise WorkspaceStateError("Enter a request for the assistant.")
-                output = runner.chat(provider, run, body.prompt, focus)
+                output = runner.chat(
+                    provider,
+                    run,
+                    body.prompt,
+                    focus,
+                    earlier=[turn.model_dump() for turn in body.history],
+                )
         except (WorkspaceStateError, OSError, ValueError) as exc:
             message = (
                 str(exc) if isinstance(exc, WorkspaceStateError) else "The AI run could not use this input."

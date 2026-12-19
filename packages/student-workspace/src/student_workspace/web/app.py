@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import mimetypes
 import threading
+import time
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -21,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import diagnostics, preparation
+from .. import diagnostics, preparation, search
 from ..agent import runs
 from ..agent.model_choice import ModelChoiceError
 from ..application_browser import browser_for
@@ -187,6 +188,32 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
             for key, label, tool in _SECTIONS
             if tool is None or tool in installed
         ]
+
+    refreshed = {"at": 0.0}
+
+    @app.get("/api/search")
+    def search_palette(q: str = "", limit: int = 8) -> dict[str, Any]:
+        """The search palette's knowledge results: record titles and file paths, no passages.
+
+        The index is refreshed at most every 20 seconds, never on every keystroke.
+        """
+        if len(q.strip()) < 2:
+            return {"records": [], "files": []}
+        now = time.monotonic()
+        refresh = now - refreshed["at"] > 20
+        try:
+            found = search.find(root, q[:200], limit=max(1, min(limit, 20)), refresh=refresh)
+        except WorkspaceStateError:
+            return {"records": [], "files": []}
+        if refresh:
+            refreshed["at"] = now
+        return {
+            "records": [
+                {key: record.get(key) for key in ("id", "title", "kind", "path")}
+                for record in found["records"][:limit]
+            ],
+            "files": [{"path": item.get("path")} for item in found["evidence"][:limit] if item.get("path")],
+        }
 
     @app.get("/api/app/busy")
     def busy() -> AppBusy:
