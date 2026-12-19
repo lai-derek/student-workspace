@@ -7,6 +7,7 @@ import { normalizeFailure, type Failure } from "../api";
 import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { FailureNotice } from "./PreparationCard";
 import AddPosting from "../opportunities/AddPosting";
+import FindPanel from "../finder/FindPanel";
 import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
 import Outreach from "../opportunities/Outreach";
@@ -91,6 +92,7 @@ function OpportunityBoard() {
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(params.get("add") === "1");
+  const [finding, setFinding] = useState(params.get("find") === "1");
   const [progress, setProgress] = useState<CollectionProgress>();
   const [startingCollection, setStartingCollection] = useState(false);
   const [generation, setGeneration] = useState(0);
@@ -283,6 +285,9 @@ function OpportunityBoard() {
             {progress?.status === "pausing" ? "Pausing…" : "Pause"}
           </Button>
         )}
+        <Button aria-expanded={finding} onClick={() => setFinding(!finding)}>
+          {finding ? "Close search" : "Find roles and companies"}
+        </Button>
         <Button variant="primary" onClick={() => setAdding(!adding)}>
           {adding ? "Close" : "Add a posting"}
         </Button>
@@ -319,6 +324,7 @@ function OpportunityBoard() {
           editSourceHref="/workspace#settings"
         />
       ))}
+      {finding && <FindPanel />}
       {adding && (
         <AddPosting
           options={options}

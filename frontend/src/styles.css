@@ -11,16 +11,16 @@
   --accent-text: #ffffff;
   --accent-soft: #e2edf7;
   --ok: #1d7a46;
-  --ok-bg: var(--ok-bg);
+  --ok-bg: #e2f3e8;
   --warn: #8a5a00;
-  --warn-bg: var(--warn-bg);
+  --warn-bg: #fdf1dc;
   --error: #b3261e;
-  --error-bg: var(--error-bg);
-  --neutral-bg: var(--neutral-bg);
-  --track: var(--track);
-  --ins-bg: var(--ins-bg);
-  --del-bg: var(--del-bg);
-  --del-text: var(--del-text);
+  --error-bg: #fbe4e2;
+  --neutral-bg: #eceff3;
+  --track: #e6e9ee;
+  --ins-bg: #dff3e4;
+  --del-bg: #fbe3e1;
+  --del-text: #7a2a24;
   --sidebar: #192939;
   --sidebar-text: #cfd8e3;
   --sidebar-active: #26384c;
@@ -388,3 +388,24 @@ a.btn-primary { color: var(--accent-text); }
 .workbench-main { min-width: 0; }
 .workbench-aside { position: sticky; top: 96px; max-height: calc(100vh - 140px); overflow: auto; }
 .reference-pane { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+
+/* Finding roles and companies */
+.finder { margin-bottom: 16px; }
+.finder textarea, .finder input[type="url"] { width: 100%; }
+.finder-filters { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; margin: 12px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; }
+.finder-filters legend { padding: 0 4px; color: var(--muted); }
+.finder-filters .row { grid-column: 1 / -1; }
+.finder-question { background: var(--accent-soft); border-radius: var(--radius); padding: 8px 12px; }
+.finder-web, .finder-progress, .finder-manual { margin: 10px 0; }
+.finder-preflight { border-left: 3px solid var(--accent); padding-left: 10px; }
+.finder-results { list-style: none; padding: 0; margin: 12px 0 0; }
+.finder-detail { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin: -4px 0 12px; background: var(--surface-2); }
+.finder-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+.finder-facts dt { color: var(--muted); }
+.finder-facts dd { margin: 0; overflow-wrap: anywhere; }
+.finder-fit li { margin-bottom: 4px; }
+.fit-supported strong { color: var(--ok); }
+.fit-mismatch strong { color: var(--error); }
+.fit-missing-evidence strong, .fit-unknown strong { color: var(--warn); }
+.finder-idea { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; margin: 12px 0; }
+.finder-idea legend { font-weight: 600; padding: 0 4px; }

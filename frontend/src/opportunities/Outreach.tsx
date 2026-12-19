@@ -3,6 +3,7 @@ import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
+import FindPanel from "../finder/FindPanel";
 import {
   followUpStatuses,
   outreach,
@@ -49,6 +50,7 @@ export default function Outreach() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [finding, setFinding] = useState(params.get("find") === "1");
   const active = selected ?? companies?.[0]?.id;
 
   useEffect(() => {
@@ -111,8 +113,10 @@ export default function Outreach() {
     <section aria-label="Outreach">
       <div className="row">
         <h2 className="grow">Outreach</h2>
+        <Button aria-expanded={finding} onClick={() => setFinding(!finding)}>{finding ? "Close search" : "Find companies"}</Button>
         <Button variant="primary" disabled={busy || !companies} onClick={() => select("")}>Add company</Button>
       </div>
+      {finding && <FindPanel companiesOnly />}
       <ErrorNote error={error} />
       {notice && <p className="small" role="status">{notice}</p>}
       <div className="studio">

@@ -130,3 +130,27 @@ def test_workspace_corpus_reads_outreach_without_creating_records(tmp_path):
     assert [result["employer"] for result in run["results"]] == ["Sample Instruments"]
     assert run["results"][0]["outreach_id"]
     assert len(outreach.load(root).companies) == 1
+
+
+def test_assistant_tools_search_locally_and_read_a_shared_run(tmp_path):
+    from student_workspace.agent import ToolContext
+    from student_workspace.agent.privacy import clean_text
+
+    from opportunity_discovery import agent
+
+    root = make_workspace(tmp_path)
+    marked = []
+    context = ToolContext(root, {}, lambda: marked.append(True), lambda *_: {}, lambda *_: {}, clean_text)
+    tools = {tool.name: tool for tool in agent.declare().tools}
+    assert tools["find_roles_and_companies"].tier == "read"
+    found = tools["find_roles_and_companies"].invoke(
+        context,
+        {"request": REQUEST, "location": "Boston", "term": None, "interests": ["analog"], "kinds": None},
+    )
+    assert found["filters"]["location"] == "Boston" and found["filter_sources"]["location"] == "request"
+    assert found["results"] == [] and found["explanation"].startswith("I searched")
+    started = finder.run_local(root, SearchRequest(filters=Filters(location="Los Angeles")), corpus=corpus())
+    shared = tools["read_search_run"].invoke(context, {"run_id": started["id"]})
+    assert shared["run_id"] == started["id"] and shared["results"]
+    assert marked
+    assert "opportunity_find" in {task.kind for task in agent.declare().tasks}
