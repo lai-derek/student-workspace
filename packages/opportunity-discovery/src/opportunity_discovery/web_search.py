@@ -99,6 +99,32 @@ _DETAILS = re.compile(
     r"per hour|/hr|stipend|salary|summer \d{4}|fall \d{4}|spring \d{4})\b|\$\d",
     re.I,
 )
+# A page or a line beside a title that says hiring has stopped. "Closes March 1" is a deadline, not this.
+_CLOSED = re.compile(
+    r"\b(?:closed|filled|expired|no longer (?:accepting|available|open)|not accepting applications|"
+    r"position (?:has been |was )?filled|posting (?:has )?expired|this (?:job|role|position) is closed)\b",
+    re.I,
+)
+# A careers page that says, in words, that nothing is open right now.
+_NO_OPENINGS = re.compile(
+    r"\b(?:no (?:current |open |available )?(?:internship |job |intern )?(?:openings?|positions?|"
+    r"vacancies|roles|opportunities)(?: (?:at (?:this|the) (?:time|moment)|right now|currently))?|"
+    r"(?:we are|we're) not (?:currently )?hiring|not hiring (?:at (?:this|the) (?:time|moment)|right now)|"
+    r"no (?:positions|roles) (?:are )?(?:open|available))\b",
+    re.I,
+)
+_REQ = re.compile(r"\breq(?:uisition)?\s*(?:id|#|no\.?|number)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,20})\b", re.I)
+# Why a company's opening status is what it is; the student sees one plain sentence for each.
+OPENING_REASONS = {
+    "listed": "A role is listed on the company's own careers page or hiring board.",
+    "no-openings-stated": "The careers page says there are no openings right now.",
+    "none-found": "The checked pages list no roles.",
+    "closed-only": "The only roles found are marked closed or filled.",
+    "needs-check": "The careers page may name a role, but nothing shows it's open. Check the page.",
+    "inaccessible": "The careers page couldn't be read, so openings are unknown.",
+    "not-checked": "No careers page was found or read.",
+    "stale": "The latest read failed; these are the facts from the last successful read.",
+}
 _MARKDOWN_LINK = re.compile(r"\[([^\]\n]{2,120})\]\((https?://[^)\s]+)\)")
 _GENERIC_CONTACT = re.compile(
     r"\b((?:careers|jobs|hiring|recruiting|talent|hr|info|hello|contact|team|internships?)"
@@ -388,16 +414,25 @@ def _ats(url: str) -> bool:
     return any(host == name or host.endswith("." + name) for name in ATS_HOSTS)
 
 
-def _posting_link(title: str, page: Page) -> tuple[str, str] | None:
-    """The title's own posting link, from its link text or a link whose path names it."""
-    for text, url in page.anchors:
-        if text.strip().lower() == title.lower() and url.rstrip("/") != page.url.rstrip("/"):
-            return url, "job-board" if _ats(url) else "posting-link"
-    slug = _slug(title)
-    for url in page.links:
-        if len(slug) >= 8 and slug in _slug(urlsplit(url).path):
-            return url, "job-board" if _ats(url) else "posting-link"
-    return None
+def _posting_link(title: str, page: Page, seen: int = 0) -> tuple[str, str] | None:
+    """The title's own posting link, from its link text or a link whose path names it.
+
+    `seen` counts earlier lines with the same title, so a second requisition with the same title is
+    tied to the second link that carries it, not the first one again.
+    """
+    own = [
+        url
+        for text, url in page.anchors
+        if text.strip().lower() == title.lower() and url.rstrip("/") != page.url.rstrip("/")
+    ]
+    if not own:
+        slug = _slug(title)
+        own = [url for url in page.links if len(slug) >= 8 and slug in _slug(urlsplit(url).path)]
+    own = list(dict.fromkeys(own))
+    if not own:
+        return None
+    url = own[min(seen, len(own) - 1)]
+    return url, "job-board" if _ats(url) else "posting-link"
 
 
 def _text_page(url: str, text: str, links: list[str]) -> Page:
@@ -411,18 +446,23 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
 
     `evidence` is `posting-link` (it links to its own posting), `job-board` (the page or link is a
     known hiring board), `details` (apply, location or job-type details sit beside it) or None. A
-    title with no evidence is only a possible opening and never verifies one.
+    title with no evidence is only a possible opening and never verifies one. `closed` is true when
+    the line beside it says the role is closed or filled. Two requisitions that share a title stay
+    two roles when their own links or requisition numbers differ.
     """
     if page.kind != "careers" or page.status != "ok":
         return []
     lines = [line.strip() for line in page.text.splitlines() if line.strip()]
-    found: dict[str, dict[str, Any]] = {}
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
     for index, line in enumerate(lines):
-        if not role_title(line) or line in found:
+        if not role_title(line):
             continue
-        link = _posting_link(line, page)
+        link = _posting_link(line, page, len([key for key in found if key[0] == line]))
         neighbors = [lines[i] for i in (index - 1, index + 1, index + 2) if 0 <= i < len(lines)]
+        after = [near for near in neighbors[1:] if not role_title(near)]
         details = any(_DETAILS.search(near) and not role_title(near) for near in neighbors)
+        req = next((match.group(1) for near in after for match in [_REQ.search(near)] if match), None)
+        closed = any(_CLOSED.search(near) for near in after[:1]) or bool(_CLOSED.search(line))
         url: str = page.url
         evidence: str | None = None
         if link:
@@ -431,7 +471,17 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
             evidence = "job-board"
         elif details:
             evidence = "details"
-        found[line] = {"title": line, "url": url, "page": page.url, "evidence": evidence}
+        key = (line, url, req or "")
+        if key in found:
+            continue
+        found[key] = {
+            "title": line,
+            "url": url,
+            "page": page.url,
+            "evidence": evidence,
+            "requisition": req,
+            "closed": closed,
+        }
     return list(found.values())[:20]
 
 
@@ -441,19 +491,32 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
     text = "\n".join(page.text for page in read)
     careers = [page for page in read if page.kind == "careers"]
     found = [role for page in careers for role in roles_on(page)]
-    verified = [role for role in found if role["evidence"]]
-    possible = [role for role in found if not role["evidence"]]
+    open_roles = [role for role in found if not role["closed"]]
+    verified = [role for role in open_roles if role["evidence"]]
+    possible = [role for role in open_roles if not role["evidence"]]
+    closed = [role for role in found if role["closed"]]
     failed = any(page.status == "failed" for page in pages)
+    careers_unread = [page for page in pages if page.kind == "careers" and page.status != "ok"]
+    says_none = any(_NO_OPENINGS.search(page.text) for page in careers)
     if verified:
-        opening = "verified-opening"
-    elif possible:
+        opening, reason = "verified-opening", "listed"
+    elif possible and not says_none:
         # A role-like line with nothing around it that shows a vacancy: the page needs a look.
-        opening = "unknown"
-    elif careers or (read and not failed):
-        # Every chosen page was read, or the careers page itself was, and none lists a role.
-        opening = "no-opening-found"
+        opening, reason = "unknown", "needs-check"
+    elif careers and says_none:
+        opening, reason = "no-opening-found", "no-openings-stated"
+    elif closed and careers:
+        opening, reason = "no-opening-found", "closed-only"
+    elif careers:
+        # The careers page itself was read and lists no role.
+        opening, reason = "no-opening-found", "none-found"
+    elif careers_unread:
+        opening, reason = "unknown", "inaccessible"
+    elif read and not failed:
+        # Every chosen page was read and none lists a role, but none was a careers page.
+        opening, reason = "no-opening-found", "none-found"
     else:
-        opening = "unknown"
+        opening, reason = "unknown", "inaccessible" if failed else "not-checked"
     size = _SIZE.search(text)
     contact = next((match.group(1).lower() for match in _GENERIC_CONTACT.finditer(text)), None)
     about = next((page for page in read if page.kind in {"about", "products", "home"}), None)
@@ -471,8 +534,12 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
         "size": size.group(0) if size else "unknown",
         "size_source": next((page.url for page in read if size and size.group(0) in page.text), None),
         "opening": opening,
-        "roles": [{key: role[key] for key in ("title", "url", "evidence")} for role in verified],
+        "opening_reason": reason,
+        "roles": [
+            {key: role[key] for key in ("title", "url", "evidence", "requisition")} for role in verified
+        ],
         "possible_roles": [role["title"] for role in possible],
+        "closed_roles": [{key: role[key] for key in ("title", "url")} for role in closed],
         "contact": {
             "email": contact,
             "source": next(p.url for p in read if contact and contact in p.text.lower()),
@@ -711,9 +778,19 @@ def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
                 company.update(
                     {
                         key: previous.get(key)
-                        for key in ("opening", "roles", "possible_roles", "work", "size", "contact")
+                        for key in (
+                            "opening",
+                            "roles",
+                            "possible_roles",
+                            "closed_roles",
+                            "work",
+                            "size",
+                            "contact",
+                        )
                     }
                 )
+                # The previous status is kept, never upgraded, and says it is from an earlier read.
+                company["opening_reason"] = "stale"
                 company["stale_since"] = company["observed_at"]
                 company["last_success"] = previous.get("last_success") or previous.get("observed_at")
             else:
@@ -735,13 +812,16 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
         # A page for one role is identified by its link. A list page names several roles at one link,
         # so each title there gets the exact composite identity, never a fuzzy match.
         alone = sum(1 for other in listed if other["url"] == url) == 1 and page_kind(url) == "careers"
-        identifier = (
-            link_identity(url)
-            if alone and urlsplit(url).path.rstrip("/").count("/") >= 2
-            else identity_key(
+        requisition = role.get("requisition")
+        if alone and urlsplit(url).path.rstrip("/").count("/") >= 2:
+            identifier = link_identity(url)
+        elif requisition:
+            # Two requisitions with one title on one list page: the requisition number keeps them apart.
+            identifier = identity_key(organization=company["name"], provider_req_id=requisition)[0]
+        else:
+            identifier = identity_key(
                 organization=company["name"], title=role["title"], location_text=company["location"]
             )[0]
-        )
         candidate = {
             "opportunity_id": identifier,
             "title": role["title"],
@@ -753,7 +833,10 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
                 {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}
             ],
             "description_excerpt": company["work"][:300],
+            # Pay a company page states is not this role's pay, so none is copied to it.
         }
+        if company.get("stale_since"):
+            candidate["stale_since"] = company["stale_since"]
         result = finder.role_result(candidate, origin="web")
         result["company_id"] = company["id"]
         roles.append(result)
@@ -780,7 +863,13 @@ def merge(local: list[dict[str, Any]], web: list[dict[str, Any]]) -> tuple[list[
         if result["id"] in merged or (key and key in urls):
             existing = merged[result["id"] if result["id"] in merged else urls[key]]  # type: ignore[index]
             existing.setdefault("also_seen", []).append(result["source_url"])
-            if result.get("opening") == "verified-opening":
+            # Fresh evidence from the employer's own page can verify a listed role. Evidence kept from
+            # an earlier read never upgrades a status, and a role closed by the collector stays closed.
+            if (
+                result.get("opening") == "verified-opening"
+                and not result.get("stale_since")
+                and existing.get("opening") != "closed"
+            ):
                 existing["opening"] = "verified-opening"
             if existing["kind"] == "company":
                 existing["pages"] = result.get("pages") or existing.get("pages")

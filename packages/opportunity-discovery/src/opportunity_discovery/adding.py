@@ -49,7 +49,7 @@ from .models import RawOpportunity, RunSummary, SourceSpec
 from .pipeline import Pipeline
 from .registry import sync_sources_to_db
 from .review import OPPORTUNITY_ID, _validated_board
-from .single import FetchedPosting, fetch_posting, link_identity, login_only
+from .single import NOT_READ_REASON, FetchedPosting, fetch_posting, link_identity, login_only, not_read
 from .urlnorm import normalize_url
 
 SOURCE_ID = "added-by-you"
@@ -222,6 +222,8 @@ def add_link(
         return _open_or_take(root, match, method="link", link=url)
     if login_only(url):
         fetched = FetchedPosting(None, "this site needs a sign-in, so its postings are not read", login=True)
+    elif not_read(url):
+        fetched = FetchedPosting(None, NOT_READ_REASON)
     else:
         fetched = _fetch(root, url, fetcher)
     if fetched.raw is None:

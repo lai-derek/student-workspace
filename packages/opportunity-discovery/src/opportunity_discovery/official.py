@@ -24,7 +24,7 @@ from student_workspace.state import WorkspaceStateError, valid_url
 
 from .http_client import NOT_WEB_REDIRECT, Fetcher
 from .models import SourceSpec
-from .single import PostingLink, job_answer, login_only, parse_link, posting_html
+from .single import PostingLink, job_answer, login_only, not_read, parse_link, posting_html
 
 _SIGN_IN = re.compile(r"^(?:log[ -]?in|sign[ -]?in|authentication required)\b", re.I)
 _GATE_PATH = re.compile(r"(?:^|/)(?:login|signin|sign-in|log-in|oauth2?|captcha|challenge)(?:/|$)", re.I)
@@ -62,6 +62,8 @@ def link_hash(url: str) -> str:
 def _gate(url: str) -> str | None:
     if login_only(url) or _GATE_PATH.search(unquote(urlsplit(url).path)):
         return "The destination requires sign-in or verification."
+    if not_read(url):
+        return "The destination is only opened by the student, never read automatically."
     return None
 
 

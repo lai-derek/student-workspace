@@ -123,6 +123,12 @@ export default function ResultDetail({ result }: { result: Result }) {
         {result.observed_at && ` · Read ${result.observed_at.slice(0, 10)}`}
         {" · "}
         {openingLabels[result.opening]}
+        {result.stale_since && (
+          <span className="muted">
+            {" · "}The latest read failed, so this is from the read on{" "}
+            {(result.last_success ?? result.stale_since).slice(0, 10)}
+          </span>
+        )}
       </p>
       <dl className="finder-facts small">
         <dt>Location</dt>

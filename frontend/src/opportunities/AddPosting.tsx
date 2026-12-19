@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { Button, Card, ErrorNote, Field, words } from "../kit";
 import { discovery, type AddResult, type Draft, type Options } from "./client";
+import FoundElsewhere from "./FoundElsewhere";
 
 type Mode = "link" | "text" | "image";
 
@@ -115,6 +116,15 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
             {busy ? "Saving…" : mode === "link" ? "Add posting" : "Save and fill in the details"}
           </Button>
         </form>
+      )}
+      {!draft && (
+        <FoundElsewhere
+          onAdded={(result) => {
+            if (result.status === "existing") setNotice(`Already on your board; also found on ${result.origins?.join(", ")}.`);
+            finished(result);
+          }}
+          onError={setError}
+        />
       )}
       {!draft && drafts.length > 0 && (
         <>
