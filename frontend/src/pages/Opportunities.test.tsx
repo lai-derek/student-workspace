@@ -228,9 +228,12 @@ it("opens Recommended by default without imported reviews, shows clean card fiel
   // Recommended card renders without imported reviews, with clean pay and work summary
   const cardBtn = await screen.findByRole("button", { name: "View Robotics Software Intern" });
   expect(screen.getByRole("tab", { name: "Recommended (30)" }).getAttribute("aria-selected")).toBe("true");
-  expect(cardBtn.textContent).toContain("North Labs · Boston, MA · $35/hr · due 2035-09-01 (unverified)");
-  expect(cardBtn.textContent).not.toContain("$40M");
-  expect(cardBtn.textContent).toContain("Build perception pipelines and sensor drivers.");
+  // One table row: company, location, clean pay, the stated deadline and the work summary.
+  const row = cardBtn.closest("tr")!;
+  for (const fact of ["North Labs", "Boston, MA", "$35/hr", "due 2035-09-01 (unverified)", "Build perception pipelines and sensor drivers."]) {
+    expect(row.textContent).toContain(fact);
+  }
+  expect(row.textContent).not.toContain("$40M");
 
   // Off-page role opens via posting lookup and shows where it moved
   await waitFor(() => expect(posting).toHaveBeenCalledWith("opp_off_page", "7d", expect.any(AbortSignal)));

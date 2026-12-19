@@ -56,6 +56,12 @@ export async function setPreferences(changes: Partial<Omit<UiPreferences, "revis
   emit();
 }
 
+/** Tests that look at a non-default layout start with it loaded. */
+export function seedPreferencesForTests(changes: Partial<UiPreferences>) {
+  state = { prefs: { ...DEFAULT_PREFERENCES, ...changes }, loaded: true, error: null };
+  emit();
+}
+
 export function resetPreferencesForTests() {
   state = { prefs: DEFAULT_PREFERENCES, loaded: false, error: null };
   loading = null;

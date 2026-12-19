@@ -1,7 +1,8 @@
 // The opportunity board: recommendations, the student's board, and the whole collection.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import OpportunityTable from "../opportunities/OpportunityTable";
 import { Link, useSearchParams } from "react-router";
-import { Badge, Button, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { Button, ErrorNote, Field, words } from "../kit";
 import { normalizeFailure, type Failure } from "../api";
 import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { FailureNotice } from "./PreparationCard";
@@ -11,17 +12,14 @@ import ExploreDetail from "../opportunities/ExploreDetail";
 import Outreach from "../opportunities/Outreach";
 import RecommendedDetail from "../opportunities/RecommendedDetail";
 import { homeWindows, type HomeWindow } from "../opportunities/homeClient";
-import { CardSummary, FitNotes } from "../opportunities/parts";
 import {
   discovery,
   isCollecting,
   isExplore,
   isRecommended,
   type BoardDetail,
-  type BoardItem,
   type CollectionProgress,
   type CollectionSummary,
-  type ExploreItem,
   type HistoryEvent,
   type Options,
   type Page,
@@ -333,7 +331,7 @@ function OpportunityBoard() {
       )}
       <OpportunityTabs view={view} counts={counts} />
       <Notes page={current} summary={collection} view={view} />
-      <div className="studio">
+      <div className="opps-layout">
         <div className="studio-left card">
           {view === "recommended" && (
             <div className="row home-actions" style={{ marginBottom: 10 }}>
@@ -358,22 +356,10 @@ function OpportunityBoard() {
           )}
           {!current && !error && <p className="muted">Loading opportunities…</p>}
           {current && current.items.length === 0 && <EmptyList view={view} page={current} />}
-          {current?.items.map((item) => (
-            <button
-              key={item.opportunity_id}
-              className={`opportunity ${item.opportunity_id === open ? "selected" : ""}`}
-              aria-label={`View ${item.title ?? "untitled opportunity"}`}
-              onClick={() => go({ item: item.opportunity_id })}
-            >
-              {isRecommended(item) ? (
-                <RecommendedCard item={item} />
-              ) : isExplore(item) ? (
-                <ExploreCard item={item} />
-              ) : (
-                <BoardCard item={item} home={view === "recommended"} />
-              )}
-            </button>
-          ))}
+          {current && current.items.length > 0 && (
+            <OpportunityTable items={current.items} selected={open} total={current.total}
+              onSelect={(id) => go({ item: id })} />
+          )}
           {current && (
             <div className="row small">
               <span className="grow muted">
@@ -617,96 +603,6 @@ function EmptyList({ view, page }: { view: string; page: Page }) {
     else message = "No leads match these filters in the current queue.";
   }
   return <p className="empty">{message}</p>;
-}
-
-function RecommendedCard({ item }: { item: RecommendedItem }) {
-  return (
-    <>
-      <strong>{item.title ?? "Untitled opportunity"}</strong>
-      <CardSummary
-        organization={item.organization}
-        location_text={item.location_text}
-        compensation_text={item.compensation_text}
-        deadline={item.deadline}
-        work_summary={item.work_summary}
-        description_excerpt={item.description_excerpt}
-        requirements_text={item.requirements_text}
-      />
-      <span>
-        {item.urgent && <Badge tone="warning">due soon</Badge>}{" "}
-        {item.assessment && <Badge tone="neutral">AI: {item.assessment.assessment}</Badge>}{" "}
-        {item.watched && <Badge tone="neutral">watched</Badge>}{" "}
-        {item.review_status === "reviewed" && <Badge tone="neutral">reviewed</Badge>}{" "}
-        {item.on_board && <Badge tone="neutral">on board</Badge>}
-      </span>
-      <FitNotes item={item} />
-    </>
-  );
-}
-
-function BoardCard({ item, home }: { item: BoardItem; home: boolean }) {
-  return (
-    <>
-      <span className="muted small">
-        {item.lane} / {words(item.board_state ?? "unknown")}
-      </span>
-      <strong>{item.title ?? "Untitled opportunity"}</strong>
-      <CardSummary
-        organization={item.organization}
-        location_text={item.card_location ?? item.location_text}
-        compensation_text={item.card_pay ?? item.compensation_text}
-        deadline={item.deadline}
-        work_summary={item.card_work ?? item.work_summary}
-      />
-      <span>
-        <Badge tone="neutral">{words(item.availability)}</Badge> <StatusBadge status={item.application_status} />
-        {item.review.custom?.assistant_run && <Badge tone="neutral">{item.board_state === "active" ? "AI pick" : "AI deferral"}</Badge>}
-        {item.added && (
-          <>
-            {" "}
-            <Badge tone="neutral">added by you</Badge>
-          </>
-        )}
-      </span>
-      <FitNotes item={item} />
-      {home && item.next_action && <span className="small">Next: {item.next_action}</span>}
-    </>
-  );
-}
-
-function ExploreCard({ item }: { item: ExploreItem }) {
-  const deadline =
-    item.deadline ??
-    (item.stated_deadline ? { date: item.stated_deadline, time: null, time_zone: null, source: "stated" as const } : null);
-  return (
-    <>
-      <span className="muted small">
-        Public lead / {item.review_status === "reviewed" ? "review imported" : "no review imported"}
-        {item.on_board && " / on your board"}
-      </span>
-      <strong>{item.title ?? "Untitled opportunity"}</strong>
-      <CardSummary
-        organization={item.organization}
-        location_text={item.location_text}
-        compensation_text={item.compensation_text}
-        deadline={deadline}
-        work_summary={item.work_summary}
-        description_excerpt={item.description_excerpt}
-        requirements_text={item.requirements_text}
-      />
-      <span>
-        <Badge tone="neutral">{words(item.routing_state ?? "unknown")}</Badge>{" "}
-        <Badge tone="neutral">{words(item.engagement_type ?? "unknown")}</Badge>
-        {item.screening && (
-          <>
-            {" "}
-            <Badge tone="neutral">{words(item.screening.state)}</Badge>
-          </>
-        )}
-      </span>
-      <FitNotes item={item} />
-    </>
-  );
 }
 
 function Filters({

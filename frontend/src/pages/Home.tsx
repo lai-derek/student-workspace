@@ -173,7 +173,7 @@ function useDashboardPicks() {
     }
   }
 
-  return { data, render: (urgentTasks: Task[]) => (
+  return { data, urgent: (urgentTasks: Task[]) => (
     <>
       {(urgentTasks.length > 0 || data?.items.some((item) => item.urgent)) && (
         <Card title="Due by tomorrow">
@@ -192,6 +192,9 @@ function useDashboardPicks() {
           </ul>
         </Card>
       )}
+    </>
+  ), picks: () => (
+    <>
       <Card title="New opportunities" actions={<Link to={recommendedLink(activeWindow, targetId)}>View all</Link>}>
         <div className="row home-actions">
           <label>Freshness{" "}
@@ -345,7 +348,10 @@ export default function Home() {
   return (
     <>
       <h1>Home</h1>
-      {dashboard.render(urgent)}
+      {/* Urgent work spans the top; current work on the left, recommended roles on the right. */}
+      {dashboard.urgent(urgent)}
+      <div className="home-columns">
+      <div className="home-column">
       <Card title="Needs attention" actions={<Link to="/applications">Applications</Link>}>
         <ErrorNote error={applicationError ?? dashboard.data?.errors.outreach ?? null} />
         <TaskList tasks={later} />
@@ -378,6 +384,9 @@ export default function Home() {
           <p className="muted">Return to <Link to="/applications">Applications</Link>, <Link to="/resumes">Résumés</Link> or <Link to={outreach}>Outreach</Link>.</p>
         )}
       </Card>
+      </div>
+      <div className="home-column">{dashboard.picks()}</div>
+      </div>
     </>
   );
 }

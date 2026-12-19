@@ -1,10 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type Application, type ApplicationList, type FullApplication } from "../api";
 import Applications from "./Applications";
+import { resetPreferencesForTests, seedPreferencesForTests } from "../shell/prefs";
+
+// These tests check the table layout; the board (the default) has its own tests.
+beforeEach(() => seedPreferencesForTests({ tracker_view: "table" }));
 
 afterEach(() => {
+  resetPreferencesForTests();
   cleanup();
   vi.restoreAllMocks();
 });
