@@ -1279,7 +1279,11 @@ def test_opportunity_profile_with_evidence_and_review(opportunity_workspace, wir
     api = client(root)
     connect(api)
     tasks = api.get(APP + "/tools").json()["tasks"]
-    assert {task["title"] for task in tasks} == {"Set up my opportunity profile", "Refresh recommendations"}
+    assert {task["title"] for task in tasks} == {
+        "Set up my opportunity profile",
+        "Refresh recommendations",
+        "Find roles and companies",
+    }
     post(api, APP + "/autosave", {"enabled": True})
     catalog = root / "knowledge" / "CATALOG.md"
     catalog_before = catalog.read_bytes()
