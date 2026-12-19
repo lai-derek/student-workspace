@@ -1,0 +1,80 @@
+{
+  "_note": "Synthetic search corpus. Every company, domain and role is invented for tests.",
+  "roles": [
+    {
+      "opportunity_id": "opp_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Analog Hardware Intern",
+      "organization": "Example Circuits",
+      "official_url": "https://careers.example-circuits.invalid/jobs/101",
+      "location_text": "Pasadena, CA (Los Angeles area)",
+      "season": "summer-2027",
+      "engagement_type": "internship",
+      "compensation_text": "$32 per hour",
+      "stated_deadline": "2027-02-15",
+      "requirements_text": "Required: coursework in circuits and hands-on prototyping.\nPreferred: experience with power supply design.",
+      "description_excerpt": "Build and test analog prototypes for audio test equipment.",
+      "provenance": [{"source_id": "synthetic-board", "source_url": "https://board.example.invalid/jobs/101", "last_seen": "2026-12-15T10:00:00Z"}]
+    },
+    {
+      "opportunity_id": "opp_1a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Hardware Test Technician Intern",
+      "organization": "Sample Instruments",
+      "official_url": "https://sample-instruments.invalid/careers/test-intern",
+      "location_text": "Los Angeles, CA",
+      "season": "summer-2027",
+      "engagement_type": "internship",
+      "requirements_text": "Must be comfortable with oscilloscopes and soldering.",
+      "description_excerpt": "Hands-on hardware test and analog measurement work.",
+      "provenance": [{"source_id": "synthetic-board", "source_url": "https://board.example.invalid/jobs/202", "last_seen": "2026-12-14T10:00:00Z"}]
+    },
+    {
+      "opportunity_id": "opp_2a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Analog Hardware Intern (copy)",
+      "organization": "Example Circuits",
+      "official_url": "https://careers.example-circuits.invalid/jobs/101",
+      "location_text": "Pasadena, CA",
+      "season": "summer-2027",
+      "provenance": [{"source_id": "synthetic-mirror", "source_url": "https://mirror.example.invalid/101"}]
+    },
+    {
+      "opportunity_id": "opp_3a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Analog Design Intern",
+      "organization": "Closed Labs",
+      "official_url": "https://closed-labs.invalid/jobs/9",
+      "location_text": "Irvine, CA, Los Angeles region",
+      "season": "summer-2027",
+      "application_state": "closed",
+      "provenance": [{"source_id": "synthetic-board", "source_url": "https://board.example.invalid/jobs/303"}]
+    },
+    {
+      "opportunity_id": "opp_4a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Analog Hardware Intern",
+      "organization": "Faraway Devices",
+      "official_url": "https://faraway-devices.invalid/jobs/4",
+      "location_text": "Boston, MA",
+      "season": "summer-2027",
+      "provenance": [{"source_id": "synthetic-board", "source_url": "https://board.example.invalid/jobs/404"}]
+    },
+    {
+      "opportunity_id": "opp_5a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Marketing Intern",
+      "organization": "Sample Media",
+      "official_url": "https://sample-media.invalid/jobs/5",
+      "location_text": "Los Angeles, CA",
+      "season": "summer-2027",
+      "provenance": [{"source_id": "synthetic-board", "source_url": "https://board.example.invalid/jobs/505"}]
+    }
+  ],
+  "companies": [
+    {
+      "name": "Quiet Oscillator Works",
+      "website": "https://quiet-oscillator.invalid",
+      "location": "Burbank, CA (Los Angeles area)",
+      "work": "Small team building analog synthesizer modules and oscillator boards.",
+      "opening": "no-opening-found",
+      "origin": "web",
+      "source_url": "https://quiet-oscillator.invalid/about",
+      "observed_at": "2026-12-10"
+    }
+  ]
+}
