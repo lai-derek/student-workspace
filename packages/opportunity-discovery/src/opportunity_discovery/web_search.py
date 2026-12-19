@@ -500,6 +500,7 @@ def search_web(
     shortlist = sorted(candidates.values(), key=lambda c: (-c["score"], c["home"]))[: limits.companies]
     companies: list[dict[str, Any]] = []
     fallbacks = 0
+    page_failures = 0
     for candidate in shortlist if stop is None or stop.status not in {"cancelled"} else []:
         if finder.cancelled(run["id"]):
             stop = SearchStop("cancelled", "Stopped.")
@@ -544,6 +545,7 @@ def search_web(
                         )
                 note("read", candidate["home"], "ok")
         except SearchStop as exc:
+            page_failures += 1
             note("read", candidate["home"], exc.status)
             pages.append(Page(candidate["home"], "failed", reason=str(exc), read_at=utc_now()))
             if exc.status in {"rate_limited", "exhausted", "not_configured"}:
@@ -561,6 +563,10 @@ def search_web(
             stop.status if not companies else ("cancelled" if stop.status == "cancelled" else "partial")
         )
         web["detail"] = str(stop)
+    elif page_failures:
+        web["status"] = "partial"
+        kept = "their last known facts are kept."
+        web["detail"] = f"{page_failures} of {len(companies)} company sites couldn't be read; {kept}"
     else:
         web["status"] = "ok" if hits else "empty"
     _remember_public(root, companies)

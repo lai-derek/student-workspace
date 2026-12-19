@@ -1,0 +1,95 @@
+{
+ "_note": "Synthetic discovery exercise. Every company, domain, address and person is invented; no recommendation is prewritten.",
+ "profile": {
+  "schema_version": "1.0",
+  "location_regions": [
+   {
+    "label": "Los Angeles",
+    "match_terms": [
+     "Los Angeles"
+    ],
+    "context_terms": [
+     "CA"
+    ]
+   }
+  ],
+  "interest_keywords": [
+   "analog",
+   "oscillator"
+  ]
+ },
+ "projects": [
+  {
+   "id": "ent_osc",
+   "title": "Synthetic oscillator board",
+   "text": "Designed and built an analog oscillator with hands-on prototyping and circuits coursework."
+  }
+ ],
+ "queries": {
+  "engineering": {
+   "text": "Find me a hands-on engineering role near Los Angeles this summer. Look for smaller companies doing work related to my interests, even if they don't have an internship posted."
+  },
+  "outside_engineering": {
+   "text": "Find museum education programs near Los Angeles this summer",
+   "interests": [
+    "museum education"
+   ],
+   "category": "education"
+  }
+ },
+ "search": [
+  {
+   "match": "analog",
+   "results": [
+    {
+     "url": "https://bench-filter.invalid/",
+     "title": "Bench Filter Co | Analog filters",
+     "text": "Bench Filter Co builds analog filter modules and oscillator test rigs in Glendale, Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+     "links": [
+      "https://bench-filter.invalid/careers",
+      "https://bench-filter.invalid/about"
+     ]
+    },
+    {
+     "url": "https://signal-garden.invalid/",
+     "title": "Signal Garden",
+     "text": "Signal Garden makes analog synthesizer kits in Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+     "links": [
+      "https://signal-garden.invalid/jobs",
+      "https://signal-garden.invalid/contact"
+     ]
+    },
+    {
+     "url": "https://careers.example-circuits.invalid/jobs/101",
+     "title": "Analog Hardware Intern",
+     "text": "Analog Hardware Intern in Pasadena. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+     "links": []
+    }
+   ]
+  },
+  {
+   "match": "museum education",
+   "results": [
+    {
+     "url": "https://harbor-science.invalid/",
+     "title": "Harbor Science Museum",
+     "text": "Harbor Science Museum runs museum education programs in Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+     "links": [
+      "https://harbor-science.invalid/careers"
+     ]
+    }
+   ]
+  }
+ ],
+ "contents": {
+  "https://bench-filter.invalid/careers": "Careers\nAnalog Test Intern\nWe are 12 employees in Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+  "https://bench-filter.invalid/about": "About Bench Filter Co\nAnalog filter modules and oscillator rigs in Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+  "https://signal-garden.invalid/jobs": "Jobs\nWe have no open positions right now. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+  "https://signal-garden.invalid/contact": "Contact\nWrite to hello@signal-garden.invalid about kits or visits. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes.",
+  "https://harbor-science.invalid/careers": "Careers\nMuseum Education Intern\nSummer program in Los Angeles. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes. The team works in a small shared workshop and publishes its build notes."
+ },
+ "new_opening": {
+  "url": "https://bench-filter.invalid/careers",
+  "add": "Power Electronics Intern"
+ }
+}
