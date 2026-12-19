@@ -444,8 +444,7 @@ def applies(url: str) -> bool:
 class ModelAsk:
     """The scout's model calls: one record of the run, and the same privacy filter as every other.
 
-    Without a source and model it uses the connected ChatGPT account (or API key) and the
-    preferred model, found on the first call.
+    Without a source and model it resolves the student's saved model choice on the first call.
     """
 
     def __init__(self, root: Path, provider: OpenAI, selection: tuple[str, str] | None = None) -> None:
@@ -469,17 +468,14 @@ class ModelAsk:
         )
 
     def _choose(self) -> tuple[str, str]:
-        from .preparation import PREFERRED_MODELS
+        """The student's saved model, or Sol when nothing is saved; never the first listed model."""
+        from .agent.model_choice import ModelChoiceError, resolve
 
-        status = self.provider.status()
-        source = "chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None
-        if source is None:
-            raise ProviderError("AI isn't connected.")
-        models = self.provider.models(source)
-        model = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
-        if model is None:
-            raise ProviderError("The AI connection offers no model for the scout.")
-        return source, model
+        try:
+            choice = resolve(self.root, self.provider.status(), self.provider.models)
+        except ModelChoiceError as exc:
+            raise ProviderError(str(exc)) from None
+        return choice.source, choice.model
 
     def finish(self, error: str = "") -> None:
         if self.run is not None:

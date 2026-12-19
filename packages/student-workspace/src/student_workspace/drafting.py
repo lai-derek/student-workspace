@@ -27,6 +27,7 @@ from . import (
     greenhouse,
     greenhouse_transport,
     personal_details,
+    reusable_facts,
     sensitive_patterns,
     submissions,
 )
@@ -878,6 +879,9 @@ def snapshot(
                 origin, _board, _job, job_path = hosted
                 package["submit_url"] = origin + job_path
             recovery = _merge_snapshot(root, identifier, package, latest_doc, details, legacy)
+            # Common facts the student saved once (names, city, links) fill plain questions.
+            with suppress(WorkspaceStateError, OSError):
+                reusable_facts.prefill(package, reusable_facts.lookup(root))
             atomic_json(path, _package_doc(package, recovery=recovery))
         pkg_hash = digest(package)
     except Exception as exc:

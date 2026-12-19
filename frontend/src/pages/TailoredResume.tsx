@@ -26,10 +26,9 @@ interface TailoringView {
   } | null;
 }
 
-export default function TailoredResume({ applicationId, endpoint, source, model, onSaved }: {
+export default function TailoredResume({ applicationId, endpoint, model, onSaved }: {
   applicationId?: string;
   endpoint: string;
-  source: "chatgpt" | "api_key";
   model: string;
   onSaved?: () => void;
 }) {
@@ -73,7 +72,7 @@ export default function TailoredResume({ applicationId, endpoint, source, model,
           </Field>
           <Button disabled={!model || busy} onClick={() => void perform(async () => {
             setPreview(false);
-            return request<TailoringView>("POST", endpoint, { source, model, starting_point: starter || null });
+            return request<TailoringView>("POST", endpoint, { starting_point: starter || null });
           })}>{busy ? "Working…" : "Build résumé proposal"}</Button>
         </>
       ) : (

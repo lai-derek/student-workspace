@@ -104,26 +104,33 @@ class _Deadline:
 
 
 def choose_ai(
-    provider: OpenAI, source: str | None = None, model: str | None = None
+    provider: OpenAI, source: str | None = None, model: str | None = None, *, root: Path
 ) -> tuple[str, str] | None:
-    """The connection and model to map with, or None when no AI is connected."""
-    from ..preparation import PREFERRED_MODELS
+    """The connection and model to map with, or None when no AI is connected.
+
+    Uses the student's saved model choice (`model_choice`). A missing or unavailable model is
+    reported, never replaced by the first model the connection lists.
+    """
+    from ..agent.model_choice import ModelChoiceError, preference, resolve
 
     status = provider.status()
-    chosen = source if source and status.get(source) else None
-    chosen = chosen or ("chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None)
-    if chosen is None:
+    if not (status.get("chatgpt") or status.get("api_key")):
         return None
-    if model and source == chosen:
-        return chosen, model
+    saved = preference(root)
     try:
-        models = bounded_call(lambda: provider.models(chosen), AI_TIMEOUT)
+        choice = resolve(
+            root,
+            status,
+            lambda name: bounded_call(lambda: provider.models(name), AI_TIMEOUT),
+            source=source,
+            model=model,
+            saved=saved,
+        )
+    except ModelChoiceError as exc:
+        raise StudioError(f"{exc} Nothing was imported. You can also turn AI off.") from None
     except ProviderError as exc:
         raise _unavailable(exc) from None
-    name = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
-    if name is None:
-        raise StudioError("The AI connection offers no model to import with. Turn AI off to import.")
-    return chosen, name
+    return choice.source, choice.model
 
 
 def _unavailable(exc: ProviderError) -> StudioError:

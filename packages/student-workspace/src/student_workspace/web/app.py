@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import diagnostics, preparation
 from ..agent import runs
+from ..agent.model_choice import ModelChoiceError
 from ..application_browser import browser_for
 from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
@@ -34,6 +35,7 @@ from .applications_api import applications_router
 from .drafting_api import drafting_router
 from .personal_details_api import personal_details_router
 from .preparation_api import preparation_router
+from .profile_api import profile_router
 from .security import LocalGuard
 from .studio_api import studio_router
 from .tool_routes import mount_tools
@@ -152,6 +154,9 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     @app.exception_handler(WorkspaceStateError)
     async def refused(_request: Request, exc: WorkspaceStateError) -> JSONResponse:
         # The store's messages are written for the student; show them as they are.
+        if isinstance(exc, ModelChoiceError):
+            # The chooser shows the supported alternatives; nothing was sent to the provider.
+            return JSONResponse({"detail": str(exc), "model_choice": exc.detail()}, status_code=400)
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @app.exception_handler(FolderTaken)
@@ -163,6 +168,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(studio_router(root))
     app.include_router(agent_router(root))
     app.include_router(personal_details_router(root))
+    app.include_router(profile_router(root))
     app.include_router(drafting_router(root))
     app.include_router(preparation_router(root))
     tools = mount_tools(app, root)

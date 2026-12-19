@@ -23,8 +23,8 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import source_passages
+from ..agent import model_choice
 from ..agent.provider import OpenAI
-from ..preparation import PREFERRED_MODELS
 from ..sources import read_source_manifest
 from ..state import WorkspaceStateError, secure_workspace_path
 from ..studio import ats, bullet_edits, export, handoff, importer, resume_import, review, usage
@@ -356,7 +356,7 @@ def studio_router(root: Path) -> APIRouter:
 
         def work() -> dict[str, Any]:
             latex = file_name.casefold().endswith(".tex")  # read by the LaTeX importer, never by AI
-            ai = resume_import.choose_ai(provider, source, model) if use_ai and not latex else None
+            ai = resume_import.choose_ai(provider, source, model, root=root) if use_ai and not latex else None
             return resume_import.import_resume(
                 root,
                 name,
@@ -602,17 +602,15 @@ def studio_router(root: Path) -> APIRouter:
 
     @router.post("/versions/{version_id}/bullets/{bullet_id}/assistant")
     def assistant_edit(version_id: str, bullet_id: str, body: AssistantEditBody) -> dict[str, Any]:
-        status = provider.status()
-        source = body.source if body.source and status.get(body.source) else None
-        source = source or ("chatgpt" if status["chatgpt"] else "api_key" if status["api_key"] else None)
-        if source is None:
-            raise WorkspaceStateError("Connect AI in Assistant to edit with it.")
-        model = body.model if body.model and body.source == source else None
-        if not model:
-            models = provider.models(source)
-            model = next((name for name in PREFERRED_MODELS if name in models), models[0] if models else None)
-        if not model:
-            raise WorkspaceStateError("The AI connection offers no model to edit with.")
+        try:
+            choice = model_choice.resolve(
+                root, provider.status(), provider.models, source=body.source or None, model=body.model or None
+            )
+        except model_choice.ModelChoiceError as exc:
+            if exc.problem == "no_connection" and not body.source:
+                raise WorkspaceStateError("Connect AI in Assistant to edit with it.") from None
+            raise
+        source, model = choice.source, choice.model
         result = bullet_edits.request_edit(
             root,
             provider,

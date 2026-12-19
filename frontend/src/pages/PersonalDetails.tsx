@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { request } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
+import ReusableFacts from "./ReusableFacts";
 
 interface Detail {
   id: string;
@@ -128,6 +129,7 @@ export default function PersonalDetails() {
     <>
       <h1>Personal details</h1>
       <Link to="/workspace">Back to Workspace</Link>
+      <ReusableFacts />
       <ErrorNote error={error ?? details?.error ?? null} />
       {notice && <p role="status">{notice}</p>}
       <Card title="Application details">

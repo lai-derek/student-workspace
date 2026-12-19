@@ -106,9 +106,11 @@ def wire(monkeypatch):
             if self.path == "/v1/models":
                 self.reply(
                     {
-                        "data": [{"id": "synthetic-model"}],
+                        # Sol is listed second: nothing may pick the first entry by default.
+                        "data": [{"id": "synthetic-model"}, {"id": "synthetic-sol"}],
                         "models": [
-                            {"slug": "synthetic-model", "display_name": "Synthetic", "visibility": "list"}
+                            {"slug": "synthetic-model", "display_name": "Synthetic", "visibility": "list"},
+                            {"slug": "synthetic-sol", "display_name": "Sol", "visibility": "list"},
                         ],
                     }
                 )
@@ -293,7 +295,7 @@ def test_chatgpt_restart_dpapi_concurrent_rotating_refresh_and_revocation(root, 
 
     restarted = client(root)
     assert restarted.get(APP + "/settings").json()["chatgpt"]
-    assert restarted.get(APP + "/models/chatgpt").json() == {"models": ["synthetic-model"]}
+    assert restarted.get(APP + "/models/chatgpt").json() == {"models": ["synthetic-model", "synthetic-sol"]}
     first, second = provider.OpenAI(root), provider.OpenAI(root)
     assert first.store.folder.is_relative_to(tmp_path / "local")
     encrypted = (first.store.folder / provider.CHATGPT).read_bytes()

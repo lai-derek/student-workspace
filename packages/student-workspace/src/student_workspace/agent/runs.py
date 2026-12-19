@@ -108,7 +108,7 @@ def _file_apply(root: Path, proposal: dict[str, Any]) -> None:
 
 
 class Run:
-    def __init__(self, root: Path, kind: str, source: str, model: str):
+    def __init__(self, root: Path, kind: str, source: str, model: str, *, model_origin: str = "run"):
         self.root, metadata = require_workspace(root)
         self.privacy = Redactor(self.root)
         self.resources = ExitStack()
@@ -120,6 +120,8 @@ class Run:
             "created_at": utc_now(),
             "source": source,
             "model": model,
+            # How the model was chosen: "run" (explicit), "saved" (the default) or "suggested".
+            "model_origin": model_origin,
             "untrusted": False,
             "status": "running",
             "proposals": [],

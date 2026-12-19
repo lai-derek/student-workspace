@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field, SecretStr
 
 from .. import applications, changes, diagnostics
-from ..agent import posting, runner, runs
+from ..agent import model_choice, posting, runner, runs
 from ..agent.opportunity_evaluation import NOTICE as OPPORTUNITY_NOTICE
 from ..agent.provider import OpenAI
 from ..context import autosave_enabled
@@ -39,8 +39,9 @@ class OptIn(BaseModel):
 
 
 class RunBody(BaseModel):
-    source: runner.Source
-    model: str = Field(min_length=1, max_length=128)
+    # Both are optional: without them the run uses the saved default (`model_choice`).
+    source: runner.Source | None = None
+    model: str = Field(default="", max_length=128)
     kind: Literal["chat", "posting", "wording", "comments", "opportunity_profile", "opportunity_refresh"] = (
         "chat"
     )
@@ -51,6 +52,12 @@ class RunBody(BaseModel):
     url: str = Field(default="", max_length=4096)
     employer_domain: str = Field(default="", max_length=320)
     previous_run_id: str = Field(default="", max_length=32)
+
+
+class ModelChoiceBody(BaseModel):
+    source: runner.Source
+    model: str | None = Field(default=None, max_length=128)
+    expect_revision: int | None = None
 
 
 class Decision(BaseModel):
@@ -112,6 +119,19 @@ def agent_router(root: Path) -> APIRouter:
     def models(source: runner.Source) -> dict[str, list[str]]:
         return {"models": provider.models(source)}
 
+    @router.get("/model-choice")
+    def model_choice_view() -> dict[str, Any]:
+        """The saved default per connection and what the next run would use."""
+        return model_choice.describe(root, provider.status(), provider.models)
+
+    @router.post("/model-choice")
+    def save_model_choice(body: ModelChoiceBody) -> dict[str, Any]:
+        """Save the default. It applies to runs started afterwards, never to a running job."""
+        model_choice.save_preference(
+            root, source=body.source, model=body.model, expect_revision=body.expect_revision
+        )
+        return model_choice.describe(root, provider.status(), provider.models)
+
     @router.post("/autosave")
     def autosave(body: OptIn) -> dict[str, Any]:
         changes.set_autosave(root, body.enabled, assistant=True)
@@ -127,15 +147,14 @@ def agent_router(root: Path) -> APIRouter:
 
     @router.post("/runs")
     def start(body: RunBody) -> dict[str, Any]:
-        status = provider.status()
-        if not status[body.source]:
-            raise WorkspaceStateError("Connect an AI provider before starting a run.")
-        if not body.model.strip():
-            raise WorkspaceStateError("Choose a model before starting a run.")
+        choice = model_choice.resolve(
+            root, provider.status(), provider.models, source=body.source, model=body.model or None
+        )
+        body = body.model_copy(update={"source": choice.source, "model": choice.model})
         focus = {key: value[:320] for key, value in body.focus.items()}
         correlated_app = _scoped_application_id(focus, body.kind)
         t0 = time.monotonic()
-        run = runs.Run(root, body.kind, body.source, body.model)
+        run = runs.Run(root, body.kind, choice.source, choice.model, model_origin=choice.origin)
         template_name = (
             "build-targeted-resume"
             if body.kind == "wording"
@@ -200,8 +219,8 @@ def agent_router(root: Path) -> APIRouter:
                         run_id=str(run.data.get("id", "")),
                         task=body.kind,
                         template=template_name,
-                        model=body.model,
-                        source=body.source,
+                        model=choice.model,
+                        source=choice.source,
                         outcome="error",
                         duration_ms=(time.monotonic() - t0) * 1000,
                         student_instruction=body.prompt,
@@ -230,8 +249,8 @@ def agent_router(root: Path) -> APIRouter:
                         run_id=str(run.data.get("id", "")),
                         task=body.kind,
                         template=template_name,
-                        model=body.model,
-                        source=body.source,
+                        model=choice.model,
+                        source=choice.source,
                         outcome="error",
                         duration_ms=(time.monotonic() - t0) * 1000,
                         student_instruction=body.prompt,
@@ -255,8 +274,8 @@ def agent_router(root: Path) -> APIRouter:
                     run_id=str(run.data.get("id", "")),
                     task=body.kind,
                     template=template_name,
-                    model=body.model,
-                    source=body.source,
+                    model=choice.model,
+                    source=choice.source,
                     outcome="ok",
                     duration_ms=(time.monotonic() - t0) * 1000,
                     student_instruction=body.prompt,
@@ -290,7 +309,7 @@ def agent_router(root: Path) -> APIRouter:
             else:
                 if not provider.status()[current["source"]]:
                     raise WorkspaceStateError("Reconnect the AI provider before reading the posting.")
-                child = runs.Run(root, "posting", current["source"], current["model"])
+                child = runs.Run(root, "posting", current["source"], current["model"], model_origin="run")
                 proposal.update(status="reviewed", related_run=child.data["id"])
                 runs.save_review(root, current)
         try:

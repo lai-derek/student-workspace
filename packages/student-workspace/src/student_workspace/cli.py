@@ -562,7 +562,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 raise WorkspaceStateError("That file is too large to import.")
             provider = OpenAI(root)
             latex = path.suffix.casefold() == ".tex"
-            ai = None if args.no_ai or latex else resume_import.choose_ai(provider)
+            ai = None if args.no_ai or latex else resume_import.choose_ai(provider, root=root)
             result = resume_import.import_resume(
                 root,
                 args.name,
