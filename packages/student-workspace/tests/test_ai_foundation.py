@@ -1283,6 +1283,7 @@ def test_opportunity_profile_with_evidence_and_review(opportunity_workspace, wir
         "Set up my opportunity profile",
         "Refresh recommendations",
         "Find roles and companies",
+        "Suggest project ideas",
     }
     post(api, APP + "/autosave", {"enabled": True})
     catalog = root / "knowledge" / "CATALOG.md"

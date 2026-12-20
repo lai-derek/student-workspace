@@ -5,6 +5,7 @@ import { resetNotificationsForTests } from "../notifications";
 import type { Filters, Result, Run } from "./client";
 import CurrentSearch from "./CurrentSearch";
 import FindPanel from "./FindPanel";
+import { resetSkillsForTests } from "./Skills";
 import { resetFinderForTests } from "./store";
 
 const filters: Filters = {
@@ -55,6 +56,7 @@ function stub(handlers: Record<string, (body: unknown) => unknown>) {
 
 beforeEach(() => {
   resetFinderForTests(20);
+  resetSkillsForTests();
   resetNotificationsForTests();
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -99,13 +101,13 @@ it("keeps one run across Outreach, the Assistant and Opportunities, with no repe
   expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(1);
 });
 
-it("saves a role with its idea and a company on its own, and shows where each went", async () => {
+it("saves a role and a company with no project prompt, and shows where each went", async () => {
   stub({
     "/finder/settings": () => settings,
     "/finder/runs": () => run("done", [role, company]),
-    "/finder/projects": () => [{ id: "ent_osc", title: "Synthetic oscillator board" }],
+    "/finder/skills": () => [],
     "/finder/saved": (body) => {
-      const { result_id, idea } = body as { result_id: string; idea: unknown };
+      const { result_id } = body as { result_id: string };
       const isRole = result_id === role.id;
       return {
         status: "saved",
@@ -113,7 +115,7 @@ it("saves a role with its idea and a company on its own, and shows where each we
           id: result_id, label: "Plan, not experience", revision: 1, saved_at: "", updated_at: "",
           target: { kind: isRole ? "role" : "company", employer: isRole ? role.employer : company.employer, title: isRole ? role.title : null, official_url: null, source_url: role.source_url, source: "synthetic-board", observed_at: "2026-12-15", opening: "listed", fit_summary: null },
           links: isRole ? { board_id: role.id, outreach_id: null } : { outreach_id: "uuid-1" },
-          idea: idea ?? { project_id: "", project_title: "", skill: "", experiment: "", deliverable: "", validation: "", notes: "", origin: "none" },
+          idea: { project_id: "", project_title: "", skill: "", experiment: "", deliverable: "", validation: "", notes: "", origin: "none" },
         },
       };
     },
@@ -121,24 +123,54 @@ it("saves a role with its idea and a company on its own, and shows where each we
   view(<FindPanel />);
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   const open = await screen.findByRole("button", { name: /Analog Hardware Intern/ });
-  expect(open.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(open);
   expect(screen.getAllByText("No evidence yet", { exact: false }).length).toBeGreaterThan(0);
-  expect((screen.getByLabelText("Skill") as HTMLInputElement).value).toBe("Preferred: power supply design");
-  const save = screen.getByRole("button", { name: "Save opportunity and idea" }) as HTMLButtonElement;
-  expect(save.disabled).toBe(true); // an idea needs an experiment
-  await waitFor(() => expect(screen.getByRole("option", { name: "Synthetic oscillator board" })).toBeTruthy());
-  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "ent_osc" } });
-  fireEvent.change(screen.getByLabelText("Experiment"), { target: { value: "Add a regulated supply and compare drift." } });
-  fireEvent.click(save);
+  expect(screen.queryByLabelText("Experiment")).toBeNull(); // no project prompt in results
+  fireEvent.click(screen.getByRole("button", { name: "Save opportunity" }));
   expect(await screen.findByRole("link", { name: "Open in Opportunities" })).toBeTruthy();
-  expect(screen.getByText("Add a regulated supply and compare drift.")).toBeTruthy();
-  const posted = calls.find((call) => call.url.endsWith("/finder/saved"))!.body as { idea: { project_id: string } };
-  expect(posted.idea.project_id).toBe("ent_osc");
+  const posted = calls.find((call) => call.url.endsWith("/finder/saved"))!.body as { idea: unknown };
+  expect(posted.idea).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Quiet Oscillator Works/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Save company only" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save company" }));
   const link = await screen.findByRole("link", { name: "Open in Outreach" });
   expect(link.getAttribute("href")).toBe("/opportunities?view=outreach&company=uuid-1");
+  expect(calls.some((call) => call.url.endsWith("/propose") || call.url.endsWith("/projects"))).toBe(false);
+});
+
+it("shows recurring skills with their denominator, filters to their roles and tracks one", async () => {
+  const second = { ...role, id: "opp_second", title: "Board Bring-up Intern" };
+  const python = {
+    skill: "Python", roles: 2, required: 1, preferred: 1, profile_evidence: null,
+    sources: [
+      { role_id: role.id, title: role.title, employer: role.employer, url: role.official_url, observed_at: "2026-12-15", level: "required", excerpt: "Python scripting" },
+      { role_id: second.id, title: second.title, employer: role.employer, url: null, observed_at: "2026-12-15", level: "preferred", excerpt: "Python a plus" },
+    ],
+  };
+  let tracked: unknown[] = [];
+  stub({
+    "/finder/settings": () => settings,
+    "/finder/runs": () => run("done", [role, second, company]),
+    [`/runs/${run("done", []).id}/skills`]: () => ({
+      run_id: "x", roles: 3, usable: 3, excluded: { prospect: 1, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },
+      skills: [python], more: 0, note: null, scope: "These roles from this search only.",
+    }),
+    "/finder/skills/remove": () => (tracked = []),
+    "/finder/skills": (body) => (body ? (tracked = [{ skill: "Python", added_at: "", sources: python.sources }])[0] : tracked),
+  });
+  view(<FindPanel />);
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Python · 2 of 3 roles" }));
+  expect(screen.getByText(/3 of 3 roles state their requirements/)).toBeTruthy();
+  expect(screen.getByText(/1 companies without a posting/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "View related opportunities" }));
+  expect(screen.queryByRole("button", { name: /Quiet Oscillator Works/ })).toBeNull();
+  expect(screen.getByText("Showing 2 related roles.", { exact: false })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Track skill" }));
+  expect(await screen.findByText("Skills to explore")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Tracked" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(screen.queryByText("Skills to explore")).toBeNull());
+  expect(calls.some((call) => call.url.endsWith("/propose"))).toBe(false);
 });
 
 it("explains a connection failure and keeps the filters", async () => {

@@ -1,0 +1,17 @@
+{
+ "_note": "Synthetic requirement texts with hand labels for skill extraction. Each label maps a skill to required or preferred; skills not listed must not be found.",
+ "examples": [
+  {"text": "Requirements:\nExperience with C or C++\nPython scripting for test automation", "skills": {"C": "required", "C++": "required", "Python": "required"}},
+  {"text": "Must be comfortable with general electronics and hand tools", "skills": {}},
+  {"text": "Qualifications:\nPCB design in KiCad or Altium\nPreferred: SPICE simulation", "skills": {"PCB design": "required", "SPICE simulation": "preferred"}},
+  {"text": "No Python experience required. Earn a C or better in intro circuits.", "skills": {}},
+  {"text": "Verilog or SystemVerilog required\nFPGA experience is a plus", "skills": {"Verilog": "required", "FPGA": "preferred"}},
+  {"text": "Nice to have:\nMATLAB\nLinux command line", "skills": {"MATLAB": "preferred", "Linux": "preferred"}},
+  {"text": "Use oscilloscopes and logic analyzers to debug boards\nSoldering of fine-pitch parts", "skills": {"Oscilloscopes and lab equipment": "required", "Soldering": "required"}},
+  {"text": "Familiar with C# and .NET tooling", "skills": {}},
+  {"text": "Embedded firmware on ARM microcontrollers in C", "skills": {"Embedded firmware": "required", "C": "required"}},
+  {"text": "Comfortable with GitHub pull requests and Git", "skills": {"Git": "required"}},
+  {"text": "Analog circuit design coursework\nSolidWorks preferred", "skills": {"Analog circuit design": "required", "CAD (mechanical)": "preferred"}},
+  {"text": "Python is not required. Familiarity with MATLAB", "skills": {"MATLAB": "required"}}
+ ]
+}
