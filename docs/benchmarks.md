@@ -196,3 +196,90 @@ are incomplete. Nothing was submitted: the browser blocked every request except
 the page load, and the harness refused navigation and Submit in 18 checks. Two
 Lever forms showed CAPTCHAs and were skipped. The measuring harness ran outside
 this repository and is not included.
+
+# Opportunity Discovery benchmarks (0.20)
+
+`packages/opportunity-discovery/scripts/benchmark_discovery.py` times deterministic screening,
+the local search and skill counting on generated postings. Everything comes from a fixed seed
+(20261220) and the synthetic demo screening profile in the test fixtures; no network, model
+or private data is involved, and building the fixtures is never timed. Run it from
+`packages/opportunity-discovery` with the packages installed:
+
+```powershell
+python scripts/benchmark_discovery.py --sizes 1000 5000 10000 --output discovery.json
+python scripts/benchmark_discovery.py --sizes 5000 --profile-run screen_cold
+```
+
+What it measures is local CPU time inside one Python process: not server or browser
+latency, and not a cold process start (each "new collection" run uses a new workspace in a
+process whose imports are already loaded). Cold screening runs are 5 per size (3 at 10,000);
+warm search and skill runs are 30, so p95 is given only for those.
+
+## Screening: hash once, compile once
+
+Problem: refreshing a collection that hadn't changed still took 143 ms at 5,000 postings,
+and screening a new one 812 ms. Profiling showed the profile being hashed again for every
+posting, each posting hashed twice, and regular expressions looked up in Python's pattern
+cache on every call in the two hottest helpers (interest matching and requirement
+modality), about a fifth of the cold time.
+
+Change: `screen_collection` hashes the profile once and each posting once and passes both
+on; interest patterns and the requirement-modality and sentence-splitting patterns are
+compiled once. Same patterns, flags and order.
+
+Quality check: on the 5,000-posting set, every screening record (state, lane, reasons,
+questions, focus, hashes), the local search order and the skill counts were compared
+field by field with the unchanged code: all identical. The full Opportunity Discovery
+suite passed (744 passed, 2 skipped).
+
+Results, 2026-12-20. Cloud Linux x86_64, Python 3.14.6, synthetic postings. Before is
+b95fe16; after is the commit that added this section. Medians in milliseconds.
+
+| Postings | Workload | Before | After | Runs |
+| --- | --- | --- | --- | --- |
+| 1,000 | Screen a new collection | 164.69 | 132.04 | 5 |
+| 1,000 | Refresh, nothing changed | 27.24 | 20.4 | 5 |
+| 1,000 | Refresh, 1% of postings changed | 35.25 | 26.99 | 5 |
+| 1,000 | Refresh after a profile change | 182.85 | 142.99 | 5 |
+| 1,000 | Local search (warm) | 20.12 / p95 20.74 | 19.01 / p95 19.33 | 30 |
+| 1,000 | Skill counts over all roles (warm) | 39.83 / p95 42.28 | 38.08 / p95 41.25 | 30 |
+| 5,000 | Screen a new collection | 812.47 | 652.67 | 5 |
+| 5,000 | Refresh, nothing changed | 143.01 | 105.22 | 5 |
+| 5,000 | Refresh, 1% of postings changed | 177.44 | 135.56 | 5 |
+| 5,000 | Refresh after a profile change | 917.11 | 714.58 | 5 |
+| 5,000 | Local search (warm) | 104.85 / p95 106.82 | 104.85 / p95 107.49 | 30 |
+| 5,000 | Skill counts over all roles (warm) | 200.94 / p95 237.37 | 202.34 / p95 236.09 | 30 |
+| 10,000 | Screen a new collection | 1626.82 | 1382.11 | 3 |
+| 10,000 | Refresh, nothing changed | 301.71 | 219.13 | 3 |
+| 10,000 | Refresh, 1% of postings changed | 353.86 | 284.0 | 3 |
+| 10,000 | Refresh after a profile change | 1843.55 | 1486.15 | 3 |
+| 10,000 | Local search (warm) | 214.31 / p95 246.72 | 212.84 / p95 247.43 | 30 |
+| 10,000 | Skill counts over all roles (warm) | 401.93 / p95 457.35 | 399.05 / p95 448.03 | 30 |
+Hashing alone (the first change) took the 5,000-posting refresh from 143 to 109 ms and the
+new collection from 812 to 767 ms; compiling the patterns accounts for the rest of the
+new-collection gain. Search and skill counting were not changed, and their small
+differences are run-to-run noise.
+
+Limitations: these are cloud timings, not native Windows ones, and the postings are
+generated, with six requirement texts repeated. Real collections have more varied text,
+so absolute times will differ; the hashing saving does not depend on the text. The
+directional goals for 5,000 roles (new screening under 500 ms, warm under 25 ms) are not
+met here: a refresh with nothing changed still reads and validates the whole screening
+file (about 105 ms). That was left alone, because skipping the validation would trade
+safety for speed.
+
+## Local evidence search (held-out set)
+
+`python scripts/benchmark_search.py --data scripts/search_benchmark_heldout.json` on the same
+machine, keyword search (SQLite FTS5, BM25) only. The embedding comparison needs a model
+download and was not run.
+
+| Queries | Count | Right file first | Right file in first 5 | Old shown as current |
+| --- | --- | --- | --- | --- |
+| exact | 8 | 8 | 8 | 0 |
+| paraphrase | 24 | 1 | 4 | 0 |
+| superseded | 4 | 2 | 3 | 0 |
+| missing (should find nothing) | 8 | - | 3 returned something | 0 |
+
+Keyword search finds exact wording and never presents a superseded note as current, but it
+misses most paraphrases and returns something for 3 of 8 questions it can't answer.
