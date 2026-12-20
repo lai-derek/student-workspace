@@ -361,3 +361,125 @@ def test_capturing_a_file_again_keeps_provenance_and_withholds_stale_claims(root
     assert len(same["claims"]) == count and same["claims"][new["id"]]["status"] == "approved"
     for row in pe.eligible(root):
         assert f"/blob/{row['commit']}/" in row["evidence"]
+
+
+def test_reading_a_changed_file_again_clears_only_its_warning(root, project):
+    first = captured(root, project, FakeGitHub())  # README.md and docs/SEARCH.md at SHA1
+    by = {claim["observation"]["result"]: claim["id"] for claim in first["claims"].values()}
+    pe.decide(root, project, by["2.4 ms"], "approved")
+    pe.decide(root, project, by["140 ms"], "approved")
+    changed = FakeGitHub(
+        files={
+            "README.md": README.replace("2.4 ms per block", "2.1 ms per block"),
+            "docs/SEARCH.md": SEARCH.replace("140 ms", "120 ms"),
+        },
+        commit=SHA2,
+    )
+    found = pe.refresh(root, project, transport=changed)
+    assert found["status"] == "changed" and found["changed"] == ["README.md", "docs/SEARCH.md"]
+    # Partial: read README again. Its warning goes at once; SEARCH.md's stays.
+    pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["README.md"], transport=changed)
+    shown = pe.view(root, project)
+    assert shown["refresh"]["status"] == "changed"
+    assert shown["refresh"]["changed"] == ["docs/SEARCH.md"] and shown["refresh"]["deleted"] == []
+    assert shown["refresh"]["last_check"]["changed"] == ["README.md", "docs/SEARCH.md"]  # history is kept
+    # Resolving the warning never approves the changed claim.
+    assert shown["claims"][by["2.4 ms"]]["status"] == "needs-reconcile"
+    assert by["2.4 ms"] not in {row["claim_id"] for row in pe.eligible(root)}
+    # Full: read the other one too. Nothing is left to warn about.
+    pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["docs/SEARCH.md"], transport=changed)
+    shown = pe.view(root, project)
+    assert shown["refresh"]["status"] == "unchanged" and shown["refresh"]["changed"] == []
+    assert shown["claims"][by["140 ms"]]["status"] == "needs-reconcile"
+    assert pe.eligible(root) == []
+
+
+def test_a_removed_file_is_listed_apart_and_can_be_acknowledged(root, project):
+    first = captured(root, project, FakeGitHub())
+    by = {claim["observation"]["result"]: claim["id"] for claim in first["claims"].values()}
+    pe.decide(root, project, by["140 ms"], "approved")
+    # Mixed: README changed and SEARCH.md deleted.
+    mixed = FakeGitHub(files={"README.md": README.replace("2.4 ms", "2.1 ms")}, commit=SHA2)
+    found = pe.refresh(root, project, transport=mixed)
+    assert found["changed"] == ["README.md"] and found["deleted"] == ["docs/SEARCH.md"]
+    pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["README.md"], transport=mixed)
+    shown = pe.view(root, project)
+    assert shown["refresh"]["changed"] == [] and shown["refresh"]["deleted"] == ["docs/SEARCH.md"]
+    assert (
+        shown["claims"][by["140 ms"]]["status"] == "needs-reconcile"
+        and not shown["claims"][by["140 ms"]]["usable"]
+    )
+    # A file that's gone can't be read again.
+    with pytest.raises(WorkspaceStateError):
+        pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["docs/SEARCH.md"], transport=mixed)
+    with pytest.raises(WorkspaceStateError, match="isn't marked as removed"):
+        pe.acknowledge_removed(root, project, "README.md")
+    after = pe.acknowledge_removed(root, project, "docs/SEARCH.md")
+    assert after["refresh"]["deleted"] == [] and after["refresh"]["status"] == "unchanged"
+    assert [row["path"] for row in after["snapshots"]] == ["README.md"]
+    kept = after["retired"][0]
+    assert kept["path"] == "docs/SEARCH.md" and kept["commit"] == SHA1
+    assert read_source_manifest(root)  # the copy read earlier stays in the source registry
+    claim = after["claims"][by["140 ms"]]
+    assert claim["obsolete"] and not claim["usable"]  # kept for the record, never approvable
+    with pytest.raises(WorkspaceStateError):
+        pe.decide(root, project, by["140 ms"], "approved")
+    pe.decide(root, project, by["140 ms"], "rejected")
+
+
+def test_deleting_the_only_document_leaves_a_way_forward(root, project):
+    github = FakeGitHub(files={"README.md": README})
+    found = pe.preview("synthetic-owner/synth-engine", transport=github)
+    pe.capture(root, project, found["repository"], found["commit"], ["README.md"], transport=github)
+    gone = pe.refresh(root, project, transport=FakeGitHub(files={"NOTES.md": SEARCH}, commit=SHA2))
+    assert gone["changed"] == [] and gone["deleted"] == ["README.md"]
+    after = pe.acknowledge_removed(root, project, "README.md")
+    assert after["snapshots"] == [] and after["repository"] == "synthetic-owner/synth-engine"
+    # Choosing a replacement keeps the repository, notes and earlier decisions.
+    replaced = pe.capture(
+        root,
+        project,
+        "synthetic-owner/synth-engine",
+        SHA2,
+        ["NOTES.md"],
+        transport=FakeGitHub(files={"NOTES.md": SEARCH}, commit=SHA2),
+    )
+    assert [row["path"] for row in replaced["snapshots"]] == ["NOTES.md"]
+
+
+def test_a_repeated_decision_writes_nothing_new(root, project):
+    first = captured(root, project, FakeGitHub())
+    claim_id = next(iter(first["claims"]))
+    once = pe.decide(root, project, claim_id, "corrected", text="Voice render: 2.4 ms per block")
+    again = pe.decide(root, project, claim_id, "corrected", text="Voice render: 2.4 ms per block ")
+    assert again["undo"] == once["undo"]
+    assert len(pe.view(root, project)["history"]) == 1
+    with pytest.raises(WorkspaceStateError, match="400 characters"):
+        pe.decide(root, project, claim_id, "corrected", text=" ")
+    assert pe.view(root, project)["claims"][claim_id]["text"] == "Voice render: 2.4 ms per block"
+
+
+def test_a_changed_statement_shows_what_changed_and_where(root, project):
+    first = captured(root, project, FakeGitHub())
+    by = {claim["observation"]["result"]: claim for claim in first["claims"].values()}
+    old = by["2.4 ms"]
+    assert old["observation"]["text"] in old["observation"]["context"]  # with the lines around it
+    assert f"/blob/{SHA1}/README.md#L" in old["observation"]["permalink"]
+    pe.decide(root, project, old["id"], "corrected", text="Voice render takes 2.4 ms per block (n=30).")
+    changed = README.replace("2.4 ms per block", "2.1 ms per block").replace("vs 9.8 ms", "vs 8.0 ms")
+    again = pe.capture(
+        root,
+        project,
+        "synthetic-owner/synth-engine",
+        SHA2,
+        ["README.md"],
+        transport=FakeGitHub(files={"README.md": changed, "docs/SEARCH.md": SEARCH}, commit=SHA2),
+    )
+    claims = again["claims"]
+    new = next(c for c in claims.values() if c.get("replaces") == old["id"])
+    assert new["status"] == "proposed" and claims[old["id"]]["replaced_by"] == new["id"]
+    assert new["changed_from"]["result"] == ["2.4 ms", "2.1 ms"]
+    assert new["changed_from"]["baseline"] == ["vs 9.8 ms baseline", "vs 8.0 ms baseline"]
+    # The student's wording and the original statement both stay on the old claim.
+    assert claims[old["id"]]["text"] == "Voice render takes 2.4 ms per block (n=30)."
+    assert claims[old["id"]]["observation"]["text"].startswith("- Voice render: 2.4 ms")

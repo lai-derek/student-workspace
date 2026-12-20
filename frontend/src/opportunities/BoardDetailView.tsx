@@ -8,6 +8,14 @@ import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
 import { useFolderChoice } from "../pages/Applications";
 import { Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
 
+const ORIGINS: Record<string, string> = {
+  "google-jobs": "Google job search",
+  handshake: "Handshake",
+  wellfound: "Wellfound",
+  "work-at-a-startup": "YC Work at a Startup",
+  other: "somewhere else",
+};
+
 const VIEW_LABELS: Record<string, string> = {
   recommended: "Recommended",
   active: "Saved",
@@ -58,6 +66,15 @@ export default function BoardDetailView({
     };
   }, [id, initialItem]);
   useOnSectionReturn(() => void load());
+  async function chooseDeadline(choice: "keep" | "use") {
+    try {
+      await discovery.resolveDeadline(id, choice);
+      await load();
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
     navigate(`/applications/${application.application_id}`),
@@ -193,6 +210,31 @@ export default function BoardDetailView({
             )}
           </p>
           {item.added_text && <p className="small prewrap">{item.added_text}</p>}
+          {item.added.origins && item.added.origins.length > 0 && (
+            <p className="small">Found on {item.added.origins.map((row) => ORIGINS[row.origin] ?? row.origin).join(", ")}.</p>
+          )}
+          {(item.added.notes_log ?? (item.added.notes ? [{ origin: null, text: item.added.notes, at: item.added.at }] : [])).map(
+            (note) => (
+              <p key={`${note.at}-${note.text}`} className="small prewrap">
+                <span className="muted">Your note{note.origin ? ` (${ORIGINS[note.origin] ?? note.origin})` : ""}:</span> {note.text}
+              </p>
+            ),
+          )}
+          {item.added.deadline_conflict && (
+            <div role="alert" className="small">
+              <p>
+                You saved two deadlines: {item.added.deadline_conflict.current} is shown, and{" "}
+                {ORIGINS[item.added.deadline_conflict.origin] ?? item.added.deadline_conflict.origin} said{" "}
+                {item.added.deadline_conflict.proposed}.
+              </p>
+              <Button size="small" onClick={() => void chooseDeadline("use")}>
+                Use {item.added.deadline_conflict.proposed}
+              </Button>{" "}
+              <Button size="small" variant="ghost" onClick={() => void chooseDeadline("keep")}>
+                Keep {item.added.deadline_conflict.current}
+              </Button>
+            </div>
+          )}
           {item.screening && <ScreeningDetails screening={item.screening} />}
         </>
       )}

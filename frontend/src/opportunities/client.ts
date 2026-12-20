@@ -110,7 +110,16 @@ export interface BoardItem {
   application: { application_id: string; title: string; status: Status; path: string; open: boolean; archived: boolean } | null;
   earlier_applications: { application_id: string; title: string; status: Status; path: string }[];
   application_error: string | null;
-  added: { method: string; at: string; link: string | null; original: string | null } | null;
+  added: {
+    method: string;
+    at: string;
+    link: string | null;
+    original: string | null;
+    origins?: { origin: string; link: string | null; at: string }[];
+    notes?: string;
+    notes_log?: { origin: string | null; text: string; at: string }[];
+    deadline_conflict?: DeadlineConflict;
+  } | null;
   user_status: string;
   waiting: { active?: boolean; reason?: string; until?: string | null };
   duplicate_of: string | null;
@@ -227,11 +236,15 @@ export interface PurgePlan {
   requests: string[];
 }
 
+export interface DeadlineConflict { current: string; current_source: string; proposed: string; origin: string; at: string }
 export interface AddResult {
   status: "added" | "existing" | "needs-input";
   opportunity_id: string | null;
   reason: string | null;
   origins?: string[];
+  note_saved?: boolean;
+  deadline?: "filled" | "same" | "conflict" | null;
+  deadline_conflict?: DeadlineConflict | null;
 }
 
 export type Origin = "google-jobs" | "handshake" | "wellfound" | "work-at-a-startup" | "other";
@@ -301,6 +314,8 @@ export const discovery = {
 
   addLink: (link: string, name?: string) => request<AddResult>("POST", `${base}/add/link`, { link, name }),
   addReference: (body: Reference) => request<AddResult>("POST", `${base}/add/reference`, body),
+  resolveDeadline: (id: string, choice: "keep" | "use") =>
+    request<{ status: string; deadline: { date: string; source: string } | null }>("POST", `${base}/items/${id}/deadline`, { choice }),
   shortcuts: (filters: Record<string, unknown>) => request<Shortcut[]>("POST", `${base}/elsewhere/shortcuts`, filters),
   addCollected: (opportunity_id: string) => request<AddResult>("POST", `${base}/add/collected`, { opportunity_id }),
   drafts: () => request<Draft[]>("GET", `${base}/add/drafts`),

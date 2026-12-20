@@ -2,7 +2,7 @@
 // The shortcuts open in the student's own browser; nothing here reads those sites.
 import { useEffect, useState, type FormEvent } from "react";
 import { Button, Field } from "../kit";
-import { discovery, type AddResult, type Origin, type Shortcut } from "./client";
+import { discovery, type AddResult, type DeadlineConflict, type Origin, type Shortcut } from "./client";
 
 const ORIGIN_LABELS: Record<Origin, string> = {
   "google-jobs": "Google job search",
@@ -16,6 +16,9 @@ export default function FoundElsewhere({ onAdded, onError }: { onAdded: (result:
   const [shortcuts, setShortcuts] = useState<Shortcut[]>([]);
   const [fields, setFields] = useState({ origin: "handshake" as Origin, company: "", role: "", link: "", deadline: "", notes: "" });
   const [busy, setBusy] = useState(false);
+  // A different deadline from an earlier save: the form stays filled until the student chooses.
+  const [conflict, setConflict] = useState<{ id: string; dates: DeadlineConflict; result: AddResult } | null>(null);
+  const empty = { company: "", role: "", link: "", deadline: "", notes: "" };
 
   useEffect(() => {
     discovery.shortcuts({}).then(setShortcuts, () => setShortcuts([]));
@@ -29,8 +32,13 @@ export default function FoundElsewhere({ onAdded, onError }: { onAdded: (result:
     setBusy(true);
     try {
       const given = Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
-      onAdded(await discovery.addReference(given as unknown as Parameters<typeof discovery.addReference>[0]));
-      setFields({ ...fields, company: "", role: "", link: "", deadline: "", notes: "" });
+      const result = await discovery.addReference(given as unknown as Parameters<typeof discovery.addReference>[0]);
+      if (result.deadline === "conflict" && result.deadline_conflict && result.opportunity_id) {
+        setConflict({ id: result.opportunity_id, dates: result.deadline_conflict, result });
+        return;
+      }
+      onAdded(result);
+      setFields({ ...fields, ...empty });
     } catch (e) {
       onError((e as Error).message);
     } finally {
@@ -38,8 +46,30 @@ export default function FoundElsewhere({ onAdded, onError }: { onAdded: (result:
     }
   }
 
+  async function choose(choice: "keep" | "use") {
+    if (!conflict) return;
+    setBusy(true);
+    try {
+      await discovery.resolveDeadline(conflict.id, choice);
+      onAdded(conflict.result);
+      setConflict(null);
+      setFields({ ...fields, ...empty });
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function discard() {
+    // The role, origin and note are already saved; only the unsaved form is dropped.
+    if (conflict) onAdded(conflict.result);
+    setConflict(null);
+    setFields({ ...fields, ...empty });
+  }
+
   return (
-    <details className="found-elsewhere">
+    <details className="found-elsewhere" open={conflict ? true : undefined}>
       <summary>Found it on Google, Handshake, Wellfound or Work at a Startup</summary>
       <p className="small muted">
         These open in your browser. The app never reads them. Bring back what you found: it's saved privately with where
@@ -80,9 +110,27 @@ export default function FoundElsewhere({ onAdded, onError }: { onAdded: (result:
         <Field label="Notes (private)">
           <textarea value={fields.notes} onChange={set("notes")} />
         </Field>
-        <Button type="submit" disabled={busy || !fields.company.trim() || !fields.role.trim()}>
-          {busy ? "Saving…" : "Save to your board"}
-        </Button>
+        {conflict ? (
+          <div role="alert" className="small">
+            <p>
+              This role is already on your board with the deadline {conflict.dates.current}. You entered{" "}
+              {conflict.dates.proposed}. Your note and where you found it are saved; which deadline should it show?
+            </p>
+            <Button type="button" size="small" disabled={busy} onClick={() => void choose("use")}>
+              Use {conflict.dates.proposed}
+            </Button>{" "}
+            <Button type="button" size="small" variant="ghost" disabled={busy} onClick={() => void choose("keep")}>
+              Keep {conflict.dates.current}
+            </Button>{" "}
+            <Button type="button" size="small" variant="ghost" disabled={busy} onClick={discard}>
+              Decide later
+            </Button>
+          </div>
+        ) : (
+          <Button type="submit" disabled={busy || !fields.company.trim() || !fields.role.trim()}>
+            {busy ? "Saving…" : "Save to your board"}
+          </Button>
+        )}
       </form>
     </details>
   );
