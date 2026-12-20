@@ -350,3 +350,41 @@ it("opens the wording review of a saved version on the application page", async 
   const link = await screen.findByRole("link", { name: "Review suggested wording 1" });
   expect(link.getAttribute("href")).toBe(`/applications/example?wording=${encodeURIComponent(review)}#wording`);
 });
+
+it("shows the evidence behind each bullet, cited apart from inferred, with later changes flagged", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    Response.json({
+      starting_points: [{ id: "ver_1", label: "General · Pinned" }],
+      binding: "bind_1",
+      proposal: {
+        starting_point: "ver_1", preview: true, reader_rounds: 1, stop: "Readers raised no consequential findings",
+        plan: {}, checks: { errors: [], pages: 1, coverage: { covered: 6, missing: 2 } }, findings: [],
+      },
+      bullet_evidence: [
+        {
+          bullet_id: "b1",
+          text: "Built a Python parser that handles a file in 12 ms.",
+          claims: [
+            {
+              claim_id: "c1", how: "cited", project: "Synthetic parser", text: "Python parser: 12 ms per file", caveats: "Linux only", scope: "Results",
+              source: "https://github.com/synthetic-owner/synth-engine/blob/aaaaaaa/PARSER.md#L5", commit: "a".repeat(40),
+              changed: ["You rejected this claim since."], notes: { implementation: "I wrote the tokenizer." },
+            },
+            {
+              claim_id: "c2", how: "inferred", project: "Synthetic parser", text: "Lexer: 12 ms warm", caveats: "unknown", scope: "Results",
+              source: null, commit: null, changed: [], notes: {},
+            },
+          ],
+        },
+      ],
+    }),
+  ));
+  render(<MemoryRouter><TailoredResume endpoint={ENDPOINT} model="gpt-5" /></MemoryRouter>);
+  expect(await screen.findByText("Evidence behind the bullets")).toBeTruthy();
+  expect(screen.getByText("Cited")).toBeTruthy();
+  expect(screen.getByText("Inferred match")).toBeTruthy();
+  expect(screen.getByText(/caveat: Linux only/)).toBeTruthy();
+  expect(screen.getByText(`source at ${"a".repeat(7)}`).getAttribute("href")).toContain("/blob/");
+  expect(screen.getByText(/You rejected this claim since\. The saved draft wasn't changed\./)).toBeTruthy();
+  expect(screen.getByText("What you built yourself: I wrote the tokenizer.")).toBeTruthy();
+});

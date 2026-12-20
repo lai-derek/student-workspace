@@ -10,6 +10,12 @@ as required. Negated wording ("no Python needed") never counts.
 The result describes this search's roles only. It never describes the labor market
 or every job at a company.
 
+A skill named only in a role's description, outside its requirements, is a general mention:
+counted apart and never as required or preferred. Whether the student's own records show a
+skill is reported as demonstrated or not enough evidence; missing evidence never means the
+student lacks it. For skills without evidence, `if_developed` lists the roles that ask for
+it, as a hypothetical comparison that keeps every other blocker of each role visible.
+
 Skills to explore are a private list in the student's workspace. Tracking a skill
 records the roles that motivated it. It never counts as experience, never changes
 ranking and never edits a résumé or profile.
@@ -60,6 +66,10 @@ _NEGATION = re.compile(
 _NEGATED_AFTER = re.compile(
     r"^[^.;\n]{0,30}\b(?:not required|not needed|isn't required|is not required)\b", re.I
 )
+HYPOTHETICAL = (
+    "If you developed a skill, these roles would still have the other blockers shown. "
+    "Tracking a skill never changes your profile, ranking or résumé."
+)
 MIN_ROLES = 3
 TOP = 3
 FILE = "skills.json"
@@ -86,6 +96,69 @@ def skills_in(text: str) -> dict[str, dict[str, Any]]:
                     found[skill] = {"level": level, "excerpt": body[:200]}
                 break
     return found
+
+
+def _mentions(text: str, already: set[str]) -> dict[str, str]:
+    """Skills a description names outside the requirements, each with its sentence."""
+    found: dict[str, str] = {}
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", text or ""):
+        for skill, patterns in _COMPILED.items():
+            if skill in already or skill in found:
+                continue
+            for pattern in patterns:
+                match = pattern.search(sentence)
+                if not match:
+                    continue
+                before, after = sentence[: match.start()], sentence[match.end() :]
+                if (
+                    (skill == "C" and _GRADE.search(before))
+                    or _NEGATION.search(before)
+                    or _NEGATED_AFTER.search(after)
+                ):
+                    break
+                found[skill] = sentence.strip()[:200]
+                break
+    return found
+
+
+def _names(skill: str, text: str) -> bool:
+    return any(pattern.search(text) for pattern in _COMPILED[skill])
+
+
+def _if_developed(
+    skill: str, entry: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Roles that ask for a skill the student's records don't show, with everything else in the way.
+
+    Hypothetical only: it says what would still stand between the student and each role, and
+    it changes nothing about the student's profile, ranking or résumé.
+    """
+    rows = []
+    for source in entry["sources"]:
+        if source["level"] not in {"required", "preferred"}:
+            continue
+        fit = (by_id.get(source["role_id"]) or {}).get("fit") or {}
+        items = fit.get("items") or []
+        others = [
+            item["requirement"]
+            for item in items
+            if item.get("status") == "missing-evidence"
+            and item.get("mandatory")
+            and not _names(skill, str(item.get("requirement") or ""))
+        ]
+        rows.append(
+            {
+                "role_id": source["role_id"],
+                "title": source["title"],
+                "level": source["level"],
+                "blockers": list(fit.get("hard_conflicts") or []),
+                "other_missing": others[:5],
+                "other_missing_count": len(others),
+                "unknown": list(fit.get("unknown") or [])[:5],
+                "checked": bool(fit),
+            }
+        )
+    return rows
 
 
 def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> dict[str, Any]:
@@ -119,11 +192,33 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
             continue
         usable.append((result, skills_in(text)))
     counts: dict[str, dict[str, Any]] = {}
+    by_id = {result["id"]: result for result, _found in usable}
+
+    def entry_for(skill: str) -> dict[str, Any]:
+        return counts.setdefault(
+            skill,
+            {"skill": skill, "roles": 0, "required": 0, "preferred": 0, "mentioned": 0, "sources": []},
+        )
+
     for result, found in usable:
+        description = ((result.get("evidence") or {}).get("work") or {}).get("value") or ""
+        if description.strip() and description.strip() != (result.get("requirements_text") or "").strip():
+            for skill, sentence in _mentions(description, set(found)).items():
+                entry = entry_for(skill)
+                entry["mentioned"] += 1
+                entry["sources"].append(
+                    {
+                        "role_id": result["id"],
+                        "title": result.get("title"),
+                        "employer": result.get("employer"),
+                        "url": result.get("official_url") or result.get("source_url"),
+                        "observed_at": result.get("observed_at"),
+                        "level": "mentioned",
+                        "excerpt": sentence,
+                    }
+                )
         for skill, info in found.items():
-            entry = counts.setdefault(
-                skill, {"skill": skill, "roles": 0, "required": 0, "preferred": 0, "sources": []}
-            )
+            entry = entry_for(skill)
             entry["roles"] += 1
             entry[info["level"]] += 1
             entry["sources"].append(
@@ -141,6 +236,10 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
     recurring = [entry for entry in ranked if entry["roles"] >= 2]
     for entry in recurring:
         entry["profile_evidence"] = profile_support(entry["skill"]) if profile_support else None
+        entry["evidence_status"] = "demonstrated" if entry["profile_evidence"] else "not-enough-evidence"
+        entry["if_developed"] = (
+            [] if entry["profile_evidence"] else _if_developed(entry["skill"], entry, by_id)
+        )
     enough = len(usable) >= MIN_ROLES and bool(recurring)
     return {
         "roles": roles,
@@ -154,6 +253,7 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
         if len(usable) < MIN_ROLES
         else "No skill appears in more than one of these roles.",
         "scope": "These roles from this search only.",
+        "hypothetical_note": HYPOTHETICAL,
     }
 
 

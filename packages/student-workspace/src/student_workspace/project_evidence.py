@@ -860,3 +860,85 @@ def for_posting(
             (query, limit),
         ).fetchall()
     return [rows[rowid] for rowid, _score in hits]
+
+
+# ---------- evidence behind a tailored résumé ----------
+
+_AMOUNT = re.compile(r"\d+(?:[.,]\d+)?\s*(?:%|[a-zµ]+)?", re.I)
+
+
+def _amounts(text: str) -> set[str]:
+    return {re.sub(r"\s+", "", match.group(0)).lower() for match in _AMOUNT.finditer(text) if match.group(0)}
+
+
+def bullet_support(root: Path, proposal: dict[str, Any]) -> list[dict[str, Any]]:
+    """For each proposed bullet, the approved claims behind it, for the student's review only.
+
+    `cited` claims are the ones the draft named; `inferred` ones share a figure with the bullet
+    but weren't named. Each claim is compared with the student's evidence now: if it was since
+    withheld, rejected, reworded or read from another commit, it is flagged as changed. Nothing
+    here rewrites the proposal, a saved version or a submission, and the ownership notes it
+    returns are read from this workspace and shown on this device only.
+    """
+    saved = {row["claim_id"]: row for row in proposal.get("project_evidence") or []}
+    if not saved:
+        return []
+    data = _load(root)
+    now = {row["claim_id"]: row for row in eligible(root)}
+    result = []
+    for section in (proposal.get("plan") or {}).get("sections") or []:
+        for entry in section.get("entries") or []:
+            for bullet in entry.get("bullets") or []:
+                text = bullet.get("text") or ""
+                cited = [claim for claim in bullet.get("claims") or [] if claim in saved]
+                figures = _amounts(text)
+                inferred = [
+                    claim_id
+                    for claim_id, row in saved.items()
+                    if claim_id not in cited and figures & _amounts(row["text"])
+                ]
+                claims = [
+                    _support_row(data, saved[claim_id], now.get(claim_id), "cited") for claim_id in cited
+                ] + [
+                    _support_row(data, saved[claim_id], now.get(claim_id), "inferred")
+                    for claim_id in inferred
+                ]
+                if claims:
+                    result.append({"bullet_id": bullet.get("id"), "text": text, "claims": claims})
+    return result
+
+
+def _support_row(
+    data: dict[str, Any], used: dict[str, Any], current: dict[str, Any] | None, how: str
+) -> dict[str, Any]:
+    project = data["projects"].get(used["project_id"]) or {}
+    claim = (project.get("claims") or {}).get(used["claim_id"]) or {}
+    changes = []
+    if current is None:
+        if not claim:
+            changes.append("The claim was removed from your evidence.")
+        elif claim.get("status") == "rejected":
+            changes.append("You rejected this claim since.")
+        else:
+            changes.append(
+                "Its document changed or no longer says this, so it's withheld until you review it."
+            )
+    else:
+        if current["text"] != used["text"]:
+            changes.append(f"You reworded it since: {current['text']}")
+        if current.get("commit") != used.get("commit"):
+            changes.append("It was read again from a newer commit.")
+    return {
+        "claim_id": used["claim_id"],
+        "how": how,
+        "project": used.get("project"),
+        "text": used["text"],
+        "kind": used.get("kind"),
+        "caveats": used.get("caveats"),
+        "scope": used.get("scope"),
+        "source": used.get("evidence"),
+        "commit": used.get("commit"),
+        "changed": changes,
+        # Private ownership notes for the same project. Shown locally; never sent or exported.
+        "notes": {key: value for key, value in (project.get("notes") or {}).items() if value},
+    }

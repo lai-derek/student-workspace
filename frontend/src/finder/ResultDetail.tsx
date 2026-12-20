@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
 import { notify } from "../notifications";
-import { finder, openingLabels, type FitItem, type Result, type SavedItem } from "./client";
+import { finder, openingLabels, type Answers, type FitItem, type Result, type SavedItem } from "./client";
 import { useFinder } from "./store";
 
 const FIT_LABELS: Record<FitItem["status"], string> = {
@@ -124,6 +124,7 @@ export default function ResultDetail({ result }: { result: Result }) {
           </>
         )}
       </dl>
+      {fit?.answers && <WhyThisResult answers={fit.answers} />}
       {fit && (
         <>
           <h4>How it matches what you've shown</h4>
@@ -154,6 +155,45 @@ export default function ResultDetail({ result }: { result: Result }) {
       {note && <p className="small" role="status">{note}</p>}
       <ErrorNote error={error} onClose={() => setError(null)} />
     </div>
+  );
+}
+
+/** The five questions a student asks about a result, each answered from what was read. */
+export function WhyThisResult({ answers }: { answers: Answers }) {
+  const { confirmed, uncertain } = answers.disqualifiers;
+  return (
+    <dl className="finder-why small" aria-label="About this result">
+      <dt>Why it's here</dt>
+      <dd>{answers.why.map((row) => row.reason).join(". ")}.</dd>
+      <dt>What matches your records</dt>
+      <dd>
+        {answers.matches.length === 0
+          ? "None of its stated requirements is shown in your profile or approved projects yet."
+          : answers.matches.map((row) => `${row.requirement}${row.from ? ` (from ${row.from.title})` : ""}`).join("; ")}
+      </dd>
+      <dt>What could rule you out</dt>
+      <dd>
+        {confirmed.length === 0 && uncertain.length === 0 && "Nothing found."}
+        {confirmed.length > 0 && <span className="block">Confirmed: {confirmed.map((row) => row.requirement).join("; ")}.</span>}
+        {uncertain.length > 0 && (
+          <span className="block">Not confirmed: {uncertain.map((row) => `${row.requirement} (${row.why})`).join("; ")}.</span>
+        )}
+      </dd>
+      <dt>{answers.verified.reference_only ? "Saved reference" : "Last verified"}</dt>
+      <dd>
+        {answers.verified.statement}
+        {answers.verified.source_url && !answers.verified.reference_only && (
+          <>
+            {" "}
+            <a href={answers.verified.source_url} target="_blank" rel="noreferrer noopener">
+              Source
+            </a>
+          </>
+        )}
+      </dd>
+      <dt>Still unknown</dt>
+      <dd>{answers.unknown.length === 0 ? "Nothing listed." : answers.unknown.join(", ")}</dd>
+    </dl>
   );
 }
 

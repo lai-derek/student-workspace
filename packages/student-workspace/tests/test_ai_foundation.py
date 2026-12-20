@@ -2061,3 +2061,80 @@ def test_tailoring_rejects_unsafe_link_without_request(root, wire, monkeypatch):
     assert not result["proposal"]["preview"]
     assert api.get(endpoint + "/preview").status_code == 400
     post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
+
+
+@pytest.mark.parametrize("cite", [True, False])
+def test_review_shows_the_evidence_behind_each_bullet_and_flags_later_changes(root, wire, resume_link, cite):
+    from tests.test_project_evidence import PARSER, FakeGitHub
+
+    from student_workspace import project_evidence
+    from student_workspace.studio import tailoring
+
+    api = client(root)
+    connect(api)
+    app = post(api, "/api/applications", {"title": "Synthetic parser role"})
+    identifier = app["application_id"]
+    applications.set_posting(root, identifier, "Parser intern: write a Python parser and measure it.")
+    endpoint = f"/api/applications/{identifier}/drafting/tailoring"
+    tex = (Path(__file__).parent / "fixtures" / "studio" / "jake-resume.tex").read_text(encoding="utf-8")
+    tex = tex.replace("https://github.com/example-alex", resume_link[0])
+    imported = post(api, "/api/studio/resumes", {"resume_name": "Parser work", "name": "", "tex": tex})
+    projects = next(section for section in imported["sections"] if section["kind"] == "project")
+    with Studio(root) as studio:
+        parser = studio.create_entry("project", "Synthetic parser")
+        studio.add_entry_to_section(projects["id"], parser)
+        studio.set_pinned(imported["id"], True)
+    github = FakeGitHub(files={"PARSER.md": PARSER})
+    found = project_evidence.preview("synthetic-owner/synth-engine", transport=github)
+    captured = project_evidence.capture(
+        root, parser, found["repository"], found["commit"], ["PARSER.md"], transport=github
+    )
+    claim_id = next(iter(captured["claims"]))
+    project_evidence.decide(root, parser, claim_id, "approved")
+    project_evidence.set_notes(root, parser, {"implementation": "Private-synthetic-ownership-note"})
+    section = imported["sections"][1]
+    entry = section["entries"][0]
+    bullet = entry["bullets"][0]
+    text = "Built a Python parser that handles a file in 12 ms."
+    plan = {
+        "sections": [
+            {
+                "id": section["id"],
+                "entries": [
+                    {
+                        "id": entry["id"],
+                        "bullets": [
+                            {
+                                "id": bullet["id"],
+                                "text": text,
+                                "evidence": [claim_id] if cite else [],
+                                "addresses": [],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "questions": [],
+    }
+    wire.output.extend([message(plan), message({"findings": []}), message({"findings": []})])
+    view = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})
+    rows = view["bullet_evidence"]
+    assert [row["text"] for row in rows] == [text]
+    support = rows[0]["claims"][0]
+    assert support["claim_id"] == claim_id and support["how"] == ("cited" if cite else "inferred")
+    assert support["source"].startswith("https://github.com/synthetic-owner/synth-engine/blob/")
+    assert support["caveats"] and support["changed"] == []
+    assert support["notes"] == {"implementation": "Private-synthetic-ownership-note"}  # local review only
+    sent = json.dumps([body for _, body in wire.calls])
+    assert "Private-synthetic-ownership-note" not in sent
+    stored = tailoring._path(root, identifier)
+    assert "Private-synthetic-ownership-note" not in stored.read_text(encoding="utf-8")
+    saved_plan = read_json(stored, {})["plan"]
+    assert saved_plan["sections"][0]["entries"][0]["bullets"][0]["claims"] == ([claim_id] if cite else [])
+    # The student rejects the claim later: review flags it, and nothing saved is rewritten.
+    before = stored.read_bytes()
+    project_evidence.decide(root, parser, claim_id, "rejected")
+    again = api.get(endpoint).json()["bullet_evidence"][0]["claims"][0]
+    assert again["changed"] == ["You rejected this claim since."]
+    assert stored.read_bytes() == before

@@ -119,3 +119,49 @@ def test_tracking_is_private_deduplicated_and_survives_expiry_and_removal(root):
     assert finder.read_run(root, run["id"])["results"]  # removing a skill keeps its roles
     with pytest.raises(Exception, match="Choose a skill"):
         skills.track(root, "Underwater basket weaving", [])
+
+
+def test_mentions_evidence_and_what_if_stay_apart():
+    work = {"work": {"value": "Our lab uses Python daily and some Verilog. No FPGA experience needed."}}
+    blocked = {
+        "items": [
+            {"requirement": "Verilog", "status": "missing-evidence", "mandatory": True},
+            {"requirement": "US work authorization", "status": "missing-evidence", "mandatory": True},
+        ],
+        "hard_conflicts": ["Graduate degree required"],
+        "unknown": ["Term"],
+    }
+    results = [
+        role("opp_v1", "Required: Verilog", evidence=work, fit=blocked),
+        role("opp_v2", "Required: Verilog\nPreferred: PCB layout", evidence=work),
+        role(
+            "opp_v3",
+            "Preferred: Verilog",
+            evidence={"work": {"value": "We write Python tools and use an FPGA."}},
+        ),
+        role(
+            "opp_p", "Python", evidence={"work": {"value": "Python"}}
+        ),  # description == requirements: no mention
+    ]
+    summary = skills.in_results(results, lambda skill: {"title": "projects"} if skill == "Python" else None)
+    by = {entry["skill"]: entry for entry in summary["skills"]}
+    verilog = by["Verilog"]
+    # Required and preferred count the roles that ask for it; a description's mention is counted apart.
+    assert (verilog["roles"], verilog["required"], verilog["preferred"], verilog["mentioned"]) == (3, 2, 1, 0)
+    assert verilog["evidence_status"] == "not-enough-evidence"
+    developed = {row["role_id"]: row for row in verilog["if_developed"]}
+    assert developed["opp_v1"]["blockers"] == ["Graduate degree required"]
+    assert developed["opp_v1"]["other_missing"] == ["US work authorization"]  # Verilog itself isn't listed
+    assert developed["opp_v1"]["unknown"] == ["Term"] and developed["opp_v2"]["checked"] is False
+    assert "never changes your profile" in summary["hypothetical_note"]
+    # Python is asked for by one role only; descriptions that merely mention it don't make it recur.
+    assert "Python" not in by
+    assert skills._mentions(
+        "Our lab uses Python daily and some Verilog. No FPGA experience needed.", {"Verilog"}
+    ) == {"Python": "Our lab uses Python daily and some Verilog."}
+    texts = skills.in_results(results)["skills"]
+    assert all(entry["evidence_status"] == "not-enough-evidence" for entry in texts)
+    mentions = [s for e in summary["skills"] for s in e["sources"] if s["level"] == "mentioned"]
+    assert all(
+        "No FPGA" not in s["excerpt"] for s in mentions if s["excerpt"]
+    )  # negated wording never counts

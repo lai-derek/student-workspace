@@ -286,7 +286,100 @@ def explain(
         "unknown": unknown,
         "gap": gap["requirement"] if gap else None,
         "summary": _summary(result, supported, missing, hard, unknown),
+        "answers": answers(result, items),
     }
+
+
+def answers(result: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
+    """The five questions a student asks about a result, answered only from what was read.
+
+    `why` says what in the search and the posting brought it up; `matches` the requirements
+    the student's own records support; `disqualifiers` what could rule them out, confirmed or
+    not; `verified` when and where the opening was last read successfully, and whether a later
+    read failed; `unknown` what no source said. A saved reference is never called verified.
+    """
+    why = [
+        {"reason": f"Matches your search: {item['requirement']}", "evidence": item["posting_evidence"]}
+        for item in items
+        if item["kind"] == "constraint" and item["status"] == "supported"
+    ]
+    why += [
+        {"reason": f"Mentions your interest “{item['requirement']}”", "evidence": item["posting_evidence"]}
+        for item in items
+        if item["kind"] in {"interest", "relevance"} and item["status"] == "supported"
+    ]
+    source = result.get("source") or result.get("origin") or "unknown"
+    why.append({"reason": f"Found through {source}", "evidence": result.get("source_url")})
+    matches = [
+        {"requirement": item["requirement"], "mandatory": item["mandatory"], "from": item["profile_evidence"]}
+        for item in items
+        if item["kind"] in {"requirement", "preferred"} and item["status"] == "supported"
+    ]
+    confirmed = [
+        {"requirement": item["requirement"], "evidence": item["posting_evidence"]}
+        for item in items
+        if item["status"] == "mismatch" and item["mandatory"]
+    ]
+    uncertain = [
+        {
+            "requirement": item["requirement"],
+            "why": "no evidence in your profile or projects yet"
+            if item["status"] == "missing-evidence"
+            else "the source doesn't say",
+        }
+        for item in items
+        if item["mandatory"] and item["status"] in {"missing-evidence", "unknown"}
+    ]
+    reference = result.get("origin") == "added" or bool(result.get("reference_only"))
+    stale = result.get("stale_since")
+    last_success = result.get("last_success") or (None if stale else result.get("observed_at"))
+    verified = {
+        "opening": result.get("opening", "unknown"),
+        "reference_only": reference,
+        "last_success": last_success,
+        "source": source,
+        "source_url": result.get("source_url"),
+        "failed_since": stale,
+        "statement": _verified_statement(
+            result.get("opening", "unknown"), reference, last_success, source, stale
+        ),
+    }
+    unknown = [item["requirement"] for item in items if item["status"] == "unknown"]
+    if result.get("kind") == "role":
+        for label, value in (
+            ("Term", result.get("term")),
+            ("Pay", result.get("pay")),
+            ("Deadline", result.get("deadline")),
+            ("Location", (result.get("evidence") or {}).get("location", {}).get("value")),
+        ):
+            if value in (None, "", "unknown") and label not in unknown:
+                unknown.append(label)
+    return {
+        "why": why,
+        "matches": matches,
+        "disqualifiers": {"confirmed": confirmed, "uncertain": uncertain},
+        "verified": verified,
+        "unknown": unknown,
+    }
+
+
+def _verified_statement(
+    opening: str, reference: bool, last_success: str | None, source: str, failed_since: str | None
+) -> str:
+    if reference:
+        return "A link you saved. Saving it doesn't confirm that the opening exists."
+    when = f" on {str(last_success)[:10]}" if last_success else ""
+    text = {
+        "verified-opening": f"Seen on the employer's own site{when}.",
+        "listed": f"Listed by {source}{when}; not yet seen on the employer's own site.",
+        "no-opening-found": f"No opening found in the sources checked{when}.",
+        "closed": f"Marked closed by {source}{when}.",
+    }.get(opening, "Not verified yet.")
+    if failed_since:
+        text += (
+            f" A later check failed on {str(failed_since)[:10]}, so this is from the last successful read."
+        )
+    return text
 
 
 def _opening_evidence(result: dict[str, Any]) -> str:

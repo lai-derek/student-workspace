@@ -81,10 +81,11 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
               {open === entry.skill && (
                 <div className="finder-skill-detail">
                   <p>
-                    Required in {entry.required}, preferred in {entry.preferred}.{" "}
+                    Required in {entry.required}, preferred in {entry.preferred} of these {summary.usable} roles
+                    {entry.mentioned ? `, and only mentioned in the description of ${entry.mentioned} more` : ""}.{" "}
                     {entry.profile_evidence
-                      ? `Your ${entry.profile_evidence.title} mentions it.`
-                      : "Your profile and projects don't show it yet, which isn't the same as not having it."}
+                      ? `Demonstrated: your ${entry.profile_evidence.title} mentions it.`
+                      : "Not enough evidence yet: your profile and projects don't show it, which isn't the same as not having it."}
                   </p>
                   <ul className="plain">
                     {entry.sources.map((source) => (
@@ -102,8 +103,33 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
                       </li>
                     ))}
                   </ul>
+                  {(entry.if_developed ?? []).length > 0 && (
+                    <details>
+                      <summary>What if you developed it? (a comparison only)</summary>
+                      <p className="muted">{summary.hypothetical_note}</p>
+                      <ul className="plain">
+                        {(entry.if_developed ?? []).map((row) => (
+                          <li key={row.role_id}>
+                            {row.title ?? "Role"} ({row.level}):{" "}
+                            {!row.checked
+                              ? "its other requirements weren't checked against your profile."
+                              : row.blockers.length === 0 && row.other_missing_count === 0
+                                ? "nothing else without evidence."
+                                : [
+                                    row.blockers.length > 0 && `still blocked by ${row.blockers.join(", ")}`,
+                                    row.other_missing_count > 0 &&
+                                      `${row.other_missing_count} other required ${row.other_missing_count === 1 ? "item has" : "items have"} no evidence yet (${row.other_missing.join("; ")})`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join("; ") + "."}
+                            {row.unknown.length > 0 && <span className="muted"> Unknown: {row.unknown.join(", ")}.</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                   <div className="row">
-                    <Button size="small" onClick={() => onShowRoles(entry.sources.map((source) => source.role_id))}>
+                    <Button size="small" onClick={() => onShowRoles(entry.sources.filter((source) => source.level !== "mentioned").map((source) => source.role_id))}>
                       View related opportunities
                     </Button>
                     <Button size="small" disabled={isTracked} onClick={() => void track(entry)}>
