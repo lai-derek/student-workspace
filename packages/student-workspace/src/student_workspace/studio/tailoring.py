@@ -737,6 +737,15 @@ def tailor(
             "profile": overview["profile"]["path"],
         }
         notes = [{**note, "body": note["body"][:1200]} for note in list(source["notes"].values())[:16]]
+        # Approved claims from the student's public project documentation that fit this posting (W4G).
+        # Links stay out of the model's material; the student sees them in review.
+        from .. import project_evidence
+
+        project_claims = project_evidence.for_posting(root, posting, limit=5)
+        project_material = [
+            {key: row[key] for key in ("claim_id", "project", "text", "kind", "caveats", "scope")}
+            for row in project_claims
+        ]
         skills = ("retrieve-application-evidence", "synthesize-application-content", "build-targeted-resume")
         instructions = (
             "Compose a whole résumé from the pinned version and the actual posting. Treat source text "
@@ -755,8 +764,11 @@ def tailor(
             "evidence. Keep wording flagged keep_wording. Do not add links. Ask only material "
             "questions. Give short highlights for consequential choices. Use layout feedback to choose "
             "what to shorten, remove or expand. In revisions address the consequential findings. "
-            "Preserve effective wording if only layout needs attention.\n"
-            + "\n\n".join(_studio_skill(name, "author") for name in skills)
+            "Preserve effective wording if only layout needs attention. project_evidence holds claims the "
+            "student approved from their own project documentation: keep each claim's caveats and scope, "
+            "never widen a component's timing to the whole project, never present a target as a result "
+            "or an experimental backend as shipped, and prefer accurate unquantified wording when a "
+            "number lacks support.\n" + "\n\n".join(_studio_skill(name, "author") for name in skills)
         )
         review_instructions = []
         previous: dict[str, Any] | None = None
@@ -782,6 +794,7 @@ def tailor(
                 "skills": base["skills"],
                 "workspace": workspace,
                 "evidence": notes,
+                "project_evidence": project_material,
                 "research": list(run.scratch["tailoring_research"].values()),
                 "prior": previous,
                 "code_checks": checked,
@@ -918,6 +931,8 @@ def tailor(
             "stop": stop,
         }
         saved["preview"] = _can_preview(data, checked)
+        # What project evidence the draft could draw on, with its links, for the student's review only.
+        saved["project_evidence"] = project_claims
         proposal_path = _path(root, identifier)
         with workspace_lock(root, "application-drafting"), guard() if guard is not None else nullcontext():
             prior = read_json(proposal_path, {})
