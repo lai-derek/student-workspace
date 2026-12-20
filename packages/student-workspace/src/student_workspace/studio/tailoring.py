@@ -257,7 +257,12 @@ def _passages(value: Any, limit: int = 20) -> list[str]:
 
 
 def _normalize(
-    result: dict[str, Any], source: dict[str, Any], available_notes: set[str], issues: set[str], run: Run
+    result: dict[str, Any],
+    source: dict[str, Any],
+    available_notes: set[str],
+    issues: set[str],
+    run: Run,
+    available_claims: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -329,7 +334,8 @@ def _normalize(
                     text, unchanged = old_text, True
                 citations = _passages(bullet.get("evidence"))
                 valid = [note for note in citations if note in available_notes]
-                if len(valid) != len(citations):
+                claims = [claim for claim in citations if claim in available_claims and claim not in valid]
+                if len(valid) + len(claims) != len(citations):
                     warnings.append(f"Some citations in {label} could not be verified.")
                 bullets.append(
                     {
@@ -337,6 +343,8 @@ def _normalize(
                         "text": text,
                         "original": unchanged,
                         "evidence": list(dict.fromkeys(valid)),
+                        # Approved project claims the draft cited for this bullet, by claim_id.
+                        "claims": list(dict.fromkeys(claims)),
                         "addresses": [key for key in _passages(bullet.get("addresses")) if key in issues],
                     }
                 )
@@ -772,7 +780,8 @@ def tailor(
             "student approved from their own project documentation: keep each claim's caveats and scope, "
             "never widen a component's timing to the whole project, never present a target as a result "
             "or an experimental backend as shipped, and prefer accurate unquantified wording when a "
-            "number lacks support.\n" + "\n\n".join(_studio_skill(name, "author") for name in skills)
+            "number lacks support. To cite a project claim for a bullet, put its claim_id in the bullet's "
+            "evidence.\n" + "\n\n".join(_studio_skill(name, "author") for name in skills)
         )
         review_instructions = []
         previous: dict[str, Any] | None = None
@@ -844,6 +853,7 @@ def tailor(
                 run.scratch["tailoring_note_ids"],
                 {finding["id"] for finding in previous_findings},
                 run,
+                {row["claim_id"] for row in project_claims},
             )
             rendered_data = _layout(base, candidate, source["library"])
             checked, extracted = _layout_checks(rendered_data, version["template"], visited=visited)
@@ -1037,11 +1047,15 @@ def _check_posting(root: Path, identifier: str, proposal: dict[str, Any]) -> Non
 
 
 def read(root: Path, identifier: str, *, include_starting_points: bool = True) -> dict[str, Any]:
+    from .. import project_evidence
+
     proposal = read_json(_path(root, identifier), {})
     return {
         "starting_points": options(root) if include_starting_points else [],
         "proposal": proposal or None,
         "binding": _binding(proposal) if proposal else None,
+        # Worked out on each read, so a saved proposal or version is never rewritten for it.
+        "bullet_evidence": project_evidence.bullet_support(root, proposal) if proposal else [],
     }
 
 

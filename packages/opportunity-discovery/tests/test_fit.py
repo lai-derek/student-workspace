@@ -75,3 +75,41 @@ def test_company_results_describe_relevance_not_eligibility():
     assert "not whether you qualify" in fit["summary"]
     opening = next(item for item in fit["items"] if item["requirement"] == "Open roles")
     assert opening["posting_evidence"] == "No opening found in checked sources."
+
+
+def test_each_result_answers_the_five_questions():
+    role = by_employer("Example Circuits")
+    answers = explain(role, FILTERS, PROFILE, [OSCILLATOR])["answers"]
+    reasons = " ".join(row["reason"] for row in answers["why"])
+    assert "Matches your search" in reasons and "Found through" in reasons
+    assert any(
+        row["requirement"].startswith("Required: coursework in circuits") for row in answers["matches"]
+    )
+    assert answers["matches"][0]["from"]["id"] == "ent_osc"
+    assert answers["disqualifiers"]["confirmed"] == []
+    assert (
+        answers["verified"]["last_success"] == role["observed_at"]
+        and not answers["verified"]["reference_only"]
+    )
+    assert answers["verified"]["statement"].startswith(("Listed by", "Seen on"))
+    # A failed later check keeps the last good date and says so.
+    stale = {**role, "stale_since": "2026-12-19T00:00:00Z", "last_success": "2026-12-10T00:00:00Z"}
+    verified = explain(stale, FILTERS, PROFILE, [])["answers"]["verified"]
+    assert verified["last_success"].startswith("2026-12-10") and verified["failed_since"].startswith(
+        "2026-12-19"
+    )
+    assert "later check failed on 2026-12-19" in verified["statement"]
+    # Confirmed conflicts and uncertain requirements are told apart.
+    far = finder.role_result(corpus().roles[4], origin="collected")
+    disqualifiers = explain(far, FILTERS, PROFILE, [])["answers"]["disqualifiers"]
+    assert [row["requirement"] for row in disqualifiers["confirmed"]] == ["Near Los Angeles"]
+    assert all(row["why"] for row in disqualifiers["uncertain"])
+    # What no source said stays visible.
+    unknown_role = finder.role_result(corpus().roles[2], origin="collected")
+    assert "Requirements" in explain(unknown_role, FILTERS, PROFILE, [])["answers"]["unknown"]
+
+
+def test_a_saved_reference_is_never_called_verified():
+    role = {**by_employer("Example Circuits"), "origin": "added", "opening": "unknown"}
+    verified = explain(role, FILTERS, PROFILE, [])["answers"]["verified"]
+    assert verified["reference_only"] and "doesn't confirm that the opening exists" in verified["statement"]

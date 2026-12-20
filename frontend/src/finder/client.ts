@@ -42,6 +42,26 @@ export interface Fit {
   unknown: string[];
   gap: string | null;
   summary: string;
+  answers?: Answers;
+}
+
+export interface Answers {
+  why: { reason: string; evidence: string | null }[];
+  matches: { requirement: string; mandatory: boolean; from: { title: string } | null }[];
+  disqualifiers: {
+    confirmed: { requirement: string; evidence: string }[];
+    uncertain: { requirement: string; why: string }[];
+  };
+  verified: {
+    opening: string;
+    reference_only: boolean;
+    last_success: string | null;
+    source: string;
+    source_url: string | null;
+    failed_since: string | null;
+    statement: string;
+  };
+  unknown: string[];
 }
 
 export interface Result {
@@ -174,7 +194,7 @@ export interface SkillSource {
   employer: string | null;
   url: string | null;
   observed_at: string | null;
-  level: "required" | "preferred";
+  level: "required" | "preferred" | "mentioned";
   excerpt?: string;
 }
 
@@ -183,8 +203,20 @@ export interface SkillCount {
   roles: number;
   required: number;
   preferred: number;
+  mentioned?: number;
   sources: SkillSource[];
   profile_evidence: { kind: string; id: string; title: string; terms: string[] } | null;
+  evidence_status?: "demonstrated" | "not-enough-evidence";
+  if_developed?: {
+    role_id: string;
+    title: string | null;
+    level: string;
+    blockers: string[];
+    other_missing: string[];
+    other_missing_count: number;
+    unknown: string[];
+    checked: boolean;
+  }[];
 }
 
 export interface SkillsSummary {
@@ -196,6 +228,7 @@ export interface SkillsSummary {
   more: number;
   note: string | null;
   scope: string;
+  hypothetical_note?: string;
 }
 
 export interface TrackedSkill {

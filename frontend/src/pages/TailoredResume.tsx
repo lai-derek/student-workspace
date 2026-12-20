@@ -7,9 +7,87 @@ import AppliedChanges, { type AppliedChange } from "./AppliedChanges";
 
 const PdfView = lazy(() => import("../PdfView"));
 
+interface BulletClaim {
+  claim_id: string;
+  how: "cited" | "inferred";
+  project: string | null;
+  text: string;
+  caveats: string | null;
+  scope: string | null;
+  source: string | null;
+  commit: string | null;
+  changed: string[];
+  notes: Record<string, string>;
+}
+interface BulletEvidence { bullet_id: string | null; text: string; claims: BulletClaim[] }
+
+const NOTE_LABELS: Record<string, string> = {
+  decisions: "Decisions you made",
+  implementation: "What you built yourself",
+  collaboration: "Who else worked on it",
+  ai_assistance: "Where AI helped",
+  interview: "How you'd explain it",
+  do_not_claim: "What you must not claim",
+};
+
+/** The approved project claims behind each proposed bullet, with their pinned source and any later change. */
+export function BulletEvidenceList({ rows }: { rows: BulletEvidence[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <section aria-label="Evidence behind the bullets">
+      <p><strong>Evidence behind the bullets</strong></p>
+      <p className="muted small">
+        Cited means the draft named the claim; inferred means the bullet shares a figure with it but didn't name it. Your
+        private notes appear here only, on this device.
+      </p>
+      <ul>
+        {rows.map((row, index) => (
+          <li key={row.bullet_id ?? index}>
+            <p>{row.text}</p>
+            <ul>
+              {row.claims.map((claim) => (
+                <li key={claim.claim_id}>
+                  <Badge tone={claim.how === "cited" ? "ok" : "neutral"}>{claim.how === "cited" ? "Cited" : "Inferred match"}</Badge>{" "}
+                  {claim.text}
+                  {claim.project && <span className="muted"> · {claim.project}</span>}
+                  {claim.caveats && claim.caveats !== "unknown" && <span className="muted"> · caveat: {claim.caveats}</span>}
+                  {claim.source && (
+                    <>
+                      {" · "}
+                      <a href={claim.source} target="_blank" rel="noreferrer noopener">
+                        source{claim.commit ? ` at ${claim.commit.slice(0, 7)}` : ""}
+                      </a>
+                    </>
+                  )}
+                  {claim.changed.length > 0 && (
+                    <p role="note">
+                      <Badge tone="warning">Changed since</Badge> {claim.changed.join(" ")} The saved draft wasn't changed.
+                    </p>
+                  )}
+                  {Object.keys(claim.notes).length > 0 && (
+                    <details>
+                      <summary>Your notes on this project (private)</summary>
+                      <ul>
+                        {Object.entries(claim.notes).map(([key, value]) => (
+                          <li key={key}>{NOTE_LABELS[key] ?? key}: {value}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 interface TailoringView {
   starting_points: { id: string; label: string }[];
   binding: string | null;
+  bullet_evidence?: BulletEvidence[];
   proposal: {
     starting_point: string;
     preview: boolean;
@@ -112,6 +190,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
             <section key={finding.id || index}><p><strong>{finding.reader} reader</strong></p>
               <blockquote>{finding.quote}</blockquote><p>{finding.comment}</p></section>
           ))}
+          <BulletEvidenceList rows={view?.bullet_evidence ?? []} />
           {questions.length > 0 && (
             <section aria-label="Open questions">
               <p><strong>Questions</strong></p>

@@ -186,3 +186,41 @@ it("explains a connection failure and keeps the filters", async () => {
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect((screen.getByLabelText("What are you looking for?") as HTMLTextAreaElement).value).toBe("analog work");
 });
+
+it("keeps general mentions apart, says when evidence is missing and labels the what-if comparison", async () => {
+  const second = { ...role, id: "opp_second", title: "Board Bring-up Intern" };
+  const third = { ...role, id: "opp_third", title: "Test Intern" };
+  const verilog = {
+    skill: "Verilog", roles: 2, required: 2, preferred: 0, mentioned: 1, profile_evidence: null, evidence_status: "not-enough-evidence",
+    sources: [
+      { role_id: role.id, title: role.title, employer: role.employer, url: null, observed_at: "2026-12-15", level: "required", excerpt: "Verilog" },
+      { role_id: second.id, title: second.title, employer: role.employer, url: null, observed_at: "2026-12-15", level: "required", excerpt: "Verilog or VHDL" },
+      { role_id: third.id, title: third.title, employer: role.employer, url: null, observed_at: "2026-12-15", level: "mentioned", excerpt: "Our team uses Verilog." },
+    ],
+    if_developed: [
+      { role_id: role.id, title: role.title, level: "required", blockers: ["Graduate degree required"], other_missing: ["US work authorization"], other_missing_count: 1, unknown: [], checked: true },
+      { role_id: second.id, title: second.title, level: "required", blockers: [], other_missing: [], other_missing_count: 0, unknown: ["Term"], checked: true },
+    ],
+  };
+  stub({
+    "/finder/settings": () => settings,
+    "/finder/runs": () => run("done", [role, second, third]),
+    [`/runs/${run("done", []).id}/skills`]: () => ({
+      run_id: "x", roles: 3, usable: 3, excluded: { prospect: 0, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },
+      skills: [verilog], more: 0, note: null, scope: "These roles from this search only.",
+      hypothetical_note: "If you developed a skill, these roles would still have the other blockers shown. Tracking a skill never changes your profile, ranking or résumé.",
+    }),
+    "/finder/skills": () => [],
+  });
+  view(<FindPanel />);
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Verilog · 2 of 3 roles" }));
+  expect(screen.getByText(/Required in 2, preferred in 0 of these 3 roles, and only mentioned in the description of 1 more/)).toBeTruthy();
+  expect(screen.getByText(/Not enough evidence yet/)).toBeTruthy();
+  fireEvent.click(screen.getByText(/What if you developed it\?/));
+  expect(screen.getByText(/never changes your profile, ranking or résumé/)).toBeTruthy();
+  expect(screen.getByText(/still blocked by Graduate degree required; 1 other required item has no evidence yet \(US work authorization\)/)).toBeTruthy();
+  expect(screen.getByText(/nothing else without evidence/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "View related opportunities" }));
+  expect(screen.getByText("Showing 2 related roles.", { exact: false })).toBeTruthy();  // mentions aren't asks
+});
