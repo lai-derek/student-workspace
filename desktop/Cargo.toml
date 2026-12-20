@@ -1,6 +1,6 @@
 [package]
 name = "student-workspace"
-version = "0.14.0"
+version = "1.0.0"
 description = "Student Workspace: the desktop shell that starts the bundled Python server."
 edition = "2024"
 license = "MIT"

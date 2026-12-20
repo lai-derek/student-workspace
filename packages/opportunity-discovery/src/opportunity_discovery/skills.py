@@ -205,9 +205,11 @@ def track(root: Path, skill: str, sources: list[dict[str, Any]]) -> dict[str, An
             role_id = source.get("role_id")
             if not isinstance(role_id, str) or role_id in known:
                 continue
+            if len(item["sources"]) >= 50:
+                break
             item["sources"].append(
                 {
-                    key: source.get(key)
+                    key: str(source[key])[:300] if source.get(key) is not None else None
                     for key in ("role_id", "title", "employer", "url", "observed_at", "level")
                 }
             )

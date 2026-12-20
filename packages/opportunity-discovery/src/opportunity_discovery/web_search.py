@@ -102,7 +102,8 @@ _DETAILS = re.compile(
 # A page or a line beside a title that says hiring has stopped. "Closes March 1" is a deadline, not this.
 _CLOSED = re.compile(
     r"\b(?:closed|filled|expired|no longer (?:accepting|available|open)|not accepting applications|"
-    r"position (?:has been |was )?filled|posting (?:has )?expired|this (?:job|role|position) is closed)\b",
+    r"position (?:has been |was )?filled|posting (?:has )?expired|"
+    r"this (?:job|role|position) is closed)\b(?!-)",
     re.I,
 )
 # A careers page that says, in words, that nothing is open right now.
