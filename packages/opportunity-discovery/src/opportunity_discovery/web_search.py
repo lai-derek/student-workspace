@@ -100,11 +100,17 @@ _DETAILS = re.compile(
     re.I,
 )
 # A page or a line beside a title that says hiring has stopped. "Closes March 1" is a deadline, not this.
+# A line in a role's own details that says hiring for it has stopped. "Closes March 1" is a
+# deadline and "Open until filled" is still open, so neither counts; "Closed-loop" is a subject.
 _CLOSED = re.compile(
-    r"\b(?:closed|filled|expired|no longer (?:accepting|available|open)|not accepting applications|"
-    r"position (?:has been |was )?filled|posting (?:has )?expired|"
-    r"this (?:job|role|position) is closed)\b(?!-)",
+    r"\b(?:closed|expired|no longer (?:accepting|available|open)|not accepting applications|"
+    r"(?:has been|was|is now|now|already) filled|(?:position|role|job|opening) filled|"
+    r"posting (?:has )?expired|"
+    r"this (?:job|role|position) is closed)\b(?!-)|^\s*filled\s*\.?\s*$",
     re.I,
+)
+_STILL_OPEN = re.compile(
+    r"\b(?:open|accepting applications|apply) until (?:filled|the role is filled)\b", re.I
 )
 # A careers page that says, in words, that nothing is open right now.
 _NO_OPENINGS = re.compile(
@@ -442,28 +448,41 @@ def _text_page(url: str, text: str, links: list[str]) -> Page:
     return page
 
 
+def _closed(line: str) -> bool:
+    return bool(_CLOSED.search(line)) and not _STILL_OPEN.search(line)
+
+
+DETAIL_LINES = 3
+
+
 def roles_on(page: Page) -> list[dict[str, Any]]:
     """Role titles on a careers page, each with the structural evidence that it is a vacancy.
 
     `evidence` is `posting-link` (it links to its own posting), `job-board` (the page or link is a
     known hiring board), `details` (apply, location or job-type details sit beside it) or None. A
-    title with no evidence is only a possible opening and never verifies one. `closed` is true when
-    the line beside it says the role is closed or filled. Two requisitions that share a title stay
-    two roles when their own links or requisition numbers differ.
+    title with no evidence is only a possible opening and never verifies one.
+
+    Each role's details are the few lines after its title and before the next title, so one
+    role's status, requisition number or details never pass to another. `closed` is true when the
+    title or its own details say the role is closed or filled. Two requisitions that share a title
+    stay two roles when their own links or requisition numbers differ.
     """
     if page.kind != "careers" or page.status != "ok":
         return []
     lines = [line.strip() for line in page.text.splitlines() if line.strip()]
+    titles = [index for index, line in enumerate(lines) if role_title(line)]
     found: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for index, line in enumerate(lines):
-        if not role_title(line):
-            continue
+    for position, index in enumerate(titles):
+        line = lines[index]
+        following = titles[position + 1] if position + 1 < len(titles) else len(lines)
+        own = lines[index + 1 : min(following, index + 1 + DETAIL_LINES)]
+        # The line before the first title can describe it ("Location: Pasadena"); a line before a
+        # later title belongs to the role above it.
+        before = [lines[index - 1]] if position == 0 and index > 0 else []
         link = _posting_link(line, page, len([key for key in found if key[0] == line]))
-        neighbors = [lines[i] for i in (index - 1, index + 1, index + 2) if 0 <= i < len(lines)]
-        after = [near for near in neighbors[1:] if not role_title(near)]
-        details = any(_DETAILS.search(near) and not role_title(near) for near in neighbors)
-        req = next((match.group(1) for near in after for match in [_REQ.search(near)] if match), None)
-        closed = any(_CLOSED.search(near) for near in after[:1]) or bool(_CLOSED.search(line))
+        details = any(_DETAILS.search(near) for near in [*before, *own])
+        req = next((match.group(1) for near in own for match in [_REQ.search(near)] if match), None)
+        closed = _closed(line) or any(_closed(near) for near in own)
         url: str = page.url
         evidence: str | None = None
         if link:

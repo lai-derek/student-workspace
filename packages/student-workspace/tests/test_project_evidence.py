@@ -227,3 +227,137 @@ def test_routes_pass_the_request_checks_and_keep_notes_private(tmp_path, monkeyp
     assert refused.status_code in {400, 403}
     assert api.get(f"/projects/{project}/evidence")["notes"]["ai_assistance"].startswith("Copilot")
     assert not any("Copilot" in url for url in github.urls)
+
+
+# ---------- review findings (1.0 candidate) ----------
+
+PARSER = """# Parser notes
+
+## Results
+
+- Python parser: 12 ms per file, measured on Linux over n=30 runs.
+"""
+
+
+def approved_python(root, project):
+    github = FakeGitHub(files={"README.md": README, "docs/PARSER.md": PARSER})
+    found = pe.preview("synthetic-owner/synth-engine", transport=github)
+    result = pe.capture(
+        root, project, found["repository"], found["commit"], ["docs/PARSER.md"], transport=github
+    )
+    (claim_id,) = list(result["claims"])
+    pe.decide(root, project, claim_id, "approved")
+    return claim_id
+
+
+def test_long_postings_never_break_the_evidence_lookup(root, project):
+    claim_id = approved_python(root, project)
+    # 300 distinct words: the old query was cut mid-term and SQLite refused it.
+    assert pe.for_posting(root, " ".join(f"python{i}" for i in range(300))) == []
+    near_start = "Python " + " ".join(f"filler{i}" for i in range(3000))
+    assert [row["claim_id"] for row in pe.for_posting(root, near_start)] == [claim_id]
+    near_end = " ".join(f"filler{i}" for i in range(3000)) + " Python"
+    assert [row["claim_id"] for row in pe.for_posting(root, near_end)] == [claim_id]
+    assert pe.for_posting(root, "x" * 100_000) == []  # one oversized token
+    assert pe.for_posting(root, "") == [] and pe.for_posting(root, '"" OR ( NEAR *') == []
+    assert pe._fts_query([f"t{i:03d}" for i in range(500)]).count('"') == 2 * pe.MAX_QUERY_TERMS
+
+
+def test_hidden_projects_never_crowd_out_visible_ones(root):
+    with Studio(root) as studio:
+        hidden = studio.create_entry("project", "Hidden parser")
+        visible = studio.create_entry("project", "Visible parser")
+    hidden_claim = approved_python(root, hidden)
+    other = FakeGitHub(files={"PARSER.md": PARSER.replace("12 ms", "15 ms")})
+    other_found = pe.preview("synthetic-owner/synth-engine", transport=other)
+    result = pe.capture(
+        root, visible, other_found["repository"], other_found["commit"], ["PARSER.md"], transport=other
+    )
+    visible_claim = next(iter(result["claims"]))
+    pe.decide(root, visible, visible_claim, "approved")
+    both = {row["claim_id"] for row in pe.for_posting(root, "Python parser", limit=2)}
+    assert both == {hidden_claim, visible_claim}
+    shown = pe.for_posting(root, "Python parser", limit=1, hidden={hidden})
+    assert [row["claim_id"] for row in shown] == [visible_claim]
+    assert pe.for_posting(root, "Python parser", hidden={hidden, visible}) == []
+
+
+def test_undo_never_brings_back_a_claim_whose_source_changed(root, project):
+    result = captured(root, project, FakeGitHub())
+    by = {claim["observation"]["result"]: claim["id"] for claim in result["claims"].values()}
+    approved = by["2.4 ms"]
+    pe.decide(root, project, approved, "approved")
+    corrected = pe.decide(
+        root, project, approved, "corrected", text="Voice render 2.4 ms per block (Ryzen 5)."
+    )
+    rejected = by["0.3 dB"]
+    pe.decide(root, project, rejected, "approved")
+    rejection = pe.decide(root, project, rejected, "rejected")  # its undo would restore approval
+    kept = by["140 ms"]  # in docs/SEARCH.md, which won't change
+    kept_decision = pe.decide(root, project, kept, "approved")
+    changed = FakeGitHub(
+        files={"README.md": README.replace("vs 9.8 ms", "vs 9.9 ms"), "docs/SEARCH.md": SEARCH}, commit=SHA2
+    )
+    assert pe.refresh(root, project, transport=changed)["changed"] == ["README.md"]
+    claims = pe.view(root, project)["claims"]
+    assert claims[approved]["status"] == "needs-reconcile" and "undo" not in claims[approved]
+    assert claims[rejected]["status"] == "rejected" and "undo" not in claims[rejected]
+    assert approved not in {row["claim_id"] for row in pe.eligible(root)}
+    for token in (corrected["undo"], rejection["undo"]):
+        with pytest.raises(WorkspaceStateError):
+            pe.undo(root, project, token)  # a client that kept the token still can't use it
+    assert pe.view(root, project)["claims"][rejected]["status"] == "rejected"
+    # The unaffected file keeps its decision and its undo.
+    assert pe.view(root, project)["claims"][kept]["status"] == "approved"
+    assert pe.undo(root, project, kept_decision["undo"])["status"] == "proposed"
+    # A failed refresh changes nothing.
+    pe.decide(root, project, kept, "approved")
+    before = pe.view(root, project)["claims"]
+    assert pe.refresh(root, project, transport=FakeGitHub(fail=403))["status"] == "failed"
+    assert pe.view(root, project)["claims"] == before
+
+
+def test_unchanged_refresh_keeps_decisions_and_undo(root, project):
+    result = captured(root, project, FakeGitHub())
+    claim_id = next(iter(result["claims"]))
+    decided = pe.decide(root, project, claim_id, "approved")
+    assert pe.refresh(root, project, transport=FakeGitHub(commit=SHA2))["status"] == "unchanged"
+    assert pe.view(root, project)["claims"][claim_id]["undo"] == decided["undo"]
+    assert claim_id in {row["claim_id"] for row in pe.eligible(root)}
+
+
+def test_capturing_a_file_again_keeps_provenance_and_withholds_stale_claims(root, project):
+    first = captured(root, project, FakeGitHub())  # README.md and docs/SEARCH.md at SHA1
+    by = {claim["observation"]["result"]: claim["id"] for claim in first["claims"].values()}
+    readme_claim, removed_claim, search_claim = by["2.4 ms"], by["0.3 dB"], by["140 ms"]
+    for claim_id in (readme_claim, removed_claim, search_claim):
+        pe.decide(root, project, claim_id, "approved")
+    new_readme = README.replace("2.4 ms per block", "2.1 ms per block").replace(
+        "- Filter sweep simulated in SPICE: 0.3 dB passband ripple.\n", ""
+    )
+    github = FakeGitHub(files={"README.md": new_readme, "docs/SEARCH.md": SEARCH}, commit=SHA2)
+    again = pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["README.md"], transport=github)
+    snapshots = {row["path"]: row["commit"] for row in again["snapshots"]}
+    assert snapshots == {"README.md": SHA2, "docs/SEARCH.md": SHA1}
+    claims = again["claims"]
+    # The changed and the removed statements are kept for the record but withheld.
+    for stale in (readme_claim, removed_claim):
+        assert claims[stale]["status"] == "needs-reconcile" and "undo" not in claims[stale]
+        with pytest.raises(WorkspaceStateError):
+            pe.decide(root, project, stale, "approved")
+    assert claims[removed_claim]["obsolete"] is True
+    shown = pe.view(root, project)["claims"]  # the panel offers only Reject on withheld claims
+    assert not shown[readme_claim]["usable"] and not shown[removed_claim]["usable"]
+    assert shown[search_claim]["usable"]
+    new = next(c for c in claims.values() if c["observation"]["result"] == "2.1 ms")
+    assert new["status"] == "proposed" and SHA2 in new["observation"]["permalink"]
+    rows = {row["claim_id"]: row for row in pe.eligible(root)}
+    assert set(rows) == {search_claim}
+    assert rows[search_claim]["commit"] == SHA1 and f"/blob/{SHA1}/" in rows[search_claim]["evidence"]
+    # The same content captured again changes nothing and duplicates nothing.
+    pe.decide(root, project, new["id"], "approved")
+    count = len(pe.view(root, project)["claims"])
+    same = pe.capture(root, project, "synthetic-owner/synth-engine", SHA2, ["README.md"], transport=github)
+    assert len(same["claims"]) == count and same["claims"][new["id"]]["status"] == "approved"
+    for row in pe.eligible(root):
+        assert f"/blob/{row['commit']}/" in row["evidence"]

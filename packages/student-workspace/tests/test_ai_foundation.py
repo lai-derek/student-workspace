@@ -1086,6 +1086,81 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
         assert studio.version(imported["id"]) == original
 
 
+@pytest.mark.parametrize("hide", ["entry", "section"])
+def test_tailoring_never_sees_evidence_from_a_hidden_project(root, wire, resume_link, hide):
+    from tests.test_project_evidence import PARSER, FakeGitHub
+
+    from student_workspace import project_evidence
+    from student_workspace.studio import tailoring
+
+    api = client(root)
+    connect(api)
+    app = post(api, "/api/applications", {"title": "Synthetic parser role"})
+    identifier = app["application_id"]
+    applications.set_posting(root, identifier, "Parser intern: write a Python parser and measure it.")
+    endpoint = f"/api/applications/{identifier}/drafting/tailoring"
+    tex = (Path(__file__).parent / "fixtures" / "studio" / "jake-resume.tex").read_text(encoding="utf-8")
+    tex = tex.replace("https://github.com/example-alex", resume_link[0])
+    imported = post(api, "/api/studio/resumes", {"resume_name": "Parser work", "name": "", "tex": tex})
+    projects = next(section for section in imported["sections"] if section["kind"] == "project")
+    other = next(section for section in imported["sections"] if section["id"] != projects["id"])
+    with Studio(root) as studio:
+        hidden = studio.create_entry("project", "Hidden parser")
+        visible = studio.create_entry("project", "Visible parser")
+        studio.add_entry_to_section(projects["id"], hidden)
+        studio.add_entry_to_section(other["id"] if hide == "section" else projects["id"], visible)
+        if hide == "entry":
+            studio.set_hidden(imported["id"], "entry", hidden, True)
+        else:
+            studio.set_hidden(imported["id"], "section", projects["id"], True)
+        studio.set_pinned(imported["id"], True)
+    claims = {}
+    for project, latency in ((hidden, "12 ms"), (visible, "15 ms")):
+        github = FakeGitHub(files={"PARSER.md": PARSER.replace("12 ms", latency)})
+        found = project_evidence.preview("synthetic-owner/synth-engine", transport=github)
+        result = project_evidence.capture(
+            root, project, found["repository"], found["commit"], ["PARSER.md"], transport=github
+        )
+        claims[project] = next(iter(result["claims"]))
+        project_evidence.decide(root, project, claims[project], "approved")
+    project_evidence.set_notes(root, hidden, {"do_not_claim": "Private-synthetic-ownership-note"})
+    section = imported["sections"][1]
+    entry = section["entries"][0]
+    bullet = entry["bullets"][0]
+    plan = {
+        "sections": [
+            {
+                "id": section["id"],
+                "entries": [
+                    {
+                        "id": entry["id"],
+                        "bullets": [
+                            {"id": bullet["id"], "text": bullet["text"], "evidence": [], "addresses": []}
+                        ],
+                    }
+                ],
+            }
+        ],
+        "questions": [],
+    }
+    wire.output.extend([message(plan), message({"findings": []}), message({"findings": []})])
+    proposal = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})["proposal"]
+    authors = [
+        json.loads(body["input"][0]["content"][0]["text"])
+        for _, body in wire.calls
+        if body["text"]["format"]["name"] == "resume_author"
+    ]
+    assert authors
+    for material in authors:
+        assert [row["claim_id"] for row in material["project_evidence"]] == [claims[visible]]
+        assert "15 ms" in json.dumps(material) and "12 ms" not in json.dumps(material["project_evidence"])
+    sent = json.dumps([body for _, body in wire.calls])
+    assert "Private-synthetic-ownership-note" not in sent and "github.com/synthetic-owner" not in sent
+    saved = read_json(tailoring._path(root, identifier), {})
+    assert [row["claim_id"] for row in saved["project_evidence"]] == [claims[visible]]
+    assert proposal is not None
+
+
 @pytest.mark.parametrize("error", [None, "ownership", "metric"])
 def test_tailoring_provider_receives_reader_impact_judgment(root, wire, resume_link, error):
     api = client(root)

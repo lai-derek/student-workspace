@@ -9,7 +9,16 @@ const base = "/api/studio/projects";
 interface FileRow { path: string; size: number | null; suggested: boolean; too_large: boolean }
 interface Preview { repository: string; ref: string; commit: string; files: FileRow[]; truncated: boolean }
 interface Observation { kind: string; result: string; section: string; permalink: string; caveats: string; sample_size: string; baseline: string; hardware: string }
-interface Claim { id: string; status: string; text: string; path: string; observation: Observation; undo?: string }
+interface Claim {
+  id: string;
+  status: string;
+  text: string;
+  path: string;
+  observation: Observation;
+  undo?: string;
+  obsolete?: boolean;
+  usable?: boolean; // false once the file changed or no longer says it: reject only, until read again
+}
 interface Snapshot { path: string; commit: string; retrieved_at: string }
 interface Evidence {
   repository: string | null;
@@ -82,6 +91,20 @@ export default function ProjectEvidence({ projectId }: { projectId: string }) {
     }
   }
 
+  async function readAgain() {
+    const repo = evidence?.repository;
+    const gone = new Set(evidence?.refresh?.deleted ?? []);
+    const paths = (evidence?.refresh?.changed ?? []).filter((path) => !gone.has(path));
+    if (!repo || paths.length === 0) return;
+    await act(async () => {
+      const found = await request<Preview>("POST", `${base}/evidence/preview`, { repository: repo });
+      const present = new Set(found.files.filter((row) => !row.too_large).map((row) => row.path));
+      const chosenPaths = paths.filter((path) => present.has(path));
+      if (chosenPaths.length === 0) return;
+      await request("POST", `${base}/${projectId}/evidence`, { repository: found.repository, commit: found.commit, paths: chosenPaths });
+    });
+  }
+
   const claims = Object.values(evidence?.claims ?? {});
   return (
     <div className="details project-evidence small" onClick={(e) => e.stopPropagation()}>
@@ -132,14 +155,22 @@ export default function ProjectEvidence({ projectId }: { projectId: string }) {
             {evidence.repository} · {evidence.snapshots.map((row) => `${row.path} (read ${row.retrieved_at.slice(0, 10)})`).join(", ")}
           </p>
           {evidence.refresh?.status === "failed" && <p role="status">The last refresh failed: {evidence.refresh.detail} The earlier copies are kept.</p>}
-          {evidence.refresh?.status === "changed" && <p role="status">Some documents changed. Claims marked “Source changed” aren't used until you review them.</p>}
+          {evidence.refresh?.status === "changed" && (
+            <p role="status">
+              Some documents changed. Claims marked “Source changed” aren't used, and can't be approved, until you read the
+              changed files again.{" "}
+              <Button size="small" disabled={busy} onClick={() => void readAgain()}>
+                Read the changed files again
+              </Button>
+            </p>
+          )}
           <ul className="plain">
             {claims.map((claim) => (
               <li key={claim.id} className="row">
                 <span className="grow">
                   <Badge tone="neutral">{claim.observation.kind}</Badge> {claim.text}{" "}
                   <span className="muted">
-                    · {STATUS[claim.status] ?? claim.status}
+                    · {claim.obsolete ? "No longer in the document" : STATUS[claim.status] ?? claim.status}
                     {claim.observation.caveats !== "unknown" && ` · caveat: ${claim.observation.caveats}`} ·{" "}
                     <a href={claim.observation.permalink} target="_blank" rel="noreferrer noopener">source</a>
                   </span>
@@ -152,12 +183,14 @@ export default function ProjectEvidence({ projectId }: { projectId: string }) {
                     </span>
                   )}
                 </span>
-                {claim.status !== "approved" && claim.status !== "needs-reconcile" && (
+                {claim.usable !== false && claim.status !== "approved" && claim.status !== "needs-reconcile" && (
                   <Button size="small" disabled={busy} onClick={() => void act(() => request("POST", `${base}/${projectId}/evidence/claims/${claim.id}`, { decision: "approved" }))}>
                     Approve
                   </Button>
                 )}
-                <Button size="small" variant="ghost" onClick={() => setEditing({ id: claim.id, text: claim.text })}>Correct</Button>
+                {claim.usable !== false && (
+                  <Button size="small" variant="ghost" onClick={() => setEditing({ id: claim.id, text: claim.text })}>Correct</Button>
+                )}
                 {claim.status !== "rejected" && (
                   <Button size="small" variant="ghost" disabled={busy} onClick={() => void act(() => request("POST", `${base}/${projectId}/evidence/claims/${claim.id}`, { decision: "rejected" }))}>
                     Reject

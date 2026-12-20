@@ -32,6 +32,7 @@ import json
 import re
 import secrets
 import sqlite3
+import unicodedata
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path, PurePosixPath
@@ -353,16 +354,17 @@ def _require_project(root: Path, project_id: str) -> str:
 
 
 def view(root: Path, project_id: str) -> dict[str, Any]:
-    """The project's evidence, claims and private notes, for the student only."""
+    """The project's evidence, claims and private notes, for the student only.
+
+    Each claim says whether it can be approved now (`usable`); a claim whose file changed or no
+    longer says it can only be rejected until the file is read again.
+    """
     root, _metadata = require_workspace(root)
     project = _load(root)["projects"].get(project_id)
-    return project or {
-        "project_id": project_id,
-        "repository": None,
-        "snapshots": [],
-        "claims": {},
-        "notes": {},
-    }
+    if not project:
+        return {"project_id": project_id, "repository": None, "snapshots": [], "claims": {}, "notes": {}}
+    claims = {key: {**claim, "usable": _usable(project, claim)} for key, claim in project["claims"].items()}
+    return {**project, "claims": claims}
 
 
 def capture(
@@ -427,24 +429,98 @@ def capture(
         known = {(row["path"], row["sha256"]) for row in project["snapshots"]}
         for snapshot in snapshots:
             if (snapshot["path"], snapshot["sha256"]) in known:
-                continue  # the same file at the same content: nothing changes
+                continue  # the same file at the same content: decisions and undo stay as they are
             project["snapshots"] = [row for row in project["snapshots"] if row["path"] != snapshot["path"]]
             project["snapshots"].append(snapshot)
-            for observation in snapshot["observations"]:
-                project["claims"].setdefault(
-                    observation["id"],
-                    {
-                        "id": observation["id"],
-                        "status": "proposed",
-                        "text": observation["text"],
-                        "path": snapshot["path"],
-                        "observation": observation,
-                        "updated_at": now,
-                    },
-                )
+            project.setdefault("upstream_changed", {}).pop(snapshot["path"], None)
+            _reconcile(project, snapshot, now)
         project["captured_at"] = now
         _save(root, data)
     return view(root, project_id)
+
+
+# What a claim rests on. A change to any of these needs the student to look again.
+_ESSENTIAL = (
+    "text",
+    "kind",
+    "result",
+    "units",
+    "baseline",
+    "sample_size",
+    "hardware",
+    "method",
+    "caveats",
+    "scope",
+)
+
+
+def _invalidate(project: dict[str, Any], claim_ids: set[str], reason: str, now: str) -> None:
+    """Withhold claims whose source changed: no approval stays usable and no undo can restore one."""
+    for claim_id in claim_ids:
+        claim = project["claims"].get(claim_id)
+        if claim is None:
+            continue
+        previous = claim["status"]
+        if previous != "rejected":
+            claim["status"] = "needs-reconcile"
+        claim.pop("undo", None)
+        claim["invalidated"] = {"reason": reason, "at": now, "previous_status": previous}
+        claim["updated_at"] = now
+    project["history"] = [row for row in project.get("history", []) if row["claim_id"] not in claim_ids]
+
+
+def _reconcile(project: dict[str, Any], snapshot: dict[str, Any], now: str) -> None:
+    """Match a new snapshot of a file with the claims taken from its earlier snapshot.
+
+    An unchanged statement keeps its decision and points at the new commit. A statement whose
+    stated context changed, or that the file no longer contains, is withheld until reviewed and
+    kept for the record. A new statement starts as a proposal.
+    """
+    path = snapshot["path"]
+    current = {observation["id"]: observation for observation in snapshot["observations"]}
+    stale: set[str] = set()
+    gone: set[str] = set()
+    for claim in project["claims"].values():
+        if claim["path"] != path:
+            continue
+        observation = current.get(claim["id"])
+        if observation is None:
+            if not claim.get("obsolete"):
+                claim["obsolete"] = True
+                gone.add(claim["id"])
+            continue
+        earlier = claim["observation"]
+        claim["observation"] = observation
+        returned = claim.pop("obsolete", False)
+        changed = returned or any(earlier.get(key) != observation.get(key) for key in _ESSENTIAL)
+        if changed and claim["status"] != "proposed":
+            stale.add(claim["id"])
+    _invalidate(project, gone, "no longer in the document", now)
+    _invalidate(project, stale, "the document changed around it", now)
+    for observation in snapshot["observations"]:
+        project["claims"].setdefault(
+            observation["id"],
+            {
+                "id": observation["id"],
+                "status": "proposed",
+                "text": observation["text"],
+                "path": path,
+                "observation": observation,
+                "updated_at": now,
+            },
+        )
+
+
+def _usable(project: dict[str, Any], claim: dict[str, Any]) -> bool:
+    """A claim backed by the snapshot it was taken from, whose file hasn't changed since."""
+    if claim.get("obsolete") or claim["path"] in project.get("upstream_changed", {}):
+        return False
+    snapshot = next((row for row in project["snapshots"] if row["path"] == claim["path"]), None)
+    return bool(
+        snapshot
+        and claim["id"] in {observation["id"] for observation in snapshot["observations"]}
+        and f"/blob/{snapshot['commit']}/" in claim["observation"]["permalink"]
+    )
 
 
 def decide(
@@ -459,8 +535,10 @@ def decide(
         claim = (project or {}).get("claims", {}).get(claim_id)
         if claim is None:
             raise WorkspaceStateError("That claim isn't in this project's evidence.")
-        if claim["status"] == "needs-reconcile" and decision != "rejected" and text is None:
-            raise WorkspaceStateError("The document changed. Read it again and correct the claim.")
+        if decision in {"approved", "corrected"} and not _usable(project, claim):
+            raise WorkspaceStateError(
+                "The document changed or no longer says this. Read the changed file again before using it."
+            )
         token = secrets.token_hex(8)
         project.setdefault("history", []).append(
             {"token": token, "claim_id": claim_id, "previous": {k: claim.get(k) for k in ("status", "text")}}
@@ -487,6 +565,8 @@ def undo(root: Path, project_id: str, token: str) -> dict[str, Any]:
         claim = project["claims"].get(entry["claim_id"])
         if claim is None or claim.get("undo") != token:
             raise WorkspaceStateError("The claim changed again since, so that change can't be undone.")
+        if entry["previous"].get("status") in {"approved", "corrected"} and not _usable(project, claim):
+            raise WorkspaceStateError("The document changed, so the earlier decision can't come back.")
         claim.update(entry["previous"])
         claim.pop("undo", None)
         claim["updated_at"] = utc_now()
@@ -558,10 +638,19 @@ def refresh(
             elif hashlib.sha256(content).hexdigest() != snapshot["sha256"]:
                 changed.append(snapshot["path"])
         affected = set(changed) | set(deleted)
-        for claim in project["claims"].values():
-            if claim["path"] in affected and claim["status"] != "rejected":
-                claim["status"] = "needs-reconcile"
-                claim["updated_at"] = utc_now()
+        now = utc_now()
+        flagged = project.setdefault("upstream_changed", {})
+        for path in affected:
+            flagged[path] = {"commit": current["commit"], "deleted": path in deleted, "at": now}
+        for snapshot in project["snapshots"]:
+            if snapshot["path"] not in affected:
+                flagged.pop(snapshot["path"], None)  # back to the pinned content
+        _invalidate(
+            project,
+            {claim["id"] for claim in project["claims"].values() if claim["path"] in affected},
+            "the document changed on GitHub",
+            now,
+        )
         project["refresh"] = {
             "status": "changed" if affected else "unchanged",
             "commit": current["commit"],
@@ -585,12 +674,16 @@ def disconnect(root: Path, project_id: str) -> dict[str, Any]:
 # ---------- tailoring ----------
 
 
+def _snapshot_commit(project: dict[str, Any], path: str) -> str | None:
+    return next((row["commit"] for row in project["snapshots"] if row["path"] == path), None)
+
+
 def eligible(root: Path) -> list[dict[str, Any]]:
     """Approved or corrected claims, with the caveats and source that go with them."""
     rows = []
     for project in _load(root)["projects"].values():
         for claim in project.get("claims", {}).values():
-            if claim["status"] not in {"approved", "corrected"}:
+            if claim["status"] not in {"approved", "corrected"} or not _usable(project, claim):
                 continue
             observation = claim["observation"]
             rows.append(
@@ -603,29 +696,54 @@ def eligible(root: Path) -> list[dict[str, Any]]:
                     "caveats": observation["caveats"],
                     "scope": observation["scope"],
                     "evidence": observation["permalink"],
-                    "commit": project.get("ref_commit"),
+                    # The commit of the snapshot this claim was read from, as in its permalink.
+                    "commit": _snapshot_commit(project, claim["path"]),
                 }
             )
     return rows
 
 
-def _fts_query(text: str) -> str:
-    words = [word for word in re.findall(r"[A-Za-z][A-Za-z0-9+#]{2,}", text.lower()) if len(word) >= 3]
-    return " OR ".join(f'"{word}"' for word in dict.fromkeys(words))[:2000]
+MAX_QUERY_TERMS = 200
+MAX_TERM_CHARS = 64
 
 
-def for_posting(root: Path, posting_text: str, limit: int = 3) -> list[dict[str, Any]]:
-    """The few approved claims most relevant to one posting, by local BM25 search. Nothing is sent."""
-    rows = eligible(root)
-    query = _fts_query(posting_text)
-    if not rows or not query:
+def _terms(text: str) -> list[str]:
+    """Words as FTS5's unicode61 tokenizer splits them: lowercase letters and digits, no diacritics."""
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    words = (word for word in re.findall(r"[^\W_]+", plain.lower()) if 3 <= len(word) <= MAX_TERM_CHARS)
+    return list(dict.fromkeys(words))
+
+
+def _fts_query(terms: list[str]) -> str:
+    """An OR of whole quoted terms. Terms hold only letters and digits, so no quote can break."""
+    return " OR ".join(f'"{term}"' for term in terms[:MAX_QUERY_TERMS])
+
+
+def for_posting(
+    root: Path, posting_text: str, limit: int = 3, *, hidden: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """The few approved claims most relevant to one posting, by local BM25 search. Nothing is sent.
+
+    Only posting words that occur in some claim are put in the query, in the posting's order, so
+    a long posting never produces an oversized or broken expression and a match late in it isn't
+    cut off. A word no claim contains adds nothing to a BM25 score, so ranking is unchanged.
+    Claims from `hidden` projects are left out before ranking, so they can't crowd out visible
+    ones.
+    """
+    rows = [row for row in eligible(root) if row["project_id"] not in (hidden or set())]
+    if not rows:
         return []
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE VIRTUAL TABLE claims USING fts5(body, tokenize='unicode61')")
+        db.execute("CREATE VIRTUAL TABLE claim_terms USING fts5vocab(claims, 'row')")
         db.executemany(
             "INSERT INTO claims(rowid, body) VALUES (?, ?)",
             [(index, f"{row['project']} {row['text']} {row['scope']}") for index, row in enumerate(rows)],
         )
+        known = {term for (term,) in db.execute("SELECT term FROM claim_terms")}
+        query = _fts_query([term for term in _terms(posting_text) if term in known])
+        if not query:
+            return []
         hits = db.execute(
             "SELECT rowid, bm25(claims) FROM claims WHERE claims MATCH ? ORDER BY bm25(claims) LIMIT ?",
             (query, limit),
