@@ -45,11 +45,28 @@ sent. Defaults: 6 searches of 10 results, up to 40 candidate companies, 10 compa
 10 pages each and 250 calls. Cancel stops the run and keeps what it found.
 
 Pages are read only from a company's own site and known hiring boards, and only the About,
-Products, Careers and Contact pages it links to. Sites that need a sign-in are skipped.
+Products, Careers and Contact pages it links to. Sites that need a sign-in are skipped, and
+Wellfound, angel.co, Work at a Startup and ycombinator.com are never read automatically.
 A search snippet never confirms a vacancy: an opening counts only when the company's own
-careers page lists it. A site read without an opening shows **No opening found in checked
-sources**. A page that couldn't be read is unknown, and the last successful facts are kept
-and marked stale. Pay, size and hiring are shown only when a page states them.
+careers page or hiring board lists a role title with its own posting link, a hiring-board
+page, or apply, location or job-type details beside it. Team and culture headings such as
+"Our Engineering Team" never count. Each company says why its opening status is what it is:
+
+| What you see | Why |
+| --- | --- |
+| Opening on the employer's site | A role is listed with structural evidence. |
+| No opening found: the page says so | The careers page says there are no openings, such as "No internship openings". |
+| No opening found: none listed | The careers page was read and lists no role. |
+| No opening found: closed only | The only roles found are marked closed or filled. |
+| Opening unknown: check the page | A role-like title with nothing showing it's open. |
+| Opening unknown: couldn't be read | The careers page failed or was blocked. |
+| From an earlier read | The latest read failed; the last successful facts and their date are kept, and nothing is upgraded. |
+
+Two requisitions that share a title stay two roles when their own links or requisition
+numbers differ. Pay a company states for everyone is never copied onto a role. A verified
+role's own posting is read, within the run's limits, for its qualifications section; a
+company page never supplies a role's requirements. Pay, size and hiring are shown only when
+a page states them.
 
 Without a key you can still enter a company's website under **Enter a company website**.
 
@@ -62,23 +79,64 @@ rules a result out. "No evidence yet" means your records don't show something, n
 you can't do it. For a company, the notes describe how it relates to your interests, never
 whether you qualify. There is no match percentage.
 
-## Saving with a project idea
+## Skills in these results
 
-Open a result and answer **Could I build that skill into a project I already have?** Pick a
-project from your résumé library or a standalone experiment, ask for a suggestion with your
-chosen AI model, or write it yourself. Then choose **Save opportunity and idea**, **Save
-company and idea** or save just the opportunity or company.
+After a search, **Skills in these results** shows up to three skills that recur in the
+roles it found, each as a count with its denominator, such as "Python · 4 of 6 roles".
+Only roles whose own posting states requirements are counted; the panel says how many
+roles were left out and why (companies without a posting, closed, from an earlier read,
+duplicates, no stated requirements). A skill counts once per role, required wins over
+preferred, and negated wording such as "no Python needed" never counts. The counts
+describe this search's roles only, never the job market or every job at a company. With
+fewer than three usable roles the list is hidden and the panel says so.
+
+Open a skill to see the roles behind it, the posting's words, whether it was required or
+preferred, and whether your profile or projects mention it. **View related opportunities**
+narrows the list to those roles. **Track skill** adds it to **Skills to explore**, a private
+list that keeps the roles that motivated each skill. Tracking a skill twice adds new roles,
+not a second copy; a posting that expires stays listed; removing a skill keeps its roles.
+A tracked skill never counts as experience and never changes ranking, your profile or a
+résumé. Counting uses no AI and sends nothing anywhere.
+
+## Saving
+
+Open a result and choose **Save opportunity** or **Save company**.
 
 - A saved role joins Opportunities with its search source. If its employer is already in
   Outreach, the role is linked to that company.
 - A saved company joins Outreach once. An existing company keeps its contacts, notes,
   links and history.
-- The idea is a plan. It is never added to your résumé or profile as experience, and
-  saving never starts an application or sends anything.
-- Saving twice makes nothing new. An edit made from an older view is refused, and undo
-  removes only what the save created and you haven't worked on since.
+- Saving never starts an application or sends anything, and never asks for a project idea.
+- Saving twice makes nothing new. Undo removes only what the save created and you haven't
+  worked on since.
 
-Saved ideas are listed under **Saved ideas** in the search panel.
+Ideas saved by earlier versions stay under **Saved ideas**. For new project ideas, choose
+**Suggest project ideas** in the Assistant: it suggests a few small experiments only when you
+ask, as plans, never as experience, and you choose whether to keep one.
+
+## Found it elsewhere
+
+Under **Opportunities → Add a posting → Found it on Google, Handshake, Wellfound or Work at a
+Startup**, the app opens Google's job search (with generic role and place words only),
+Handshake, Wellfound and Work at a Startup in your own browser. It never reads those sites.
+Bring back what you found: the company, role, optional link, deadline and private notes,
+with where you found it. A link alone doesn't confirm an opening. The same employer posting
+found on two sites is one role listing both; a different requisition at the same company
+stays separate. These four shortcuts are not data sources and are never counted as feeds.
+
+## What you'll see when something goes wrong
+
+Observed in the synthetic tests (`tests/test_web_search.py`, `tests/test_elsewhere.py`):
+
+- **Web search off or no key:** local results only, with a note that web search is off or
+  needs `EXA_API_KEY`; you can still enter a company's website.
+- **No results:** the search says web search found nothing for the same filters.
+- **Service outage, rate limit or timeout:** local results stay; the source says what
+  happened; nothing becomes closed or empty.
+- **Partial results:** results found before the stop are kept and the search is marked
+  partial.
+- **Offline:** local search, saving, skill counts and skills to explore all work without a
+  network or AI connection.
 
 ## The synthetic exercise
 

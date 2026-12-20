@@ -1,10 +1,13 @@
 # Student Workspace
 
-A Windows app that helps students find internships and apply to them. It
-collects postings from about 250 public job boards and program pages, keeps
-resumes and applications in one private folder, and uses AI to tailor resumes,
-draft answers and fill in application forms. Before anything is submitted, it
-checks every field on the live form against the answers the student approved.
+A Windows app that helps students find opportunities beyond the boards they
+already know, see why each one fits, and choose which skills to explore. It
+collects postings from about 250 public job boards and program pages, can search
+the web for related companies when you turn that on, and shows the source and
+date behind every opening, match and gap. It also keeps resumes and applications
+in one private folder and uses AI to tailor resumes, draft answers and fill in
+application forms. Before anything is submitted, it checks every field on the
+live form against the answers the student approved.
 
 Your files stay on your computer. AI is optional: sign in with ChatGPT or use an
 OpenAI API key in the app, or open the folder in your own AI agent, such as
@@ -74,6 +77,28 @@ also leaves personal questions such as T-shirt size, travel and demographics to
 you. If a form asks for a Social Security number or similar, the app gives you a
 copy sheet and you submit on your own.
 
+### Find roles and companies
+
+In **Opportunities**, choose **Find roles and companies** and describe what you want,
+such as hands-on summer engineering work near Los Angeles at smaller companies. Edit the
+filters, then search what's already collected, or also the web with your own Exa key.
+Each result cites its source and date, one thing that matches and what's unknown, and
+says why an opening counts as open, closed, not found or unknown. **Skills in these
+results** shows the skills that recur in those roles, with how many roles each comes
+from; **Track skill** keeps one in your private **Skills to explore** list. Finds from
+Google, Handshake, Wellfound or Work at a Startup can be added to the same list by hand.
+See [Finding roles and companies](packages/opportunity-discovery/docs/FINDING.md).
+
+### Show your project's evidence
+
+In **Resumes**, open a project entry's **GitHub evidence**, name its public repository
+and choose a few Markdown files, such as the README or benchmarks. The app pins them to
+a commit, lists each stated result with its line, and marks whether it was measured,
+simulated, a target or an experiment. Approve, correct or reject each one: only approved
+claims, with their caveats, are offered when tailoring a résumé to a posting. Private
+notes on your part in the project never leave your workspace. **Check for changes**
+holds back claims whose documents changed until you look at them again.
+
 ### Find opportunities on Home
 
 Home shortlists fresh leads using local screening and your watched companies.
@@ -113,7 +138,7 @@ You can also use Claude Code, Codex or another agent for opportunity recommendat
 - **Verified form filling:** the approved answers and files are bound by a hash,
   and the app rereads every field on the live form before Submit. Any
   difference blocks it.
-- **Tested on Windows:** about 1,250 tests run in CI on Python 3.14 and 3.15.
+- **Tested on Windows:** about 1,650 tests run in CI on Python 3.14 and 3.15.
 
 [Architecture](ARCHITECTURE.md) explains the design, and
 [benchmarks](docs/benchmarks.md) has the measurements.
@@ -137,6 +162,22 @@ passwords, or medical information.
 
 Backups are ordinary ZIP files with your private files in them. See
 [backup and recovery](packages/student-workspace/docs/recovery.md).
+
+Web search is off until you turn it on with your own Exa key, and only generic interest,
+role and place words are sent; check Exa's pricing first. GitHub evidence reads only the
+public files you choose, without signing in, and sends nothing about you.
+
+## Known limitations
+
+- Live web search quality is unverified: the tests use recorded and synthetic pages, and
+  how many real employers it finds hasn't been measured.
+- Pages that show postings only through script are read as unknown; there is no browser
+  fallback for web search.
+- Skill counts cover a small list of unambiguous skills and only roles whose own posting
+  states requirements.
+- Reusing an answer you wrote for one employer in another employer's application isn't
+  offered; common facts such as your name and links are reused as before.
+- Scanned résumés and images aren't read; paste the text instead.
 
 ## Update
 
