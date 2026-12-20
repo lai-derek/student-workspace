@@ -395,3 +395,13 @@ def test_role_requirements_come_only_from_the_roles_own_posting(root):
         and "Python" not in first["requirements_text"]
     )
     assert second["requirements_text"] == ""  # no qualifications section: missing, never inferred
+
+
+def test_closed_loop_work_is_not_a_closed_role():
+    page = web_search.page_from_text(
+        "https://loop.invalid/careers",
+        "Careers\n[Controls Intern](https://loop.invalid/jobs/controls-intern)\n"
+        "Closed-loop motor control lab",
+        "careers",
+    )
+    assert web_search.roles_on(page)[0]["closed"] is False
