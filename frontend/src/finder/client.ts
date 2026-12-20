@@ -168,6 +168,42 @@ export const emptyIdea: Idea = {
   origin: "manual",
 };
 
+export interface SkillSource {
+  role_id: string;
+  title: string | null;
+  employer: string | null;
+  url: string | null;
+  observed_at: string | null;
+  level: "required" | "preferred";
+  excerpt?: string;
+}
+
+export interface SkillCount {
+  skill: string;
+  roles: number;
+  required: number;
+  preferred: number;
+  sources: SkillSource[];
+  profile_evidence: { kind: string; id: string; title: string; terms: string[] } | null;
+}
+
+export interface SkillsSummary {
+  run_id: string;
+  roles: number;
+  usable: number;
+  excluded: Record<string, number>;
+  skills: SkillCount[];
+  more: number;
+  note: string | null;
+  scope: string;
+}
+
+export interface TrackedSkill {
+  skill: string;
+  added_at: string;
+  sources: SkillSource[];
+}
+
 export const openingLabels: Record<Opening, string> = {
   "verified-opening": "Opening on the employer's site",
   listed: "Listed on a board",
@@ -187,6 +223,10 @@ export const finder = {
   cancel: (id: string) => request<Run>("POST", `${base}/runs/${id}/cancel`),
   dismiss: (id: string, dismissed = true) => request<{ id: string }>("POST", `${base}/dismiss`, { id, dismissed }),
   companyUrl: (url: string, filters: Filters) => request<Run>("POST", `${base}/company-url`, { url, filters }),
+  runSkills: (id: string, signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/runs/${id}/skills`, undefined, signal),
+  trackedSkills: (signal?: AbortSignal) => request<TrackedSkill[]>("GET", `${base}/skills`, undefined, signal),
+  trackSkill: (skill: string, sources: SkillSource[]) => request<TrackedSkill>("POST", `${base}/skills`, { skill, sources }),
+  untrackSkill: (skill: string) => request<TrackedSkill[]>("POST", `${base}/skills/remove`, { skill }),
   projects: () => request<{ id: string; title: string }[]>("GET", `${base}/projects`),
   saved: (signal?: AbortSignal) => request<SavedItem[]>("GET", `${base}/saved`, undefined, signal),
   savedItem: (id: string) => request<SavedItem>("GET", `${base}/saved/${id}`),

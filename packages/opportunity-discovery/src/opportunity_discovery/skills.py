@@ -1,0 +1,227 @@
+"""Which skills keep appearing in the roles a search found, and which the student wants to explore.
+
+Counting is local and deterministic: no AI call, no external request. The sample is
+the distinct active roles of one search run. A role counts only when a source gave
+its own requirements text; prospects without a posting, closed or stale roles,
+duplicates and roles with no readable requirements are excluded and counted as such.
+Each skill counts once per role, and a role that both requires and prefers it counts
+as required. Negated wording ("no Python needed") never counts.
+
+The result describes this search's roles only. It never describes the labor market
+or every job at a company.
+
+Skills to explore are a private list in the student's workspace. Tracking a skill
+records the roles that motivated it. It never counts as experience, never changes
+ranking and never edits a résumé or profile.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now, workspace_lock
+
+from . import finder
+from .fit import requirements
+from .urlnorm import normalize_url
+
+# A small, documented set of unambiguous skills and the words that name them. Each pattern
+# matches whole words only, so "C" never matches "C++" or "C#", and "PCB design" is never
+# general electronics.
+SKILLS: dict[str, tuple[str, ...]] = {
+    "Python": (r"python",),
+    # Case-sensitive: a capital C on its own, never C++, C#, or a letter grade written "a C".
+    "C": (r"(?-i:C)",),
+    "C++": (r"c\+\+", r"cpp"),
+    "MATLAB": (r"matlab",),
+    "Verilog": (r"verilog", r"systemverilog"),
+    "VHDL": (r"vhdl",),
+    "FPGA": (r"fpgas?",),
+    "PCB design": (r"pcb (?:design|layout)", r"altium", r"kicad", r"eagle cad"),
+    "SPICE simulation": (r"spice", r"ltspice", r"pspice", r"hspice"),
+    "Soldering": (r"soldering", r"solder"),
+    "Oscilloscopes and lab equipment": (r"oscilloscopes?", r"logic analyzers?", r"spectrum analyzers?"),
+    "Analog circuit design": (r"analog (?:circuit |ic )?design", r"analog circuits?"),
+    "Embedded firmware": (r"firmware", r"microcontrollers?", r"embedded (?:systems|software)"),
+    "CAD (mechanical)": (r"solidworks", r"fusion 360", r"onshape"),
+    "Linux": (r"linux",),
+    "Git": (r"git",),
+}
+_COMPILED = {
+    skill: [re.compile(rf"(?<![\w+#]){pattern}(?![\w+#])", re.I) for pattern in patterns]
+    for skill, patterns in SKILLS.items()
+}
+_GRADE = re.compile(r"\b(?:grade|gpa|a|an)\s+$", re.I)
+_NEGATION = re.compile(
+    r"\b(?:no|not|without|never|don't|do not|doesn't|does not|isn't|is not)\b[^.;\n]{0,40}$", re.I
+)
+_NEGATED_AFTER = re.compile(
+    r"^[^.;\n]{0,30}\b(?:not required|not needed|isn't required|is not required)\b", re.I
+)
+MIN_ROLES = 3
+TOP = 3
+FILE = "skills.json"
+
+
+def skills_in(text: str) -> dict[str, dict[str, Any]]:
+    """Skills a requirements text names, each with its strongest level and the line it came from."""
+    found: dict[str, dict[str, Any]] = {}
+    for line in requirements(text):
+        body = line["text"]
+        for skill, patterns in _COMPILED.items():
+            for pattern in patterns:
+                match = pattern.search(body)
+                if not match:
+                    continue
+                before, after = body[: match.start()], body[match.end() :]
+                if skill == "C" and _GRADE.search(before):
+                    continue  # "a C or better" is a grade, not the language
+                if _NEGATION.search(before) or _NEGATED_AFTER.search(after):
+                    break  # negated wording stays unspecified
+                level = "required" if line["mandatory"] else "preferred"
+                current = found.get(skill)
+                if current is None or (current["level"] == "preferred" and level == "required"):
+                    found[skill] = {"level": level, "excerpt": body[:200]}
+                break
+    return found
+
+
+def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> dict[str, Any]:
+    """Recurring skills across the distinct active roles of one search, with denominators."""
+    excluded = {"prospect": 0, "closed": 0, "stale": 0, "duplicate": 0, "no-requirements": 0}
+    seen: set[str] = set()
+    usable: list[tuple[dict[str, Any], dict[str, dict[str, Any]]]] = []
+    roles = 0
+    for result in results:
+        if result.get("kind") != "role":
+            excluded["prospect"] += 1
+            continue
+        roles += 1
+        key = result.get("id") or ""
+        url = normalize_url(result.get("official_url") or "") if result.get("official_url") else None
+        if key in seen or (url and url in seen):
+            excluded["duplicate"] += 1
+            continue
+        seen.add(key)
+        if url:
+            seen.add(url)
+        if result.get("opening") == "closed":
+            excluded["closed"] += 1
+            continue
+        if result.get("stale_since"):
+            excluded["stale"] += 1
+            continue
+        text = result.get("requirements_text") or ""
+        if not text.strip():
+            excluded["no-requirements"] += 1
+            continue
+        usable.append((result, skills_in(text)))
+    counts: dict[str, dict[str, Any]] = {}
+    for result, found in usable:
+        for skill, info in found.items():
+            entry = counts.setdefault(
+                skill, {"skill": skill, "roles": 0, "required": 0, "preferred": 0, "sources": []}
+            )
+            entry["roles"] += 1
+            entry[info["level"]] += 1
+            entry["sources"].append(
+                {
+                    "role_id": result["id"],
+                    "title": result.get("title"),
+                    "employer": result.get("employer"),
+                    "url": result.get("official_url") or result.get("source_url"),
+                    "observed_at": result.get("observed_at"),
+                    "level": info["level"],
+                    "excerpt": info["excerpt"],
+                }
+            )
+    ranked = sorted(counts.values(), key=lambda entry: (-entry["roles"], -entry["required"], entry["skill"]))
+    recurring = [entry for entry in ranked if entry["roles"] >= 2]
+    for entry in recurring:
+        entry["profile_evidence"] = profile_support(entry["skill"]) if profile_support else None
+    enough = len(usable) >= MIN_ROLES and bool(recurring)
+    return {
+        "roles": roles,
+        "usable": len(usable),
+        "excluded": excluded,
+        "skills": recurring[:TOP] if enough else [],
+        "more": max(0, len(recurring) - TOP) if enough else 0,
+        "note": None
+        if enough
+        else f"Only {len(usable)} of {roles} roles here state their requirements, too few to compare."
+        if len(usable) < MIN_ROLES
+        else "No skill appears in more than one of these roles.",
+        "scope": "These roles from this search only.",
+    }
+
+
+def for_run(root: Path, run_id: str) -> dict[str, Any]:
+    from .fit import _support, approved_projects
+
+    run = finder.read_run(root, run_id)
+    profile = _profile(root)
+    projects = approved_projects(root)
+    return {
+        "run_id": run_id,
+        **in_results(run.get("results") or [], lambda skill: _support(skill, profile, projects)),
+    }
+
+
+def _profile(root: Path) -> dict[str, Any]:
+    from .screening import load_profile, screening_profile_exists
+
+    try:
+        return load_profile(root) if screening_profile_exists(root) else {}
+    except WorkspaceStateError:
+        return {}
+
+
+# ---------- skills to explore ----------
+
+
+def _path(root: Path, *, create: bool = False) -> Path:
+    return finder._file(root, FILE, create=create)
+
+
+def tracked(root: Path) -> list[dict[str, Any]]:
+    saved = read_json(_path(root), {"skills": {}}).get("skills") or {}
+    return sorted(saved.values(), key=lambda item: item["added_at"])
+
+
+def track(root: Path, skill: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add a skill to explore, or add new source roles to one already tracked."""
+    if skill not in SKILLS:
+        raise WorkspaceStateError("Choose a skill from the results.")
+    now = utc_now()
+    with workspace_lock(root, "finder-skills"):
+        path = _path(root, create=True)
+        data = read_json(path, {"skills": {}})
+        skills = data.setdefault("skills", {})
+        item = skills.setdefault(skill, {"skill": skill, "added_at": now, "sources": []})
+        known = {source["role_id"] for source in item["sources"]}
+        for source in sources:
+            role_id = source.get("role_id")
+            if not isinstance(role_id, str) or role_id in known:
+                continue
+            item["sources"].append(
+                {
+                    key: source.get(key)
+                    for key in ("role_id", "title", "employer", "url", "observed_at", "level")
+                }
+            )
+            known.add(role_id)
+        item["updated_at"] = now
+        atomic_json(path, data)
+    return item
+
+
+def untrack(root: Path, skill: str) -> list[dict[str, Any]]:
+    """Remove a skill from the list. The roles that motivated it are untouched."""
+    with workspace_lock(root, "finder-skills"):
+        path = _path(root, create=True)
+        data = read_json(path, {"skills": {}})
+        (data.setdefault("skills", {})).pop(skill, None)
+        atomic_json(path, data)
+    return tracked(root)

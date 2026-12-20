@@ -1,0 +1,169 @@
+// Skills that recur in this search's roles, and the student's private list of skills to explore.
+// Counting happens in the workspace; no AI call is made and nothing is sent anywhere.
+import { useEffect, useState } from "react";
+import { Link } from "react-router";
+import { Button, ErrorNote } from "../kit";
+import { finder, type SkillCount, type SkillsSummary, type TrackedSkill } from "./client";
+
+const EXCLUDED: Record<string, string> = {
+  prospect: "companies without a posting",
+  closed: "closed",
+  stale: "from an earlier read",
+  duplicate: "duplicates",
+  "no-requirements": "no stated requirements",
+};
+
+let tracked: TrackedSkill[] | null = null;
+const listeners = new Set<(list: TrackedSkill[]) => void>();
+function setTracked(list: TrackedSkill[]) {
+  tracked = list;
+  listeners.forEach((listener) => listener(list));
+}
+export function resetSkillsForTests() {
+  tracked = null;
+  listeners.clear();
+}
+
+function useTracked(): [TrackedSkill[] | null, (list: TrackedSkill[]) => void] {
+  const [list, setList] = useState<TrackedSkill[] | null>(tracked);
+  useEffect(() => {
+    listeners.add(setList);
+    if (tracked === null) finder.trackedSkills().then(setTracked, () => setTracked([]));
+    return () => {
+      listeners.delete(setList);
+    };
+  }, []);
+  return [list, setTracked];
+}
+
+export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowRoles: (ids: string[] | null) => void }) {
+  const [summary, setSummary] = useState<SkillsSummary | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [list] = useTracked();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    finder.runSkills(runId, controller.signal).then(setSummary, () => setSummary(null));
+    return () => controller.abort();
+  }, [runId]);
+
+  if (!summary?.excluded || summary.roles === 0) return null;
+  const excluded = Object.entries(summary.excluded).filter(([, count]) => count > 0);
+
+  async function track(entry: SkillCount) {
+    setError(null);
+    try {
+      const item = await finder.trackSkill(entry.skill, entry.sources);
+      setTracked([...(list ?? []).filter((row) => row.skill !== item.skill), item]);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  return (
+    <div className="finder-skills small" aria-label="Skills in these results">
+      <h4>Skills in these results</h4>
+      <p className="muted">
+        {summary.usable} of {summary.roles} roles state their requirements.
+        {excluded.length > 0 && ` Not counted: ${excluded.map(([key, count]) => `${count} ${EXCLUDED[key] ?? key}`).join(", ")}.`}{" "}
+        {summary.scope}
+      </p>
+      {summary.note && <p>{summary.note}</p>}
+      <ul className="plain">
+        {summary.skills.map((entry) => {
+          const isTracked = list?.some((row) => row.skill === entry.skill);
+          return (
+            <li key={entry.skill}>
+              <button type="button" className="link" aria-expanded={open === entry.skill} onClick={() => setOpen(open === entry.skill ? null : entry.skill)}>
+                {entry.skill} · {entry.roles} of {summary.usable} roles
+              </button>
+              {open === entry.skill && (
+                <div className="finder-skill-detail">
+                  <p>
+                    Required in {entry.required}, preferred in {entry.preferred}.{" "}
+                    {entry.profile_evidence
+                      ? `Your ${entry.profile_evidence.title} mentions it.`
+                      : "Your profile and projects don't show it yet, which isn't the same as not having it."}
+                  </p>
+                  <ul className="plain">
+                    {entry.sources.map((source) => (
+                      <li key={source.role_id}>
+                        {source.url ? (
+                          <a href={source.url} target="_blank" rel="noreferrer noopener">
+                            {source.title ?? "Role"}
+                          </a>
+                        ) : (
+                          source.title
+                        )}
+                        {source.employer && ` · ${source.employer}`} · {source.level}
+                        {source.observed_at && ` · read ${source.observed_at.slice(0, 10)}`}
+                        {source.excerpt && <span className="muted"> · “{source.excerpt}”</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="row">
+                    <Button size="small" onClick={() => onShowRoles(entry.sources.map((source) => source.role_id))}>
+                      View related opportunities
+                    </Button>
+                    <Button size="small" disabled={isTracked} onClick={() => void track(entry)}>
+                      {isTracked ? "Tracked" : "Track skill"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorNote error={error} onClose={() => setError(null)} />
+    </div>
+  );
+}
+
+export function SkillsToExplore() {
+  const [list] = useTracked();
+  const [error, setError] = useState<string | null>(null);
+  if (!list || list.length === 0) return null;
+  return (
+    <details className="finder-manual" open>
+      <summary>Skills to explore</summary>
+      <p className="small muted">
+        A private list. It isn't experience and doesn't change your ranking, profile or résumé. Want ideas for exploring
+        one? <Link to="/assistant?task=opportunity_project_ideas">Ask the Assistant for project ideas</Link>.
+      </p>
+      <ul className="plain small">
+        {list.map((item) => (
+          <li key={item.skill}>
+            <strong>{item.skill}</strong>
+            {item.sources.length > 0 && (
+              <span className="muted">
+                {" · from "}
+                {item.sources.map((source, index) => (
+                  <span key={source.role_id}>
+                    {index > 0 && ", "}
+                    {source.url ? (
+                      <a href={source.url} target="_blank" rel="noreferrer noopener">
+                        {source.title ?? "a role"}
+                      </a>
+                    ) : (
+                      source.title ?? "a role"
+                    )}
+                  </span>
+                ))}
+              </span>
+            )}{" "}
+            <Button
+              size="small"
+              variant="ghost"
+              onClick={() => finder.untrackSkill(item.skill).then(setTracked, (e: Error) => setError(e.message))}
+            >
+              Remove
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={error} onClose={() => setError(null)} />
+    </details>
+  );
+}

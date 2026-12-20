@@ -561,6 +561,63 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
     }
 
 
+_REQUIREMENTS_HEADING = re.compile(
+    r"^\s*#*\s*(?:(?:minimum |basic |preferred )?qualifications|requirements|what you(?:'ll| will) need|"
+    r"what we(?:'re| are) looking for|who you are|you (?:have|bring)|skills)\s*:?\s*$",
+    re.I | re.M,
+)
+MAX_REQUIREMENTS = 4000
+
+
+def requirements_section(text: str) -> str:
+    """The posting's own qualifications section, from its first heading on; empty when it has none.
+
+    A role's requirements come only from its own posting. A company page, a search snippet or a
+    careers heading never supplies them.
+    """
+    match = _REQUIREMENTS_HEADING.search(text or "")
+    return text[match.start() :][:MAX_REQUIREMENTS].strip() if match else ""
+
+
+def _read_postings(
+    root: Path,
+    company: dict[str, Any],
+    *,
+    meter: Meter,
+    transport: Transport,
+    headers: dict[str, str],
+    markers: list[str],
+    limits: Limits,
+) -> None:
+    """Read verified roles' own postings, within the run's budget, for their stated requirements."""
+    wanted = [
+        role["url"]
+        for role in company["roles"]
+        if role["url"] not in {page["url"] for page in company["pages"]} and not gated(role["url"])
+    ][:3]
+    if not wanted:
+        return
+    try:
+        meter.take("page")
+        payload = {"urls": wanted, "text": {"maxCharacters": limits.excerpt_chars}}
+        check_outbound(root, payload, markers)
+        status, body = transport(CONTENTS_URL, headers, payload, TIMEOUT_SECONDS)
+        got = {
+            item.get("url"): str(item.get("text") or "")
+            for item in (_provider_answer(status, body).get("results") or [])
+            if isinstance(item, dict)
+        }
+    except SearchStop:
+        return  # requirements stay missing; the opening itself is unchanged
+    now = utc_now()
+    for role in company["roles"]:
+        section = requirements_section(got.get(role["url"], ""))
+        if section:
+            role["requirements_text"] = section
+            role["requirements_source"] = role["url"]
+            role["requirements_read_at"] = now
+
+
 # ---------- the run ----------
 
 
@@ -739,7 +796,12 @@ def search_web(
             pages.append(Page(candidate["home"], "failed", reason=str(exc), read_at=utc_now()))
             if exc.status in {"rate_limited", "exhausted", "not_configured"}:
                 stop = exc
-        companies.append(company_facts(candidate["name"], candidate["home"], pages, filters))
+        facts = company_facts(candidate["name"], candidate["home"], pages, filters)
+        if stop is None and facts["roles"]:
+            _read_postings(
+                root, facts, meter=meter, transport=transport, headers=headers, markers=markers, limits=limits
+            )
+        companies.append(facts)
         if stop is not None:
             break
     run["usage"] = meter.usage()
@@ -833,7 +895,9 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
                 {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}
             ],
             "description_excerpt": company["work"][:300],
-            # Pay a company page states is not this role's pay, so none is copied to it.
+            # Pay a company page states is not this role's pay, so none is copied to it. Requirements come
+            # only from the role's own posting.
+            "requirements_text": role.get("requirements_text") or "",
         }
         if company.get("stale_since"):
             candidate["stale_since"] = company["stale_since"]

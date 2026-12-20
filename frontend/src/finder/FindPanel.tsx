@@ -12,6 +12,7 @@ import {
   type Settings,
 } from "./client";
 import ResultDetail, { SavedView } from "./ResultDetail";
+import { SkillsInResults, SkillsToExplore } from "./Skills";
 import { cancel, ensureLoaded, openResult, retry, setDraft, showRun, start, useFinder } from "./store";
 
 const ORIGIN: Record<string, string> = { request: "From your request", profile: "From your opportunity profile" };
@@ -68,6 +69,7 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [only, setOnly] = useState<string[] | null>(null);
   const run = state.run;
   const running = run?.status === "running" || state.starting;
 
@@ -244,8 +246,18 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       </details>
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
       {run && <Progress />}
-      {run && run.results.length > 0 && <Shortlist results={run.results} open={state.open} />}
+      {run && !running && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
+      {run && only && (
+        <p className="small" role="status">
+          Showing {only.length} related {only.length === 1 ? "role" : "roles"}.{" "}
+          <Button size="small" variant="ghost" onClick={() => setOnly(null)}>Show all results</Button>
+        </p>
+      )}
+      {run && run.results.length > 0 && (
+        <Shortlist results={only ? run.results.filter((result) => only.includes(result.id)) : run.results} open={state.open} />
+      )}
       {run && !running && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
+      <SkillsToExplore />
       <SavedIdeas />
     </section>
   );

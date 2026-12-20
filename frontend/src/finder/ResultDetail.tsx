@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
-import { Button, ErrorNote, Field } from "../kit";
+import { Button, ErrorNote } from "../kit";
 import { notify } from "../notifications";
-import { emptyIdea, finder, openingLabels, type FitItem, type Idea, type Result, type SavedItem } from "./client";
+import { finder, openingLabels, type FitItem, type Result, type SavedItem } from "./client";
 import { useFinder } from "./store";
 
 const FIT_LABELS: Record<FitItem["status"], string> = {
@@ -28,54 +28,22 @@ export function savedHref(item: SavedItem) {
   return `/opportunities?view=all&item=${encodeURIComponent(item.links.board_id ?? item.id)}`;
 }
 
-/** One result with its sources, the evidence it was matched on, the gap question and the save actions. */
+/** One result with its sources, the evidence it was matched on and the save actions. */
 export default function ResultDetail({ result }: { result: Result }) {
   const { runId } = useFinder();
-  const [projects, setProjects] = useState<{ id: string; title: string }[] | null>(null);
-  const [idea, setIdea] = useState<Idea>({ ...emptyIdea, skill: result.fit?.gap ?? "" });
   const [saved, setSaved] = useState<SavedItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const company = result.kind === "company";
 
-  useEffect(() => {
-    let live = true;
-    finder.projects().then((list) => live && setProjects(list), () => live && setProjects([]));
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  const change = (next: Partial<Idea>) => setIdea((current) => ({ ...current, ...next, origin: next.origin ?? "manual" }));
-
-  async function suggest() {
-    if (!runId) return;
-    setBusy(true);
-    setError(null);
-    setNote("");
-    try {
-      const answer = await finder.propose({
-        run_id: runId,
-        result_id: result.id,
-        requirement: idea.skill || result.fit?.gap || "a skill this role asks for",
-        project_id: idea.project_id,
-      });
-      if (answer.status === "proposed" && answer.idea) setIdea(answer.idea);
-      else setNote(answer.message ?? "Write the experiment yourself.");
-    } catch (e) {
-      setError(`${(e as Error).message} You can write the experiment yourself.`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function save(withIdea: boolean) {
+  async function save() {
     if (!runId || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const answer = await finder.save(runId, result.id, withIdea ? idea : null);
+      // Saving never asks for or makes a project idea; ideas come only from an explicit Assistant request.
+      const answer = await finder.save(runId, result.id, null);
       setSaved(answer.item);
       notify(company ? "Company saved to Outreach." : "Opportunity saved.", { key: `finder-save-${result.id}`, href: savedHref(answer.item) });
     } catch (e) {
@@ -177,46 +145,9 @@ export default function ResultDetail({ result }: { result: Result }) {
           </p>
         </>
       )}
-      <fieldset className="finder-idea">
-        <legend>Could I build that skill into a project I already have?</legend>
-        <Field label="Skill">
-          <input value={idea.skill} onChange={(e) => change({ skill: e.target.value })} />
-        </Field>
-        <Field label="Project">
-          <select
-            value={idea.project_id}
-            onChange={(e) => {
-              const project = projects?.find((item) => item.id === e.target.value);
-              change({ project_id: project?.id ?? "", project_title: project?.title ?? "" });
-            }}
-          >
-            <option value="">{projects?.length ? "A standalone experiment" : "No projects in your résumé library yet"}</option>
-            {projects?.map((project) => (
-              <option key={project.id} value={project.id}>{project.title}</option>
-            ))}
-          </select>
-        </Field>
-        <Button size="small" disabled={busy} onClick={() => void suggest()}>Suggest an experiment</Button>
-        <Field label="Experiment">
-          <textarea rows={3} value={idea.experiment} onChange={(e) => change({ experiment: e.target.value })} />
-        </Field>
-        <Field label="Deliverable">
-          <input value={idea.deliverable} onChange={(e) => change({ deliverable: e.target.value })} />
-        </Field>
-        <Field label="How you'll check it">
-          <input value={idea.validation} onChange={(e) => change({ validation: e.target.value })} />
-        </Field>
-        <Field label="Notes">
-          <textarea rows={2} value={idea.notes} onChange={(e) => change({ notes: e.target.value })} />
-        </Field>
-        <p className="small muted">This is a plan. It isn't added to your résumé or profile as experience.</p>
-      </fieldset>
       <div className="row">
-        <Button variant="primary" disabled={busy || !idea.experiment.trim()} onClick={() => void save(true)}>
-          {company ? "Save company and idea" : "Save opportunity and idea"}
-        </Button>
-        <Button disabled={busy} onClick={() => void save(false)}>
-          {company ? "Save company only" : "Save opportunity only"}
+        <Button variant="primary" disabled={busy} onClick={() => void save()}>
+          {company ? "Save company" : "Save opportunity"}
         </Button>
         <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>Not interested</Button>
       </div>

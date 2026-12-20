@@ -363,3 +363,35 @@ def test_a_stale_role_never_upgrades_a_listed_or_closed_one():
     merged, duplicates = web_search.merge(local, web)
     by_id = {result["id"]: result for result in merged}
     assert duplicates == 2 and by_id["r1"]["opening"] == "listed" and by_id["r2"]["opening"] == "closed"
+
+
+def test_role_requirements_come_only_from_the_roles_own_posting(root):
+    facts = web_search.company_facts(
+        "Company Pay", "https://company-pay.invalid/", [careers_page("company_pay")], FILTERS
+    )
+    posting = facts["roles"][0]["url"]
+    sent = []
+
+    def transport(url, headers, body, timeout):
+        sent.append(body)
+        return 200, {
+            "results": [
+                {
+                    "url": posting,
+                    "text": "Firmware Intern\nAbout us: we use Python.\nQualifications:\nC and Git",
+                },
+                {"url": facts["roles"][1]["url"], "text": "Layout Intern\nWe love Python and KiCad."},
+            ]
+        }
+
+    meter = web_search.Meter(finder.Limits())
+    web_search._read_postings(
+        root, facts, meter=meter, transport=transport, headers={}, markers=[], limits=finder.Limits()
+    )
+    assert meter.usage()["pages"] == 1 and len(sent) == 1
+    first, second = web_search.web_roles(facts)
+    assert (
+        first["requirements_text"].startswith("Qualifications:")
+        and "Python" not in first["requirements_text"]
+    )
+    assert second["requirements_text"] == ""  # no qualifications section: missing, never inferred

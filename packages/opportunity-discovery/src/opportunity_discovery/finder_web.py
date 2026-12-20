@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from student_workspace.state import WorkspaceStateError
 
-from . import finder, ideas, web_search
+from . import finder, ideas, skills, web_search
 from .finder import Filters, Limits, Mode, SearchRequest
 
 
@@ -51,6 +51,11 @@ class SaveBody(Body):
     result_id: str
     idea: ideas.Idea | None = None
     expect_revision: int | None = None
+
+
+class TrackBody(Body):
+    skill: Annotated[str, StringConstraints(max_length=60)]
+    sources: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
 
 
 class IdeaBody(Body):
@@ -180,6 +185,22 @@ def router(root: Path) -> APIRouter:
         )
         finder.write_run(root, run)
         return run
+
+    @api.get("/runs/{run_id}/skills")
+    def run_skills(run_id: str) -> dict[str, Any]:
+        return skills.for_run(root, run_id)
+
+    @api.get("/skills")
+    def tracked_skills() -> list[dict[str, Any]]:
+        return skills.tracked(root)
+
+    @api.post("/skills")
+    def track_skill(body: TrackBody) -> dict[str, Any]:
+        return skills.track(root, body.skill, body.sources)
+
+    @api.post("/skills/remove")
+    def untrack_skill(body: TrackBody) -> list[dict[str, Any]]:
+        return skills.untrack(root, body.skill)
 
     @api.get("/projects")
     def projects() -> list[dict[str, str]]:
