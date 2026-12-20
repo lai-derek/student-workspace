@@ -4,6 +4,7 @@ import { api, type Bullet, type Entry, type Evidence, type ResumeSection, type V
 import { Badge, Button, Field } from "../kit";
 import { formatted } from "../markup";
 import MarkupEditor from "./MarkupEditor";
+import ProjectEvidence from "./ProjectEvidence";
 
 export type Run = (action: () => Promise<Version>) => Promise<void>;
 
@@ -208,6 +209,7 @@ function EntryForm({
 function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: () => void }) {
   const { version, entry, run, selected, onSelect, editingEntry, setEditingEntry } = props;
   const [adding, setAdding] = useState(false);
+  const [evidence, setEvidence] = useState(false);
   const bullets = entry.bullets;
   return (
     <div className={`outline-entry ${entry.hidden ? "hidden-item" : ""}`}>
@@ -233,10 +235,16 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
               <Button size="small" variant="ghost" onClick={() => setAdding(true)}>
                 + Bullet
               </Button>
+              {entry.kind === "project" && (
+                <Button size="small" variant="ghost" aria-expanded={evidence} onClick={() => setEvidence(!evidence)}>
+                  GitHub evidence
+                </Button>
+              )}
             </>
           }
         />
       </div>
+      {evidence && <ProjectEvidence projectId={entry.id} />}
       {editingEntry === entry.id && (
         <EntryForm
           title="Edit entry (changes every resume that uses it)"

@@ -1168,6 +1168,9 @@ def test_tailoring_provider_receives_reader_impact_judgment(root, wire, resume_l
         material = json.loads(request["input"][0]["content"][0]["text"])
         if name == "resume_author":
             authors.append(material)
+            # No approved project evidence exists here, so none reaches the author, and never a link.
+            assert material["project_evidence"] == []
+            assert "never present a target as a result" in instructions
             assert (
                 "Preserve concise accurate ownership, supported results and accepted wording" in instructions
             )
