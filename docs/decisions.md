@@ -7,6 +7,52 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-20: Project ideas only when asked; skills are counted, not suggested
+
+**Problem.** Every search result asked "Could I build that skill into a project?" and the
+Find task offered a project for every gap. That nudged students toward projects they
+hadn't chosen and mixed planning into finding.
+
+**Options.** (1) Keep the prompt on each result. (2) Remove project ideas entirely.
+(3) Count recurring skills locally, let the student track the ones they choose, and keep
+the idea generator behind an explicit Assistant request.
+
+**Choice.** (3). Counts come with their denominator and exclusions, never claim to
+describe the market, and use no AI. A tracked skill never counts as experience or changes
+ranking. Earlier saved ideas stay visible.
+
+**How we'll know.** Students track skills and open their source roles; no idea is created
+without a request.
+
+## 2026-12-20: Public GitHub documentation as approved evidence, not as proof of authorship
+
+**Problem.** Students' best evidence is often in their project READMEs and benchmarks,
+but a repository can't show who did the work, and a timing for one component is easy to
+overstate in a résumé.
+
+**Options.** (1) Clone and analyze repositories. (2) Sign in to GitHub and read commits.
+(3) Read a few public Markdown files the student chooses, pinned to a commit, and require
+the student's approval of each claim.
+
+**Choice.** (3). No sign-in, cloning or code execution; fixed GitHub endpoints only;
+deterministic extraction that marks results as measured, simulated, targeted or
+experimental and keeps caveats. Tailoring sees only approved claims, without links.
+Rejected: AI extraction by default (it can blur a target into a result) and inferring
+credit from commits.
+
+**How we'll know.** Tailored bullets that use project evidence keep their caveats, and
+changed documents are caught by refresh before a claim is reused.
+
+## 2026-12-20: Cross-employer answer reuse deferred
+
+**Problem.** Students answer similar questions for different employers. Offering an
+earlier answer could carry one employer's specifics, private details or an attestation
+into another application.
+
+**Choice.** Not in 1.0. Application fields aren't classified reliably enough to separate
+a general answer from an employer-specific one. Common facts (name, city, links) are
+still reused as before, and nothing else moves between applications.
+
 ## 2026-12-17: The app replays the scout's route and stops before Submit
 
 **Problem.** The scout maps forms that take an Apply click or several steps,
