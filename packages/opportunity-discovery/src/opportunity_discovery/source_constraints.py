@@ -28,47 +28,52 @@ _DEGREES = {
 _TOKEN = r"(?:(" + "|".join(MONTHS) + r"|spring|summer|fall|autumn|winter)\s+(?:of\s+)?)?(20\d{2})"
 
 
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+_ABBREVIATION_END = re.compile(r"\b(?:U\.S|B\.S|B\.A|M\.S|Ph\.D|Dr|Mr|Ms|e\.g|i\.e)\.$", re.I)
+_CLAUSE_BREAK = re.compile(
+    r"\s+(?:but|while|however)\s+(?=(?:a |an )?(?:bachelor|master|PhD|doctoral)\b)|"
+    r";\s*(?=(?:must|bachelor|master|currently|no|travel|hold|possess)\b)",
+    re.I,
+)
+
+
 def source_statements(text: str) -> list[str]:
     """Split prose while retaining degree/country abbreviations and quoted wording."""
     statements: list[str] = []
     for line in text.splitlines():
-        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z])", line.strip())
+        parts = _SENTENCE.split(line.strip())
         pending = ""
         for part in parts:
             pending += part
-            if re.search(r"\b(?:U\.S|B\.S|B\.A|M\.S|Ph\.D|Dr|Mr|Ms|e\.g|i\.e)\.$", pending, re.I):
+            if _ABBREVIATION_END.search(pending):
                 pending += " "
                 continue
             if pending.strip():
-                statements.extend(
-                    re.split(
-                        r"\s+(?:but|while|however)\s+(?=(?:a |an )?(?:bachelor|master|PhD|doctoral)\b)|"
-                        r";\s*(?=(?:must|bachelor|master|currently|no|travel|hold|possess)\b)",
-                        pending.strip(),
-                        flags=re.I,
-                    )
-                )
+                statements.extend(_CLAUSE_BREAK.split(pending.strip()))
             pending = ""
         if pending.strip():
             statements.append(pending.strip())
     return statements
 
 
+_NEGATED = re.compile(
+    r"\bnot\s+(?:(?:strictly|necessarily|a|an)\s+)?(?:required|necessary|mandatory|needed)|"
+    r"\bno\b.{0,60}\b(?:required|necessary|needed)|\bwithout\b.{0,45}\b(?:degree|GPA)",
+    re.I,
+)
+_STILL_REQUIRED = re.compile(r"\b(?:must|required|minimum)\b", re.I)
+_OPTIONAL = re.compile(r"\b(?:preferred|nice.to.have|desirable|desired|bonus|a plus)\b", re.I)
+_MANDATORY = re.compile(r"\b(?:must|required|minimum|at least|eligible|eligibility)\b", re.I)
+
+
 def clause_modality(clause: str, inherited: str = "unspecified") -> str:
     """A negated requirement must never become a mandatory credential."""
-    negation = re.search(
-        r"\bnot\s+(?:(?:strictly|necessarily|a|an)\s+)?(?:required|necessary|mandatory|needed)|"
-        r"\bno\b.{0,60}\b(?:required|necessary|needed)|\bwithout\b.{0,45}\b(?:degree|GPA)",
-        clause,
-        re.I,
-    )
+    negation = _NEGATED.search(clause)
     if negation:
         remainder = clause[: negation.start()] + clause[negation.end() :]
-        return (
-            "unspecified" if re.search(r"\b(?:must|required|minimum)\b", remainder, re.I) else "not-required"
-        )
-    optional = re.search(r"\b(?:preferred|nice.to.have|desirable|desired|bonus|a plus)\b", clause, re.I)
-    mandatory = re.search(r"\b(?:must|required|minimum|at least|eligible|eligibility)\b", clause, re.I)
+        return "unspecified" if _STILL_REQUIRED.search(remainder) else "not-required"
+    optional = _OPTIONAL.search(clause)
+    mandatory = _MANDATORY.search(clause)
     if optional and mandatory:
         return "unspecified"  # Mixed clauses need interpretation, not a hard restriction.
     if optional:

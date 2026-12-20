@@ -881,9 +881,14 @@ def _screening_text(candidate: dict[str, Any]) -> str:
     )
 
 
+@lru_cache(maxsize=512)
+def _interest_pattern(value: str) -> re.Pattern[str]:
+    return re.compile(r"(?<!\w)" + re.escape(value) + r"(?!\w)", re.I)
+
+
 def _matched_interests(text: str, keywords: list[str]) -> list[str]:
     """Configured interests found in the text, in the profile's own order."""
-    return [value for value in keywords if re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.I)]
+    return [value for value in keywords if _interest_pattern(value).search(text)]
 
 
 def _interest_rank(candidate: dict[str, Any], profile: dict[str, Any]) -> int:
@@ -1233,10 +1238,18 @@ def _state(root: Path) -> dict[str, Any]:
     return state
 
 
-def _current(record: dict[str, Any], candidate: dict[str, Any], profile: dict[str, Any]) -> bool:
+def _current(
+    record: dict[str, Any],
+    candidate: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    candidate_hash: str | None = None,
+    profile_hash: str | None = None,
+) -> bool:
     return (
-        record.get("candidate_hash") == candidate_fingerprint(candidate)
-        and record.get("profile_hash") == _hash(profile)
+        record.get("candidate_hash")
+        == (candidate_hash if candidate_hash is not None else candidate_fingerprint(candidate))
+        and record.get("profile_hash") == (profile_hash if profile_hash is not None else _hash(profile))
         and record.get("screening_version") == SCREENING_VERSION
     )
 
@@ -1257,13 +1270,19 @@ def screen_collection(root: Path, manifest_path: Path) -> dict[str, Any]:
     records = dict(state["records"])
     now = datetime.now(UTC).isoformat()
     updated = carried = 0
+    # The profile is hashed once per screening and each posting once, not again inside every check.
+    profile_hash = _hash(profile)
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         previous = records.get(identifier, {})
-        if _current(previous, candidate, profile):
+        candidate_hash = candidate_fingerprint(candidate)
+        if _current(previous, candidate, profile, candidate_hash=candidate_hash, profile_hash=profile_hash):
             carried += 1
             continue
-        records[identifier] = {**previous, **screen_candidate(candidate, profile), "screened_at": now}
+        finding = screen_candidate(
+            candidate, profile, profile_hash=profile_hash, candidate_hash=candidate_hash
+        )
+        records[identifier] = {**previous, **finding, "screened_at": now}
         updated += 1
     document = {**state, "records": records, "generation_id": manifest["generation_id"]}
     if document != state:
