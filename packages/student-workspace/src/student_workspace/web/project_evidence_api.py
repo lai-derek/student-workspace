@@ -43,6 +43,10 @@ class Refresh(Body):
     ref: str = Field(default="HEAD", max_length=200)
 
 
+class Removed(Body):
+    path: str = Field(min_length=1, max_length=300)
+
+
 class Posting(Body):
     text: str = Field(min_length=1, max_length=20_000)
 
@@ -77,6 +81,10 @@ def project_evidence_router(root: Path) -> APIRouter:
     @router.post("/{project_id}/evidence/refresh")
     def refresh(project_id: str, body: Refresh) -> dict[str, Any]:
         return project_evidence.refresh(root, project_id, body.ref)
+
+    @router.post("/{project_id}/evidence/removed")
+    def acknowledge_removed(project_id: str, body: Removed) -> dict[str, Any]:
+        return project_evidence.acknowledge_removed(root, project_id, body.path)
 
     @router.post("/{project_id}/evidence/disconnect")
     def disconnect(project_id: str) -> dict[str, Any]:

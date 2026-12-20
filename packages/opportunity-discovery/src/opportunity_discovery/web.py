@@ -89,6 +89,10 @@ class ReferenceBody(BaseModel):
     notes: str | None = None
 
 
+class DeadlineChoice(BaseModel):
+    choice: str
+
+
 class CollectedBody(BaseModel):
     opportunity_id: str
 
@@ -594,6 +598,10 @@ def router(root: Path) -> APIRouter:
     @api.post("/add/reference")
     def add_reference(body: ReferenceBody) -> dict[str, Any]:
         return elsewhere.add_reference(root, **body.model_dump())
+
+    @api.post("/items/{identifier}/deadline")
+    def resolve_deadline(identifier: str, body: DeadlineChoice) -> dict[str, Any]:
+        return elsewhere.resolve_deadline(root, identifier, body.choice)
 
     @api.post("/elsewhere/shortcuts")
     def shortcuts(body: finder.Filters) -> list[dict[str, Any]]:

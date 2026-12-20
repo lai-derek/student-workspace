@@ -99,3 +99,137 @@ def test_one_requisition_from_two_sites_is_one_role_with_both_origins(root):
     coverage = elsewhere.coverage(root)
     assert coverage["references"] == 2
     assert coverage["references_by_origin"] == {"google-jobs": 2, "wellfound": 1}
+
+
+def _item(root, identifier):
+    """The role as the board shows it after reopening: read back from disk."""
+    from opportunity_discovery.board import _item as board_item
+    from opportunity_discovery.board import applications_of
+
+    return board_item(identifier, board(root)[identifier], applications_of(root))
+
+
+def test_finding_a_saved_role_again_keeps_both_notes_and_fills_the_deadline(root):
+    from student_workspace.applications import list_applications, start_application
+
+    first = elsewhere.add_reference(
+        root,
+        origin="google-jobs",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        notes="Saw it via a friend; ask about the test bench.",
+    )
+    application = start_application(root, opportunity_id=first["opportunity_id"])
+    before = list_applications(root)
+    second = elsewhere.add_reference(
+        root,
+        origin="wellfound",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-04-12",
+        notes="Wellfound lists a referral bonus.",
+    )
+    assert second["status"] == "existing" and second["opportunity_id"] == first["opportunity_id"]
+    assert second["note_saved"] is True and second["deadline"] == "filled"
+    item = _item(root, first["opportunity_id"])
+    assert [o["origin"] for o in item["added"]["origins"]] == ["google-jobs", "wellfound"]
+    texts = [(entry["origin"], entry["text"]) for entry in item["added"]["notes_log"]]
+    assert texts == [
+        ("google-jobs", "Saw it via a friend; ask about the test bench."),
+        ("wellfound", "Wellfound lists a referral bonus."),
+    ]
+    assert item["deadline"]["date"] == "2027-04-12" and item["deadline"]["source"] == "stated"
+    assert item["application"]["application_id"] == application["application_id"]
+    assert list_applications(root) == before  # the separate application record is untouched
+    # The same save again changes nothing and duplicates nothing.
+    saved_board = board(root)
+    again = elsewhere.add_reference(
+        root,
+        origin="wellfound",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-04-12",
+        notes="Wellfound lists a referral bonus.",
+    )
+    assert again["status"] == "existing" and again["note_saved"] is False and again["deadline"] == "same"
+    assert board(root) == saved_board
+
+
+def test_a_different_deadline_waits_for_the_students_choice(root):
+    first = elsewhere.add_reference(
+        root,
+        origin="google-jobs",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-03-01",
+    )
+    identifier = first["opportunity_id"]
+    second = elsewhere.add_reference(
+        root,
+        origin="wellfound",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-04-12",
+        notes="Later date on Wellfound.",
+    )
+    assert second["deadline"] == "conflict"
+    assert second["deadline_conflict"]["current"] == "2027-03-01"
+    assert second["deadline_conflict"]["proposed"] == "2027-04-12"
+    item = _item(root, identifier)
+    assert item["deadline"]["date"] == "2027-03-01"  # never silently overwritten
+    assert item["added"]["deadline_conflict"]["proposed"] == "2027-04-12"
+    assert item["added"]["notes_log"][-1]["text"] == "Later date on Wellfound."  # the note is saved anyway
+    kept = elsewhere.resolve_deadline(root, identifier, "keep")
+    assert kept["deadline"]["date"] == "2027-03-01"
+    assert "deadline_conflict" not in _item(root, identifier)["added"]
+    with pytest.raises(WorkspaceStateError, match="no deadline to choose"):
+        elsewhere.resolve_deadline(root, identifier, "use")
+    elsewhere.add_reference(
+        root,
+        origin="handshake",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-04-20",
+    )
+    used = elsewhere.resolve_deadline(root, identifier, "use")
+    assert used["deadline"]["date"] == "2027-04-20"
+    history = _item(root, identifier)["added"]["deadline_history"]
+    assert [(row["proposed"], row["choice"]) for row in history] == [
+        ("2027-04-12", "keep"),
+        ("2027-04-20", "use"),
+    ]
+    with pytest.raises(WorkspaceStateError, match="keep or use"):
+        elsewhere.resolve_deadline(root, identifier, "both")
+
+
+def test_a_collected_role_not_yet_saved_gets_the_students_details(root, monkeypatch):
+    from opportunity_discovery.models import RawOpportunity
+
+    candidate = adding.normalized(
+        root,
+        RawOpportunity(
+            title="Analog Test Intern", canonical_url=GREENHOUSE, organization="Quiet Oscillator Co"
+        ),
+        single.link_identity(GREENHOUSE),
+    )
+    monkeypatch.setattr(adding, "collected", lambda *_args, **_kwargs: [candidate])
+    result = elsewhere.add_reference(
+        root,
+        origin="wellfound",
+        role="Analog Test Intern",
+        company="Quiet Oscillator Co",
+        link=GREENHOUSE,
+        deadline="2027-04-12",
+        notes="Found the same role on Wellfound.",
+    )
+    assert result["status"] == "added" and result["opportunity_id"] == candidate["opportunity_id"]
+    item = _item(root, result["opportunity_id"])
+    assert item["deadline"]["date"] == "2027-04-12"
+    assert item["added"]["notes_log"][0]["text"] == "Found the same role on Wellfound."
+    assert [o["origin"] for o in item["added"]["origins"]] == ["wellfound"]

@@ -27,6 +27,7 @@ reconciles them, and a failed refresh keeps the last snapshot and its date.
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import re
@@ -311,6 +312,8 @@ def observations(text: str, *, repository: str, commit: str, path: str) -> list[
                 "method": _field(_METHOD, line),
                 "caveats": _field(_CAVEAT, nearby),
                 "scope": section or "unknown",
+                # The lines around it, shown to the student only (never sent to a model).
+                "context": [row.strip()[:400] for row in lines[max(0, number - 3) : number + 1]],
             }
         )
         if len(found) >= MAX_OBSERVATIONS:
@@ -364,7 +367,35 @@ def view(root: Path, project_id: str) -> dict[str, Any]:
     if not project:
         return {"project_id": project_id, "repository": None, "snapshots": [], "claims": {}, "notes": {}}
     claims = {key: {**claim, "usable": _usable(project, claim)} for key, claim in project["claims"].items()}
-    return {**project, "claims": claims}
+    return {**project, "claims": claims, "refresh": _changes(project)}
+
+
+def _changes(project: dict[str, Any]) -> dict[str, Any] | None:
+    """What still needs the student, from the files that are unresolved now.
+
+    `changed` and `deleted` list only files flagged since their last read; reading a file
+    again or acknowledging its deletion takes it off. `last_check` is the last check as it
+    happened, kept separately for the record.
+    """
+    flagged = project.get("upstream_changed", {})
+    last = project.get("refresh")
+    changed = sorted(path for path, row in flagged.items() if not row.get("deleted"))
+    deleted = sorted(path for path, row in flagged.items() if row.get("deleted"))
+    if not (changed or deleted or last):
+        return None
+    status = "changed" if changed or deleted else (last or {}).get("status", "unchanged")
+    if status == "changed" and not (changed or deleted):
+        status = "unchanged"  # everything the last check found has been read again since
+    result: dict[str, Any] = {
+        "status": status,
+        "changed": changed,
+        "deleted": deleted,
+        "at": (last or {}).get("at"),
+        "last_check": last,
+    }
+    if (last or {}).get("status") == "failed":
+        result["detail"] = last["detail"]  # type: ignore[index]
+    return result
 
 
 def capture(
@@ -411,6 +442,12 @@ def capture(
         )
     with workspace_lock(root, LOCK):
         data = _load(root)
+        existing = data["projects"].get(project_id) or {}
+        kept = {row["path"] for row in existing.get("snapshots", [])}
+        if len(kept | set(chosen)) > MAX_FILES:
+            raise WorkspaceStateError(
+                f"A project can keep at most {MAX_FILES} documents. Acknowledge a removed one first."
+            )
         project = data["projects"].setdefault(
             project_id,
             {
@@ -480,6 +517,7 @@ def _reconcile(project: dict[str, Any], snapshot: dict[str, Any], now: str) -> N
     current = {observation["id"]: observation for observation in snapshot["observations"]}
     stale: set[str] = set()
     gone: set[str] = set()
+    before: dict[str, dict[str, Any]] = {}
     for claim in project["claims"].values():
         if claim["path"] != path:
             continue
@@ -490,6 +528,7 @@ def _reconcile(project: dict[str, Any], snapshot: dict[str, Any], now: str) -> N
                 gone.add(claim["id"])
             continue
         earlier = claim["observation"]
+        before[claim["id"]] = earlier
         claim["observation"] = observation
         returned = claim.pop("obsolete", False)
         changed = returned or any(earlier.get(key) != observation.get(key) for key in _ESSENTIAL)
@@ -497,6 +536,10 @@ def _reconcile(project: dict[str, Any], snapshot: dict[str, Any], now: str) -> N
             stale.add(claim["id"])
     _invalidate(project, gone, "no longer in the document", now)
     _invalidate(project, stale, "the document changed around it", now)
+    for claim_id in stale:
+        claim = project["claims"][claim_id]
+        claim["changed_from"] = _differences(before[claim_id], claim["observation"])
+    new_ids = [o["id"] for o in snapshot["observations"] if o["id"] not in project["claims"]]
     for observation in snapshot["observations"]:
         project["claims"].setdefault(
             observation["id"],
@@ -509,6 +552,42 @@ def _reconcile(project: dict[str, Any], snapshot: dict[str, Any], now: str) -> N
                 "updated_at": now,
             },
         )
+    _pair_replacements(project, [project["claims"][i] for i in gone], [project["claims"][i] for i in new_ids])
+
+
+def _differences(earlier: dict[str, Any], later: dict[str, Any]) -> dict[str, list[str]]:
+    """What changed between two readings of a statement: text, result, units, baseline, caveats..."""
+    return {
+        key: [str(earlier.get(key)), str(later.get(key))]
+        for key in _ESSENTIAL
+        if earlier and earlier.get(key) != later.get(key)
+    }
+
+
+def _pair_replacements(
+    project: dict[str, Any], gone: list[dict[str, Any]], new: list[dict[str, Any]]
+) -> None:
+    """Link a statement that disappeared to the new one most like it in the same section.
+
+    This only helps the student see what changed (for example 2.4 ms became 2.1 ms); the new
+    statement still starts as a proposal and nothing is carried over from the old decision.
+    """
+    taken: set[str] = set()
+    for old in gone:
+        before = old["observation"]
+        best, score = None, 0.0
+        for claim in new:
+            after = claim["observation"]
+            if claim["id"] in taken or after.get("section") != before.get("section"):
+                continue
+            ratio = difflib.SequenceMatcher(None, before.get("text", ""), after.get("text", "")).ratio()
+            if ratio > score:
+                best, score = claim, ratio
+        if best is not None and score >= 0.6:
+            taken.add(best["id"])
+            best["replaces"] = old["id"]
+            best["changed_from"] = _differences(before, best["observation"])
+            old["replaced_by"] = best["id"]
 
 
 def _usable(project: dict[str, Any], claim: dict[str, Any]) -> bool:
@@ -539,15 +618,17 @@ def decide(
             raise WorkspaceStateError(
                 "The document changed or no longer says this. Read the changed file again before using it."
             )
+        if decision == "corrected" and (not text or not text.strip() or len(text) > 400):
+            raise WorkspaceStateError("Write the corrected claim in at most 400 characters.")
+        if claim["status"] == decision and (decision != "corrected" or claim["text"] == (text or "").strip()):
+            return claim  # the same decision again, as on a retry: nothing new to write or undo
         token = secrets.token_hex(8)
         project.setdefault("history", []).append(
             {"token": token, "claim_id": claim_id, "previous": {k: claim.get(k) for k in ("status", "text")}}
         )
         project["history"] = project["history"][-50:]
         if decision == "corrected":
-            if not text or not text.strip() or len(text) > 400:
-                raise WorkspaceStateError("Write the corrected claim in at most 400 characters.")
-            claim["text"] = text.strip()
+            claim["text"] = (text or "").strip()
         claim["status"] = decision
         claim["updated_at"] = utc_now()
         claim["undo"] = token
@@ -659,7 +740,37 @@ def refresh(
             "at": utc_now(),
         }
         _save(root, data)
-    return project["refresh"]
+    return _changes(project) or project["refresh"]
+
+
+def acknowledge_removed(root: Path, project_id: str, path: str) -> dict[str, Any]:
+    """The student accepts that a file is gone from the repository.
+
+    Its claims stay withheld and on record (they can only be rejected), and the copy read
+    earlier stays in the source registry for inspection; the file no longer needs attention
+    and no longer counts toward the document limit.
+    """
+    with workspace_lock(root, LOCK):
+        data = _load(root)
+        project = data["projects"].get(project_id)
+        flag = (project or {}).get("upstream_changed", {}).get(path)
+        if project is None or not flag or not flag.get("deleted"):
+            raise WorkspaceStateError("That file isn't marked as removed. Check for changes first.")
+        now = utc_now()
+        snapshot = next((row for row in project["snapshots"] if row["path"] == path), None)
+        if snapshot is not None:
+            project["snapshots"] = [row for row in project["snapshots"] if row["path"] != path]
+            project.setdefault("retired", []).append(
+                {key: snapshot[key] for key in ("path", "commit", "sha256", "stored_path", "retrieved_at")}
+                | {"removed_at": flag.get("commit"), "acknowledged_at": now}
+            )
+        gone = {claim["id"] for claim in project["claims"].values() if claim["path"] == path}
+        for claim_id in gone:
+            project["claims"][claim_id]["obsolete"] = True
+        _invalidate(project, gone, "the file was removed from the repository", now)
+        project["upstream_changed"].pop(path, None)
+        _save(root, data)
+    return view(root, project_id)
 
 
 def disconnect(root: Path, project_id: str) -> dict[str, Any]:
