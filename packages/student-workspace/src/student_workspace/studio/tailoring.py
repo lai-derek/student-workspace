@@ -214,6 +214,7 @@ def _source(version: dict[str, Any], library: list[dict[str, Any]]) -> dict[str,
         "notes": notes,
         "library": extras,
         "hidden_notes": hidden_notes - visible_notes,
+        "hidden_entries": hidden_entries,
     }
 
 
@@ -741,7 +742,10 @@ def tailor(
         # Links stay out of the model's material; the student sees them in review.
         from .. import project_evidence
 
-        project_claims = project_evidence.for_posting(root, posting, limit=5)
+        # A project the student hid in the starter, or under a hidden section, gives no evidence.
+        project_claims = project_evidence.for_posting(
+            root, posting, limit=5, hidden=set(source["hidden_entries"])
+        )
         project_material = [
             {key: row[key] for key in ("claim_id", "project", "text", "kind", "caveats", "scope")}
             for row in project_claims

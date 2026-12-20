@@ -405,3 +405,60 @@ def test_closed_loop_work_is_not_a_closed_role():
         "careers",
     )
     assert web_search.roles_on(page)[0]["closed"] is False
+
+
+def lever(text):
+    return Page("https://jobs.lever.co/example", "ok", text, kind="careers")
+
+
+@pytest.mark.parametrize(
+    ("text", "closed"),
+    [
+        ("Software Engineer\nClosed", {"Software Engineer": True}),
+        ("Careers\nSoftware Engineer\nOpen until filled", {"Software Engineer": False}),
+        (
+            "Careers\nSoftware Engineer\nHardware Engineer\nClosed",
+            {"Software Engineer": False, "Hardware Engineer": True},
+        ),
+        ("Careers\nTest Engineer\nThis position has been filled", {"Test Engineer": True}),
+        ("Careers\nTest Engineer\nApply until filled · Pasadena", {"Test Engineer": False}),
+    ],
+)
+def test_each_role_gets_its_own_status(text, closed):
+    roles = web_search.roles_on(lever(text))
+    assert {role["title"]: role["closed"] for role in roles} == closed
+
+
+def test_company_status_follows_its_own_roles():
+    only_closed = web_search.company_facts(
+        "Lever Co", "https://example.invalid/", [lever("Software Engineer\nClosed")], FILTERS
+    )
+    assert only_closed["opening"] == "no-opening-found" and only_closed["opening_reason"] == "closed-only"
+    assert only_closed["roles"] == [] and web_search.web_roles(only_closed) == []
+    mixed = web_search.company_facts(
+        "Lever Co",
+        "https://example.invalid/",
+        [lever("Careers\nSoftware Engineer\nHardware Engineer\nClosed")],
+        FILTERS,
+    )
+    assert [role["title"] for role in mixed["roles"]] == ["Software Engineer"]
+    assert [role["title"] for role in mixed["closed_roles"]] == ["Hardware Engineer"]
+    open_until = web_search.company_facts(
+        "Lever Co",
+        "https://example.invalid/",
+        [lever("Careers\nSoftware Engineer\nOpen until filled")],
+        FILTERS,
+    )
+    assert open_until["opening"] == "verified-opening"
+
+
+def test_requisition_numbers_stay_with_their_own_role():
+    text = (
+        "Careers\nHardware Intern\nReq ID: HW-1041\nHardware Intern\nClosed\nReq ID: HW-1042\nLayout Intern"
+    )
+    roles = {(r["title"], r["requisition"]): r["closed"] for r in web_search.roles_on(lever(text))}
+    assert roles == {
+        ("Hardware Intern", "HW-1041"): False,
+        ("Hardware Intern", "HW-1042"): True,
+        ("Layout Intern", None): False,
+    }
