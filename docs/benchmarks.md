@@ -268,6 +268,33 @@ met here: a refresh with nothing changed still reads and validates the whole scr
 file (about 105 ms). That was left alone, because skipping the validation would trade
 safety for speed.
 
+### Refresh with nothing changed (2026-12-21)
+
+A refresh now first hashes the exact bytes the last full screening read: the export
+manifest, its candidates file (also checked against the manifest's own hash), the board,
+the screening profile, `screening.json`, and the screening code itself, together with
+`SCREENING_VERSION`. When every hash matches what the last full screening validated and
+wrote (kept in `screening-check.json`), the refresh returns the same counts without
+parsing or re-validating anything. Any changed byte, including a hand edit to
+`screening.json`, runs the full screening and its validation as before, so validation
+safety is unchanged.
+
+Same machine and command; before is 4dd4ad8, medians in milliseconds.
+
+| Postings | Workload | Before | After |
+| --- | --- | --- | --- |
+| 1,000 | Refresh, nothing changed | not measured | 2.17 |
+| 5,000 | Refresh, nothing changed | 148.69 | 7.54 |
+| 5,000 | Screen a new collection | 1011.94 | 900.87 |
+| 5,000 | Refresh, 1% of postings changed | 208.11 | 209.62 |
+| 5,000 | Refresh after a profile change | 1046.11 | 989.75 |
+| 10,000 | Refresh, nothing changed | not measured | 14.39 |
+
+This run's 5,000-posting "before" (149 ms) is slower than the 105 ms recorded above, which
+is run-to-run and machine variation on shared cloud hardware. The 25 ms goal for an
+unchanged refresh is met here; it is not yet measured on native Windows. The other
+workloads were not changed.
+
 ## Local evidence search (held-out set)
 
 `python scripts/benchmark_search.py --data scripts/search_benchmark_heldout.json` on the same
@@ -283,3 +310,28 @@ download and was not run.
 
 Keyword search finds exact wording and never presents a superseded note as current, but it
 misses most paraphrases and returns something for 3 of 8 questions it can't answer.
+
+### With related-word expansion (2026-12-21)
+
+Keyword search now widens a question with related everyday words from a small local
+thesaurus (`student_workspace/search_terms.py`), so "how much will it cost?" also finds a
+note about fees and tuition. Passages that contain all of the student's own words still
+rank first. It runs on this computer, needs no model or download, and sends nothing
+anywhere.
+
+| Queries | Count | First, before | First, after | First 5, before | First 5, after |
+| --- | --- | --- | --- | --- | --- |
+| exact | 8 | 8 | 8 | 8 | 8 |
+| paraphrase | 24 | 1 | 1 | 4 | 9 |
+| superseded | 4 | 2 | 1 | 3 | 3 |
+| missing (should find nothing) | 8 | 3 returned something | 3 returned something | - | - |
+
+Old shown as current stayed at 0. The held-out set was run once after the change and its
+questions were not read, so the thesaurus was not fitted to it. On the development set
+(`scripts/search_benchmark.json`), which was used to choose the word groups and so
+overstates the gain, paraphrases found first went from 4 to 13 of 16 and in the first five
+from 6 to 14.
+
+Paraphrase recall is still well short of good: the right file comes first for only 1 of
+24 held-out paraphrases. One superseded question lost its first-place answer. Closing the
+rest of the gap likely needs the optional embedding search, which was not run here.
