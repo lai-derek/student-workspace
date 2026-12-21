@@ -418,6 +418,7 @@ export default function Studio() {
               onSelect={onPreviewSelect}
               onEdit={onPreviewEdit}
               onError={onPreviewError}
+              stale={previewLoading}
               renderEditor={(id) => {
                 const bullet = findBullet(version, id);
                 return bullet ? (
