@@ -458,6 +458,7 @@ function fieldNotes(field: FormMapField): string {
   const notes: string[] = [];
   if (field.upload) notes.push(`Upload: ${UPLOAD_KIND[field.upload] ?? "file"}`);
   else if (field.consent) notes.push("Consent");
+  else if (field.type === "checkbox_group") notes.push("Select all that apply");
   else if (field.type) notes.push(field.type.replace("select-one", "choice").replace("select-multiple", "choices"));
   if (field.options.length) notes.push(`Options: ${field.options.join(", ")}`);
   if (field.max_words) notes.push(`up to ${field.max_words} words`);

@@ -69,6 +69,23 @@ interface BrowserRun {
   draft?: DraftView;
 }
 const manual = "[fill this in yourself]";
+// The answers the application browser reads as a checked box.
+const CHECKED = new Set(["check", "true", "yes", "on", "1"]);
+
+/** The boxes of one "select all that apply" group, in the form's order. */
+function groupMembers(fields: FormField[], key: string): FormField[] {
+  return fields
+    .filter((field) => field.group?.key === key)
+    .sort((a, b) => (a.group?.position ?? 0) - (b.group?.position ?? 0));
+}
+
+/** Whether a group's answers choose something: a checked box, or filling it in yourself. */
+function groupChosen(members: FormField[], answer: (field: FormField) => string): boolean {
+  return members.some((field) => {
+    const value = answer(field);
+    return value === manual || CHECKED.has(value.toLowerCase());
+  });
+}
 
 function isAllowedDraftField(field: FormField): boolean {
   return !field.attestation && !field.private && !field.never_held && !field.agreement && !field.voluntary && !field.student_only;
@@ -859,8 +876,19 @@ export default function DraftApplication({
       asked.add(fieldId);
       blockers.push(`Answer "${question.label}" — preparation is waiting for you.`);
     }
+    const askedGroups = new Set<string>();
     for (const field of current.fields) {
       if (!field.required || field.hidden || field.offscreen || field.disabled || field.voluntary || field.never_held) {
+        continue;
+      }
+      if (field.group) {
+        // A "select all that apply" question is one answer: at least one box, as the server counts it.
+        if (askedGroups.has(field.group.key)) continue;
+        askedGroups.add(field.group.key);
+        const members = groupMembers(current.fields, field.group.key);
+        if (!groupChosen(members, (item) => edits[item.id] ?? current.answers[item.id] ?? "")) {
+          blockers.push(`Answer "${field.group.question || field.label}" (choose at least one, or fill it in yourself).`);
+        }
         continue;
       }
       if (field.kind === "file") {
@@ -1271,33 +1299,90 @@ export default function DraftApplication({
             // Unresolved required questions first, written answers always editable, and the
             // completed ordinary answers folded into one list.
             const answerOf = (field: FormField) => edits[field.id] ?? current.answers[field.id] ?? "";
+            // A "select all that apply" group is one question, shown at its first box, with its
+            // "Other" text box inside it.
+            const groupKeys = new Set(current.fields.flatMap((field) => (field.group ? [field.group.key] : [])));
+            const leads = new Set(
+              [...groupKeys].map((key) => groupMembers(current.fields, key).find((field) => !unavailable(field))?.id),
+            );
+            const units = current.fields.filter((field) =>
+              field.group ? leads.has(field.id) : !(field.group_other && groupKeys.has(field.group_other)));
+            const unitAnswered = (field: FormField) =>
+              field.group ? groupChosen(groupMembers(current.fields, field.group.key), answerOf) : !!answerOf(field);
+            const savedAnswered = (field: FormField) =>
+              field.group
+                ? groupChosen(groupMembers(current.fields, field.group.key), (item) => current.answers[item.id] ?? "")
+                : !!current.answers[field.id];
+            const unitRequired = (field: FormField) =>
+              field.group ? groupMembers(current.fields, field.group.key).some((item) => item.required) : field.required;
+            const renderGroup = (lead: FormField) => {
+              const group = lead.group!;
+              const members = groupMembers(current.fields, group.key).filter((field) => !unavailable(field));
+              const myself = members.length > 0 && members.every((field) => answerOf(field) === manual);
+              const checked = (field: FormField) => CHECKED.has(answerOf(field).toLowerCase());
+              // Every box gets an explicit answer, so the application browser checks exactly the chosen ones.
+              const choose = (target: FormField | null, on: boolean) => {
+                for (const field of members) {
+                  const value = target === null
+                    ? (on ? manual : "Leave unchecked")
+                    : (field.id === target.id ? on : checked(field)) ? "Check" : "Leave unchecked";
+                  updateFieldEdit(field, value);
+                }
+              };
+              const other = current.fields.find((field) => field.group_other === group.key);
+              const question = group.question || lead.label;
+              return (
+                <section key={group.key} className="comment">
+                  <div className="row">
+                    {unitRequired(lead) && <Badge tone="neutral">Required</Badge>}
+                    {!!lead.step && <Badge tone="neutral">{"Page " + lead.step}</Badge>}
+                  </div>
+                  <fieldset className="checkbox-group">
+                    <legend>{question}</legend>
+                    <p className="small muted">Select all that apply.</p>
+                    {members.map((field) => (
+                      <label key={field.id} className="checkbox-option">
+                        <input type="checkbox" checked={checked(field)} disabled={myself}
+                          onChange={(event) => choose(field, event.target.checked)} /> {field.choice || field.label}
+                      </label>
+                    ))}
+                    <label className="checkbox-option small muted">
+                      <input type="checkbox" checked={myself} onChange={(event) => choose(null, event.target.checked)} />{" "}
+                      Fill this in myself in the application browser
+                    </label>
+                  </fieldset>
+                  {other && !unavailable(other) && renderField(other)}
+                </section>
+              );
+            };
+            const renderUnit = (field: FormField) => (field.group ? renderGroup(field) : renderField(field));
             // A question listed under Needs your input stays there while this page is open, so
             // answering it never moves or remounts the field mid-keystroke.
             if (stickyNeeds.current.app !== applicationId) stickyNeeds.current = { app: applicationId, ids: new Set() };
-            for (const field of current.fields) {
-              if (field.required && !unavailable(field) && field.kind !== "file" && !field.student_only &&
-                !current.answers[field.id]) stickyNeeds.current.ids.add(field.id);
+            for (const field of units) {
+              if (unitRequired(field) && !unavailable(field) && field.kind !== "file" && !field.student_only &&
+                !savedAnswered(field)) stickyNeeds.current.ids.add(field.id);
             }
-            const needs = current.fields.filter((field) => stickyNeeds.current.ids.has(field.id) && !unavailable(field));
-            const open = needs.filter((field) => !answerOf(field)).length;
-            const essays = current.fields.filter((field) => !needs.includes(field) && isEssay(field) && !unavailable(field));
-            const completed = current.fields.filter((field) => !needs.includes(field) && !essays.includes(field) &&
-              !!answerOf(field) && !field.attestation);
-            const rest = current.fields.filter((field) => !needs.includes(field) && !essays.includes(field) && !completed.includes(field));
+            const needs = units.filter((field) => stickyNeeds.current.ids.has(field.id) && !unavailable(field));
+            const open = needs.filter((field) => !unitAnswered(field)).length;
+            const essays = units.filter((field) => !needs.includes(field) && isEssay(field) && !unavailable(field));
+            const completed = units.filter((field) => !needs.includes(field) && !essays.includes(field) &&
+              unitAnswered(field) && !field.attestation);
+            const rest = units.filter((field) => !needs.includes(field) && !essays.includes(field) && !completed.includes(field));
             return (
               <>
                 {needs.length > 0 && (
                   <section id="needs-input" aria-label="Needs your input" className="needs-input">
                     <h3>Needs your input {open > 0 ? <Badge tone="warning">{open}</Badge> : <Badge tone="ok">Done</Badge>}</h3>
-                    {needs.map(renderField)}
+                    {needs.map(renderUnit)}
                   </section>
                 )}
-                {essays.map(renderField)}
-                {rest.map(renderField)}
+                {essays.map(renderUnit)}
+                {rest.map(renderUnit)}
                 {completed.length > 0 && (
                   <details className="completed-answers">
                     <summary>{completed.length} completed {completed.length === 1 ? "answer" : "answers"}</summary>
-                    {completed.map(renderField)}
+                    {completed.map(renderUnit)}
                   </details>
                 )}
               </>
