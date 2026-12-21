@@ -57,8 +57,14 @@ it("shows the changed words, evidence, conflict and page count, and saves a choi
       </Routes>
     </MemoryRouter>,
   );
-  expect((await screen.findByText(/that logs 40 readings/)).tagName).toBe("INS");
+  // The proposed wording reads first and plain; the word changes and the original follow.
+  const proposed = await screen.findByText("Built a rig that logs 40 readings a second.");
+  expect(proposed.closest(".change-proposed")).toBeTruthy();
+  expect(screen.getByText(/that logs 40 readings/, { selector: "ins" })).toBeTruthy();
   expect(screen.getByText("bigger").tagName).toBe("DEL");
+  const original = screen.getByText("Built a bigger rig.");
+  expect(original.closest("details")?.open).toBe(false);
+  expect(proposed.compareDocumentPosition(original) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByText(/changed after the request/)).toBeTruthy();
   expect(screen.getByText("cited by agent")).toBeTruthy();
   expect(screen.getByText("not given to the agent")).toBeTruthy();
@@ -118,6 +124,10 @@ it("shows checks and comments, and accepts a suggestion as a new revision", asyn
   );
   expect(await screen.findByText(/placeholder "TODO"/)).toBeTruthy();
   expect(screen.getByText(/outdated/)).toBeTruthy();
+  const suggestion = screen.getByText("I built a rig that logs data.");
+  const quote = screen.getByText("I built a rig.", { selector: "blockquote" });
+  expect(suggestion.compareDocumentPosition(quote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(quote.closest("details")?.open).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Accept as a new revision" }));
   await waitFor(() => expect(choose).toHaveBeenCalled());
   expect(choose.mock.calls[0][1]).toMatchObject({ key: "comment:0:abc", choice: "accept" });
