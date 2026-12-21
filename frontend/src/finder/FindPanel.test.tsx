@@ -38,7 +38,7 @@ const run = (status: Run["status"], results: Result[]): Run => ({
   results, explanation: null, usage: { searches: 0, pages: 0, calls: 0 },
 });
 const settings = { external_search: true, configured: true, provider: "Exa", price_note: "No price shown." };
-const estimate = { queries: ["analog engineering company Los Angeles"], searches: 1, results_per_search: 10, companies_read: 10, pages_per_company: 6, most_calls: 71, sent: "Only the queries above.", price: null, price_note: "No price shown." };
+const interpret = () => ({ filters, origins: { location: "request", interests: "profile" }, notes: ['"this summer" read as Summer 2027.'], question: null, settings });
 
 let calls: { url: string; body: unknown }[] = [];
 function stub(handlers: Record<string, (body: unknown) => unknown>) {
@@ -65,32 +65,32 @@ function view(node: React.ReactNode) {
   return render(<MemoryRouter>{node}</MemoryRouter>);
 }
 
-it("keeps one run across Outreach, the Assistant and Opportunities, with no repeated start", async () => {
+it("keeps one run across Outreach, the Assistant and Opportunities, with no repeated start and no preflight", async () => {
   let polls = 0;
+  const running = (): Run => ({ ...run("running", []), progress: [{ at: "", text: "Searching the web for “analog company Los Angeles”" }], trail: [{ at: "t1", action: "search", target: "analog company Los Angeles", status: "ok" }] });
   stub({
     "/finder/settings": () => settings,
-    "/finder/interpret": () => ({ filters, origins: { location: "request", interests: "profile" }, notes: ['"this summer" read as Summer 2027.'], question: null, estimate, settings }),
-    "/finder/estimate": () => estimate,
-    "/finder/runs": () => run("running", []),
-    "/finder/runs/find_0123456789abcdef": () => (++polls < 3 ? run("running", []) : run("done", [role, company])),
+    "/finder/interpret": interpret,
+    "/finder/runs": () => running(),
+    "/finder/runs/find_0123456789abcdef": () => (++polls < 3 ? running() : run("done", [role, company])),
     "/finder/projects": () => [],
   });
   const first = view(<FindPanel companiesOnly />);
   fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog companies near Los Angeles" } });
-  fireEvent.click(screen.getByRole("button", { name: "Read my request" }));
+  const find = screen.getByRole("button", { name: "Find" });
+  fireEvent.click(find);
+  fireEvent.click(find); // a double click starts one search
   expect(await screen.findByText('"this summer" read as Summer 2027.')).toBeTruthy();
+  // The fields are chips the student can correct, labeled with where they came from.
   expect((screen.getByLabelText(/^Location/) as HTMLInputElement).value).toBe("Los Angeles");
-  expect(screen.getByText("From your request")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText(/Also search the web/));
-  expect(await screen.findByLabelText("What web search sends")).toBeTruthy();
-  expect(screen.getByText(/“analog engineering company Los Angeles”/)).toBeTruthy();
-  const search = screen.getByRole("button", { name: "Search" });
-  fireEvent.click(search);
-  fireEvent.click(search); // a double click starts one search
-  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/finder/runs"))).toBe(true));
+  expect(screen.getByText("from your request")).toBeTruthy();
+  // Nothing to approve: each query shows as it's sent, with no preflight.
+  expect(await screen.findByText("Sent “analog company Los Angeles”")).toBeTruthy();
+  expect(screen.queryByLabelText("What web search sends")).toBeNull();
   const starts = calls.filter((call) => call.url.endsWith("/finder/runs"));
   expect(starts).toHaveLength(1);
   expect((starts[0].body as { filters: Filters }).filters.kinds).toEqual(["company"]);
+  expect(calls.some((call) => call.url.endsWith("/estimate"))).toBe(false);
   first.unmount(); // the student moves to another tab while it runs
   view(<CurrentSearch />);
   expect(await screen.findByText(/Finished · 2 found/)).toBeTruthy();
@@ -101,9 +101,30 @@ it("keeps one run across Outreach, the Assistant and Opportunities, with no repe
   expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(1);
 });
 
+it("asks one question instead of a blank search, then searches the corrected fields", async () => {
+  stub({
+    "/finder/settings": () => ({ ...settings, configured: false }),
+    "/finder/interpret": () => ({ ...interpret(), filters: { ...filters, location: "California" }, question: "Los Angeles area, San Diego, the Bay Area, or anywhere in California?" }),
+    "/finder/runs": () => run("done", []),
+  });
+  view(<FindPanel />);
+  expect(await screen.findByText(/add an Exa key in/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog internships in California" } });
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  expect(await screen.findByText(/Los Angeles area, San Diego, the Bay Area/)).toBeTruthy();
+  expect(calls.some((call) => call.url.endsWith("/finder/runs"))).toBe(false);
+  fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "Los Angeles" } });
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/finder/runs"))).toBe(true));
+  const body = calls.find((call) => call.url.endsWith("/finder/runs"))!.body as { filters: Filters };
+  expect(body.filters.location).toBe("Los Angeles");
+  expect(calls.filter((call) => call.url.endsWith("/interpret"))).toHaveLength(1);
+});
+
 it("saves a role and a company with no project prompt, and shows where each went", async () => {
   stub({
     "/finder/settings": () => settings,
+    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, company]),
     "/finder/skills": () => [],
     "/finder/saved": (body) => {
@@ -121,7 +142,7 @@ it("saves a role and a company with no project prompt, and shows where each went
     },
   });
   view(<FindPanel />);
-  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
   const open = await screen.findByRole("button", { name: /Analog Hardware Intern/ });
   fireEvent.click(open);
   expect(screen.getAllByText("No evidence yet", { exact: false }).length).toBeGreaterThan(0);
@@ -149,6 +170,7 @@ it("shows recurring skills with their denominator, filters to their roles and tr
   let tracked: unknown[] = [];
   stub({
     "/finder/settings": () => settings,
+    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, second, company]),
     [`/runs/${run("done", []).id}/skills`]: () => ({
       run_id: "x", roles: 3, usable: 3, excluded: { prospect: 1, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },
@@ -158,7 +180,7 @@ it("shows recurring skills with their denominator, filters to their roles and tr
     "/finder/skills": (body) => (body ? (tracked = [{ skill: "Python", added_at: "", sources: python.sources }])[0] : tracked),
   });
   view(<FindPanel />);
-  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
   fireEvent.click(await screen.findByRole("button", { name: "Python · 2 of 3 roles" }));
   expect(screen.getByText(/3 of 3 roles state their requirements/)).toBeTruthy();
   expect(screen.getByText(/1 companies without a posting/)).toBeTruthy();
@@ -173,16 +195,15 @@ it("shows recurring skills with their denominator, filters to their roles and tr
   expect(calls.some((call) => call.url.endsWith("/propose"))).toBe(false);
 });
 
-it("explains a connection failure and keeps the filters", async () => {
+it("explains a connection failure and keeps the request", async () => {
   stub({
     "/finder/settings": () => ({ ...settings, configured: false }),
     "/finder/interpret": () => Response.json({ detail: "The app couldn't be reached." }, { status: 503 }),
   });
   view(<FindPanel />);
-  expect(await screen.findByText(/needs an Exa key/)).toBeTruthy();
-  expect((screen.getByLabelText(/Also search the web/) as HTMLInputElement).disabled).toBe(true);
+  expect(await screen.findByText(/add an Exa key in/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog work" } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read my request" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Find" })); });
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect((screen.getByLabelText("What are you looking for?") as HTMLTextAreaElement).value).toBe("analog work");
 });
@@ -204,6 +225,7 @@ it("keeps general mentions apart, says when evidence is missing and labels the w
   };
   stub({
     "/finder/settings": () => settings,
+    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, second, third]),
     [`/runs/${run("done", []).id}/skills`]: () => ({
       run_id: "x", roles: 3, usable: 3, excluded: { prospect: 0, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },
@@ -213,7 +235,7 @@ it("keeps general mentions apart, says when evidence is missing and labels the w
     "/finder/skills": () => [],
   });
   view(<FindPanel />);
-  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
   fireEvent.click(await screen.findByRole("button", { name: "Verilog · 2 of 3 roles" }));
   expect(screen.getByText(/Required in 2, preferred in 0 of these 3 roles, and only mentioned in the description of 1 more/)).toBeTruthy();
   expect(screen.getByText(/Not enough evidence yet/)).toBeTruthy();
