@@ -453,9 +453,11 @@ export function normalizeFailure(raw: unknown): Failure | null {
 /** What the scout mapped of an application's form: its steps and fields in plain terms. */
 export interface FormMapField {
   label: string;
+  /** "checkbox_group" for a "select all that apply" question, with the form's own options. */
   type: string;
   required: boolean;
   options: string[];
+  multiple?: boolean;
   description: string;
   max_length: number | null;
   max_words: number | null;
@@ -633,6 +635,20 @@ export interface DraftingFormField {
   agreement?: boolean;
   private: string | null;
   labelled_by_ai?: boolean;
+  /** One box of a "select all that apply" group: the form's own question, labels and order. */
+  group?: DraftingCheckboxGroup;
+  /** This box's own option label, without the group's question. */
+  choice?: string;
+  /** The key of the group whose "Other" choice this text box belongs to. */
+  group_other?: string;
+}
+
+export interface DraftingCheckboxGroup {
+  key: string;
+  question: string;
+  options: string[];
+  multiple: boolean;
+  position: number;
 }
 
 export interface DraftingAttachment {
