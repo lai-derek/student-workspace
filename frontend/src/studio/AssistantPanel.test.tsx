@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type AssistantEditResult, type BulletEdit, type Preview, type Version } from "../api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  api,
+  type AssistantEditResult,
+  type BulletEdit,
+  type ChatConversation,
+  type ChatTurn,
+  type Preview,
+  type Version,
+} from "../api";
 import Studio from "../pages/Studio";
 
 vi.mock("./PdfPreview", () => ({
@@ -108,7 +116,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const emptyChat = (id = "ver_1"): ChatConversation => ({ version_id: id, protected: null, turns: [], can_undo: false });
+
 describe("Studio assistant", () => {
+  beforeEach(() => {
+    vi.spyOn(api, "chat").mockImplementation((id) => Promise.resolve(emptyChat(id)));
+  });
+
   it("edits only the requested bullet, shows its source, compares and undoes", async () => {
     const manual = "Built an offline form used by three field teams.";
     const start = makeVersion(manual, edit.before_text);
@@ -251,5 +265,193 @@ describe("Studio assistant", () => {
     await new Promise((done) => setTimeout(done, 0));
     expect(within(chips).queryByText(/Test report/)).toBeNull();
     expect(within(chips).getByText(/Source: Station log/)).toBeTruthy();
+  });
+});
+
+const SHORT = "Tested sync on 50 devices.";
+
+function chatTurn(status: "applied" | "undone"): ChatTurn {
+  return {
+    id: "turn_1",
+    created_at: "2026-12-16T00:00:02Z",
+    request: "Shorten the Field Survey App bullets",
+    reply: "I shortened the testing bullet; the scheduler figure isn't in your material, so I left it.",
+    notes: [],
+    changes: [
+      {
+        id: "chg_1",
+        op: "rewrite",
+        target: "bul_b",
+        label: "Field Survey App: Tested the sync service with volunteers.",
+        before: "Tested the sync service with volunteers.",
+        after: SHORT,
+        why: "Shorter.",
+        sources: [],
+        status,
+        reason: "",
+      },
+      {
+        id: "chg_2",
+        op: "rewrite",
+        target: "bul_a",
+        label: "Field Survey App: Built an offline form.",
+        before: "Built an offline form.",
+        after: null,
+        why: "",
+        sources: [],
+        status: "not_applied",
+        reason: "The wording adds a figure (90) that isn't in your résumé library, approved project evidence or profile, so it was not applied.",
+      },
+    ],
+    can_undo: status === "applied",
+  };
+}
+
+function renderStudio(path = "/resumes/ver_1") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/resumes/:versionId" element={<Studio />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function quietStudio() {
+  vi.spyOn(api, "applications").mockResolvedValue({ applications: [] } as unknown as Awaited<ReturnType<typeof api.applications>>);
+  vi.spyOn(api, "requests").mockResolvedValue([]);
+  vi.spyOn(api, "bulletEdits").mockResolvedValue([]);
+  vi.spyOn(api, "projectSources").mockResolvedValue([]);
+}
+
+describe("Assistant conversation", () => {
+  it("applies a turn at once, refreshes the preview, logs each change and undoes the turn or everything", async () => {
+    quietStudio();
+    const start = makeVersion("Built an offline form.", "Tested the sync service with volunteers.");
+    const after = makeVersion("Built an offline form.", SHORT);
+    const versions = vi.spyOn(api, "version").mockResolvedValueOnce(start).mockResolvedValueOnce(after).mockResolvedValue(start);
+    const previews = vi.spyOn(api, "preview").mockResolvedValueOnce(preview("PDF_BEFORE")).mockResolvedValue(preview("PDF_AFTER"));
+    vi.spyOn(api, "chat").mockResolvedValue(emptyChat());
+    const applied = chatTurn("applied");
+    const send = vi.spyOn(api, "chatTurn").mockResolvedValue({
+      version_id: "ver_1",
+      turn: applied,
+      conversation: { version_id: "ver_1", protected: null, turns: [applied], can_undo: true },
+      version: after,
+    });
+    const undone = chatTurn("undone");
+    const undo = vi.spyOn(api, "chatUndo").mockResolvedValue({
+      undone: ["chg_1"],
+      skipped: [],
+      conversation: { version_id: "ver_1", protected: null, turns: [undone], can_undo: false },
+      version: start,
+    });
+
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const box = await screen.findByLabelText("Message the assistant");
+    fireEvent.change(box, { target: { value: "Shorten the Field Survey App bullets" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(send).toHaveBeenCalledWith("ver_1", {
+      message: "Shorten the Field Survey App bullets",
+      application_id: null,
+      use_role: false,
+    });
+
+    // No accept step: the version and its preview reload as soon as the turn returns.
+    await waitFor(() => expect(screen.getByTestId("pdf-preview").getAttribute("data-pdf")).toBe("PDF_AFTER"));
+    expect(versions).toHaveBeenCalledTimes(2);
+    expect(previews).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[data-bullet="bul_b"]')!.textContent).toContain(SHORT);
+    const log = screen.getByLabelText("Changes in this turn");
+    expect(within(log).getByText("Applied")).toBeTruthy();
+    expect(within(log).getByLabelText("New wording").textContent).toContain(SHORT);
+    expect(within(log).getByText("Not applied")).toBeTruthy();
+    expect(within(log).getByText(/adds a figure \(90\)/)).toBeTruthy();
+    expect(screen.getByText(/I shortened the testing bullet/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo this turn" }));
+    await screen.findByText("Undid 1 change(s).");
+    expect(undo).toHaveBeenCalledWith("ver_1", "turn_1");
+    await waitFor(() => expect(versions).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("button", { name: "Undo this turn" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo all" })).toBeNull();
+    expect(within(screen.getByLabelText("Changes in this turn")).getByText("Undone")).toBeTruthy();
+  });
+
+  it("undoes the whole conversation with Undo all", async () => {
+    quietStudio();
+    vi.spyOn(api, "version").mockResolvedValue(makeVersion("Built an offline form.", SHORT));
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    const applied = chatTurn("applied");
+    vi.spyOn(api, "chat").mockResolvedValue({ version_id: "ver_1", protected: null, turns: [applied], can_undo: true });
+    const undo = vi.spyOn(api, "chatUndo").mockResolvedValue({
+      undone: ["chg_1"],
+      skipped: ["chg_9"],
+      conversation: { version_id: "ver_1", protected: null, turns: [chatTurn("undone")], can_undo: false },
+      version: makeVersion("Built an offline form.", "Tested the sync service with volunteers."),
+    });
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo all" }));
+    await screen.findByText("Undid 1 change(s). 1 kept because you edited them since.");
+    expect(undo).toHaveBeenCalledWith("ver_1", null);
+  });
+
+  it("opens the working version the assistant made from a pinned one, on the Assistant tab", async () => {
+    quietStudio();
+    const pinned = { ...makeVersion("Built an offline form.", "Tested the sync service with volunteers."), pinned: true };
+    const working = {
+      ...makeVersion("Built an offline form.", SHORT),
+      id: "ver_2",
+      name: "resume-2026-12-16-2",
+      versions: [
+        { id: "ver_1", name: "resume-2026-12-16", used_by: 0 },
+        { id: "ver_2", name: "resume-2026-12-16-2", used_by: 0 },
+      ],
+    };
+    vi.spyOn(api, "version").mockImplementation((id) => Promise.resolve(id === "ver_2" ? working : pinned));
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    const turn = { ...chatTurn("applied"), notes: ["resume-2026-12-16 is pinned as a starting point, so it stays as it is."] };
+    vi.spyOn(api, "chat").mockImplementation((id) =>
+      Promise.resolve(
+        id === "ver_2"
+          ? { version_id: "ver_2", protected: null, turns: [turn], can_undo: true }
+          : { ...emptyChat(), protected: "pinned" },
+      ),
+    );
+    vi.spyOn(api, "chatTurn").mockResolvedValue({
+      version_id: "ver_2",
+      turn,
+      conversation: { version_id: "ver_2", protected: null, turns: [turn], can_undo: true },
+      version: working,
+    });
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await screen.findByText(/pinned as a starting point, so it stays as it is\. The assistant's first change/);
+    fireEvent.change(screen.getByLabelText("Message the assistant"), { target: { value: "Shorten it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect((screen.getByLabelText("Resume version") as HTMLSelectElement).value).toBe("ver_2"));
+    expect(screen.getByRole("tab", { name: "Assistant" }).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText(/pinned as a starting point, so it stays as it is\.$/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo this turn" })).toBeTruthy();
+  });
+
+  it("keeps the message and shows the reason when a turn can't run", async () => {
+    quietStudio();
+    vi.spyOn(api, "version").mockResolvedValue(makeVersion("Built an offline form.", "Tested."));
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    vi.spyOn(api, "chatTurn").mockRejectedValue(new Error("Connect AI in Assistant to edit with it."));
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const box = await screen.findByLabelText("Message the assistant");
+    fireEvent.change(box, { target: { value: "Tailor this to the posting" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Connect AI in Assistant to edit with it.");
+    expect((box as HTMLTextAreaElement).value).toBe("Tailor this to the posting");
   });
 });
