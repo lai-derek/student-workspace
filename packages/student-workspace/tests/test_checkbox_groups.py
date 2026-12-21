@@ -323,14 +323,16 @@ def test_the_browser_stops_when_the_live_choices_change_and_readiness_asks_to_sc
     api = client(root)
     with mock_form(FORM_HTML) as site:
         base, binding = confirmed_package(api, site)
-        assert post(api, base + "/browser/start", {"binding": binding})["state"] == "manual_submit"
+        # The employer adds a choice before the app compares the live form with the package. (Once
+        # the app has handed the form to the student, a recheck doesn't read the page again.)
         switch.change = """() => {
             const label = document.createElement('label');
             label.innerHTML = '<input type="checkbox" name="tools" value="verilog"> Verilog';
             document.querySelector('[name=tools_other]').closest('label').before(label);
         }"""
-        outcome = post(api, base + "/browser/recheck", {"binding": binding})
-        assert outcome["state"] == "blocked"
+        outcome = post(api, base + "/browser/start", {"binding": binding})
+        assert outcome["state"] == "blocked", outcome
+        assert switch.change is None
         assert any(row["detail"] == "The choices of this question changed." for row in outcome["differences"])
         readiness_view = api.get(base + "/readiness").json()
         assert "link_changed" in [row["key"] for row in readiness_view["issues"]]
