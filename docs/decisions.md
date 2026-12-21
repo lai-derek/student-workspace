@@ -7,6 +7,66 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-21: The Résumé Assistant can add library items, never new wording
+
+**Problem.** Asked to "make room for another project", the assistant could only hide or reword
+what the version already had, so it could not bring in a project from the student's library.
+
+**Options.** (1) Let the model write new bullets for an entry it adds. (2) Add a library entry or
+bullet exactly as written in the library. (3) Keep adds as suggestions the student applies.
+
+**Choice.** (2). An `add` edit names a library entry (it comes with all its library bullets) or
+one library bullet (its entry comes too when missing); the model's text is ignored. The entry
+goes into a visible section of its kind, or a new section when the version has none of that
+kind; a hidden section of that kind refuses the add with a reason. Adds apply at once with the
+turn's Undo, which takes the items out unless the student edited them since. Pinned and
+submitted versions are copied first. The model sees the library's other entries (kind, title,
+subtitle, dates, tech, bullets), never an entry's private note or contribution.
+
+**How we'll know.** In rehearsal, "make room for another project" brings in a library project
+and Undo leaves the version as it was.
+
+---
+
+## 2026-12-21: An unchanged refresh skips work only when its inputs are byte-identical
+
+**Problem.** A refresh of 5,000 postings with nothing changed took about 105–149 ms, against a
+25 ms goal, because it parsed and validated the whole screening file every time. The 1.0
+candidate left this alone rather than skip validation.
+
+**Options.** (1) Skip validation on refresh. (2) Cache parsed state in memory. (3) Hash the exact
+inputs and skip only when every one matches what the last full screening validated and wrote.
+
+**Choice.** (3). The key covers the export manifest, its candidates file (also checked against
+the manifest's hash), the board, the screening profile, `screening.json`, the screening code
+and `SCREENING_VERSION`; it is kept in `screening-check.json`. Any changed byte, including a
+hand edit, runs the full screening and its validation, so nothing unvalidated is trusted.
+
+**How we'll know.** The benchmark's unchanged refresh stays under 25 ms on Windows, and the
+screening tests that change one input still screen again.
+
+---
+
+## 2026-12-21: Keyword search adds related everyday words; no embedding model
+
+**Problem.** Keyword search found the right file in the first five for only 4 of 24 held-out
+reworded questions, and first for 1.
+
+**Options.** (1) Ship the optional embedding search (model download, a second interpreter).
+(2) A small local thesaurus of student-life words that widens the query. (3) Leave it.
+
+**Choice.** (2), keeping the 2026-11-29 decision not to add an embedding dependency. Passages
+with all of the student's own words still rank first; related words only widen the second
+tier. Nothing leaves the computer and no model is called. Held-out first five went from 4 to 9
+of 24; first place stayed at 1, and one superseded question lost first place. A second change,
+ranking the widened tier by how many of the question's ideas a passage covers, made the
+development set worse and was dropped without being run on the held-out set.
+
+**How we'll know.** Reworded questions in rehearsal find the note in the first five; if first
+place stays weak, the embedding comparison is the next step.
+
+---
+
 ## 2026-12-21: Find is one flow; the AI recommends, the app holds the facts
 
 **Problem.** The Windows rehearsal showed two Find surfaces that disagreed: Opportunities could

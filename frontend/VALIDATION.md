@@ -3,6 +3,22 @@
 Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
 jsdom tests don't verify layout, theme or WebView2 behavior.
 
+## 2026-12-21 (later): follow-ups on the same branch
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 35 files, 241 tests passed |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+New or changed tests: `pages/Applications.test.tsx` (the role-link and more forms use the
+themed inset card, with no fixed light background) and a case in `studio/AssistantPanel.test.tsx`
+(added library items are logged with how many bullets came along).
+
+### Not verified (needs Windows)
+
+- The two Applications forms in dark mode in WebView2.
+
 ## 2026-12-21: 1.0.0 rehearsal fixes (branch `claude/1.0.0-rehearsal-fixes`)
 
 Environment: cloud Linux, Node 22, `npm ci` from the lockfile. Run from `frontend/`.

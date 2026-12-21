@@ -4,6 +4,36 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-21 (later): follow-ups on the same branch
+
+Same environment, at the commit that added this section (after 1272d65).
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .` | 162 files already formatted |
+| `ruff check .` | All checks passed |
+| `mypy` | The same 7 Windows-only errors |
+| `python -m pytest` | 675 passed, 257 failed, 10 skipped |
+
+The 257 failures are the same list as above: the 255 that fail on 7bfff40 on Linux and the 2
+Chrome-only tests in `tests/test_checkbox_groups.py`.
+
+New tests: 3 in `tests/test_search.py` (a question in everyday words finds a note in other
+words; the student's own words rank first; related words leave out the query's), and 5 in
+`tests/test_assistant_chat.py` (adding a library project to make room and undoing it; single
+library bullets joining their entry or bringing it into a new section; Undo keeping an added
+item edited since; adding to a pinned version goes to a copy; no add into a hidden section).
+
+Search, from the repository root: `python scripts/benchmark_search.py --data
+scripts/search_benchmark_heldout.json`. Held-out reworded questions: right file first 1 of 24
+(before 1), in the first five 9 of 24 (before 4); superseded first 1 of 4 (before 2); missing 3
+of 8 returned something (before 3); old shown as current 0. Details in docs/benchmarks.md.
+
+### Not verified (needs Windows)
+
+- The Résumé Assistant adding a library entry against a real provider in the installed app.
+- Search quality on a real workspace.
+
 ## 2026-12-21: 1.0.0 rehearsal fixes (branch `claude/1.0.0-rehearsal-fixes`)
 
 Environment: cloud Linux, Python 3.14, packages installed in editable mode with `[dev]`.
