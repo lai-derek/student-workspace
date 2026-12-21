@@ -67,6 +67,7 @@ def search(root, transport, *, filters=FILTERS, text=TEXT, reader=None):
 def test_off_and_unconfigured_keep_local_results(tmp_path, monkeypatch):
     root = make_workspace(tmp_path)
     transport = Recorded()
+    web_search.set_external_search(root, False)
     run = search(root, transport)
     assert run["sources"]["web"]["status"] == "off" and run["status"] == "done"
     assert {result["employer"] for result in run["results"]} >= {"Example Circuits"}
@@ -74,7 +75,7 @@ def test_off_and_unconfigured_keep_local_results(tmp_path, monkeypatch):
     monkeypatch.delenv(web_search.ENV_KEY, raising=False)
     run = search(root, transport)
     assert run["sources"]["web"]["status"] == "not_configured"
-    assert "enter a company's website" in run["sources"]["web"]["detail"]
+    assert "Settings → Web search" in run["sources"]["web"]["detail"]
     assert transport.sent == []
 
 
@@ -260,6 +261,9 @@ def test_a_real_posting_with_its_own_link_stays_verified():
         "evidence": "job-board",
         "requisition": None,
         "closed": False,
+        # The role's own lines state its place, which becomes the role's location.
+        "location": "Los Angeles, CA",
+        "pay": None,
     }
     facts = web_search.company_facts("Real Posting", "https://real-posting.invalid/", [page], FILTERS)
     assert facts["opening"] == "verified-opening"

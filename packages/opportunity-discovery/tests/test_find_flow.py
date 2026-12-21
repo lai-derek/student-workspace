@@ -1,0 +1,473 @@
+"""The unified Find flow: request fields, facts, the AI review and its rules, and the result
+without AI. Synthetic pages and a fake reviewer only; nothing reaches a real service."""
+
+from datetime import date
+
+import pytest
+from student_workspace import reusable_facts
+
+from opportunity_discovery import auto_evaluation, find_facts, find_flow, find_review, finder, web_search
+from opportunity_discovery.finder import Corpus, Filters, SearchRequest
+from opportunity_discovery.home_settings import HomeSettings, save_settings
+from tests.test_review import make_workspace
+
+HOME = "https://synthetic-circuits.invalid/"
+CAREERS = HOME + "careers"
+FILLER = " ".join(["We build careful analog and mixed-signal hardware for test instruments."] * 4)
+CAREERS_TEXT = f"""# Careers at Synthetic Circuits
+{FILLER}
+
+[Hardware Engineering Intern]({HOME}jobs/hardware-engineering-intern)
+Location: El Segundo, CA
+Summer 2027 · $34 per hour
+
+[GTM Engineer, New Grad]({HOME}jobs/gtm-engineer-new-grad)
+Location: San Francisco, CA
+Full-time
+
+[Senior Firmware Engineer]({HOME}jobs/senior-firmware-engineer)
+Location: Torrance, CA
+Full-time
+"""
+POSTINGS = {
+    f"{HOME}jobs/hardware-engineering-intern": "Requirements\nAnalog circuits and oscilloscopes.",
+    f"{HOME}jobs/gtm-engineer-new-grad": "Requirements\nSales tooling and hardware customers.",
+    f"{HOME}jobs/senior-firmware-engineer": "Requirements\n5+ years of firmware for hardware products.",
+}
+SAN_DIEGO = "https://harbor-labs.invalid/"
+SAN_DIEGO_CAREERS = SAN_DIEGO + "careers"
+SAN_DIEGO_TEXT = f"""# Join Harbor Labs
+{FILLER}
+
+[Analog Hardware Intern]({SAN_DIEGO}jobs/analog-hardware-intern)
+Location: San Diego, CA
+"""
+FILTERS = Filters(
+    location="Los Angeles",
+    term="summer 2027",
+    interests=["hardware"],
+    kinds=["role"],
+    engagement=["internship"],
+    level="beginner",
+)
+PROFILE = {
+    "schema_version": "1.0",
+    "interest_keywords": ["hardware", "analog"],
+    "majors": ["Electrical Engineering"],
+}
+PROJECTS = [
+    {
+        "id": "p1",
+        "title": "Bench Synth",
+        "text": "Built analog circuits and measured them with oscilloscopes.",
+    }
+]
+
+
+class Web:
+    """A synthetic search provider: LA results for the description, San Diego for the wider area."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    def __call__(self, url, headers, body, timeout):
+        self.sent.append(body)
+        if url == web_search.SEARCH_URL:
+            if "California" in body["query"]:
+                return 200, {"results": [_hit(SAN_DIEGO, "Harbor Labs", SAN_DIEGO_CAREERS)]}
+            return 200, {"results": [_hit(HOME, "Synthetic Circuits", CAREERS)]}
+        texts = {CAREERS: CAREERS_TEXT, SAN_DIEGO_CAREERS: SAN_DIEGO_TEXT, **POSTINGS}
+        return 200, {
+            "results": [{"url": item, "text": texts[item]} for item in body["urls"] if item in texts]
+        }
+
+
+def _hit(home: str, name: str, careers: str) -> dict:
+    return {
+        "url": home,
+        "title": name,
+        "text": f"{name} designs analog hardware based in Los Angeles. {FILLER}",
+        "extras": {"links": [careers]},
+    }
+
+
+class Reviewer:
+    """A fake AI reviewer that answers from a script and records what it was sent."""
+
+    def __init__(self, answers: list[dict], available: bool = True) -> None:
+        self.answers = answers
+        self.ok = available
+        self.sent: list[tuple[dict, list[str] | None]] = []
+
+    def available(self) -> bool:
+        return self.ok
+
+    def review(self, evidence, feedback=None):
+        self.sent.append((evidence, feedback))
+        answer = self.answers[min(len(self.sent), len(self.answers)) - 1]
+        return answer, {
+            "model": "fake-model",
+            "source": "api_key",
+            "chosen": "test",
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setenv(web_search.ENV_KEY, "synthetic-key-not-real")
+    reusable_facts.correct(root, "given_name", "Avery")
+    reusable_facts.correct(root, "family_name", "Example")
+    return root
+
+
+def find(root, reviewer, *, filters=FILTERS, mode="combined", corpus=None, web=None):
+    request = SearchRequest(text="beginner internship I fit the profile for", filters=filters, mode=mode)
+    return find_flow.run(
+        root,
+        request,
+        corpus=corpus or Corpus(),
+        profile=PROFILE,
+        projects=PROJECTS,
+        transport=web or Web(),
+        reviewer=reviewer,
+    )
+
+
+def ids(run, title):
+    return next(result["id"] for result in run["results"] if result.get("title") == title)
+
+
+# ---------- 3.1 request → fields ----------
+
+
+def test_fit_my_profile_fills_interests_and_beginner_sets_the_level():
+    read = finder.interpret(
+        "beginner internship i fit the profile for in Los Angeles", PROFILE, date(2026, 12, 21)
+    )
+    filters = read["filters"]
+    assert filters["interests"] == ["hardware", "analog"] and read["origins"]["interests"] == "profile"
+    assert any("from your opportunity profile" in note for note in read["notes"])
+    assert filters["level"] == "beginner" and filters["engagement"] == ["internship"]
+    assert filters["location"] == "Los Angeles" and read["question"] is None
+    for phrase in ("roles for me", "what I'm qualified for", "based on my background", "internships I fit"):
+        assert finder.interpret(f"{phrase} near Pasadena", PROFILE, date(2026, 12, 21))["filters"][
+            "interests"
+        ]
+    assert (
+        finder.interpret("entry level jobs in Irvine", PROFILE, date(2026, 12, 21))["filters"]["level"]
+        == "beginner"
+    )
+    assert (
+        finder.interpret("my first internship in Irvine", PROFILE, date(2026, 12, 21))["filters"]["level"]
+        == "beginner"
+    )
+
+
+def test_a_broad_place_gets_one_question_instead_of_a_blank_search():
+    read = finder.interpret("analog internships in California", PROFILE, date(2026, 12, 21))
+    assert read["question"] == "Los Angeles area, San Diego, the Bay Area, or anywhere in California?"
+    lower = finder.interpret("hardware internship in los angeles", PROFILE, date(2026, 12, 21))
+    assert lower["filters"]["location"] == "Los Angeles" and lower["question"] is None
+
+
+# ---------- 3.3 facts and the GTM regression ----------
+
+
+def test_role_types_and_metros():
+    def kind(title, engagement="unknown"):
+        return find_facts.role_type({"kind": "role", "title": title, "engagement": engagement})
+
+    assert kind("Hardware Engineering Intern") == "intern"
+    assert kind("GTM Engineer, New Grad") == "new-grad"
+    assert kind("Graduate Hardware Engineer") == "new-grad"
+    assert kind("Senior Firmware Engineer") == "experienced"
+    assert kind("Hardware Engineer II") == "experienced"
+    assert kind("Staff Engineer") == "experienced"
+    assert kind("Hardware Engineer", "internship") == "intern"
+    assert kind("Hardware Engineer") == "unknown"
+    assert find_facts.metro_of("El Segundo, CA") == "Greater Los Angeles"
+    assert find_facts.metro_of("Long Beach") == "Greater Los Angeles"
+    assert find_facts.metro_of("La Jolla, CA") == "San Diego"
+    assert find_facts.metro_of("Irvine, CA") == "Orange County"
+    assert find_facts.metro_of("San Francisco, CA") == "Bay Area"
+    assert "Orange County" in find_facts.ADJACENT["Greater Los Angeles"]
+
+
+def test_gtm_new_grad_is_never_a_match_and_web_roles_keep_their_own_place(root):
+    # Without AI: only roles whose facts agree with every part of the description match.
+    run = find(root, Reviewer([], available=False))
+    by_title = {result["title"]: result for result in run["results"] if result["kind"] == "role"}
+    intern = by_title["Hardware Engineering Intern"]
+    gtm = by_title["GTM Engineer, New Grad"]
+    senior = by_title["Senior Firmware Engineer"]
+    # Each web role takes the place its own lines state, not the company's.
+    assert intern["evidence"]["location"]["value"] == "El Segundo, CA"
+    assert gtm["evidence"]["location"]["value"] == "San Francisco, CA" and gtm["facts"]["metro"] == "Bay Area"
+    assert gtm["facts"]["role_type"] == "new-grad" and senior["facts"]["role_type"] == "experienced"
+    assert intern["facts"]["pay"] == "$34 per hour"
+    matched = {row["result_id"] for row in run["review"]["matches"]}
+    assert matched == {intern["id"]}
+    assert "another role type" in gtm["disagrees"] and "needs more experience" in senior["disagrees"]
+    assert run["review"]["mode"] == "no-ai" and run["review"]["also_consider"] == []
+    assert run["review"]["line"] == find_review.NO_AI_LINE
+    # Everything found stays inspectable, with left-out counts by reason.
+    assert run["left_out"]["another role type"] == 2
+
+
+def test_the_review_can_never_put_a_new_grad_role_among_the_matches(root):
+    first = Reviewer([])
+    run = find(root, Reviewer([], available=False))
+    intern, gtm = ids(run, "Hardware Engineering Intern"), ids(run, "GTM Engineer, New Grad")
+    bad = {
+        "matches": [
+            {"result_id": gtm, "why": "Strong hardware company.", "uses": []},
+            {"result_id": intern, "why": "Analog circuits work in El Segundo.", "uses": ["Bench Synth"]},
+        ],
+        "also_consider": [],
+        "assessments": [],
+    }
+    first.answers = [bad, bad]
+    run = find(root, first)
+    assert [row["result_id"] for row in run["review"]["matches"]] == [intern]
+    assert len(first.sent) == 2 and "new-grad role" in " ".join(first.sent[1][1])
+    assert any("new-grad role" in problem for problem in run["review"]["dropped"])
+
+
+# ---------- 3.4 the AI review, its validator and what the model sees ----------
+
+
+def test_the_review_result_with_matches_and_also_worth_a_look(root):
+    probe = find(root, Reviewer([], available=False))
+    intern = ids(probe, "Hardware Engineering Intern")
+    gtm = ids(probe, "GTM Engineer, New Grad")
+    san_diego = ids(probe, "Analog Hardware Intern")
+    answer = {
+        "matches": [
+            {
+                "result_id": intern,
+                "why": "Hands-on analog circuits work, paid $34 per hour.",
+                "uses": ["Bench Synth"],
+            }
+        ],
+        "also_consider": [
+            {
+                "result_id": san_diego,
+                "label": "Outside LA, but strong hardware fit",
+                "why": "Analog hardware in San Diego.",
+                "trade_off": "It's in San Diego.",
+            },
+            {
+                "result_id": gtm,
+                "label": "New grad, different field",
+                "why": "Customer-facing work at a hardware company.",
+                "trade_off": "A full-time new-grad role, not an internship.",
+            },
+        ],
+        "assessments": [{"result_id": intern, "assessment": "promising", "reason": "Analog work matches."}],
+    }
+    reviewer = Reviewer([answer])
+    run = find(root, reviewer)
+    review = run["review"]
+    assert review["mode"] == "ai" and review["model"] == "fake-model" and review["calls"] == 1
+    assert review["tokens"] == {"input": 10, "output": 5} and review["fingerprint"]
+    assert [row["result_id"] for row in review["matches"]] == [intern]
+    assert review["matches"][0]["uses"] == ["Bench Synth"]
+    assert [row["label"] for row in review["also_consider"]] == [
+        "Outside LA, but strong hardware fit",
+        "New grad, different field",
+    ]
+    # Exploration found San Diego; it was never offered as matchable.
+    sent = {row["result_id"]: row for row in reviewer.sent[0][0]["candidates"]}
+    assert sent[san_diego]["found_by"] == "exploration" and not sent[san_diego]["matchable"]
+    # The model never receives the student's name or their own words.
+    payload = str(reviewer.sent[0][0])
+    assert "Avery" not in payload and "fit the profile" not in payload
+    # The exploration searches went out with the description's, through the privacy check.
+    queries = run["sources"]["web"]["queries"]
+    assert "internship Los Angeles" in queries and "hardware internship California" in queries
+    assert any(step["text"].startswith("Searching the web for") for step in run["progress"])
+
+
+def test_the_validator_drops_only_the_picks_that_break_a_rule():
+    pool = [
+        _candidate(
+            "opp_" + "a" * 16, opening="verified-opening", pay="$30 per hour", metro="Greater Los Angeles"
+        ),
+        _candidate("opp_" + "b" * 16, opening="closed"),
+        _candidate("opp_" + "c" * 16, opening="listed", metro="Greater Los Angeles"),
+    ]
+    a, b, c = (item["id"] for item in pool)
+    answer = {
+        "matches": [
+            {"result_id": a, "why": "Pays $45 per hour.", "uses": []},
+            {"result_id": b, "why": "Good fit.", "uses": []},
+            {"result_id": c, "why": "Good fit in San Diego.", "uses": []},
+            {"result_id": "opp_" + "d" * 16, "why": "Made up.", "uses": []},
+            {"result_id": c, "why": "Twice.", "uses": ["Secret Project"]},
+        ],
+        "also_consider": [],
+        "assessments": [],
+    }
+    kept, problems = find_review.validate(answer, pool, FILTERS)
+    assert kept["matches"] == []
+    text = " ".join(problems)
+    assert "states pay" in text and "closed listing" in text and "names a place" in text
+    assert "isn't one of the candidates" in text and "isn't in its evidence" in text
+    good = {
+        "matches": [{"result_id": a, "why": "Paid $30 per hour in Los Angeles.", "uses": ["Bench Synth"]}],
+        "also_consider": [],
+        "assessments": [],
+    }
+    kept, problems = find_review.validate(good, pool, FILTERS)
+    assert problems == [] and kept["matches"][0]["result_id"] == a
+
+
+def _candidate(identifier, *, opening, pay=None, metro=None):
+    return {
+        "id": identifier,
+        "kind": "role",
+        "title": "Analog Intern",
+        "employer": "Synthetic",
+        "opening": opening,
+        "via": "description",
+        "evidence": {"work": {"value": ""}, "location": {"value": "Los Angeles"}},
+        "facts": {
+            "role_type": "intern",
+            "fields": ["hardware"],
+            "location": "Los Angeles",
+            "metro": metro,
+            "remote": False,
+            "pay": pay,
+            "opening": opening,
+            "term": "unknown",
+            "experience": ["Bench Synth"],
+        },
+    }
+
+
+# ---------- 3.6 without AI, the daily cap, and shared assessments ----------
+
+
+def test_a_used_up_cap_falls_back_with_a_warning(root):
+    save_settings(root, HomeSettings(daily_cap=1))
+    probe = find(root, Reviewer([], available=False))
+    intern = ids(probe, "Hardware Engineering Intern")
+    answer = {
+        "matches": [{"result_id": intern, "why": "Analog work.", "uses": []}],
+        "also_consider": [],
+        "assessments": [],
+    }
+    reviewer = Reviewer([answer])
+    assert find(root, reviewer)["review"]["mode"] == "ai"
+    # The one review used today's cap of one, so the next Find has no AI and says so.
+    capped = find(root, reviewer)
+    assert capped["review"]["mode"] == "no-ai" and capped["review"]["status"] == "limit"
+    assert capped["review"]["warning"] is True and "AI features won't work" in capped["review"]["line"]
+    assert capped["review"]["also_consider"] == []
+    assert len(reviewer.sent) == 1
+    save_settings(root, HomeSettings(auto_evaluate=False))
+    off = find(root, reviewer)
+    assert off["review"]["status"] == "off" and "off in Workspace" in off["review"]["line"]
+
+
+def test_find_assessments_are_shared_with_home(root):
+    collected = {
+        "opportunity_id": "opp_" + "e" * 16,
+        "title": "Analog Hardware Intern",
+        "organization": "Collected Co",
+        "location_text": "Pasadena, CA",
+        "engagement_type": "internship",
+        "requirements_text": "Analog circuits.",
+        "active": True,
+    }
+    corpus = Corpus(roles=[collected])
+    answer = {
+        "matches": [
+            {"result_id": collected["opportunity_id"], "why": "Analog circuits in Pasadena.", "uses": []}
+        ],
+        "also_consider": [],
+        "assessments": [
+            {"result_id": collected["opportunity_id"], "assessment": "promising", "reason": "Analog."}
+        ],
+    }
+    run = find(root, Reviewer([answer]), mode="local", corpus=corpus)
+    assert run["review"]["matches"][0]["result_id"] == collected["opportunity_id"]
+    key = auto_evaluation.fingerprint(collected, PROFILE)
+    ledger = auto_evaluation.with_find(auto_evaluation.evaluations(root), root)
+    assert ledger["find"][collected["opportunity_id"]][key] == {
+        "assessment": "promising",
+        "reason": "Analog.",
+    }
+    # A second review is told about the earlier assessment instead of starting from nothing.
+    again = Reviewer([answer])
+    find(root, again, mode="local", corpus=corpus)
+    (row,) = again.sent[0][0]["candidates"]
+    assert row["earlier_assessment"]["assessment"] == "promising"
+    assert (
+        auto_evaluation.used_today(
+            root, auto_evaluation.datetime.now(auto_evaluation.UTC).astimezone().date().isoformat()
+        )
+        == 2
+    )
+
+
+# ---------- 4.3 the web search key ----------
+
+
+def test_the_key_comes_from_settings_unless_the_environment_overrides_it(root, monkeypatch):
+    from opportunity_discovery import search_key
+
+    saved: dict = {}
+
+    class Store:
+        def __init__(self, _root):
+            pass
+
+        def read(self, name):
+            return saved.get(name, {})
+
+        def write(self, name, record):
+            saved[name] = record
+
+        def delete(self, name):
+            saved.pop(name, None)
+
+        def lock(self):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    monkeypatch.setattr(search_key, "_store", Store)
+    monkeypatch.delenv(web_search.ENV_KEY, raising=False)
+    assert web_search.settings(root)["configured"] is False
+    search_key.save_key(root, "saved-key-123")
+    assert (
+        web_search.settings(root)["key_source"] == "settings"
+        and search_key.search_key(root) == "saved-key-123"
+    )
+    monkeypatch.setenv(web_search.ENV_KEY, "env-key-456")
+    assert (
+        search_key.search_key(root) == "env-key-456"
+        and web_search.settings(root)["key_source"] == "environment"
+    )
+    monkeypatch.delenv(web_search.ENV_KEY)
+    sent = []
+
+    def transport(url, headers, body, timeout):
+        sent.append((headers, body))
+        return 200, {"results": []}
+
+    assert web_search.test_key(root, transport) == {"ok": True, "message": "The key works."}
+    assert sent[0][1]["query"] == web_search.TEST_QUERY and sent[0][0]["x-api-key"] == "saved-key-123"
+    assert web_search.test_key(root, lambda *args: (401, {}))["ok"] is False
+    search_key.remove_key(root)
+    assert web_search.settings(root)["configured"] is False
+    with pytest.raises(Exception, match="valid Exa API key"):
+        search_key.save_key(root, "has space")
+    # The key never lands in the workspace.
+    assert not any(
+        "saved-key-123" in path.read_text(errors="ignore") for path in root.rglob("*") if path.is_file()
+    )
