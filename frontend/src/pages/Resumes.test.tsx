@@ -149,3 +149,27 @@ it("opens a résumé from its name when the list is not picking for an applicati
   expect((await screen.findByRole("link", { name: "Hardware" })).getAttribute("href")).toBe("/resumes/ver_1");
   expect(screen.queryByRole("button", { name: "Use Hardware" })).toBeNull();
 });
+
+it("draws the New resume form and the preview frame from theme colors, leaving only the page white", async () => {
+  // Vitest stubs CSS imports, so read the stylesheet from disk.
+  const fs = (await import(/* @vite-ignore */ "node:" + "fs")) as { readFileSync(path: string, encoding: "utf8"): string };
+  // Tests run from frontend/.
+  const css = fs.readFileSync("src/styles.css", "utf8");
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  render(<MemoryRouter><Resumes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "New resume" }));
+  const form = screen.getByRole("form", { name: "New resume" });
+  // No fixed light background: the inset panel takes the theme's surface.
+  expect(form.getAttribute("style")).toBeNull();
+  expect(form.classList.contains("card-inset")).toBe(true);
+  const rule = (selector: string) => {
+    const found = [...css.matchAll(new RegExp(`(?:^|\\n)${selector.replace(".", "\\.")} \\{([^}]*)\\}`, "g"))];
+    return found.map((match) => match[1]).join(";");
+  };
+  expect(rule(".card-inset")).toMatch(/background: var\(--surface-2\)/);
+  // The last word on the preview frame is a theme token; the page inside it stays --paper.
+  const frames = [...css.matchAll(/\n\.preview \{([^}]*)\}/g)].map((match) => match[1]);
+  expect(frames.at(-1)).toMatch(/background: var\(--preview-frame\)/);
+  expect(css).toMatch(/:root\[data-theme="dark"\] \{ --preview-frame: [^;]+; \}/);
+  expect(rule(".preview-page")).toMatch(/background: var\(--paper\)/);
+});

@@ -421,3 +421,12 @@ a.btn-primary { color: var(--accent-text); }
 .change-original summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .change-original-text { margin-top: 4px; overflow-wrap: anywhere; }
 .change-original-text blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); white-space: pre-wrap; }
+
+/* Résumés follow the theme (5.2): only the rendered page itself (--paper) stays white. */
+:root { --preview-frame: #8a929c; }
+:root[data-theme="dark"] { --preview-frame: #0b1015; }
+.preview { background: var(--preview-frame); }
+.card-inset { background: var(--surface-2); }
+.card-inset .field-label { color: var(--text); }
+input[type="number"], input[type="url"], input[type="email"] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
+input[type="file"] { color: var(--text); }

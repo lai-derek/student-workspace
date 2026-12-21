@@ -225,7 +225,7 @@ export default function Resumes() {
           <ImportResume defaultName={title} onImported={imported} onClose={() => setImporting(false)} />
         )}
         {creating && (
-          <form onSubmit={submit} className="card" style={{ background: "#fafbfc" }}>
+          <form onSubmit={submit} className="card card-inset" aria-label="New resume">
             <Field
               label="Resume name"
               hint={forApplication ? "It will be linked to the application you came from." : "For example, Research or Hardware"}
