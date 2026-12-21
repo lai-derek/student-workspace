@@ -285,10 +285,10 @@ function OpportunityBoard() {
             {progress?.status === "pausing" ? "Pausing…" : "Pause"}
           </Button>
         )}
-        <Button aria-expanded={finding} onClick={() => setFinding(!finding)}>
-          {finding ? "Close search" : "Find roles and companies"}
+        <Button variant="primary" aria-expanded={finding} onClick={() => setFinding(!finding)}>
+          {finding ? "Close Find" : "Find"}
         </Button>
-        <Button variant="primary" onClick={() => setAdding(!adding)}>
+        <Button onClick={() => setAdding(!adding)}>
           {adding ? "Close" : "Add a posting"}
         </Button>
       </div>
