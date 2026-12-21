@@ -332,14 +332,22 @@ def _terms(query: str) -> list[str]:
 
 
 def keyword_passages(db: sqlite3.Connection, query: str, limit: int = 200) -> list[sqlite3.Row]:
-    """Passages with every word first, then passages with any of them, each by BM25."""
+    """Passages with every word first, then passages with any of them or a related word, by BM25.
+
+    Related words come from a small local thesaurus (`search_terms`), so "how much will it
+    cost?" also finds a note about fees. Passages with all of the student's own words still
+    come first.
+    """
+    from .search_terms import related
+
     terms = [f'"{word}"' for word in _terms(query)]
     if not terms:
         return []
+    wider = [*terms, *(f'"{phrase}"' for phrase in related(" ".join(_terms(query))))]
     db.row_factory = sqlite3.Row
     rows: list[sqlite3.Row] = []
     seen: set[int] = set()
-    for joined in dict.fromkeys((" AND ".join(terms), " OR ".join(terms))):
+    for joined in dict.fromkeys((" AND ".join(terms), " OR ".join(wider))):
         for row in db.execute(
             "SELECT passages.rowid AS id, files.path, files.sha256, files.title, files.superseded,"
             " passages.line, passages.heading,"
