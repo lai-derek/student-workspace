@@ -79,6 +79,81 @@ def _path(root: Path) -> Path:
     return state_file(root, COLLECTOR_STATE, "home-evaluations.json")
 
 
+def _find_path(root: Path) -> Path:
+    return state_file(root, COLLECTOR_STATE, "find-reviews.json")
+
+
+def find_reviews(root: Path) -> dict[str, Any]:
+    """Find's AI reviews: how many ran each day, and the per-role assessments they made.
+
+    Kept apart from Home's ledger so a Find never races Home's evaluation worker; Home reads both.
+    """
+    ledger = read_json(_find_path(root), {"days": {}, "assessments": {}})
+    if not isinstance(ledger.get("days"), dict) or not isinstance(ledger.get("assessments"), dict):
+        raise WorkspaceStateError("Invalid Find review history.")
+    return ledger
+
+
+def with_find(ledger: dict[str, Any], root: Path) -> dict[str, Any]:
+    """Home's ledger plus the assessments Find made, so Home and Find read the same assessment."""
+    try:
+        found = find_reviews(root)["assessments"]
+    except WorkspaceStateError:
+        found = {}
+    return {**ledger, "find": found}
+
+
+def used_today(root: Path, day: str, ledger: dict[str, Any] | None = None) -> int:
+    """AI calls counted against the daily cap: Home's evaluated roles plus Find reviews, today."""
+    if ledger is None:
+        try:
+            ledger = evaluations(root)
+        except WorkspaceStateError:
+            ledger = {"attempts": {}}
+    home = sum(
+        1
+        for history in ledger.get("attempts", {}).values()
+        if any(ticket.get("day") == day for ticket in history.values())
+    )
+    try:
+        finds = int(find_reviews(root)["days"].get(day, 0))
+    except WorkspaceStateError, ValueError, TypeError:
+        finds = 0
+    return home + finds
+
+
+def find_review_status(root: Path, evaluator: Evaluator, now: datetime | None = None) -> str:
+    """Whether Find may run its AI review now: `ok`, `off`, `disconnected` or `limit`.
+
+    Find uses the same setting and daily cap as Home's evaluation, so the cap means the same
+    thing everywhere: one review counts as one call.
+    """
+    preferences = settings(root)
+    if not preferences.auto_evaluate:
+        return "off"
+    try:
+        if not evaluator.available():
+            return "disconnected"
+    except Exception:  # noqa: BLE001 - an unreadable connection is a disconnected one
+        return "disconnected"
+    day = (now or datetime.now(UTC)).astimezone().date().isoformat()
+    return "limit" if used_today(root, day) >= preferences.daily_cap else "ok"
+
+
+def record_find_review(
+    root: Path, assessments: dict[str, dict[str, Any]], now: datetime | None = None
+) -> None:
+    """Count one Find review toward today's cap and keep its assessments by role and fingerprint."""
+    day = (now or datetime.now(UTC)).astimezone().date().isoformat()
+    with workspace_lock(root, "opportunity-find-reviews"):
+        ledger = find_reviews(root)
+        ledger["days"] = {key: value for key, value in ledger["days"].items() if key >= day[:4]}
+        ledger["days"][day] = int(ledger["days"].get(day, 0)) + 1
+        for identifier, by_key in assessments.items():
+            ledger["assessments"].setdefault(identifier, {}).update(by_key)
+        atomic_json(_find_path(root), ledger)
+
+
 def evaluations(root: Path) -> dict[str, Any]:
     ledger = read_json(_path(root), {"attempts": {}})
     if not isinstance(ledger.get("attempts"), dict):
@@ -135,6 +210,8 @@ def _evaluate(
         return
     day = ""
     used: set[str] = set()
+    finds = 0
+    found = with_find({}, root)["find"]
     cutoff, baseline = freshness_window(root, preferences.freshness, now)
     if screen_in_worker:
         try:
@@ -169,7 +246,8 @@ def _evaluate(
                 for lead_id, history in attempts.items()
                 if any(ticket.get("day") == day for ticket in history.values())
             }
-        if identifier in used or key in attempts.get(identifier, {}):
+            finds = used_today(root, day, {"attempts": {}})
+        if identifier in used or key in attempts.get(identifier, {}) or key in found.get(identifier, {}):
             continue
         # Get the current preference under the same lock as Settings writes before reserving usage.
         with workspace_lock(root, "opportunity-home-settings"):
@@ -182,7 +260,7 @@ def _evaluate(
                 preferences.shortlist_count,
             ) or freshness_window(root, current.freshness, reservation_time)[1] != baseline:
                 break
-            if len(used) >= current.daily_cap:
+            if len(used) + finds >= current.daily_cap:
                 report("limit", failure("usage_limit"))
                 return
             if not evaluator.available():

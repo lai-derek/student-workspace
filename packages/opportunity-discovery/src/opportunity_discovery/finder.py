@@ -97,6 +97,8 @@ class Filters(Record):
     category: Short | None = None
     kinds: list[Kind] = Field(default_factory=lambda: _both(), min_length=1, max_length=2)
     engagement: list[str] = Field(default_factory=list, max_length=len(ENGAGEMENT_TYPES))
+    # "beginner" when the student asked for a first or entry-level role; it rules out senior roles.
+    level: Literal["beginner"] | None = None
     smaller_companies: bool = False
     hands_on: bool = False
     include_closed: bool = False
@@ -166,16 +168,31 @@ def resolve_term(text: str, today: date) -> tuple[str | None, str | None]:
     return term, f'"{relative.group(0)}" read as {term.capitalize()}.'
 
 
-def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[str, Any]:
-    """Editable filters from the request, with profile defaults labeled as such.
+# Phrases that ask for roles that fit the student's own background, like "my interests" does.
+_FROM_PROFILE = re.compile(
+    r"\bmy interests\b|\bfit(?:s)?\s+(?:my|the)\s+(?:profile|background)\b|\bi\s+fit\b|\bfor me\b|"
+    r"\bi'?m qualified\b|\bi am qualified\b|\bqualified for\b|"
+    r"\bbased on my (?:background|profile|experience)\b|"
+    r"\bmatch(?:es)? my (?:profile|background|experience)\b",
+    re.I,
+)
+_BEGINNER = re.compile(r"\bbeginners?\b|\bentry[- ]level\b|\bfirst internship\b|\bno experience\b", re.I)
+# A whole state or a broad region: one question settles which part of it is meant.
+_BROAD_PLACES = {
+    "california": "California",
+    "ca": "California",
+    "socal": "Southern California",
+    "southern california": "Southern California",
+    "norcal": "Northern California",
+    "northern california": "Northern California",
+}
 
-    The student's home town is never assumed to be where they want to work: only a
-    place they name, or a region they chose in their screening profile, is used.
-    """
-    profile = profile or {}
-    origins: dict[str, str] = {}
-    notes: list[str] = []
-    location = next(
+
+def _named_place(text: str) -> str | None:
+    """A place the request names: a capitalized name after "in" or "near", or a known city in any case."""
+    from .find_facts import known_place
+
+    found = next(
         (
             match.group(1)
             for match in _LOCATION.finditer(text)
@@ -183,6 +200,34 @@ def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[st
         ),
         None,
     )
+    return found or known_place(text)
+
+
+def place_question(location: str | None) -> str | None:
+    """One question when the place is a whole state or broad region instead of an area."""
+    if not location:
+        return None
+    broad = _BROAD_PLACES.get(location.strip().lower())
+    if broad is None:
+        return None
+    if broad == "Northern California":
+        return "The Bay Area, or anywhere in Northern California?"
+    if broad == "Southern California":
+        return "The Los Angeles area, Orange County, San Diego, or anywhere in Southern California?"
+    return "Los Angeles area, San Diego, the Bay Area, or anywhere in California?"
+
+
+def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[str, Any]:
+    """Editable filters from the request, with profile defaults labeled as such.
+
+    The student's home town is never assumed to be where they want to work: only a
+    place they name, or a region they chose in their screening profile, is used.
+    Phrases like "fit my profile" or "for me" fill Interests from the profile, labeled so.
+    """
+    profile = profile or {}
+    origins: dict[str, str] = {}
+    notes: list[str] = []
+    location = _named_place(text)
     if location:
         origins["location"] = "request"
     elif re.search(r"\bremote\b", text, re.I):
@@ -204,16 +249,22 @@ def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[st
     if named and "my interests" not in named.group(1).lower():
         interests = [part.strip() for part in re.split(r",|/| and ", named.group(1)) if part.strip()]
         origins["interests"] = "request"
-    elif re.search(r"\bmy interests\b", text, re.I) or not text.strip():
+    elif _FROM_PROFILE.search(text) or not text.strip():
         interests = list(profile.get("interest_keywords") or [])[:12]
         if interests:
             origins["interests"] = "profile"
+            notes.append("Interests come from your opportunity profile: " + ", ".join(interests) + ".")
     lowered = text.lower()
     category = next((word for word in _CATEGORIES if re.search(rf"\b{word}\b", lowered)), None)
     kinds: list[str] = ["role"]
     if re.search(r"\bcompan(?:y|ies)\b|\bstartups?\b|\beven if\b|\bnot posted\b|\bprospects?\b", lowered):
         kinds.append("company")
     engagement = [kind for kind in ("internship", "co-op", "research", "fellowship") if kind in lowered]
+    if re.search(r"\bintern\b", lowered) and "internship" not in engagement:
+        engagement.insert(0, "internship")
+    level: Literal["beginner"] | None = "beginner" if _BEGINNER.search(text) else None
+    if level:
+        origins["level"] = "request"
     filters = Filters(
         location=location,
         term=term,
@@ -221,15 +272,28 @@ def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[st
         category=category,
         kinds=kinds,  # type: ignore[arg-type]
         engagement=engagement,
+        level=level,
         smaller_companies=bool(re.search(r"\bsmall(?:er)?\s+compan|\bstartups?\b", lowered)),
         hands_on=bool(re.search(r"\bhands[- ]on\b", lowered)),
     )
-    question = None
+    return {
+        "filters": filters.model_dump(),
+        "origins": origins,
+        "notes": notes,
+        "question": question_for(filters),
+    }
+
+
+def question_for(filters: Filters) -> str | None:
+    """One question when the fields leave the search unclear, instead of running a blank search."""
+    question = place_question(filters.location)
+    if question:
+        return question
     if filters.location is None:
-        question = "Where should I look? Name a city or region, or say remote."
-    elif not filters.interests and filters.category is None:
-        question = "What kind of work should I look for?"
-    return {"filters": filters.model_dump(), "origins": origins, "notes": notes, "question": question}
+        return "Where should I look? Name a city or region, or say remote."
+    if not filters.interests and filters.category is None:
+        return "What kind of work should I look for?"
+    return None
 
 
 # ---------- the corpus ----------
@@ -409,6 +473,7 @@ def location_match(location: str | None, text: str) -> str:
     """`match`, `mismatch` or `unknown` for a stated place against the requested one."""
     if not location:
         return "match"
+    original = text or ""
     text = (text or "").lower().strip()
     if not text or text == "unknown":
         return "unknown"
@@ -417,6 +482,12 @@ def location_match(location: str | None, text: str) -> str:
     if any(re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", text) for term in _location_terms(location)):
         return "match"
     if "remote" in text:
+        return "match"
+    from .find_facts import metro_of
+
+    # A city in the same metro area counts: El Segundo or Long Beach is in Greater Los Angeles.
+    wanted = metro_of(location)
+    if wanted and wanted == metro_of(original):
         return "match"
     return "mismatch"
 
