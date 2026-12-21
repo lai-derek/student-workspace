@@ -233,6 +233,52 @@ def _answer(row: dict[str, Any], field: dict[str, Any], answer: str) -> Any:
     return answer
 
 
+def option_changes(
+    fields: dict[str, dict[str, Any]], rows: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The checkbox groups whose live choices (labels, order or count) differ from the reviewed ones.
+
+    Each group is compared once, through any of its checkboxes still on the page; a group with
+    none left is reported by the structure check as disappeared controls.
+    """
+    changed: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for key, field in fields.items():
+        group = field.get("group")
+        row = rows.get(key)
+        if not isinstance(group, dict) or row is None or group.get("key") in seen:
+            continue
+        found = row.get("group")
+        live: dict[str, Any] = found if isinstance(found, dict) else {}
+        if live.get("signature") != group.get("signature"):
+            seen.add(str(group.get("key")))
+            changed.append(
+                {
+                    "question": group.get("question") or field["label"],
+                    "before": list(group.get("options") or []),
+                    "after": list(live.get("options") or []),
+                }
+            )
+    return changed
+
+
+def unchosen_groups(fields: dict[str, dict[str, Any]], answers: dict[str, str]) -> list[str]:
+    """Required "select all that apply" questions whose confirmed answers check no box."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for field in fields.values():
+        if isinstance(field.get("group"), dict) and not any(field[name] for name in _PROTECTED):
+            groups.setdefault(field["group"]["key"], []).append(field)
+    missing = []
+    for members in groups.values():
+        chosen = [answers.get(member["id"], "") for member in members]
+        if not any(member["required"] for member in members) or any(
+            answer == drafting.STUDENT or answer.casefold() in _CHECKED for answer in chosen
+        ):
+            continue
+        missing.append(str(members[0]["group"].get("question") or members[0]["label"]))
+    return missing
+
+
 def _equivalent(a: Any, b: Any) -> bool:
     if isinstance(a, list) and isinstance(b, list):
         return sorted(a) == sorted(b)
@@ -598,6 +644,15 @@ class ApplicationForm:
             elif field.get("protected_value") != row.get("protected_value") and not self._token(row):
                 differences.append(self._diff(label, "A hidden, disabled, or off-screen value changed."))
                 kinds["protected_changed"] += 1
+        # A "select all that apply" question whose choices changed: the package no longer says
+        # which boxes to check, so readiness asks for a new scan.
+        options = option_changes(self.active, rows)
+        for item in options:
+            differences.append(self._diff(item["question"], "The choices of this question changed."))
+            kinds["options_changed"] += 1
+        if options:
+            with suppress(WorkspaceStateError, OSError):
+                drafting.record_live_options(self.root, self.identifier, self.binding, options)
         # A step the scout never saw has no reviewed control yet: all of it goes to review together.
         for key in rows.keys() - self.active.keys() if self.active else ():
             if any(rows[key][name] for name in _PROTECTED):
@@ -975,9 +1030,12 @@ class ApplicationForm:
                 observed[field["id"]] = {"files": desired}
                 continue
             unresolved_choice = desired is None and field["options"] and self.answers[field["id"]]
+            # A box of a "select all that apply" group may stay unchecked; the group needs one choice.
+            grouped = isinstance(field.get("group"), dict)
             if (
                 not _equivalent(desired, actual)
                 or field["required"]
+                and not grouped
                 and desired in ("", None, [], False)
                 or unresolved_choice
             ):
@@ -1002,6 +1060,9 @@ class ApplicationForm:
                 observed[field["id"]] = {"files": actual}
             else:
                 observed[field["id"]] = {"answer": self.package["answers"].get(field["id"], "")}
+        for question in unchosen_groups(self.active, self.answers):
+            differences.append(self._diff(question, "Choose at least one answer, as reviewed."))
+            kinds["value_mismatch"] += 1
         return differences, observed, dict(kinds)
 
     def _compare_values(self, rows: dict[str, dict[str, Any]]) -> tuple[list[dict[str, str]], dict[str, Any]]:

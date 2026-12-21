@@ -125,6 +125,11 @@ def rows(form_map: dict[str, Any]) -> list[dict[str, Any]]:
             if many and not row.get("step"):
                 row["step"] = step["index"]
             row["identity"] = step_identity(row.get("identity", ""), step["index"])
+            # A checkbox group's key is made distinct per step the same way, so two steps never merge.
+            if isinstance(row.get("group"), dict):
+                row["group"] = {**row["group"], "key": step_identity(row["group"]["key"], step["index"])}
+            if row.get("group_other"):
+                row["group_other"] = step_identity(row["group_other"], step["index"])
             row["id"] = f"field-{len(result) + 1}"
             result.append(row)
     return result
@@ -213,9 +218,30 @@ def view(form_map: dict[str, Any] | None) -> dict[str, Any]:
         return {"map": None}
     steps = []
     for step in form_map["steps"]:
-        fields = []
+        fields: list[dict[str, Any]] = []
+        groups: dict[str, dict[str, Any]] = {}
         for row in step["fields"]:
             if row.get("hidden") or row.get("disabled"):
+                continue
+            group = row.get("group")
+            if isinstance(group, dict):
+                # A "select all that apply" group is one question with the form's own choices.
+                if group["key"] in groups:
+                    groups[group["key"]]["required"] |= bool(row.get("required"))
+                    continue
+                groups[group["key"]] = {
+                    "label": group.get("question") or row.get("label") or "Unlabelled choices",
+                    "type": "checkbox_group",
+                    "required": bool(row.get("required")),
+                    "options": list(group.get("options", []))[:25],
+                    "multiple": True,
+                    "description": row.get("description", ""),
+                    "max_length": None,
+                    "max_words": None,
+                    "upload": None,
+                    "consent": False,
+                }
+                fields.append(groups[group["key"]])
                 continue
             text = " ".join([row.get("label", ""), row.get("description", "")])
             fields.append(
