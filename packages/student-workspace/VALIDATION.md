@@ -1,0 +1,38 @@
+# Validation: student-workspace (core)
+
+Check results for changes to this package, as the owner asked for the 1.0.0 rehearsal fixes.
+Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
+items under "Not verified" need a run on Windows before release.
+
+## 2026-12-21: 1.0.0 rehearsal fixes (branch `claude/1.0.0-rehearsal-fixes`)
+
+Environment: cloud Linux, Python 3.14, packages installed in editable mode with `[dev]`.
+Run from `packages/student-workspace/`.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .` | 160 files already formatted |
+| `ruff check .` | All checks passed |
+| `mypy` | 7 errors, all Windows-only attributes (`msvcrt`, `ctypes.WinDLL`) in `windows_protection.py`, `tools.py`, `credentials.py`; the same 7 as on 7bfff40 |
+| `ruff format --check --config pyproject.toml ../../scripts`, `ruff check …` | Formatted; all checks passed |
+| `python -m pytest` | 667 passed, 257 failed, 10 skipped |
+| `python ../../scripts/check_nsis_template.py` (from the repository root) | NSIS template matches tauri-bundler 2.11.0 |
+
+The 257 failures: 255 are exactly the list that fails on 7bfff40 on Linux (they need Windows
+storage or the Edge and Chrome browser channels). The other 2 are new browser tests in
+`tests/test_checkbox_groups.py` that need Chrome and stop at "Chromium distribution 'chrome' is
+not found", like the existing browser tests. No test that passed on 7bfff40 fails now.
+
+New tests: `tests/test_assistant_chat.py` (8, Résumé Assistant conversation), 5 Linux-runnable
+tests in `tests/test_checkbox_groups.py` (select-all-that-apply groups),
+`test_find_review_is_one_strict_call_with_redacted_evidence_and_feedback` in
+`tests/test_opportunity_evaluation.py`.
+
+### Not verified (needs Windows)
+
+- The 2 browser tests in `tests/test_checkbox_groups.py`, with Chrome and with Edge.
+- The Exa key saved through DPAPI in `%LOCALAPPDATA%\Student Workspace\AI` (the Linux tests
+  use a stand-in store).
+- An installed-app pass of the Résumé Assistant conversation against a real provider,
+  including a pinned version being copied to a working version.
+- Real employer forms with "select all that apply" groups.

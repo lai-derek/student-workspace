@@ -7,6 +7,74 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-21: Find is one flow; the AI recommends, the app holds the facts
+
+**Problem.** The Windows rehearsal showed two Find surfaces that disagreed: Opportunities could
+use web search but had no AI, and the Assistant's Find task had AI but no web search. A
+"beginner internship I fit the profile for" request left Interests empty and returned a "GTM
+Engineer, New Grad" role, because every role on a found careers page became a candidate with
+no type and the company's location.
+
+**Options.** (1) Stricter filters on what's gathered. (2) Let the AI decide everything. (3) Give
+every candidate facts the app computes from the role's own title, posting and stated place
+(type, field, metro area, pay, opening, supporting experience), let one AI review make the
+recommendation, and enforce only a few hard rules with a validator.
+
+**Choice.** (3). Facts are inputs, never filters; everything found stays under All results.
+The validator keeps closed listings out, keeps another role type out of the matches (it may
+appear under "also worth a look", labeled), keeps exploration results out of the matches,
+limits `uses` to the role's experience, and refuses pay, place and status that differ from the
+facts. One retry, then only offending picks are dropped. Without AI, matches are the results
+whose facts agree with every part of the request; a term the posting doesn't state is allowed,
+a type or place it doesn't state is not. Candidate gathering is one function (`gather`), so the
+1.1 search loop replaces only that step.
+
+**How we'll know.** No new-grad or senior role appears among internship matches in the
+owner's Windows pass, and the regression test with a synthetic careers page stays green.
+
+## 2026-12-21: Find shares Home's AI setting and daily limit
+
+**Problem.** Find's review needs a budget, and two separate limits would mean different
+things on different screens.
+
+**Choice.** Find reuses the evaluation provider, model choice, privacy filter, fingerprints,
+the Workspace → Settings switch and daily cap. One Find review counts as one call toward the
+cap. When the cap is used up, Find falls back to the no-AI result with a visible warning that
+AI isn't available right now, so the review and "also worth a look" won't work (the owner's
+choice). Find's per-role assessments are kept beside Home's ledger and read by Home, so both
+show the same assessment for the same posting and profile.
+
+## 2026-12-21: The web search key lives in Settings; no per-run preflight
+
+**Problem.** The only way to set the Exa key was an environment variable and a restart, and
+every Find with web search showed its exact queries and limits for approval first.
+
+**Choice.** Settings → Web search stores the key with the AI connection's DPAPI storage, outside
+the workspace, and explains once what web search sends and its limits. `EXA_API_KEY` still
+overrides it. Find then sends with no approval step; the outbound privacy check on every
+request, the budget and Cancel stay, and the progress line shows each query as it's sent.
+
+## 2026-12-21: The Résumé Assistant applies edits at once, with Undo
+
+**Problem.** Propose-then-accept made a conversation about a résumé slow, one suggestion at a
+time.
+
+**Choice.** Each turn's edits apply to a working version immediately after passing the same
+checks a reviewed suggestion passes; refused edits are listed with the reason. Undo reverses a
+turn or the whole conversation. Pinned versions and versions linked to recorded submissions are
+copied first, and locked wording, the base résumé and the library are never changed.
+
+## 2026-12-21: Check results for the 1.0.0 rehearsal fixes are recorded in VALIDATION.md
+
+**Problem.** AGENTS.md says check results go in the maintainer's private notes, not the
+repository. The owner asked for this work's results in each affected package's VALIDATION.md.
+
+**Choice.** The owner's instruction applies to this work: `VALIDATION.md` in the core, Opportunity
+Discovery, the frontend and the desktop shell record the commands run and their results, and
+say plainly that Linux results don't verify Windows behavior. AGENTS.md is unchanged.
+
+---
+
 ## 2026-12-20: Project ideas only when asked; skills are counted, not suggested
 
 **Problem.** Every search result asked "Could I build that skill into a project?" and the

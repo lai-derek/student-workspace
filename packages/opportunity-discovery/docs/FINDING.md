@@ -1,8 +1,9 @@
 # Finding roles and companies
 
-Find roles and companies is a search you start from **Opportunities → Find roles and
-companies**, from **Outreach → Find companies**, or by asking the Assistant. All three use
-one search: start it in one place, switch tabs while it runs, and pick it up in another.
+Find is a search you start from **Opportunities → Find**, from **Outreach → Find
+companies**, or by asking the Assistant. All three use one search: start it in one place,
+switch tabs while it runs, and pick it up in another. You type what you're looking for and
+press **Find** (or Send in the Assistant); nothing after that needs your approval.
 
 ## What a search reads
 
@@ -11,17 +12,58 @@ collector gathered, the postings you added, the companies in Outreach and the co
 earlier web search found. It never creates a company, job or application. Manual Outreach,
 the existing filters and adding a posting work as before, without AI.
 
-## Filters
+## Fields
 
-Write what you're looking for, then choose **Read my request**. The app fills in editable
-filters and labels where each came from:
+Write what you're looking for, such as "beginner internship I fit the profile for", and press
+**Find**. The app reads it into a few fields, shown as chips you can correct, each labeled
+with where it came from:
 
 - **Location**: a place you named wins. Otherwise the first region in your opportunity
   profile is used and labeled as such. Your home town is never assumed.
 - **Term**: "this summer" and similar phrases are resolved to a season and year, and the
   app says how it read them.
 - **Interests**: the words you name, or your profile's interest keywords when you ask for
-  "my interests". These are the words web search would receive.
+  "my interests", "roles I fit", "for me", "what I'm qualified for" or "based on my
+  background". These are the words web search would receive.
+- **Type** and **Beginner level**: "internship", "co-op" and similar set the type;
+  "beginner", "entry level" and "first internship" set the level.
+
+When the place is a whole state or a broad region, Find asks one question instead, such as
+"Los Angeles area, San Diego, the Bay Area, or anywhere in California?". Correct the
+Location chip or the request and press Find again. Changing a chip and pressing Find again
+searches the chips as they are.
+
+## The result
+
+Find searches what's collected and, when web search is set up, the web, plus about two
+exploration searches: the same kind of role in the same area in any field, and the same field
+over a wider area. Then, when AI is connected, the AI reviews what was found as an advisor
+would, and you get:
+
+- **Matches**: every role it judges you fit for your description, best first, each with why
+  and which of your experience applies. About 10 show, then **Show more**.
+- **Also worth a look**: up to three picks for another reason, such as higher pay in another
+  field or a strong fit in another place, each labeled with the angle and its trade-off.
+  Exploration results can only appear here.
+- **All N results**, collapsed: everything found, with how many were left out and why.
+
+The review is the AI's judgment, but the app checks it against facts it computes for every
+role: its type (internship, co-op, new grad, entry level, experienced), field, its own stated
+place and metro area, stated pay, opening state and the experience that supports it. A closed
+listing is never recommended, a new-grad or full-time role never appears among the matches
+for an internship search, and pay, place and status are never stated differently from the
+facts. The model never receives your name, contact details, full résumé, your own words or
+private notes. One review counts as one call toward the daily AI limit in Workspace →
+Settings, which Find shares with Home's automatic evaluation.
+
+Without AI (not connected, turned off in Settings, or the day's limit used), the matches are
+the roles whose facts agree with every part of your description, and there's no "also worth
+a look". The result says why, and warns when AI isn't available right now.
+
+Each card has **Start application** (or **Open application** when one exists), **Save**,
+**Dismiss** and **Details**. Start application saves the role first if needed, asks which
+folder if the usual one is taken, and opens the application. If saving works but starting
+doesn't, the role stays saved and the error offers Retry.
 
 If nothing comes back, the app says what it searched and what it left out (closed,
 another place, another term, dismissed).
@@ -29,19 +71,22 @@ another place, another term, dismissed).
 ## Web search
 
 Web search looks beyond the collected boards for companies doing related work, including
-ones with no posting. It uses Exa and is off until you turn it on.
+ones with no posting. It uses Exa and needs your own Exa API key. The app doesn't show a
+price; check Exa's current pricing first.
 
-1. Get an Exa API key yourself and set it as the `EXA_API_KEY` environment variable for
-   the account that runs the app. The key is never written to the workspace. The app
-   doesn't show a price; check Exa's current pricing first.
-2. Tick **Also search the web**. Before you search, the app shows the exact queries it
-   would send and its limits.
+In **Settings → Web search**, enter the key and choose **Save key**. It's saved on this
+device, encrypted the same way as the AI connection, outside your workspace, and Find uses
+it from the next search, with no restart. **Test** checks it with one generic search, and
+**Remove** deletes it from this device. The `EXA_API_KEY` environment variable, when set,
+overrides a saved key. That page explains once what web search sends; Find doesn't ask
+again before each search, and its progress line shows each query as it's sent.
 
 Only generic queries are sent: your approved interest words, the kind of work and a coarse
 place. Your name, contact details, address, résumé, projects and your own words are never
 sent, and every request is checked for them first; a request that would carry them is not
-sent. Defaults: 6 searches of 10 results, up to 40 candidate companies, 10 companies read,
-6 pages each, 100 calls. The hard ceilings are 15 searches, 100 candidates, 25 companies,
+sent. Defaults: up to 6 searches from your description plus 2 exploration searches (8 at
+most) of 10 results each, up to 40 candidate companies, 10 companies read, 6 pages each,
+100 calls. The hard ceilings are 15 searches, 100 candidates, 25 companies,
 10 pages each and 250 calls. Cancel stops the run and keeps what it found.
 
 Pages are read only from a company's own site and known hiring boards, and only the About,
@@ -128,8 +173,8 @@ stays separate. These four shortcuts are not data sources and are never counted 
 
 Observed in the synthetic tests (`tests/test_web_search.py`, `tests/test_elsewhere.py`):
 
-- **Web search off or no key:** local results only, with a note that web search is off or
-  needs `EXA_API_KEY`; you can still enter a company's website.
+- **Web search off or no key:** local results only, with a note that web search is turned
+  off or needs a key in Settings → Web search; you can still enter a company's website.
 - **No results:** the search says web search found nothing for the same filters.
 - **Service outage, rate limit or timeout:** local results stay; the source says what
   happened; nothing becomes closed or empty.
