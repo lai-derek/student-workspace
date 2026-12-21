@@ -98,10 +98,21 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
     for field in fields:
         if isinstance(field.get("group"), dict) and not any(field.get(key) for key in SKIPPED):
             groups.setdefault(field["group"]["key"], []).append(field)
+    later = {member["id"] for members in groups.values() for member in members[1:]}
     for field in fields:
         if any(field.get(key) for key in SKIPPED):
             continue
-        if field["id"] in {member["id"] for members in groups.values() for member in members[1:]}:
+        if field.get("attestation"):
+            issues.append(
+                _issue(
+                    f"attestation:{_identity(field)}",
+                    "caution",
+                    f"{field['label']} is a statement about you. Check the answer is true before confirming.",
+                    "review_field",
+                    field=field["id"],
+                )
+            )
+        if field["id"] in later:
             continue  # a "select all that apply" group is one question, settled at its first box
         if (members := groups.get((field.get("group") or {}).get("key", ""))) is not None:
             if not any(member.get("required") for member in members):
@@ -122,16 +133,6 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
             continue
-        if field.get("attestation"):
-            issues.append(
-                _issue(
-                    f"attestation:{_identity(field)}",
-                    "caution",
-                    f"{field['label']} is a statement about you. Check the answer is true before confirming.",
-                    "review_field",
-                    field=field["id"],
-                )
-            )
         if not field.get("required"):
             continue
         if field["kind"] == "file":
