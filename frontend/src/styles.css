@@ -435,3 +435,8 @@ input[type="file"] { color: var(--text); }
 .overview-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 6px 0 0; padding: 0; }
 .package-details { margin: 6px 0 10px; }
 .package-details > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.assistant-chat { margin-bottom: 12px; }
+.chat-log { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 10px; }
+.chat-turn { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.chat-turn p { margin: 4px 0; }
+.chat-student strong, .chat-assistant strong { margin-right: 6px; }

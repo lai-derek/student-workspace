@@ -1,21 +1,27 @@
-// The integrated assistant for one selected bullet: what it will use (removable labels), the actions,
-// and each edit's source, Compare and Undo. A request keeps the bullet it was made for: selecting
-// another bullet or role while it runs never retargets it.
+// The Assistant tab. First a conversation, like any chatbot: each turn's edits apply to the working
+// version at once, the preview updates, and the turn's change log has Undo for that turn or the
+// whole conversation. Then the tools for one selected bullet: what they will use (removable
+// labels), the actions, and each edit's source, Compare and Undo. A request keeps the bullet it was
+// made for: selecting another bullet or role while it runs never retargets it. The Edit tab stays
+// the item-by-item manual surface.
 import { sectionHref } from "../inlineLinks";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import {
   api,
   type Application,
   type Bullet,
   type BulletAction,
   type BulletEdit,
+  type ChatChange,
+  type ChatConversation,
   type Entry,
   type ProjectSource,
   type Version,
 } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import { formatted } from "../markup";
+import ChangeView, { Diff, wordDiff } from "../pages/ChangeView";
 
 interface Target {
   versionId: string;
@@ -203,6 +209,11 @@ export default function AssistantPanel({
             />
           ))}
       </div>
+      <Conversation
+        version={version}
+        role={{ application_id: roleActive && role ? role : null, use_role: roleActive }}
+        onChanged={onChanged}
+      />
       <Field label="Role to check against">
         <select
           value={useRole ? role : "none"}
@@ -223,6 +234,7 @@ export default function AssistantPanel({
         </select>
       </Field>
 
+      <h3 style={{ marginTop: 16 }}>Selected bullet</h3>
       {!bullet && (
         <p className="small muted">
           Select a bullet in the outline or the preview. The assistant changes only that bullet and saves each change as
@@ -298,6 +310,215 @@ export default function AssistantPanel({
       )}
       {entry && <ProjectSources entry={entry} sources={sources} onChange={setSources} onError={setError} />}
     </div>
+  );
+}
+
+const STATUS: Record<ChatChange["status"], [string, "ok" | "warning" | "neutral"]> = {
+  applied: ["Applied", "ok"],
+  undone: ["Undone", "neutral"],
+  changed: ["Edited since", "neutral"],
+  not_applied: ["Not applied", "warning"],
+};
+
+/** One logged change of a turn: the new wording first, then what changed and why, then the original. */
+function ChatChangeRow({ change }: { change: ChatChange }) {
+  const [label, tone] = STATUS[change.status] ?? ["", "neutral"];
+  const why = [change.why, change.reason].filter(Boolean);
+  if (change.op === "rewrite" && typeof change.after === "string" && typeof change.before === "string") {
+    return (
+      <ChangeView
+        proposed={change.status === "applied" ? formatted(change.after) : <span className="muted">{formatted(change.after)}</span>}
+        proposedLabel={change.status === "applied" ? "New wording" : `${label}: new wording`}
+        changes={<Diff parts={wordDiff(change.before, change.after)} />}
+        why={
+          <>
+            <Badge tone={tone}>{label}</Badge> <span className="small muted">{change.label}</span>
+            {why.map((line) => (
+              <p className="small" key={line}>
+                {line}
+              </p>
+            ))}
+          </>
+        }
+        original={formatted(change.before)}
+      />
+    );
+  }
+  const verb = change.op === "hide" ? "Hide" : change.op === "show" ? "Show" : change.op === "rewrite" ? "Reword" : "Change";
+  return (
+    <p className="small">
+      <Badge tone={tone}>{label}</Badge> {verb} {change.label}
+      {why.length > 0 && <span className="muted"> · {why.join(" ")}</span>}
+    </p>
+  );
+}
+
+/**
+ * The conversation. A message is sent with the role chosen below; the server applies the turn's
+ * edits that pass the wording checks and logs the rest as not applied. A pinned or submitted
+ * version is copied first, and the Studio then opens that working version on this tab.
+ */
+function Conversation({
+  version,
+  role,
+  onChanged,
+}: {
+  version: Version;
+  role: { application_id: string | null; use_role: boolean };
+  onChanged: (versionId: string) => void;
+}) {
+  const navigate = useNavigate();
+  const [chat, setChat] = useState<ChatConversation | null>(null);
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    setChat(null);
+    api.chat(version.id).then(
+      (next) => mounted.current && setChat(next),
+      (e: Error) => mounted.current && setError(`Could not load the conversation. ${e.message}`),
+    );
+    return () => {
+      mounted.current = false;
+    };
+  }, [version.id]);
+
+  async function send() {
+    const message = text.trim();
+    if (!message || pending || undoing) return;
+    const versionId = version.id;
+    setPending(message);
+    setText("");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.chatTurn(versionId, { message, ...role });
+      if (!mounted.current) return;
+      if (result.version_id !== versionId) {
+        // The changes went to a new working version: open it here, on this tab.
+        navigate(`/resumes/${result.version_id}`, { state: { tab: "ai" } });
+        return;
+      }
+      setChat(result.conversation);
+      onChanged(versionId);
+    } catch (e) {
+      if (!mounted.current) return;
+      setText(message);
+      setError((e as Error).message);
+    } finally {
+      if (mounted.current) setPending(null);
+    }
+  }
+
+  async function undo(turn: string | null) {
+    setUndoing(true);
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.chatUndo(version.id, turn);
+      if (!mounted.current) return;
+      setChat(result.conversation);
+      const parts = [`Undid ${result.undone.length} change(s).`];
+      if (result.skipped.length) parts.push(`${result.skipped.length} kept because you edited them since.`);
+      setNote(parts.join(" "));
+      onChanged(version.id);
+    } catch (e) {
+      if (mounted.current) setError((e as Error).message);
+    } finally {
+      if (mounted.current) setUndoing(false);
+    }
+  }
+
+  return (
+    <section className="assistant-chat" aria-label="Conversation">
+      <ErrorNote error={error} onClose={() => setError(null)} />
+      {chat?.protected && (
+        <p className="small muted" role="note">
+          {chat.protected === "pinned"
+            ? "This version is pinned as a starting point, so it stays as it is."
+            : "This version holds what an application sent, so it stays as it is."}{" "}
+          The assistant's first change goes to a new working version.
+        </p>
+      )}
+      {chat && chat.turns.length === 0 && !pending && (
+        <p className="small muted">
+          Ask for a change to the whole résumé, such as “shorten the project bullets”, “tailor this to the posting” or
+          “make room for another project”. Changes apply at once; each turn can be undone.
+        </p>
+      )}
+      <ol className="chat-log">
+        {chat?.turns.map((turn) => (
+          <li key={turn.id} className="chat-turn">
+            <p className="chat-student">
+              <strong>You</strong> {turn.request}
+            </p>
+            <p className="chat-assistant">
+              <strong>Assistant</strong> {turn.reply}
+            </p>
+            {turn.notes.map((line) => (
+              <p className="small" role="note" key={line}>
+                {line}
+              </p>
+            ))}
+            {turn.changes.length > 0 && (
+              <ol className="change-list" aria-label="Changes in this turn">
+                {turn.changes.map((change) => (
+                  <li key={change.id}>
+                    <ChatChangeRow change={change} />
+                  </li>
+                ))}
+              </ol>
+            )}
+            {turn.can_undo && (
+              <Button size="small" disabled={undoing || Boolean(pending)} onClick={() => void undo(turn.id)}>
+                Undo this turn
+              </Button>
+            )}
+          </li>
+        ))}
+        {pending && (
+          <li className="chat-turn">
+            <p className="chat-student">
+              <strong>You</strong> {pending}
+            </p>
+            <p className="small" role="status">
+              Working on the résumé…
+            </p>
+          </li>
+        )}
+      </ol>
+      {note && (
+        <p className="small" role="status">
+          {note}
+        </p>
+      )}
+      {chat?.can_undo && (
+        <Button size="small" disabled={undoing || Boolean(pending)} onClick={() => void undo(null)}>
+          {undoing ? "Undoing…" : "Undo all"}
+        </Button>
+      )}
+      <Field label="Message the assistant">
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          placeholder="Shorten the Audio Transcriber bullets."
+        />
+      </Field>
+      <Button variant="primary" size="small" disabled={Boolean(pending) || undoing || !text.trim()} onClick={() => void send()}>
+        Send
+      </Button>
+    </section>
   );
 }
 

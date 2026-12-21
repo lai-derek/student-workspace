@@ -219,7 +219,7 @@ export interface ProjectSource {
   passages: number;
 }
 
-export type BulletAction = "improve" | "shorten" | "role" | "ask";
+export type BulletAction = "improve" | "shorten" | "role" | "ask" | "chat";
 
 /** One assistant edit of one bullet: a working revision with its source, Compare and Undo. */
 export interface BulletEdit {
@@ -245,6 +245,53 @@ export interface AssistantEditResult {
   suggestion?: string;
   unreadable: { id: string; label: string; reason: string }[];
   version?: Version;
+}
+
+/** One logged edit of a conversation turn, and what it is now. */
+export interface ChatChange {
+  id: string;
+  op: "rewrite" | "hide" | "show" | string;
+  target: string;
+  label: string;
+  /** Wording for a rewrite; for hide and show, whether the item was hidden. */
+  before: string | boolean | null;
+  after: string | boolean | null;
+  why: string;
+  sources: string[];
+  status: "applied" | "undone" | "changed" | "not_applied";
+  reason: string;
+}
+
+export interface ChatTurn {
+  id: string;
+  created_at: string;
+  request: string;
+  reply: string;
+  notes: string[];
+  changes: ChatChange[];
+  can_undo: boolean;
+}
+
+export interface ChatConversation {
+  version_id: string;
+  /** Why this version is kept as it is: edits then go to a new working version. */
+  protected: "pinned" | "submitted" | null;
+  turns: ChatTurn[];
+  can_undo: boolean;
+}
+
+export interface ChatTurnResult {
+  version_id: string;
+  turn: ChatTurn;
+  conversation: ChatConversation;
+  version: Version;
+}
+
+export interface ChatUndoResult {
+  undone: string[];
+  skipped: string[];
+  conversation: ChatConversation;
+  version: Version;
 }
 
 export interface HandoffRequest {
@@ -1075,6 +1122,10 @@ export const api = {
       use_role: boolean;
     },
   ) => request<AssistantEditResult>("POST", v(id, `/bullets/${bullet}/assistant`), body),
+  chat: (id: string) => request<ChatConversation>("GET", v(id, "/chat")),
+  chatTurn: (id: string, body: { message: string; application_id: string | null; use_role: boolean }) =>
+    request<ChatTurnResult>("POST", v(id, "/chat"), body),
+  chatUndo: (id: string, turn: string | null) => request<ChatUndoResult>("POST", v(id, "/chat/undo"), { turn_id: turn }),
   bulletEdits: (id: string, bullet: string) => request<BulletEdit[]>("GET", v(id, `/bullets/${bullet}/edits`)),
   undoEdit: (edit: string) =>
     request<{ edit: BulletEdit; version: Version }>("POST", studio(`/edits/${encodeURIComponent(edit)}/undo`)),

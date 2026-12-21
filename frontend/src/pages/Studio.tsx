@@ -71,8 +71,10 @@ export default function Studio() {
     setSelected(null);
     setEditing(null);
     setEditingEntry(null);
-    setTab("edit");
-    setVisitedTabs({ edit: true, header: false, checks: false, ai: false });
+    // The Assistant opens a working version it made on its own tab, so the conversation goes on.
+    const opening: Tab = location.state?.tab === "ai" ? "ai" : "edit";
+    setTab(opening);
+    setVisitedTabs({ edit: true, header: false, checks: false, ai: opening === "ai" });
     api.version(versionId, controller.signal).then(
       (v) => {
         if (!active) return;
