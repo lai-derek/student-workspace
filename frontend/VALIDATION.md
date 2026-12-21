@@ -1,0 +1,30 @@
+# Validation: frontend
+
+Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
+jsdom tests don't verify layout, theme or WebView2 behavior.
+
+## 2026-12-21: 1.0.0 rehearsal fixes (branch `claude/1.0.0-rehearsal-fixes`)
+
+Environment: cloud Linux, Node 22, `npm ci` from the lockfile. Run from `frontend/`.
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 35 files, 240 tests passed (7bfff40: 30 files, 218 tests) |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+New or changed tests: `shell/TopBar.test.tsx` (Back on the first page, sidebar and wrapping
+rules), `finder/FindResult.test.tsx` (matches, also worth a look, the no-AI line and warning,
+Start application for a new role, a double click, an already saved role, an existing
+application, and a start that fails after the save), `finder/FindPanel.test.tsx` (no preflight,
+one question), `pages/WebSearchSettings.test.tsx`, `pages/ChangeView.test.tsx`,
+`studio/PdfPreview.test.tsx`, and cases in `AssistantPanel.test.tsx`, `ApplicationPage.test.tsx`,
+`DraftApplication.test.tsx`, `AppliedChanges.test.tsx`, `Reviews.test.tsx` and `Resumes.test.tsx`.
+
+### Not verified (needs Windows)
+
+- The sidebar and button rows at about 800×600 and narrower, collapsed and expanded, light and
+  dark, on each main page.
+- Alt+Left and the mouse back button on the app's first page in WebView2.
+- Dark mode on Résumés, the preview frame, and the selected-bullet highlight with real pdf.js.
+- An installed-app pass of Find and the Résumé Assistant.
