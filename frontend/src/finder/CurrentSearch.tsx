@@ -10,13 +10,18 @@ export default function CurrentSearch() {
   useEffect(() => ensureLoaded(), []);
   if (!runId || !run) return null;
   const status = run.status === "running" ? "Searching…" : run.status === "partial" ? "Partial results" : run.status === "cancelled" ? "Stopped" : "Finished";
+  // The review's matches first, so the Assistant talks about the same picks Find shows.
+  const picked = new Set((run.review?.matches ?? []).map((row) => row.result_id));
+  const ordered = run.review ? [...run.results.filter((r) => picked.has(r.id)), ...run.results.filter((r) => !picked.has(r.id))] : run.results;
   return (
     <Card title="Current search">
       <p className="small" role="status">
         {status} · {run.results.length} found
+        {run.review && ` · ${run.review.matches.length} ${run.review.matches.length === 1 ? "match" : "matches"}`}
       </p>
+      {run.review?.line && <p className="small muted">{run.review.line}</p>}
       <ul className="plain small">
-        {run.results.slice(0, 5).map((result) => (
+        {ordered.slice(0, 5).map((result) => (
           <li key={result.id}>
             <strong>{result.title ?? result.employer}</strong>
             {result.title && ` · ${result.employer}`} · {openingLabels[result.opening]}

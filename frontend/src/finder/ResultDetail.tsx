@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
 import { notify } from "../notifications";
 import { finder, openingLabels, type Answers, type FitItem, type Result, type SavedItem } from "./client";
+import { useStartFromResults } from "./startApplication";
 import { useFinder } from "./store";
 
 const FIT_LABELS: Record<FitItem["status"], string> = {
@@ -29,8 +30,10 @@ export function savedHref(item: SavedItem) {
 }
 
 /** One result with its sources, the evidence it was matched on and the save actions. */
-export default function ResultDetail({ result }: { result: Result }) {
+export default function ResultDetail({ result, actions = true }: { result: Result; actions?: boolean }) {
   const { runId } = useFinder();
+  const starter = useStartFromResults(actions && result.kind === "role" ? runId : null, true);
+  const links = starter.links[result.id];
   const [saved, setSaved] = useState<SavedItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,12 +149,26 @@ export default function ResultDetail({ result }: { result: Result }) {
           </p>
         </>
       )}
-      <div className="row">
-        <Button variant="primary" disabled={busy} onClick={() => void save()}>
-          {company ? "Save company" : "Save opportunity"}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>Not interested</Button>
-      </div>
+      {actions && (
+        <div className="row">
+          {!company && (
+            <Button variant="primary" disabled={busy || starter.busy !== null} onClick={() => void starter.start(result)}>
+              {links?.application_id ? "Open application" : starter.busy === result.id ? "Starting…" : "Start application"}
+            </Button>
+          )}
+          <Button variant={company ? "primary" : undefined} disabled={busy || links?.saved} onClick={() => void save()}>
+            {links?.saved ? "Saved" : company ? "Save company" : "Save opportunity"}
+          </Button>
+          <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>Not interested</Button>
+        </div>
+      )}
+      {starter.dialog}
+      {starter.tried === result.id && starter.error && starter.busy === null && (
+        <div className="error-note" role="alert">
+          <span>{starter.error}{links?.saved ? " The role is saved." : ""}</span>
+          <Button size="small" onClick={() => void starter.start(result)}>Retry</Button>
+        </div>
+      )}
       {note && <p className="small" role="status">{note}</p>}
       <ErrorNote error={error} onClose={() => setError(null)} />
     </div>

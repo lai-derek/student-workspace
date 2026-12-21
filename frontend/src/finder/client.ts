@@ -15,6 +15,7 @@ export interface Filters {
   category: string | null;
   kinds: Kind[];
   engagement: string[];
+  level?: "beginner" | null;
   smaller_companies: boolean;
   hands_on: boolean;
   include_closed: boolean;
@@ -89,6 +90,59 @@ export interface Result {
   outreach_id?: string | null;
   fit?: Fit;
   new?: boolean;
+  /** Why the run gathered it: the student's description, or an exploration search. */
+  via?: "description" | "explore-field" | "explore-area";
+  facts?: Facts;
+  disagrees?: string[];
+}
+
+export type RoleType = "intern" | "co-op" | "new-grad" | "entry-level" | "experienced" | "unknown" | "company";
+
+/** What the app computed for a candidate: inputs to the review, never filters. */
+export interface Facts {
+  role_type: RoleType;
+  fields: string[];
+  location: string;
+  location_source: "posting" | "company" | "listing";
+  metro: string | null;
+  remote: boolean;
+  pay: string | null;
+  opening: Opening;
+  term: string;
+  experience: string[];
+  nearby?: boolean;
+}
+
+export interface Match {
+  result_id: string;
+  why: string | null;
+  uses: string[];
+}
+
+export interface AlsoConsider {
+  result_id: string;
+  label: string;
+  why: string;
+  trade_off: string;
+}
+
+/** The result of a Find: the AI review's picks, or the matches without AI and why. */
+export interface Review {
+  mode: "ai" | "no-ai";
+  status: string;
+  line: string | null;
+  warning: boolean;
+  matches: Match[];
+  also_consider: AlsoConsider[];
+  model?: string | null;
+  at?: string;
+  calls?: number;
+}
+
+export interface RoleLinks {
+  saved: boolean;
+  board_id: string | null;
+  application_id: string | null;
 }
 
 export interface SourceStatus {
@@ -114,25 +168,19 @@ export interface Run {
   duplicates?: number;
   usage: { searches: number; pages: number; calls: number };
   cancel_requested?: boolean;
-}
-
-export interface Estimate {
-  queries: string[];
-  searches: number;
-  results_per_search: number;
-  companies_read: number;
-  pages_per_company: number;
-  most_calls: number;
-  sent: string;
-  price: null;
-  price_note: string;
+  progress?: { at: string; text: string }[];
+  trail?: { at: string; action: string; target: string; status: string }[];
+  review?: Review;
+  left_out?: Record<string, number>;
 }
 
 export interface Settings {
   external_search: boolean;
   configured: boolean;
+  key_source?: "environment" | "settings" | null;
   provider: string;
   price_note: string;
+  explanation?: string;
 }
 
 export interface Interpretation {
@@ -140,7 +188,6 @@ export interface Interpretation {
   origins: Record<string, string>;
   notes: string[];
   question: string | null;
-  estimate: Estimate;
   settings: Settings;
 }
 
@@ -237,6 +284,16 @@ export interface TrackedSkill {
   sources: SkillSource[];
 }
 
+export const roleTypeLabels: Record<RoleType, string> = {
+  intern: "Internship",
+  "co-op": "Co-op",
+  "new-grad": "New-grad role",
+  "entry-level": "Entry-level role",
+  experienced: "Experienced role",
+  unknown: "Role type not stated",
+  company: "Company",
+};
+
 export const openingLabels: Record<Opening, string> = {
   "verified-opening": "Opening on the employer's site",
   listed: "Listed on a board",
@@ -249,8 +306,12 @@ export const finder = {
   settings: (signal?: AbortSignal) => request<Settings>("GET", `${base}/settings`, undefined, signal),
   setExternal: (external_search: boolean) => request<Settings>("POST", `${base}/settings`, { external_search }),
   interpret: (text: string) => request<Interpretation>("POST", `${base}/interpret`, { text }),
-  estimate: (filters: Filters, mode: Mode) => request<Estimate>("POST", `${base}/estimate`, { filters, mode }),
-  start: (body: { text: string; filters: Filters; mode: Mode; client_key: string }) =>
+  saveKey: (key: string) => request<Settings>("POST", `${base}/settings/key`, { key }),
+  removeKey: () => request<Settings>("POST", `${base}/settings/key/remove`),
+  testKey: () => request<{ ok: boolean; message: string }>("POST", `${base}/settings/key/test`),
+  applications: (id: string, signal?: AbortSignal) =>
+    request<{ links: Record<string, RoleLinks> }>("GET", `${base}/runs/${id}/applications`, undefined, signal),
+  start: (body: { text: string; filters: Filters; mode?: Mode; client_key: string }) =>
     request<Run>("POST", `${base}/runs`, body),
   run: (id: string, signal?: AbortSignal) => request<Run>("GET", `${base}/runs/${id}`, undefined, signal),
   cancel: (id: string) => request<Run>("POST", `${base}/runs/${id}/cancel`),

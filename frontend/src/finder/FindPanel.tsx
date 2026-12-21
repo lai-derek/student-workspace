@@ -1,28 +1,34 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router";
 import { Button, ErrorNote, Field } from "../kit";
+import { notify } from "../notifications";
 import {
   finder,
   openingLabels,
-  type Estimate,
+  roleTypeLabels,
+  type AlsoConsider,
   type Filters,
   type Interpretation,
   type Kind,
+  type Match,
   type Result,
+  type Run,
   type SavedItem,
   type Settings,
 } from "./client";
-import ResultDetail, { SavedView } from "./ResultDetail";
+import ResultDetail, { SavedView, savedHref } from "./ResultDetail";
 import { SkillsInResults, SkillsToExplore } from "./Skills";
+import { useStartFromResults } from "./startApplication";
 import { cancel, ensureLoaded, openResult, retry, setDraft, showRun, start, useFinder } from "./store";
 
-const ORIGIN: Record<string, string> = { request: "From your request", profile: "From your opportunity profile" };
+const ORIGIN: Record<string, string> = { request: "from your request", profile: "from your profile" };
 const SOURCE_LABELS: Record<string, string> = { local: "Collected roles and saved companies", web: "Web search", manual: "Company website" };
 const STATUS_LABELS: Record<string, string> = {
   ok: "checked",
   running: "searching…",
   waiting: "waiting",
   empty: "searched, nothing found",
-  off: "off",
+  off: "turned off",
   not_configured: "not set up",
   rate_limited: "asked us to slow down; showing what was found",
   timeout: "took too long; showing what was found",
@@ -34,6 +40,14 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: "stopped",
   skipped: "not used",
 };
+const KINDS = [
+  { value: "", label: "Any kind" },
+  { value: "internship", label: "Internship" },
+  { value: "co-op", label: "Co-op" },
+  { value: "research", label: "Research" },
+  { value: "fellowship", label: "Fellowship" },
+];
+const SHOWN = 10;
 
 const defaultFilters = (kinds: Kind[]): Filters => ({
   location: null,
@@ -42,30 +56,26 @@ const defaultFilters = (kinds: Kind[]): Filters => ({
   category: null,
   kinds,
   engagement: [],
+  level: null,
   smaller_companies: false,
   hands_on: false,
   include_closed: false,
 });
 
-function words(list: string[]) {
-  return list.join(", ");
-}
-
-function toList(text: string) {
-  return text.split(",").map((part) => part.trim()).filter(Boolean).slice(0, 12);
-}
-
-/** Find roles and companies: one shared search, shown wherever it was opened. */
+/**
+ * Find: one flow wherever it's opened. The student types a request and presses Find; the
+ * request is read into editable fields, the app searches what's collected and (when a key is set
+ * up) the web, and the AI reviews what it found. Nothing needs approving after Find.
+ */
 export default function FindPanel({ companiesOnly = false }: { companiesOnly?: boolean }) {
   const state = useFinder();
   const kinds: Kind[] = companiesOnly ? ["company"] : ["role", "company"];
   const shared = state.filters ?? defaultFilters(kinds);
-  // Outreach searches for companies; the run and its other filters are the same everywhere.
+  // Outreach searches for companies; the run and its other fields are the same everywhere.
   const filters = companiesOnly ? { ...shared, kinds } : shared;
   const [read, setRead] = useState<Pick<Interpretation, "origins" | "notes" | "question"> | null>(null);
+  const [readText, setReadText] = useState<string | null>(state.filters ? state.text : null);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [estimate, setEstimate] = useState<Estimate | null>(null);
-  const [interests, setInterests] = useState(words(filters.interests));
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -80,51 +90,36 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    if (state.mode !== "combined" || !state.filters) {
-      setEstimate(null);
-      return;
-    }
-    let live = true;
-    finder.estimate(state.filters, "combined").then((next) => live && setEstimate(next), () => undefined);
-    return () => {
-      live = false;
-    };
-  }, [state.mode, state.filters]);
-
   function update(next: Partial<Filters>) {
     setDraft({ filters: { ...filters, ...next } });
   }
 
-  async function interpret(event: FormEvent) {
+  async function find(event: FormEvent) {
     event.preventDefault();
+    if (busy || running) return;
     setError(null);
-    setBusy(true);
-    try {
-      const result = await finder.interpret(state.text);
-      const next = companiesOnly ? { ...result.filters, kinds: ["company"] as Kind[] } : result.filters;
-      setDraft({ filters: next });
-      setInterests(words(next.interests));
-      setRead(result);
-      setSettings(result.settings);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function useWeb(on: boolean) {
-    setError(null);
-    if (on && settings && !settings.external_search) {
+    let next = filters;
+    // A new or changed request is read into fields first. Edited fields with the same request
+    // are searched as they are.
+    if (readText !== state.text || !state.filters) {
+      setBusy(true);
       try {
-        setSettings(await finder.setExternal(true));
+        const result = await finder.interpret(state.text);
+        next = companiesOnly ? { ...result.filters, kinds: ["company"] as Kind[] } : result.filters;
+        setDraft({ filters: next });
+        setRead(result);
+        setReadText(state.text);
+        setSettings(result.settings);
+        if (result.question) return; // one question instead of a blank search
       } catch (e) {
         setError((e as Error).message);
         return;
+      } finally {
+        setBusy(false);
       }
     }
-    setDraft({ mode: on ? "combined" : "local", filters });
+    setRead((current) => current && { ...current, question: null });
+    await start({ filters: next });
   }
 
   async function readCompany(event: FormEvent) {
@@ -141,100 +136,47 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
     }
   }
 
-  const title = companiesOnly ? "Find companies" : "Find roles and companies";
+  const title = companiesOnly ? "Find companies" : "Find";
   return (
     <section className="card finder" aria-label={title}>
       <h2>{title}</h2>
-      <form onSubmit={interpret}>
+      <form onSubmit={find} className="finder-request">
         <Field label="What are you looking for?">
           <textarea
             rows={2}
             value={state.text}
-            placeholder="For example: hands-on analog engineering work near Los Angeles this summer, at smaller companies"
+            placeholder="For example: beginner internship I fit the profile for, near Los Angeles this summer"
             onChange={(e) => setDraft({ text: e.target.value })}
           />
         </Field>
-        <Button type="submit" size="small" disabled={busy}>Read my request</Button>
-      </form>
-      {read?.question && <p className="finder-question">{read.question}</p>}
-      {read?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
-      <fieldset className="finder-filters">
-        <legend>Filters</legend>
-        <Field label="Location" hint={ORIGIN[read?.origins.location ?? ""]}>
-          <input value={filters.location ?? ""} onChange={(e) => update({ location: e.target.value || null })} />
-        </Field>
-        <Field label="Term" hint={ORIGIN[read?.origins.term ?? ""]}>
-          <input value={filters.term ?? ""} placeholder="summer 2027" onChange={(e) => update({ term: e.target.value || null })} />
-        </Field>
-        <Field
-          label="Interests"
-          hint={`${ORIGIN[read?.origins.interests ?? ""] ?? "Comma-separated"}. These words are what web search would receive.`}
-        >
-          <input
-            value={interests}
-            onChange={(e) => setInterests(e.target.value)}
-            onBlur={() => update({ interests: toList(interests) })}
-          />
-        </Field>
         <div className="row">
-          {!companiesOnly && (["role", "company"] as Kind[]).map((kind) => (
-            <label key={kind} className="small">
-              <input
-                type="checkbox"
-                checked={filters.kinds.includes(kind)}
-                onChange={(e) => {
-                  const next = e.target.checked ? [...filters.kinds, kind] : filters.kinds.filter((item) => item !== kind);
-                  if (next.length) update({ kinds: next });
-                }}
-              />{" "}
-              {kind === "role" ? "Roles" : "Companies without a posting too"}
-            </label>
-          ))}
-          <label className="small">
-            <input type="checkbox" checked={filters.smaller_companies} onChange={(e) => update({ smaller_companies: e.target.checked })} />{" "}
-            Smaller companies
-          </label>
-          <label className="small">
-            <input type="checkbox" checked={filters.include_closed} onChange={(e) => update({ include_closed: e.target.checked })} />{" "}
-            Include closed listings
-          </label>
+          <Button type="submit" variant="primary" disabled={busy || running}>
+            {busy ? "Reading…" : state.starting ? "Starting…" : "Find"}
+          </Button>
+          {run?.status === "running" && <Button onClick={() => void cancel()}>Cancel</Button>}
+          {run && (run.status === "partial" || run.status === "cancelled") && !running && (
+            <Button onClick={() => void retry()}>Try again</Button>
+          )}
         </div>
-      </fieldset>
-      <div className="finder-web">
-        <label className="small">
-          <input
-            type="checkbox"
-            checked={state.mode === "combined"}
-            disabled={!settings?.configured}
-            onChange={(e) => void useWeb(e.target.checked)}
-          />{" "}
-          Also search the web with {settings?.provider ?? "Exa"}
-        </label>
-        {settings && !settings.configured && (
-          <p className="small muted">
-            Web search needs an Exa key in the EXA_API_KEY environment variable. You can enter a company's website below instead.
-          </p>
-        )}
-        {state.mode === "combined" && estimate && (
-          <div className="small finder-preflight" aria-label="What web search sends">
-            <p>
-              Up to {estimate.searches} searches of {estimate.results_per_search} results, reading up to {estimate.companies_read}{" "}
-              companies and {estimate.pages_per_company} pages each ({estimate.most_calls} calls at most).
-            </p>
-            <p>Sent: {estimate.queries.map((query) => `“${query}”`).join(", ") || "nothing yet"}. {estimate.sent}</p>
-            <p className="muted">{estimate.price_note}</p>
-          </div>
-        )}
-      </div>
-      <div className="row">
-        <Button variant="primary" disabled={running} onClick={() => void start({ filters: { ...filters, interests: toList(interests) } })}>
-          {state.starting ? "Starting…" : "Search"}
-        </Button>
-        {run?.status === "running" && <Button onClick={() => void cancel()}>Cancel</Button>}
-        {run && (run.status === "partial" || run.status === "cancelled") && (
-          <Button onClick={() => void retry()}>Try again</Button>
-        )}
-      </div>
+      </form>
+      {read?.question && (
+        <p className="finder-question" role="status">
+          {read.question} Change the request or the Location field, then press Find.
+        </p>
+      )}
+      {read?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
+      {state.filters && (
+        <FieldChips filters={filters} origins={read?.origins ?? run?.origins ?? {}} companiesOnly={companiesOnly} onChange={update} />
+      )}
+      <WebLine settings={settings} />
+      <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
+      {run && <Progress run={run} />}
+      {run && run.review && run.status !== "running" && <FindResult run={run} />}
+      {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
+      {run && (
+        <AllResults run={run} only={only} onClearOnly={() => setOnly(null)} open={state.open} expanded={!run.review || Boolean(only)} />
+      )}
+      {run && run.status !== "running" && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
       <details className="finder-manual">
         <summary>Enter a company website</summary>
         <form onSubmit={readCompany} className="row">
@@ -244,34 +186,150 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
           <Button type="submit" size="small" disabled={busy || !url.trim()}>Read the site</Button>
         </form>
       </details>
-      <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
-      {run && <Progress />}
-      {run && !running && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
-      {run && only && (
-        <p className="small" role="status">
-          Showing {only.length} related {only.length === 1 ? "role" : "roles"}.{" "}
-          <Button size="small" variant="ghost" onClick={() => setOnly(null)}>Show all results</Button>
-        </p>
-      )}
-      {run && run.results.length > 0 && (
-        <Shortlist results={only ? run.results.filter((result) => only.includes(result.id)) : run.results} open={state.open} />
-      )}
-      {run && !running && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
       <SkillsToExplore />
       <SavedIdeas />
     </section>
   );
 }
 
-function Progress() {
-  const { run } = useFinder();
-  if (!run) return null;
+/** The fields read from the request, as chips the student can correct before pressing Find again. */
+function FieldChips({ filters, origins, companiesOnly, onChange }: {
+  filters: Filters;
+  origins: Record<string, string>;
+  companiesOnly: boolean;
+  onChange: (next: Partial<Filters>) => void;
+}) {
+  const [adding, setAdding] = useState("");
+  const origin = (key: string) => (ORIGIN[origins[key]] ? <span className="chip-origin">{ORIGIN[origins[key]]}</span> : null);
+  function addInterest() {
+    const word = adding.trim();
+    if (word && !filters.interests.includes(word) && filters.interests.length < 12) onChange({ interests: [...filters.interests, word] });
+    setAdding("");
+  }
+  return (
+    <fieldset className="finder-chips">
+      <legend>Fields</legend>
+      <label className="chip-field">
+        <span>Location</span>
+        <input value={filters.location ?? ""} placeholder="any" onChange={(e) => onChange({ location: e.target.value || null })} />
+        {origin("location")}
+      </label>
+      <label className="chip-field">
+        <span>Term</span>
+        <input value={filters.term ?? ""} placeholder="summer 2027" onChange={(e) => onChange({ term: e.target.value || null })} />
+        {origin("term")}
+      </label>
+      {!companiesOnly && (
+        <label className="chip-field">
+          <span>Type</span>
+          <select value={filters.engagement[0] ?? ""} onChange={(e) => onChange({ engagement: e.target.value ? [e.target.value] : [] })}>
+            {KINDS.map((kind) => <option key={kind.value} value={kind.value}>{kind.label}</option>)}
+          </select>
+        </label>
+      )}
+      {!companiesOnly && (
+        <label className="chip-field">
+          <input type="checkbox" checked={filters.level === "beginner"} onChange={(e) => onChange({ level: e.target.checked ? "beginner" : null })} />
+          <span>Beginner level</span>
+          {origin("level")}
+        </label>
+      )}
+      <div className="chip-field chip-list" role="group" aria-label="Interests">
+        <span>Interests</span>
+        {filters.interests.map((interest) => (
+          <span key={interest} className="chip">
+            {interest}
+            <button type="button" aria-label={`Remove ${interest}`} onClick={() => onChange({ interests: filters.interests.filter((item) => item !== interest) })}>×</button>
+          </span>
+        ))}
+        <input
+          aria-label="Add an interest"
+          value={adding}
+          placeholder="add"
+          onChange={(e) => setAdding(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              addInterest();
+            }
+          }}
+          onBlur={addInterest}
+        />
+        {origin("interests")}
+      </div>
+      <div className="row small">
+        {!companiesOnly && (["role", "company"] as Kind[]).map((kind) => (
+          <label key={kind}>
+            <input
+              type="checkbox"
+              checked={filters.kinds.includes(kind)}
+              onChange={(e) => {
+                const next = e.target.checked ? [...filters.kinds, kind] : filters.kinds.filter((item) => item !== kind);
+                if (next.length) onChange({ kinds: next });
+              }}
+            />{" "}
+            {kind === "role" ? "Roles" : "Companies without a posting too"}
+          </label>
+        ))}
+        <label>
+          <input type="checkbox" checked={filters.smaller_companies} onChange={(e) => onChange({ smaller_companies: e.target.checked })} />{" "}
+          Smaller companies
+        </label>
+        <label>
+          <input type="checkbox" checked={filters.include_closed} onChange={(e) => onChange({ include_closed: e.target.checked })} />{" "}
+          Include closed listings
+        </label>
+      </div>
+    </fieldset>
+  );
+}
+
+function WebLine({ settings }: { settings: Settings | null }) {
+  if (!settings) return null;
+  if (!settings.configured) {
+    return (
+      <p className="small muted">
+        Find searches what's collected. To search the web too, add an Exa key in{" "}
+        <Link to="/settings#web-search">Settings → Web search</Link>.
+      </p>
+    );
+  }
+  if (!settings.external_search) {
+    return (
+      <p className="small muted">
+        Web search is turned off in <Link to="/settings#web-search">Settings → Web search</Link>.
+      </p>
+    );
+  }
+  return <p className="small muted">Find also searches the web with {settings.provider}.</p>;
+}
+
+/** The progress line: each step as it happens and each query as it's sent. */
+function Progress({ run }: { run: Run }) {
+  const steps = run.progress ?? [];
+  const queries = (run.trail ?? []).filter((step) => step.action === "search");
+  const latest = steps[steps.length - 1]?.text;
   return (
     <div className="small finder-progress" role="status">
       <p>
-        {run.status === "running" ? "Searching…" : run.status === "cancelled" ? "Stopped." : run.status === "partial" ? "Finished with partial results." : "Search finished."}{" "}
+        {run.status === "running"
+          ? latest ?? "Searching…"
+          : run.status === "cancelled"
+            ? "Stopped."
+            : run.status === "partial"
+              ? "Finished with partial results."
+              : "Finished."}{" "}
         {run.results.length} found{run.duplicates ? `, ${run.duplicates} duplicate${run.duplicates === 1 ? "" : "s"} combined` : ""}.
       </p>
+      {queries.length > 0 && (
+        <ul className="plain finder-queries" aria-label="Searches sent">
+          {queries.map((query) => (
+            <li key={`${query.at}-${query.target}`}>
+              Sent “{query.target}”{query.status === "empty" ? ": nothing found" : ""}
+            </li>
+          ))}
+        </ul>
+      )}
       <ul className="plain">
         {Object.entries(run.sources).map(([name, source]) => (
           <li key={name}>
@@ -281,6 +339,172 @@ function Progress() {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Matches, then Also worth a look. Everything found stays under All results. */
+function FindResult({ run }: { run: Run }) {
+  const review = run.review!;
+  const byId = new Map(run.results.map((result) => [result.id, result]));
+  const matches = review.matches.filter((row) => byId.has(row.result_id));
+  const also = review.also_consider.filter((row) => byId.has(row.result_id));
+  const [more, setMore] = useState(false);
+  const starter = useStartFromResults(run.id, run.status !== "running");
+  const shown = more ? matches : matches.slice(0, SHOWN);
+  return (
+    <div className="finder-result">
+      {review.line && (
+        <p className={`small ${review.warning ? "finder-warning" : "muted"}`} role={review.warning ? "alert" : undefined}>
+          {review.line}
+        </p>
+      )}
+      {starter.dialog}
+      <h3>Matches</h3>
+      {matches.length === 0 ? (
+        <p className="small muted">Nothing found agrees with every part of your description. All results are below.</p>
+      ) : (
+        <ol className="finder-cards" aria-label="Matches">
+          {shown.map((row) => (
+            <ResultCard key={row.result_id} result={byId.get(row.result_id)!} match={row} starter={starter} runId={run.id} />
+          ))}
+        </ol>
+      )}
+      {matches.length > SHOWN && (
+        <Button size="small" variant="ghost" onClick={() => setMore(!more)}>
+          {more ? "Show fewer" : `Show ${matches.length - SHOWN} more`}
+        </Button>
+      )}
+      {also.length > 0 && (
+        <>
+          <h3>Also worth a look</h3>
+          <ol className="finder-cards" aria-label="Also worth a look">
+            {also.map((row) => (
+              <ResultCard key={row.result_id} result={byId.get(row.result_id)!} also={row} starter={starter} runId={run.id} />
+            ))}
+          </ol>
+        </>
+      )}
+      {review.mode === "ai" && review.model && (
+        <p className="small muted">Reviewed by {review.model}{review.at ? ` on ${review.at.slice(0, 10)}` : ""}.</p>
+      )}
+    </div>
+  );
+}
+
+function ResultCard({ result, match, also, starter, runId }: {
+  result: Result;
+  match?: Match;
+  also?: AlsoConsider;
+  starter: ReturnType<typeof useStartFromResults>;
+  runId: string;
+}) {
+  const [details, setDetails] = useState(false);
+  const [note, setNote] = useState<ReactNode>(null);
+  const [saving, setSaving] = useState(false);
+  const role = result.kind === "role";
+  const facts = result.facts;
+  const links = starter.links[result.id];
+  const location = facts?.location ?? result.evidence.location.value;
+  const uses = match?.uses ?? [];
+
+  async function save() {
+    setSaving(true);
+    try {
+      const answer = await finder.save(runId, result.id, null);
+      setNote(<span>Saved. <Link to={savedHref(answer.item)}>{role ? "Open in Opportunities" : "Open in Outreach"}</Link></span>);
+      notify(role ? "Opportunity saved." : "Company saved to Outreach.", { key: `finder-save-${result.id}`, href: savedHref(answer.item) });
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function dismiss() {
+    try {
+      await finder.dismiss(result.id);
+      setNote("Hidden from later searches.");
+    } catch (e) {
+      setNote((e as Error).message);
+    }
+  }
+
+  const title = result.title ?? result.employer;
+  return (
+    <li className="finder-card">
+      {also && <p className="finder-label">{also.label}</p>}
+      <p>
+        <strong>{title}</strong>
+        <span className="small muted">
+          {" "}
+          {result.title ? `${result.employer} · ` : ""}
+          {location}
+          {" · "}
+          {openingLabels[result.opening]}
+          {facts && role && facts.role_type !== "intern" && ` · ${roleTypeLabels[facts.role_type]}`}
+          {facts?.pay && ` · ${facts.pay}`}
+        </span>
+      </p>
+      {(match?.why || also?.why) && <p className="small">{match?.why ?? also?.why}</p>}
+      {also?.trade_off && <p className="small muted">Trade-off: {also.trade_off}</p>}
+      {uses.length > 0 && <p className="small">Uses: {uses.join(", ")}</p>}
+      <div className="row">
+        {role && (
+          <Button size="small" variant="primary" disabled={starter.busy !== null} onClick={() => void starter.start(result)}>
+            {links?.application_id ? "Open application" : starter.busy === result.id ? "Starting…" : "Start application"}
+          </Button>
+        )}
+        <Button size="small" disabled={saving || links?.saved} onClick={() => void save()}>
+          {links?.saved ? "Saved" : "Save"}
+        </Button>
+        <Button size="small" variant="ghost" onClick={() => void dismiss()}>Dismiss</Button>
+        <Button size="small" variant="ghost" aria-expanded={details} aria-label={`Details for ${title}`} onClick={() => setDetails(!details)}>
+          Details
+        </Button>
+      </div>
+      {starter.tried === result.id && starter.error && starter.busy === null && (
+        <div className="error-note" role="alert">
+          <span>{starter.error}{links?.saved ? " The role is saved." : ""}</span>
+          <Button size="small" onClick={() => void starter.start(result)}>Retry</Button>
+        </div>
+      )}
+      {note && <p className="small" role="status">{note}</p>}
+      {details && <ResultDetail result={result} actions={false} />}
+    </li>
+  );
+}
+
+/** Everything the run found, collapsed once there's a result, with left-out counts by reason. */
+function AllResults({ run, only, onClearOnly, open, expanded }: {
+  run: Run;
+  only: string[] | null;
+  onClearOnly: () => void;
+  open: string | null;
+  expanded: boolean;
+}) {
+  const results = only ? run.results.filter((result) => only.includes(result.id)) : run.results;
+  const leftOut = Object.entries(run.left_out ?? {});
+  if (run.results.length === 0) return null;
+  const body = (
+    <>
+      {only && (
+        <p className="small" role="status">
+          Showing {only.length} related {only.length === 1 ? "role" : "roles"}.{" "}
+          <Button size="small" variant="ghost" onClick={onClearOnly}>Show all results</Button>
+        </p>
+      )}
+      {leftOut.length > 0 && (
+        <p className="small muted">Not above: {leftOut.map(([reason, count]) => `${count} ${reason}`).join(", ")}.</p>
+      )}
+      <Shortlist results={results} open={open} />
+    </>
+  );
+  if (expanded) return body;
+  return (
+    <details className="finder-all">
+      <summary>All {run.results.length} results</summary>
+      {body}
+    </details>
   );
 }
 
@@ -299,9 +523,13 @@ function Shortlist({ results, open }: { results: Result[]; open: string | null }
             <span className="small muted">
               {result.title ? `${result.employer} · ` : "Company · "}
               {openingLabels[result.opening]}
+              {result.facts && result.kind === "role" && ` · ${roleTypeLabels[result.facts.role_type]}`}
               {result.new && " · New since last search"}
               {result.observed_at && ` · Seen ${result.observed_at.slice(0, 10)}`}
             </span>
+            {result.disagrees && result.disagrees.length > 0 && (
+              <span className="small muted">Differs: {result.disagrees.join(", ")}</span>
+            )}
             {result.fit && <span className="small">{result.fit.summary}</span>}
           </button>
           {open === result.id && <ResultDetail result={result} />}

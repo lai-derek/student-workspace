@@ -1,5 +1,6 @@
 import { Card, ErrorNote } from "../kit";
 import { setPreferences, usePreferences, type UiPreferences } from "../shell/prefs";
+import WebSearchSettings from "./WebSearchSettings";
 import WorkspaceSettings from "./WorkspaceSettings";
 
 /** Settings: appearance here; collection, privacy and diagnostics as the workspace settings. */
@@ -22,6 +23,7 @@ export default function SettingsPage() {
         </fieldset>
         <p className="small muted">Résumé pages stay white in every theme, as they print.</p>
       </Card>
+      <WebSearchSettings />
       <WorkspaceSettings />
     </>
   );
