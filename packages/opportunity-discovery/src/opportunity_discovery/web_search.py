@@ -8,9 +8,11 @@ is sent. Matching against the profile happens afterwards, privately (`fit.py`).
 
 Exa is used for search and page contents (the December 9 design). Its API shape
 follows Exa's public documentation; live behavior is unverified until an
-authorized run. The key is read from the EXA_API_KEY environment variable at the
-moment of use and is never written to the workspace. External search is off until
-the student turns it on, and the queries are shown before a run starts.
+authorized run. The key is saved in Settings → Web search, encrypted on this device
+outside the workspace, or read from EXA_API_KEY (which overrides it), at the moment
+of use; it is never written to the workspace. Settings → Web search explains once what
+a search sends and its limits; after that, Find uses web search with no per-run
+approval, and the outbound privacy check, the budget and Cancel still apply.
 
 Untrusted pages are evidence only. A search snippet never verifies a vacancy: only
 an official page that lists the role does. A company page read without an opening
@@ -22,7 +24,6 @@ shipped source registry or writes to a third party.
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from collections.abc import Callable
@@ -35,7 +36,9 @@ from urllib.parse import urljoin, urlsplit
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now, valid_url
 
 from . import finder
+from .find_facts import role_type, stated_location
 from .finder import Filters, Limits, company_id, domain_of, gated
+from .search_key import search_key
 
 SEARCH_URL = "https://api.exa.ai/search"
 CONTENTS_URL = "https://api.exa.ai/contents"
@@ -138,6 +141,12 @@ _GENERIC_CONTACT = re.compile(
     r"@[a-z0-9-]+(?:\.[a-z0-9-]+)+)\b",
     re.I,
 )
+# Pay a role's own lines or posting state, with its unit.
+_PAY = re.compile(
+    r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s*(?:-|–|to)\s*\$?\s?\d[\d,]*(?:\.\d+)?)?\s*(?:/|per|an)\s*"
+    r"(?:hour|hr|year|yr|month|week)\b",
+    re.I,
+)
 _SIZE = re.compile(r"\b(\d[\d,]{0,6})\+?\s+(?:employees|people|team members|engineers)\b", re.I)
 _STREET = re.compile(
     r"\b\d{1,6}\s+\w+(?:\s+\w+)?\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct)\b",
@@ -181,14 +190,50 @@ def http_transport(
 # ---------- settings and estimates ----------
 
 
+EXPLANATION = (
+    "When you press Find, web search sends Exa only short generic searches built from the fields: "
+    "kind of role, interests and a city or region, such as “analog circuits internship Los Angeles”. "
+    "It never sends your name, contact details, résumé, projects or your own words, and every search "
+    "is checked for them first. A run makes at most 8 searches and reads at most 10 companies' public "
+    "pages, 100 calls in all, and Cancel stops it. Exa may charge for these calls under your key."
+)
+
+
 def settings(root: Path) -> dict[str, Any]:
-    saved = read_json(finder._file(root, "settings.json"), {"external_search": False})
+    from .search_key import key_source
+
+    # Web search is used in Find whenever a key is available, unless the student turned it off.
+    saved = read_json(finder._file(root, "settings.json"), {"external_search": True})
+    source = key_source(root)
     return {
-        "external_search": bool(saved.get("external_search")),
-        "configured": bool(os.environ.get(ENV_KEY)),
+        "external_search": bool(saved.get("external_search", True)),
+        "configured": source is not None,
+        "key_source": source,
         "provider": "Exa",
         "price_note": PRICE_NOTE,
+        "explanation": EXPLANATION,
     }
+
+
+TEST_QUERY = "engineering internship"
+
+
+def test_key(root: Path, transport: Transport | None = None) -> dict[str, Any]:
+    """One small generic search to check the key works. It sends nothing about the student."""
+    key = search_key(root)
+    if not key:
+        return {"ok": False, "message": "No key is saved yet."}
+    payload = {"query": TEST_QUERY, "type": "auto", "numResults": 1}
+    check_outbound(root, payload, private_markers(root))
+    try:
+        _provider_answer(
+            *(transport or http_transport)(
+                SEARCH_URL, {"x-api-key": key, "content-type": "application/json"}, payload, TIMEOUT_SECONDS
+            )
+        )
+    except SearchStop as exc:
+        return {"ok": False, "message": str(exc)}
+    return {"ok": True, "message": "The key works."}
 
 
 def set_external_search(root: Path, enabled: bool) -> dict[str, Any]:
@@ -220,6 +265,30 @@ def build_queries(filters: Filters, limits: Limits) -> list[str]:
     topics = filters.interests or [category]
     queries = [f"{topic} {kind}{suffix}" for topic in topics for kind in kinds]
     return list(dict.fromkeys(queries))[: limits.searches]
+
+
+def exploration_queries(filters: Filters) -> list[tuple[str, str]]:
+    """About two searches beyond the description, so the review can suggest something else.
+
+    One looks for the same kind of role in the same area with no field limit (another field,
+    such as consulting); the other for the same field over a wider area (another place, such as
+    San Diego). Their results can only be "also worth a look", never matches.
+    """
+    from .find_facts import metro_of
+
+    if "role" not in filters.kinds:
+        return []
+    kind = (filters.engagement or ["internship"])[0]
+    level = "entry level " if filters.level == "beginner" and kind not in {"internship", "co-op"} else ""
+    place = coarse_place(filters.location)
+    queries: list[tuple[str, str]] = []
+    if place and place.lower() != "remote":
+        queries.append((f"{level}{kind} {place}", "explore-field"))
+    topic = (filters.interests or [filters.category or ""])[0]
+    if topic:
+        wider = "California" if metro_of(place) else None
+        queries.append((f"{topic} {kind}" + (f" {wider}" if wider else ""), "explore-area"))
+    return queries[:2]
 
 
 def estimate(filters: Filters, limits: Limits) -> dict[str, Any]:
@@ -483,6 +552,8 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
         details = any(_DETAILS.search(near) for near in [*before, *own])
         req = next((match.group(1) for near in own for match in [_REQ.search(near)] if match), None)
         closed = _closed(line) or any(_closed(near) for near in own)
+        place = stated_location("\n".join([*before, *own]))
+        pay = next((match.group(0) for near in own for match in [_PAY.search(near)] if match), None)
         url: str = page.url
         evidence: str | None = None
         if link:
@@ -501,6 +572,8 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
             "evidence": evidence,
             "requisition": req,
             "closed": closed,
+            "location": place,
+            "pay": pay,
         }
     return list(found.values())[:20]
 
@@ -556,7 +629,8 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
         "opening": opening,
         "opening_reason": reason,
         "roles": [
-            {key: role[key] for key in ("title", "url", "evidence", "requisition")} for role in verified
+            {key: role.get(key) for key in ("title", "url", "evidence", "requisition", "location", "pay")}
+            for role in verified
         ],
         "possible_roles": [role["title"] for role in possible],
         "closed_roles": [{key: role[key] for key in ("title", "url")} for role in closed],
@@ -631,11 +705,18 @@ def _read_postings(
         return  # requirements stay missing; the opening itself is unchanged
     now = utc_now()
     for role in company["roles"]:
-        section = requirements_section(got.get(role["url"], ""))
+        text = got.get(role["url"], "")
+        section = requirements_section(text)
         if section:
             role["requirements_text"] = section
             role["requirements_source"] = role["url"]
             role["requirements_read_at"] = now
+        # The posting's own place and pay, when it states them, are this role's facts.
+        if text and not role.get("location"):
+            role["location"] = stated_location(text)
+        if text and not role.get("pay"):
+            match = _PAY.search(text)
+            role["pay"] = match.group(0) if match else None
 
 
 # ---------- the run ----------
@@ -665,7 +746,7 @@ def _provider_answer(status: int, body: Any) -> Any:
     if status == 429:
         raise SearchStop("rate_limited", "Web search asked us to slow down. Try again later.")
     if status in {401, 403}:
-        raise SearchStop("not_configured", "Web search refused the key. Check EXA_API_KEY.")
+        raise SearchStop("not_configured", "Web search refused the key. Check it in Settings → Web search.")
     if status >= 500 or status != 200 or not isinstance(body, dict):
         raise SearchStop("failed", "Web search had a problem answering.")
     return body
@@ -689,8 +770,12 @@ def search_web(
     reader: Reader | None = None,
     markers: list[str] | None = None,
     save: Callable[[dict[str, Any]], None] | None = None,
+    queries: list[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Search, shortlist, read and corroborate. Returns public company and role results.
+
+    `queries` pairs each query with why it's sent: "description" or an exploration search.
+    Without it, the description's queries are sent.
 
     The run's `sources.web` records ok, empty, partial, rate_limited, timeout,
     unavailable, failed, exhausted or cancelled. Evidence found before a stop is kept.
@@ -699,13 +784,24 @@ def search_web(
     markers = markers if markers is not None else private_markers(root, run.get("request_text", ""))
     headers = {"x-api-key": key, "content-type": "application/json"}
     web = run["sources"].setdefault("web", {})
-    web.update({"status": "running", "queries": build_queries(filters, limits)})
+    planned = (
+        queries
+        if queries is not None
+        else [(query, "description") for query in build_queries(filters, limits)]
+    )
+    via_of = {query: via for query, via in planned}
+    web.update({"status": "running", "queries": [query for query, _via in planned]})
     trail = run.setdefault("trail", [])
     started = time.monotonic()
 
     def note(action: str, target: str, status: str) -> None:
         trail.append({"at": utc_now(), "action": action, "target": target[:200], "status": status})
         run["usage"] = meter.usage()
+        if save:
+            save(run)
+
+    def say(line: str) -> None:
+        run.setdefault("progress", []).append({"at": utc_now(), "text": line[:240]})
         if save:
             save(run)
 
@@ -725,6 +821,7 @@ def search_web(
                 "contents": {"text": {"maxCharacters": limits.excerpt_chars}, "extras": {"links": 30}},
             }
             check_outbound(root, payload, markers)
+            say(f"Searching the web for “{query}”")
             body = _provider_answer(*transport(SEARCH_URL, headers, payload, TIMEOUT_SECONDS))
             results = [item for item in body.get("results") or [] if isinstance(item, dict)]
             note("search", query, "ok" if results else "empty")
@@ -741,6 +838,7 @@ def search_web(
                     link for link in (item.get("extras") or {}).get("links") or [] if isinstance(link, str)
                 ]
                 candidates[domain] = {
+                    "via": via_of.get(query, "description"),
                     "name": _name_from(str(item.get("title") or ""), domain),
                     "home": home,
                     "first": _text_page(url, str(item.get("text") or "")[: limits.excerpt_chars], links),
@@ -751,7 +849,10 @@ def search_web(
                 }
     except SearchStop as exc:
         stop = exc
-    shortlist = sorted(candidates.values(), key=lambda c: (-c["score"], c["home"]))[: limits.companies]
+    # Companies the description found come first; exploration fills what's left of the budget.
+    shortlist = sorted(
+        candidates.values(), key=lambda c: (c["via"] != "description", -c["score"], c["home"])
+    )[: limits.companies]
     companies: list[dict[str, Any]] = []
     fallbacks = 0
     page_failures = 0
@@ -761,6 +862,7 @@ def search_web(
             break
         first: Page = candidate["first"]
         wanted = choose_links(candidate["home"], first.links, limits.pages_per_company)
+        say(f"Reading {candidate['name']}'s pages")
         pages = [first]
         try:
             if wanted:
@@ -817,6 +919,7 @@ def search_web(
             if exc.status in {"rate_limited", "exhausted", "not_configured"}:
                 stop = exc
         facts = company_facts(candidate["name"], candidate["home"], pages, filters)
+        facts["via"] = candidate["via"]
         if stop is None and facts["roles"]:
             _read_postings(
                 root, facts, meter=meter, transport=transport, headers=headers, markers=markers, limits=limits
@@ -843,7 +946,9 @@ def search_web(
     _remember_public(root, companies)
     results = []
     for company in companies:
-        results.append(finder.company_result(company, origin="web"))
+        result = finder.company_result(company, origin="web")
+        result["via"] = company.get("via", "description")
+        results.append(result)
         results += web_roles(company)
     return results
 
@@ -877,7 +982,8 @@ def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
                 company["last_success"] = previous.get("last_success") or previous.get("observed_at")
             else:
                 company["last_success"] = company["observed_at"]
-            saved[company["id"]] = company
+            # Why a run searched for it belongs to that run, not to the public facts.
+            saved[company["id"]] = {key: value for key, value in company.items() if key != "via"}
 
     finder.save_public_facts(root, update)
 
@@ -904,25 +1010,36 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
             identifier = identity_key(
                 organization=company["name"], title=role["title"], location_text=company["location"]
             )[0]
+        # A role takes the place its own lines or posting state; the company's place is the fallback.
+        own_place = role.get("location")
         candidate = {
             "opportunity_id": identifier,
             "title": role["title"],
             "organization": company["name"],
             "official_url": url,
-            "location_text": company["location"],
+            "location_text": own_place or company["location"],
+            "compensation_text": role.get("pay"),
             "opening": "verified-opening",
             "provenance": [
                 {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}
             ],
             "description_excerpt": company["work"][:300],
-            # Pay a company page states is not this role's pay, so none is copied to it. Requirements come
-            # only from the role's own posting.
+            # Pay comes only from the role's own lines or posting, never from a company page. Requirements
+            # come only from the role's own posting.
             "requirements_text": role.get("requirements_text") or "",
         }
         if company.get("stale_since"):
             candidate["stale_since"] = company["stale_since"]
         result = finder.role_result(candidate, origin="web")
         result["company_id"] = company["id"]
+        result["own_location"] = own_place
+        # A careers page lists every kind of role; each gets its own type from its own title.
+        kind = role_type(result)
+        result["engagement"] = {"intern": "internship", "co-op": "co-op", "new-grad": "new-grad"}.get(
+            kind, "full-time" if kind in {"entry-level", "experienced"} else "unknown"
+        )
+        if company.get("via"):
+            result["via"] = company["via"]
         roles.append(result)
     return roles
 
@@ -1013,7 +1130,7 @@ def run_search(
         return run
     web = run["sources"].setdefault("web", {})
     current = settings(root)
-    key = os.environ.get(ENV_KEY, "")
+    key = search_key(root)
     if finder.cancelled(run["id"]):
         web.update({"status": "cancelled", "detail": "Stopped before web search started."})
     elif not current["external_search"]:
@@ -1025,7 +1142,8 @@ def run_search(
             {
                 "status": "not_configured",
                 "detail": (
-                    "Web search needs an Exa key in EXA_API_KEY. You can enter a company's website instead."
+                    "Web search needs an Exa key. Add one in Settings → Web search, "
+                    "or enter a company's website instead."
                 ),
             }
         )

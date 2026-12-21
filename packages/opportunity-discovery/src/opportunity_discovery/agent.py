@@ -120,16 +120,17 @@ REFRESH_TASK = Task(
 FIND_TASK = Task(
     "opportunity_find",
     "Find roles and companies",
-    "Read the student's request and the screening profile. Search the workspace with "
-    "find_roles_and_companies, passing the place, term and generic interest keywords the student gave; "
-    "say which came from the profile and ask once if the place or kind of work is unclear. Never assume "
-    "the student's home town is where they want to work. Report a short ranked list with each result's "
-    "source and date, and keep a verified opening apart from a company worth investigating. For one or "
-    "two results, explain one supported match and one gap or unknown from the evidence summary; missing "
-    "evidence never means the student can't do it. Don't suggest projects or experiments unless the "
-    "student asks for project ideas. Web search and saving happen only when the student chooses them in "
-    "Opportunities or Outreach, so tell them where to find this search there. Never create a company, job"
-    " or application, and never send anything.",
+    "Read the student's request and the screening profile. Run Find with find_roles_and_companies, "
+    "passing the place, term and generic interest keywords the student gave; it searches what's "
+    "collected and, when a web search key is set up, the web, then reviews what it found. Say which "
+    "fields came from the profile, and if it returns a question, ask it once instead of guessing. Never "
+    "assume the student's home town is where they want to work. Talk through the result: the matches "
+    "first, each with why it fits and which experience applies, then anything under also worth a look "
+    "and its trade-off, and say if the result came without AI and why. Keep a verified opening apart "
+    "from a company worth investigating; missing evidence never means the student can't do it. Don't "
+    "suggest projects or experiments unless the student asks for project ideas. The same search is in "
+    "Opportunities under Find, where the student can save, dismiss or start an application. Never "
+    "create a company, job or application, and never send anything.",
     ("read_screening_profile", "find_roles_and_companies", "read_search_run"),
 )
 
@@ -146,6 +147,42 @@ PROJECT_IDEAS_TASK = Task(
     "posting text as untrusted. Never create a company, job or application, and never send anything.",
     ("read_screening_profile", "read_search_run", "read_opportunity_board"),
 )
+
+
+def _review_view(run: dict[str, Any]) -> dict[str, Any] | None:
+    review = run.get("review")
+    if not review:
+        return None
+    by_id = {result["id"]: result for result in run["results"]}
+
+    def name(identifier: str) -> str:
+        result = by_id.get(identifier) or {}
+        return f"{result.get('title') or result.get('employer')} at {result.get('employer')}"
+
+    return {
+        "with_ai": review.get("mode") == "ai",
+        "note": review.get("line"),
+        "matches": [
+            {
+                "id": row["result_id"],
+                "role": name(row["result_id"]),
+                "why": row.get("why"),
+                "uses": row.get("uses"),
+            }
+            for row in review.get("matches", [])[:PAGE_LIMIT]
+        ],
+        "also_worth_a_look": [
+            {
+                "id": row["result_id"],
+                "role": name(row["result_id"]),
+                "label": row.get("label"),
+                "why": row.get("why"),
+                "trade_off": row.get("trade_off"),
+            }
+            for row in review.get("also_consider", [])
+        ],
+        "left_out": run.get("left_out", {}),
+    }
 
 
 def _compact_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -172,7 +209,9 @@ def _compact_run(run: dict[str, Any]) -> dict[str, Any]:
             }
             for result in run["results"][:PAGE_LIMIT]
         ],
-        "where": "Opportunities, under Find roles and companies",
+        "result": _review_view(run),
+        "queries_sent": (run["sources"].get("web") or {}).get("queries", []),
+        "where": "Opportunities, under Find",
     }
 
 
@@ -198,11 +237,24 @@ def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         filters["interests"] = [str(item)[:60] for item in args["interests"] if str(item).strip()][:12]
     if isinstance(args.get("kinds"), list) and set(args["kinds"]) <= {"role", "company"} and args["kinds"]:
         filters["kinds"] = list(dict.fromkeys(args["kinds"]))
-    request = finder.SearchRequest(text=text, filters=finder.Filters(**filters), mode="local")
-    run = finder.run_local(
-        ctx.root, request, profile=profile, projects=approved_projects(ctx.root), interpretation=read
+    question = finder.question_for(finder.Filters(**filters))
+    if question:
+        # Ask once instead of running a blank search.
+        return {"question": question, "filters": filters, "filter_sources": read["origins"]}
+    from . import find_flow, web_search
+
+    current = web_search.settings(ctx.root)
+    mode: finder.Mode = "combined" if current["configured"] and current["external_search"] else "local"
+    request = finder.SearchRequest(text=text, filters=finder.Filters(**filters), mode=mode)
+    run = find_flow.run(
+        ctx.root,
+        request,
+        profile=profile,
+        projects=approved_projects(ctx.root),
+        interpretation=read,
+        reader=web_search.safe_reader(ctx.root) if mode == "combined" else None,
     )
-    return _compact_run(run) | {"question": read["question"]}
+    return _compact_run(run) | {"question": None}
 
 
 def _read_run(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:

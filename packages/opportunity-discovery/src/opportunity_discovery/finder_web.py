@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from student_workspace.state import WorkspaceStateError
 
-from . import finder, ideas, skills, web_search
+from . import find_flow, finder, ideas, search_key, skills, web_search
 from .finder import Filters, Limits, Mode, SearchRequest
 
 
@@ -34,6 +34,10 @@ class RunBody(Body):
 
 class SettingsBody(Body):
     external_search: bool
+
+
+class KeyBody(Body):
+    key: SecretStr
 
 
 class DismissBody(Body):
@@ -94,6 +98,33 @@ def result_of(root: Path, run_id: str, result_id: str) -> dict[str, Any]:
     raise WorkspaceStateError("That result is no longer in this search. Search again.")
 
 
+def applications_for(root: Path, run: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    from student_workspace.applications import for_opportunity, list_applications
+
+    saved = {item["id"]: item for item in ideas.items(root)}
+    try:
+        listing = list_applications(root)
+    except WorkspaceStateError:
+        listing = {"applications": [], "problems": []}
+    links: dict[str, dict[str, Any]] = {}
+    for result in run["results"]:
+        if result.get("kind") != "role":
+            continue
+        item = saved.get(result["id"])
+        board_id = (item or {}).get("links", {}).get("board_id") or (
+            result["id"] if result.get("origin") in {"collected", "added"} else None
+        )
+        application = for_opportunity(listing, board_id)["application"] if board_id else None
+        links[result["id"]] = {
+            "saved": item is not None,
+            "board_id": (item or {}).get("links", {}).get("board_id"),
+            "application_id": application["application_id"]
+            if application and application.get("open")
+            else None,
+        }
+    return links
+
+
 def router(root: Path) -> APIRouter:
     api = APIRouter(prefix="/finder")
     started: dict[str, str] = {}
@@ -103,12 +134,12 @@ def router(root: Path) -> APIRouter:
         from .fit import approved_projects
 
         try:
-            web_search.run_search(
+            find_flow.run(
                 root,
                 request,
                 profile=_profile(root),
                 projects=approved_projects(root),
-                reader=web_search.safe_reader(root),
+                reader=web_search.safe_reader(root) if request.mode == "combined" else None,
                 run=run,
             )
         except Exception as exc:  # noqa: BLE001 - the run records the failure; local results stay
@@ -125,16 +156,26 @@ def router(root: Path) -> APIRouter:
     def post_settings(body: SettingsBody) -> dict[str, Any]:
         return web_search.set_external_search(root, body.external_search)
 
+    @api.post("/settings/key")
+    def save_key(body: KeyBody) -> dict[str, Any]:
+        """Save the Exa key on this device, outside the workspace. It's used from the next search on."""
+        search_key.save_key(root, body.key.get_secret_value())
+        return web_search.set_external_search(root, True)
+
+    @api.post("/settings/key/remove")
+    def remove_key() -> dict[str, Any]:
+        search_key.remove_key(root)
+        return web_search.settings(root)
+
+    @api.post("/settings/key/test")
+    def test_key() -> dict[str, Any]:
+        return web_search.test_key(root)
+
     @api.post("/interpret")
     def interpret(body: InterpretBody) -> dict[str, Any]:
         read = finder.interpret(body.text, _profile(root), date.today())
-        read["estimate"] = web_search.estimate(Filters(**read["filters"]), Limits())
         read["settings"] = web_search.settings(root)
         return read
-
-    @api.post("/estimate")
-    def estimate(body: RunBody) -> dict[str, Any]:
-        return web_search.estimate(body.filters, body.limits)
 
     @api.post("/runs")
     def start(body: RunBody) -> dict[str, Any]:
@@ -143,19 +184,30 @@ def router(root: Path) -> APIRouter:
         with started_lock:
             if body.client_key and body.client_key in started:
                 return finder.read_run(root, started[body.client_key])
-            request = SearchRequest(text=body.text, filters=body.filters, mode=body.mode, limits=body.limits)
+            # Find uses web search whenever a key is set up and web search isn't turned off.
+            current = web_search.settings(root)
+            mode: Mode = "combined" if current["configured"] and current["external_search"] else "local"
+            request = SearchRequest(text=body.text, filters=body.filters, mode=mode, limits=body.limits)
             run = finder.run_local(root, request, profile=_profile(root), projects=approved_projects(root))
+            # The review runs after the search, so the run stays open until it's done.
+            run["status"] = "running"
+            run["progress"] = [
+                {"at": run["created_at"], "text": "Searching what's collected in your workspace…"}
+            ]
+            finder.write_run(root, run)
             if body.client_key:
                 started[body.client_key] = run["id"]
-        if body.mode == "combined":
-            threading.Thread(
-                target=execute, args=(request, run), name="finder-" + run["id"], daemon=True
-            ).start()
+        threading.Thread(target=execute, args=(request, run), name="finder-" + run["id"], daemon=True).start()
         return run
 
     @api.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
         return finder.read_run(root, run_id)
+
+    @api.get("/runs/{run_id}/applications")
+    def run_applications(run_id: str) -> dict[str, Any]:
+        """For each role in the run: whether it's saved, and the application started for it, if any."""
+        return {"links": applications_for(root, finder.read_run(root, run_id))}
 
     @api.post("/runs/{run_id}/cancel")
     def cancel(run_id: str) -> dict[str, Any]:

@@ -112,7 +112,11 @@ def _assessment_info(
     identifier = candidate["opportunity_id"]
     current = ledger.get("attempts", {})
     history = current.get(identifier, {})
-    ticket = history.get(fingerprint(candidate, profile), {})
+    key = fingerprint(candidate, profile)
+    ticket = history.get(key, {})
+    if not ticket and isinstance(found := (ledger.get("find") or {}).get(identifier, {}).get(key), dict):
+        # An assessment Find's review made for the same posting and profile reads the same here.
+        ticket = {"status": "completed", "result": found}
     state = ticket.get("status") if ticket else "stale" if history else None
     updated = instant(ledger.get("updated_at"))
     if state == "running" and updated and now - updated > timedelta(minutes=10):
@@ -169,10 +173,10 @@ def shortlist(
     profile = screening.load_profile(root) if screening.screening_profile_exists(root) else {}
     cached = screening._state(root)["records"] if profile else {}
     if ledger is None:
-        from .auto_evaluation import evaluations
+        from .auto_evaluation import evaluations, with_find
 
         try:
-            ledger = evaluations(root)
+            ledger = with_find(evaluations(root), root)
         except WorkspaceStateError:
             ledger = {}
     names, linked = _company_index(companies)
@@ -419,7 +423,7 @@ def recommendations(
     manifest_path: Path | None = None,
 ) -> dict[str, Any]:
     """Shared ranked picks for both Home and Opportunities' Recommended view."""
-    from .auto_evaluation import evaluations
+    from .auto_evaluation import evaluations, with_find
 
     now = now or _default_now()
     preferences = settings(root)
@@ -433,7 +437,7 @@ def recommendations(
         companies = []
         errors["outreach"] = "Outreach follow-ups and drafts could not be read."
     try:
-        ledger = evaluations(root)
+        ledger = with_find(evaluations(root), root)
     except WorkspaceStateError:
         ledger = {}
         errors["assessment"] = "Saved AI evaluations could not be read."
@@ -541,7 +545,7 @@ def posting_lookup(
     detail_item: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Open any collected or board role by ID, reporting where it currently lives."""
-    from .auto_evaluation import evaluations
+    from .auto_evaluation import evaluations, with_find
     from .review import OPPORTUNITY_ID
 
     if not OPPORTUNITY_ID.fullmatch(identifier):
@@ -597,7 +601,7 @@ def posting_lookup(
             else screening.screen_candidate(candidate, profile)
         )
     try:
-        ledger = evaluations(root)
+        ledger = with_find(evaluations(root), root)
     except WorkspaceStateError:
         ledger = {}
     assessment, assessment_state, _ = _assessment_info(candidate, profile, ledger, now)
