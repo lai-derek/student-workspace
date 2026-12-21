@@ -114,6 +114,42 @@ def _target(root: Path, identifier: str) -> tuple[dict[str, Any], Path]:
     )
 
 
+def _live_path(root: Path, identifier: str) -> Path:
+    _app, path = _target(root, identifier)
+    return secure_workspace_path(root, path.parent, path.with_name("live-form.json"), "live form check")
+
+
+def record_live_options(root: Path, identifier: str, binding: str, changed: list[dict[str, Any]]) -> None:
+    """Note that the live form's choices for some questions differ from this package's.
+
+    The application browser records it when it compares the page with the package; readiness
+    then asks for a new scan (`link_changed`) until the package changes. Labels only, no answers.
+    """
+    rows = [
+        {
+            "question": str(item.get("question") or "")[:500],
+            "before": [str(label)[:300] for label in item.get("before") or []][:250],
+            "after": [str(label)[:300] for label in item.get("after") or []][:250],
+        }
+        for item in changed
+    ]
+    with workspace_lock(root, "application-drafting"):
+        atomic_json(
+            _live_path(root, identifier), {"binding": binding, "recorded_at": utc_now(), "changed": rows}
+        )
+
+
+def live_option_changes(root: Path, identifier: str, binding: str | None) -> list[dict[str, Any]]:
+    """The recorded choice changes for this package (by its hash), or none."""
+    if not binding:
+        return []
+    found = read_json(_live_path(root, identifier), {})
+    if not isinstance(found, dict) or found.get("binding") != binding:
+        return []
+    changed = found.get("changed")
+    return [row for row in changed if isinstance(row, dict)] if isinstance(changed, list) else []
+
+
 def _view(document: dict[str, Any]) -> dict[str, Any]:
     if not document:
         return {"package": None, "hash": None, "confirmed": False, "recovery": []}
@@ -399,7 +435,16 @@ _HASHES = ("identity", "descriptor", "protected_value")
 
 
 def _clean_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{**clean(row), **{key: row[key] for key in _HASHES if key in row}} for row in rows]
+    cleaned = []
+    for row in rows:
+        item = {**clean(row), **{key: row[key] for key in _HASHES if key in row}}
+        if isinstance(row.get("group"), dict):
+            # A checkbox group's key and signature are hashes, too.
+            item["group"] = {**item["group"], **{key: row["group"][key] for key in ("key", "signature")}}
+        if "group_other" in row:
+            item["group_other"] = row["group_other"]
+        cleaned.append(item)
+    return cleaned
 
 
 def _warnings(fields: list[dict[str, Any]], url: str, *, fee: bool = False) -> list[str]:

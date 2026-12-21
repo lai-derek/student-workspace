@@ -8,7 +8,8 @@ Each issue has a stable key, so the page can link to it and a later recomputatio
 which items were resolved:
 
     scan                          the form hasn't been read yet (distinct from a complete form)
-    link_changed                  the saved link or personal details changed since the scan
+    link_changed                  the saved link or personal details changed since the scan, or the
+                                  live form's choices for a checkbox group differ from the package's
     field:<identity>              a required question without an answer
     file:<field id>               a requested upload without a file
     resume_stale                  the attached résumé no longer matches its working version
@@ -28,6 +29,7 @@ from typing import Any, Literal
 
 Severity = Literal["blocking", "caution", "info"]
 SKIPPED = ("hidden", "offscreen", "disabled", "voluntary", "never_held")
+CHECKED = {"check", "true", "yes", "on", "1"}  # as the application browser reads a checkbox answer
 ESSAY_WORDS = 60
 
 
@@ -70,6 +72,8 @@ def editor(field: dict[str, Any]) -> str:
     kind = field.get("kind")
     if kind == "file":
         return "upload"
+    if isinstance(field.get("group"), dict):
+        return "checkbox_group"  # one of a "select all that apply" group's own checkboxes
     if field.get("options"):
         return "multi_select" if field.get("multiple") else "choice"
     if kind == "date":
@@ -85,11 +89,38 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
     A required question is settled once it holds an answer, including "fill this in myself".
     Agreements and student-only questions are settled in the application browser.
     """
-    from .drafting import student_entry
+    from .drafting import STUDENT, student_entry
 
     issues: list[dict[str, Any]] = []
-    for field in package.get("fields", []):
+    fields = package.get("fields", [])
+    answers = package.get("answers", {})
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for field in fields:
+        if isinstance(field.get("group"), dict) and not any(field.get(key) for key in SKIPPED):
+            groups.setdefault(field["group"]["key"], []).append(field)
+    for field in fields:
         if any(field.get(key) for key in SKIPPED):
+            continue
+        if field["id"] in {member["id"] for members in groups.values() for member in members[1:]}:
+            continue  # a "select all that apply" group is one question, settled at its first box
+        if (members := groups.get((field.get("group") or {}).get("key", ""))) is not None:
+            if not any(member.get("required") for member in members):
+                continue
+            chosen = [str(answers.get(member["id"]) or "") for member in members]
+            if any(student_entry(member) for member in members) or any(
+                answer == STUDENT or answer.casefold() in CHECKED for answer in chosen
+            ):
+                continue
+            question = field["group"].get("question") or field["label"]
+            issues.append(
+                _issue(
+                    f"field:{_identity(field)}",
+                    "blocking",
+                    f"Choose at least one answer for {question} or choose to fill it in yourself.",
+                    "answer",
+                    field=field["id"],
+                )
+            )
             continue
         if field.get("attestation"):
             issues.append(
@@ -164,6 +195,17 @@ def compute(root: Path, identifier: str, *, job: dict[str, Any] | None = None) -
                 "link_changed",
                 "blocking",
                 "The saved link or personal details changed. Scan the current form again.",
+                "rescan",
+            )
+        )
+    elif changed := drafting.live_option_changes(root, identifier, view.get("hash")):
+        # The application browser saw a "select all that apply" question offer other choices.
+        questions = ", ".join(dict.fromkeys(row["question"] or "a question" for row in changed))
+        issues.append(
+            _issue(
+                "link_changed",
+                "blocking",
+                f"The live form's choices changed for {questions}. Scan the current form again.",
                 "rescan",
             )
         )

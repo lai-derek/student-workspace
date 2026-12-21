@@ -407,8 +407,9 @@ def _extract(
             legacy_group = row.pop("legacy_group_label")
             if row["kind"] == "checkbox":
                 if row["group_label"] or checkboxes[row["form"], name] > 1:
-                    # Individual controls still need their option labels for browser review.
-                    row.update(grouped_checkbox=True, question=row["group_label"])
+                    # Individual controls still need their option labels for browser review; `choice`
+                    # keeps the option's own words for its group (see `checkbox_groups`).
+                    row.update(grouped_checkbox=True, question=row["group_label"], choice=row["label"])
                 if row["group_label"] and row["group_label"] != row["label"]:
                     row["label"] = f"{row['group_label']}: {row['label']}"
                 if legacy_group and legacy_group != legacy_label:
@@ -492,7 +493,52 @@ def _extract(
                 row["protected_value"] = _signature(row["_current"])
             if not live:
                 row.pop("_current")
+    checkbox_groups(fields)
     return fields, fee
+
+
+_OTHER = re.compile(r"^\s*other\b", re.I)
+
+
+def checkbox_groups(fields: list[dict[str, Any]]) -> None:
+    """Mark each "select all that apply" group: its question, exact option labels, order, many choices.
+
+    A group is two or more checkboxes of one form that share a question (their fieldset's legend
+    or group label), or, without one, a submit name. Each checkbox stays its own control, filled
+    and checked on the page as before, and carries `group`: the group's key, question, option
+    labels in page order, that several may be chosen, its own position, and `signature`, a hash
+    of the labels and order that a later look at the live form compares. A text box of the same
+    question that follows an "Other" option is marked with `group_other`, the group's key.
+    """
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for row in fields:
+        if row["kind"] == "checkbox" and row.get("grouped_checkbox"):
+            question = row.get("question") or ""
+            key = (row["frame"], row["form"], row.get("step"), question, "" if question else row["name"])
+            groups.setdefault(key, []).append(row)
+    for parts, members in groups.items():
+        if len(members) < 2:
+            continue
+        options = [str(member.get("choice") or member["label"]) for member in members]
+        group = {
+            "key": _signature(["checkbox-group", *parts]),
+            "question": parts[3],
+            "options": options,
+            "multiple": True,
+            "signature": _signature(options),
+        }
+        for position, member in enumerate(members):
+            member["group"] = {**group, "position": position}
+        if not any(_OTHER.match(option) for option in options):
+            continue
+        last = fields.index(members[-1])
+        for row in fields[last + 1 : last + 3]:
+            if row["kind"] not in {"text", "textarea"} or row["frame"] != members[0]["frame"]:
+                continue
+            same_question = bool(parts[3]) and row.get("group_label") == parts[3]
+            if same_question or _OTHER.match(row.get("label") or "") or "other" in row["name"].casefold():
+                row["group_other"] = group["key"]
+                break
 
 
 def scan(url: str) -> tuple[list[dict[str, Any]], bool]:
