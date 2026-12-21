@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
   api,
@@ -177,6 +177,21 @@ function canReuseRecovery(item: RecoveryItem, fields: FormField[]): FormField | 
 function serverUploadsMap(value: DraftView): Record<string, string> {
   return Object.fromEntries(
     Object.entries(value.package?.uploads ?? {}).flatMap(([id, paths]) => paths.map((path) => [path, id])),
+  );
+}
+
+/**
+ * Where the package goes and what it holds, folded under the Confirm button's section. The résumé
+ * PDF loads only once it is opened, so a folded package costs no PDF rendering.
+ */
+function PackageDetails({ preview, children }: { preview: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="package-details" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Package details</summary>
+      {children}
+      {open && preview}
+    </details>
   );
 }
 
@@ -1375,14 +1390,6 @@ export default function DraftApplication({
             title="Confirm package"
             note={view?.confirmed ? "Confirmed" : undefined}
           >
-            {appHeading && <p><strong>{appHeading}</strong></p>}
-            <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
-            {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
-            {current.submit_url && (
-              <p style={{ overflowWrap: "anywhere" }}>Greenhouse submission destination {current.submit_url}</p>
-            )}
-            <p>{"Résumé: " + (current.resume?.name ?? "none") +
-              (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
             {view?.resume_stale && (
               <div>
                 <p role="status">The working Studio version has changed since this PDF was attached.</p>
@@ -1395,12 +1402,24 @@ export default function DraftApplication({
                 )}
               </div>
             )}
-            {current.resume?.path && current.resume.path !== "{{transcript}}" && /\.pdf$/i.test(current.resume.path) && (
-              <Suspense fallback={<p className="muted">Loading résumé preview…</p>}>
-                <PdfView url={api.previewUrl(applicationId, current.resume.path)} />
-              </Suspense>
-            )}
-            {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
+            {/* What the package holds and where it goes: folded, one click away. */}
+            <PackageDetails
+              preview={current.resume?.path && current.resume.path !== "{{transcript}}" && /\.pdf$/i.test(current.resume.path) && (
+                <Suspense fallback={<p className="muted">Loading résumé preview…</p>}>
+                  <PdfView url={api.previewUrl(applicationId, current.resume.path)} />
+                </Suspense>
+              )}
+            >
+              {appHeading && <p><strong>{appHeading}</strong></p>}
+              <p style={{ overflowWrap: "anywhere" }}>Destination {current.url}</p>
+              {formActions.map((action) => <p key={action} style={{ overflowWrap: "anywhere" }}>Form action {action}</p>)}
+              {current.submit_url && (
+                <p style={{ overflowWrap: "anywhere" }}>Greenhouse submission destination {current.submit_url}</p>
+              )}
+              <p>{"Résumé: " + (current.resume?.name ?? "none") +
+                (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
+              {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
+            </PackageDetails>
             <div className="row">
             <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save package</Button>
             <Button disabled={busy || dirty || conflicts.length > 0 || uniqueBlockers.length > 0 || !view?.hash || view.valid === false || view.confirmed}
