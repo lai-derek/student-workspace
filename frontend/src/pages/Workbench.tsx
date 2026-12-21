@@ -7,22 +7,42 @@ const PdfView = lazy(() => import("../PdfView"));
 /** Sticky links to the application page's sections, with what each still needs. */
 const LINKS: { id: string; label: string; counts?: (issues: ReadinessIssue[]) => number }[] = [
   { id: "overview", label: "Overview" },
-  { id: "prepare", label: "Answers", counts: (issues) => issues.filter((row) => row.severity === "blocking" && row.key.startsWith("field:")).length },
+  { id: "prepare", label: "Answers", counts: (issues) => openQuestions(issues) },
   { id: "resume", label: "Résumé", counts: (issues) => issues.filter((row) => row.key === "resume_stale").length },
   { id: "attachments", label: "Documents", counts: (issues) => issues.filter((row) => row.severity === "blocking" && row.key.startsWith("file:")).length },
+  { id: "confirm", label: "Confirm" },
+  { id: "files", label: "Files" },
   { id: "submissions", label: "Submissions" },
   { id: "posting", label: "Posting" },
 ];
 
-export function useReadiness(applicationId: string, revision: unknown) {
-  const [issues, setIssues] = useState<ReadinessIssue[]>([]);
+/** Where the package stands, from the same readiness result the final check uses. */
+export interface Readiness {
+  /** unscanned, needs_input, ready or confirmed; empty until the first answer. */
+  state: string;
+  issues: ReadinessIssue[];
+}
+
+export function useReadinessResult(applicationId: string, revision: unknown): Readiness {
+  const [result, setResult] = useState<Readiness>({ state: "", issues: [] });
   useEffect(() => {
     let active = true;
-    request<{ issues?: ReadinessIssue[] }>("GET", `/api/applications/${encodeURIComponent(applicationId)}/drafting/readiness`)
-      .then((value) => { if (active) setIssues(Array.isArray(value?.issues) ? value.issues : []); }, () => undefined);
+    request<{ state?: string; issues?: ReadinessIssue[] }>("GET", `/api/applications/${encodeURIComponent(applicationId)}/drafting/readiness`)
+      .then((value) => {
+        if (active) setResult({ state: typeof value?.state === "string" ? value.state : "", issues: Array.isArray(value?.issues) ? value.issues : [] });
+      }, () => undefined);
     return () => { active = false; };
   }, [applicationId, revision]);
-  return issues;
+  return result;
+}
+
+export function useReadiness(applicationId: string, revision: unknown) {
+  return useReadinessResult(applicationId, revision).issues;
+}
+
+/** Questions on the form still waiting for an answer (the Answers link's count). */
+export function openQuestions(issues: ReadinessIssue[]) {
+  return issues.filter((row) => row.severity === "blocking" && row.key.startsWith("field:")).length;
 }
 
 /**

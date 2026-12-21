@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { api, type AppFile, type FormMap, type FormMapField, type FullApplication, type Submission } from "../api";
 import { updateAppDraft } from "../draftStore";
 import { saveFile } from "../download";
-import { Badge, Button, Card, ErrorNote, Field, Section } from "../kit";
+import { Badge, Button, ErrorNote, Field, Section } from "../kit";
 import { ResumePractice } from "./ResumePractice";
 
 // Loaded only when a PDF is shown: pdf.js is large.
@@ -132,7 +132,13 @@ export function FilesCard({ application }: { application: FullApplication }) {
   const id = application.application_id;
   const resume = application.resume && !application.resume.deleted ? application.resume : null;
   return (
-    <Card title="Drafts and files">
+    // Folded on arrival: the files are reference, reached from the Files section link.
+    <Section
+      id="files"
+      title="Drafts and files"
+      note={`${application.files.length} file${application.files.length === 1 ? "" : "s"}`}
+      done
+    >
       {resume && (
         <p className="small">
           <Link
@@ -185,7 +191,7 @@ export function FilesCard({ application }: { application: FullApplication }) {
           </li>
         ))}
       </ul>
-    </Card>
+    </Section>
   );
 }
 
@@ -285,6 +291,9 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
   const [lines, setLines] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pdfs = application.files.filter((file) => file.kind === "pdf");
+  // Sent but nothing recorded: that asks for action, so the section stays open.
+  const needsCopy =
+    application.submissions.length === 0 && application.status !== "not-started" && application.status !== "in-progress";
 
   function start(correcting: string | null) {
     setCorrects(correcting);
@@ -325,7 +334,18 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
   }
 
   return (
-    <Card title="Submissions" actions={!open && <Button size="small" variant="primary" onClick={() => start(null)}>Record submission</Button>}>
+    // The history is folded behind the Submissions link; recording one opens the section.
+    <Section
+      id="submissions"
+      title="Submissions"
+      note={application.submissions.length ? `${application.submissions.length} recorded` : "None recorded"}
+      done={!open && !needsCopy}
+    >
+      {!open && (
+        <div className="row" style={{ marginBottom: 8 }}>
+          <Button size="small" variant="primary" onClick={() => start(null)}>Record submission</Button>
+        </div>
+      )}
       {open && (
         <div className="submission-form">
           <p className="small muted">
@@ -422,7 +442,7 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           ))}
         </ul>
       )}
-    </Card>
+    </Section>
   );
 }
 
