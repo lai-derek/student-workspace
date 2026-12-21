@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { request } from "../api";
 import { Badge, Button, ErrorNote } from "../kit";
+import ChangeView, { Diff, wordDiff } from "./ChangeView";
 
 export interface AppliedChange {
   id: string;
@@ -77,14 +78,19 @@ export default function AppliedChanges({ endpoint, version, changes, onChanged }
               {change.status === "locked" ? (
                 <p className="muted">Locked wording kept: {change.before}</p>
               ) : (
-                <>
-                  <p><del>{change.before}</del></p>
-                  <p><ins>{change.after}</ins></p>
-                  {change.flags.map((flag) => <p key={flag} role="note"><Badge tone="warning">Check</Badge> {flag}</p>)}
+                <ChangeView
+                  proposed={change.status === "undone" ? <span className="muted">{change.after}</span> : change.after}
+                  proposedLabel={change.status === "undone" ? "Undone wording" : "New wording"}
+                  changes={<Diff parts={wordDiff(change.before, change.after ?? "")} />}
+                  why={change.flags.length > 0 && change.flags.map((flag) => (
+                    <p key={flag} role="note"><Badge tone="warning">Check</Badge> {flag}</p>
+                  ))}
+                  original={change.before}
+                >
                   {change.status === "applied"
                     ? <Button size="small" disabled={busy} onClick={() => void undo([change.id])}>Undo</Button>
                     : <p className="muted small">Undone</p>}
-                </>
+                </ChangeView>
               )}
             </li>
           ))}

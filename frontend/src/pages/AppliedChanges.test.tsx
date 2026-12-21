@@ -22,6 +22,11 @@ it("views changes, undoes one and reports an edit kept since and a stale PDF", a
   expect(screen.getByText("1 to check")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View changes" }));
   expect(screen.getByText("Is the 40 Hz figure supported?")).toBeTruthy();
+  // The new wording comes first; the original follows, folded.
+  const proposed = screen.getByText("New 1", { selector: ".change-proposed-text" });
+  const original = screen.getByText("Old 1", { selector: ".change-original-text" });
+  expect(proposed.compareDocumentPosition(original) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(original.closest("details")?.open).toBe(false);
   fireEvent.click(screen.getAllByRole("button", { name: "Undo" })[0]);
   expect(await screen.findByText(/Undid 1 change\(s\)\. 1 kept because you edited them since\./)).toBeTruthy();
   expect(screen.getByText("Rebuild it before confirming.")).toBeTruthy();

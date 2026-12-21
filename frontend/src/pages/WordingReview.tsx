@@ -1,25 +1,13 @@
 // Reviewing an agent's wording for one Studio section. Nothing is saved before Use or Keep.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { api, type WordDiff, type WordingReview as Review, type WordingRow } from "../api";
+import { api, type WordingReview as Review, type WordingRow } from "../api";
 import { Badge, Button, Card, ErrorNote } from "../kit";
 import { formatted } from "../markup";
+import ChangeView, { Diff } from "./ChangeView";
 
-export function Diff({ parts }: { parts: WordDiff[] }) {
-  return (
-    <span className="diff">
-      {parts.map((part, i) =>
-        part.change === "added" ? (
-          <ins key={i}>{part.text}</ins>
-        ) : part.change === "removed" ? (
-          <del key={i}>{part.text}</del>
-        ) : (
-          <span key={i}>{part.text}</span>
-        ),
-      )}
-    </span>
-  );
-}
+// The inline diff now lives with ChangeView; kept here for existing imports.
+export { Diff };
 
 const CHOICES = [
   { choice: "use", label: "Use", hint: "Save it and use it in this version" },
@@ -146,36 +134,39 @@ export function WordingReviewPanel({
               </>
             }
           >
-            {row.conflict && (
-              <p role="alert" className="warning-text">
-                This bullet changed after the request. The suggestion was based on: “{formatted(row.based_on)}”
-              </p>
-            )}
             {!row.in_version && <p className="warning-text">This bullet is no longer in this version; Use isn't available.</p>}
-            <dl className="facts">
-              <dt>{row.conflict ? "Current wording" : "Original wording"}</dt>
-              <dd>{formatted(row.current ?? row.based_on)}</dd>
-              <dt>Proposed wording</dt>
-              <dd>
-                <Diff parts={row.diff} />
-              </dd>
-            </dl>
-            <div className="small">
-              <b>Evidence:</b>{" "}
-              {row.evidence.length > 0 &&
-                row.evidence.map((note) => (
-                  <div key={note.id}>
-                    <Badge tone="ok">cited by agent</Badge> {note.title}
-                    {note.body && <span className="muted"> · {note.body}</span>}
-                  </div>
-                ))}
-              {row.no_evidence && <Badge tone="warning">no evidence cited</Badge>}
-              {row.unknown_evidence.length > 0 && (
-                <div>
-                  <Badge tone="error">not given to the agent</Badge> {row.unknown_evidence.join(", ")}
+            <ChangeView
+              notice={
+                row.conflict && (
+                  <p role="alert" className="warning-text">
+                    This bullet changed after the request. The suggestion was based on: “{formatted(row.based_on)}”
+                  </p>
+                )
+              }
+              proposedLabel="Proposed wording"
+              proposed={formatted(row.proposed)}
+              changes={<Diff parts={row.diff} />}
+              why={
+                <div className="small">
+                  <b>Evidence:</b>{" "}
+                  {row.evidence.length > 0 &&
+                    row.evidence.map((note) => (
+                      <div key={note.id}>
+                        <Badge tone="ok">cited by agent</Badge> {note.title}
+                        {note.body && <span className="muted"> · {note.body}</span>}
+                      </div>
+                    ))}
+                  {row.no_evidence && <Badge tone="warning">no evidence cited</Badge>}
+                  {row.unknown_evidence.length > 0 && (
+                    <div>
+                      <Badge tone="error">not given to the agent</Badge> {row.unknown_evidence.join(", ")}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              }
+              originalLabel={row.conflict ? "Current wording" : "Original wording"}
+              original={formatted(row.current ?? row.based_on)}
+            />
             {row.pages_if_used !== null && row.pages_if_used > 1 && (
               <p className="warning-text" role="alert">
                 Using this makes the resume {row.pages_if_used} pages.
