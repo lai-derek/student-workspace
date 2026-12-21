@@ -344,10 +344,26 @@ function ChatChangeRow({ change }: { change: ChatChange }) {
       />
     );
   }
-  const verb = change.op === "hide" ? "Hide" : change.op === "show" ? "Show" : change.op === "rewrite" ? "Reword" : "Change";
+  const verb =
+    change.op === "hide"
+      ? "Hide"
+      : change.op === "show"
+        ? "Show"
+        : change.op === "rewrite"
+          ? "Reword"
+          : change.op === "add"
+            ? "Add"
+            : "Change";
+  const added =
+    change.op !== "add"
+      ? ""
+      : typeof change.after === "number"
+        ? ` with ${change.after} ${change.after === 1 ? "bullet" : "bullets"} from your library`
+        : " from your library";
   return (
     <p className="small">
       <Badge tone={tone}>{label}</Badge> {verb} {change.label}
+      {added}
       {why.length > 0 && <span className="muted"> · {why.join(" ")}</span>}
     </p>
   );
