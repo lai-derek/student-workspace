@@ -35,7 +35,13 @@ ACTIONS: dict[str, str] = {
     ),
     "ask": "Make the change the student asks for.",
 }
-LABELS = {"improve": "Improve wording", "shorten": "Shorten", "role": "Check against role", "ask": "Ask"}
+LABELS = {
+    "improve": "Improve wording",
+    "shorten": "Shorten",
+    "role": "Check against role",
+    "ask": "Ask",
+    "chat": "Assistant chat",
+}
 STATE_FIELDS = ("override_text", "variant_id", "raw_typst", "wording_lock", "citations")
 NULL_TEXT = {"type": ["string", "null"]}
 OUTPUT = schema({"text": NULL_TEXT, "comment": {"type": "string"}, "passage": NULL_TEXT, "quote": NULL_TEXT})
