@@ -139,6 +139,10 @@ it("puts New application in one place, links to Opportunities, and starts from a
   // New application opens a link-only form without title or folder inputs.
   fireEvent.click(screen.getByRole("button", { name: "New application" }));
   const linkInput = screen.getByRole("textbox", { name: /^Role link/ });
+  // The form follows the theme: no fixed light background (5.2).
+  const form = linkInput.closest("form")!;
+  expect(form.className).toContain("card-inset");
+  expect(form.getAttribute("style") ?? "").not.toContain("#fafbfc");
   expect(screen.queryByRole("textbox", { name: /^Title/ })).toBeNull();
   expect(screen.queryByRole("combobox", { name: /Folder/ })).toBeNull();
 
