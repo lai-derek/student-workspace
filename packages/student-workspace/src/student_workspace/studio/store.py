@@ -651,6 +651,54 @@ class Studio:
             self._renumber_bullets(version_id, entry_id)
             self._touch(version_id)
 
+    def take_entry_out(self, version_id: str, entry_id: str) -> None:
+        """Take an entry and its bullets out of this version; both stay in the library."""
+        row = self._one(
+            "SELECT ve.section_id FROM version_entries ve JOIN version_sections s ON s.id = ve.section_id"
+            " WHERE s.version_id = ? AND ve.entry_id = ?",
+            [version_id, entry_id],
+            "entry in this version",
+        )
+        with self.transaction() as c:
+            c.execute(
+                "DELETE FROM version_bullets WHERE version_id = ? AND bullet_id IN"
+                " (SELECT id FROM bullets WHERE entry_id = ?)",
+                (version_id, entry_id),
+            )
+            c.execute(
+                "DELETE FROM version_entries WHERE section_id = ? AND entry_id = ?",
+                (row["section_id"], entry_id),
+            )
+            for position, (other,) in enumerate(
+                c.execute(
+                    "SELECT entry_id FROM version_entries WHERE section_id = ? ORDER BY position",
+                    (row["section_id"],),
+                ).fetchall()
+            ):
+                c.execute(
+                    "UPDATE version_entries SET position = ? WHERE section_id = ? AND entry_id = ?",
+                    (position, row["section_id"], other),
+                )
+            self._touch(version_id)
+
+    def remove_empty_section(self, version_id: str, section_id: str) -> bool:
+        """Delete a section of this version if it holds no entries; True when it was removed."""
+        with self.transaction() as c:
+            if c.execute("SELECT 1 FROM version_entries WHERE section_id = ?", (section_id,)).fetchone():
+                return False
+            if not c.execute(
+                "DELETE FROM version_sections WHERE id = ? AND version_id = ?", (section_id, version_id)
+            ).rowcount:
+                return False
+            for position, (other,) in enumerate(
+                c.execute(
+                    "SELECT id FROM version_sections WHERE version_id = ? ORDER BY position", (version_id,)
+                ).fetchall()
+            ):
+                c.execute("UPDATE version_sections SET position = ? WHERE id = ?", (position, other))
+            self._touch(version_id)
+        return True
+
     def edit_bullet(self, version_id: str, bullet_id: str, text: str) -> None:
         """Change the bullet's wording in this version only."""
         text = _text(text, "bullet")
