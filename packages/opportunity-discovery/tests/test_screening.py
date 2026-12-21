@@ -292,6 +292,37 @@ def test_screening_carries_forward_and_invalidates_only_material_changes(tmp_pat
     assert screen_collection(root, manifest)["updated"] == 1
 
 
+def test_an_unchanged_refresh_skips_work_and_any_changed_input_screens_again(tmp_path, monkeypatch):
+    from opportunity_discovery import screening
+
+    root, manifest = setup(tmp_path, [lead()])
+    assert screen_collection(root, manifest)["updated"] == 1
+    calls = []
+    full = screening._screen_all
+    monkeypatch.setattr(screening, "_screen_all", lambda *args: calls.append(1) or full(*args))
+    assert screen_collection(root, manifest) == {
+        "schema_version": "1.0",
+        "collection_count": 1,
+        "updated": 0,
+        "carried_forward": 1,
+        "generation_id": json.loads(manifest.read_text())["generation_id"],
+    }
+    assert calls == []
+    state_path = root / ".student-workspace/screening.json"
+    state_path.write_text(state_path.read_text() + "\n", encoding="utf-8")
+    screen_collection(root, manifest)
+    assert calls == [1]
+    set_screening_profile(root, {**PROFILE, "graduation_month": "2034-06"})
+    assert screen_collection(root, manifest)["updated"] == 1
+    assert calls == [1, 1]
+    generation(tmp_path, [lead(graduation_window_language="Graduating in 2034.")])
+    screen_collection(root, manifest)
+    assert calls == [1, 1, 1]
+    (root / ".student-workspace/screening.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(WorkspaceStateError):
+        screen_collection(root, manifest)
+
+
 def test_official_check_memory_uses_imported_snapshot_not_collection_timestamp(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)
