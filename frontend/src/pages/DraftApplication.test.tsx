@@ -1577,3 +1577,83 @@ it("lists each missing answer once with a fitting editor, folds completed answer
   expect(edits[0]).toMatchObject({ binding: "1".repeat(64), answers: { q0: "Typed" } });
   expect(within(screen.getByRole("region", { name: "Needs your input" })).getByRole("textbox", { name: /Short question 0/ })).toBe(short);
 });
+
+it("shows a select-all-that-apply question as the form's own checkboxes and saves exactly the chosen ones", async () => {
+  const url = "https://company.example/apply";
+  const base = {
+    kind: "checkbox", multiple: false, required: false, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: null,
+  };
+  const TEAMS = "Which teams interest you?";
+  const TOOLS = "Which tools have you used? Select all that apply.";
+  const box = (id: string, key: string, question: string, options: string[], position: number, required = false) => ({
+    ...base,
+    id,
+    identity: "id_" + id,
+    required,
+    label: `${question}: ${options[position]}`,
+    choice: options[position],
+    group: { key, question, options, multiple: true, position },
+  });
+  const teams = ["Analog design", "Audio DSP", "Test tools"];
+  const tools = ["SPICE", "KiCad", "MATLAB", "Other"];
+  const fields = [
+    ...teams.map((_, n) => box(`team${n}`, "g_teams", TEAMS, teams, n, true)),
+    {
+      ...base, id: "term", identity: "id_term", kind: "select-one", label: "Preferred start term",
+      options: [{ value: "", label: "Choose", disabled: false }, { value: "summer", label: "Summer 2027", disabled: false },
+        { value: "fall", label: "Fall 2027", disabled: false }],
+    },
+    ...tools.map((_, n) => box(`tool${n}`, "g_tools", TOOLS, tools, n)),
+    { ...base, id: "other", identity: "id_other", kind: "text", label: "Other tools", group_other: "g_tools" },
+  ];
+  const view = (hash: string, answers: Record<string, string>) => ({
+    saved_url: url, hash, confirmed: false, valid: true, selectable_files: [],
+    package: { url, files: [], warnings: [], answers, resume: null, fields },
+  });
+  const edits: { answers: Record<string, string> }[] = [];
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    if (path.endsWith("/edit") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      edits.push(body);
+      return Response.json(view("2".repeat(64), body.answers));
+    }
+    return Response.json(view("1".repeat(64), {}));
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  const needs = await screen.findByRole("region", { name: "Needs your input" });
+  // The required group is one question with exactly the employer's labels, in order, as checkboxes.
+  expect(within(needs).getByText("1")).toBeTruthy();
+  const group = within(needs).getByRole("group", { name: TEAMS });
+  const boxes = within(group).getAllByRole("checkbox") as HTMLInputElement[];
+  expect(boxes.map((item) => item.parentElement!.textContent!.trim())).toEqual([
+    ...teams,
+    "Fill this in myself in the application browser",
+  ]);
+  expect(within(group).queryByRole("combobox")).toBeNull();
+
+  // The optional group keeps its own four choices and its Other text box; the dropdown stays a dropdown.
+  const toolsGroup = screen.getByRole("group", { name: TOOLS });
+  expect((within(toolsGroup).getAllByRole("checkbox") as HTMLInputElement[]).slice(0, 4).map((item) => item.parentElement!.textContent!.trim())).toEqual(tools);
+  const otherBox = within(toolsGroup.parentElement!).getByRole("textbox", { name: /Other tools/ });
+  expect(otherBox).toBeTruthy();
+  const term = screen.getByRole("combobox", { name: /Preferred start term/ }) as HTMLSelectElement;
+  expect(Array.from(term.options, (option) => option.textContent)).toEqual(["Leave empty", "Summer 2027", "Fall 2027"]);
+
+  fireEvent.click(boxes[1]);
+  await waitFor(() => expect(edits).toHaveLength(1), { timeout: 4000 });
+  expect(edits[0].answers).toEqual({ team0: "Leave unchecked", team1: "Check", team2: "Leave unchecked" });
+  await waitFor(() => expect(within(screen.getByRole("region", { name: "Needs your input" })).getByText("Done")).toBeTruthy());
+  expect((within(screen.getByRole("group", { name: TEAMS })).getAllByRole("checkbox") as HTMLInputElement[]).map((item) => item.checked))
+    .toEqual([false, true, false, false]);
+});
