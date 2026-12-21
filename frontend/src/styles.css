@@ -430,3 +430,8 @@ a.btn-primary { color: var(--accent-text); }
 .card-inset .field-label { color: var(--text); }
 input[type="number"], input[type="url"], input[type="email"] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
 input[type="file"] { color: var(--text); }
+
+/* One application's page (5.6): the overview lists only what needs action. */
+.overview-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 6px 0 0; padding: 0; }
+.package-details { margin: 6px 0 10px; }
+.package-details > summary { cursor: pointer; color: var(--muted); font-size: 12px; }

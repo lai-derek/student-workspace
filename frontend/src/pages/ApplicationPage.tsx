@@ -22,7 +22,7 @@ import { setPreparationRecord } from "../preparationStore";
 import { CopyDebugContextButton, FilesCard, FormMapCard, SubmissionsCard } from "./ApplicationParts";
 import DraftApplication from "./DraftApplication";
 import PreparationCard from "./PreparationCard";
-import { ReferencePane, useReadiness, useWide, WorkbenchNav } from "./Workbench";
+import { openQuestions, ReferencePane, useReadinessResult, useWide, WorkbenchNav, type Readiness } from "./Workbench";
 import { WordingReviewPanel } from "./WordingReview";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
@@ -33,7 +33,8 @@ const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in loc
 function getPrimaryAction(
   application: FullApplication,
   lastStep?: { label: string; to: string },
-): { label: "Prepare" | "Continue" | "Review"; to: string } {
+  readiness?: Readiness,
+): { label: "Prepare" | "Continue" | "Review" | "Confirm"; to: string } {
   const id = application.application_id;
   const draftedRequest = application.requests.find(
     (req) =>
@@ -60,6 +61,8 @@ function getPrimaryAction(
     }
     return { label: "Review", to: sectionHref(id, "prepare") };
   }
+  // Every answer and file is in place: the next thing is to look over the package and confirm it.
+  if (readiness?.state === "ready") return { label: "Confirm", to: sectionHref(id, "confirm") };
   const hasProgress =
     Boolean(lastStep) ||
     Boolean(application.resume && !application.resume.deleted) ||
@@ -194,7 +197,8 @@ export default function ApplicationPage() {
   const [wordingChoices, setWordingChoices] = useState(0);
   const [packageRevision, setPackageRevision] = useState(0);
   // One readiness result for the section links' counts (the same the final check uses).
-  const issues = useReadiness(applicationId, `${packageRevision}|${prepJob?.status ?? ""}|${prepJob?.updated_at ?? ""}`);
+  const readiness = useReadinessResult(applicationId, `${packageRevision}|${prepJob?.status ?? ""}|${prepJob?.updated_at ?? ""}`);
+  const issues = readiness.issues;
   const wide = useWide();
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
@@ -343,7 +347,7 @@ export default function ApplicationPage() {
       <div className={wide ? "workbench" : undefined}>
       <div className="workbench-main">
       {!wide && <InlineReference application={application} />}
-      <div id="overview"><OverviewCard key={`overview-${application.application_id}`} application={application} run={run} /></div>
+      <div id="overview"><OverviewCard key={`overview-${application.application_id}`} application={application} run={run} readiness={readiness} /></div>
       <PreparationCard
         key={`preparation-${application.application_id}`}
         application={application}
@@ -380,9 +384,7 @@ export default function ApplicationPage() {
       />
       <ResumeCard application={application} resumes={resumes} run={run} />
       <FilesCard application={application} />
-      <div id="submissions">
-        <SubmissionsCard key={`submissions-${application.application_id}`} application={application} run={run} />
-      </div>
+      <SubmissionsCard key={`submissions-${application.application_id}`} application={application} run={run} />
       <PostingDisclosure key={`posting-${application.application_id}`} application={application} run={run} />
       <MoreDisclosure
         key={`more-${application.application_id}`}
@@ -562,7 +564,11 @@ function HeaderSection({ application, run, busy }: { application: FullApplicatio
   );
 }
 
-function OverviewCard({ application, run }: { application: FullApplication; run: Run }) {
+/**
+ * Only what needs action: the next step, how many questions are open, where the résumé stands and,
+ * once nothing blocks it, Confirm. Everything else is one click away behind the section links.
+ */
+function OverviewCard({ application, run, readiness }: { application: FullApplication; run: Run; readiness: Readiness }) {
   const id = application.application_id;
   const initialDraft = getAppDraft(id);
   const [text, setText] = useState(() => initialDraft.nextActionText ?? application.next_action?.text ?? "");
@@ -571,10 +577,18 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
     () => initialDraft.nextActionText !== undefined || initialDraft.nextActionDate !== undefined,
   );
   const lastStep = initialDraft.lastStep;
-  const primary = getPrimaryAction(application, lastStep);
+  const primary = getPrimaryAction(application, lastStep, readiness);
   const suggestedSection = suggestionSection(application);
   const resume = application.resume;
-  const resumeText = resume ? (resume.deleted ? "Résumé deleted" : resume.label) : "No résumé";
+  const resumeStale = readiness.issues.some((row) => row.key === "resume_stale");
+  const resumeText = !resume
+    ? "none linked"
+    : resume.deleted
+      ? "deleted, choose another"
+      : resumeStale
+        ? `${resume.label}, attach the current PDF`
+        : resume.label;
+  const questions = openQuestions(readiness.issues);
 
   useEffect(() => {
     const draft = getAppDraft(id);
@@ -696,11 +710,29 @@ function OverviewCard({ application, run }: { application: FullApplication; run:
               </div>
             </details>
           </div>
-          <div className="small muted" style={{ marginTop: 4 }}>
-            {resumeText} · {application.files.length} file{application.files.length === 1 ? "" : "s"} ·{" "}
-            {application.submissions.length} submission{application.submissions.length === 1 ? "" : "s"}
-            {lastStep && <> · Last step: {lastStep.label}</>}
-          </div>
+          <ul className="overview-facts small" aria-label="Needs action">
+            {readiness.state === "unscanned" && (
+              <li>
+                <Link to={sectionHref(id, "form")}>Form not read yet</Link>
+              </li>
+            )}
+            {(readiness.state === "needs_input" || readiness.state === "ready") && (
+              <li>
+                <Link to={sectionHref(id, "answers")}>
+                  {questions === 0 ? "No open questions" : `${questions} open ${questions === 1 ? "question" : "questions"}`}
+                </Link>
+              </li>
+            )}
+            <li>
+              <Link to={sectionHref(id, "resume")}>Résumé: {resumeText}</Link>
+            </li>
+            {readiness.state === "confirmed" && (
+              <li>
+                <Badge tone="ok">Package confirmed</Badge>
+              </li>
+            )}
+            {lastStep && <li className="muted">Last step: {lastStep.label}</li>}
+          </ul>
         </div>
         <Link
           className="btn btn-primary"

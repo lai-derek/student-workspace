@@ -1440,6 +1440,12 @@ it("shows the employer, the exact attached résumé preview, and blocks confirmi
 
   expect(await screen.findByText("Example Lab — Sensor Role")).toBeTruthy();
   expect(screen.getByText(/no longer matches the working Studio version/)).toBeTruthy();
+  // The package's details are folded; the attached résumé PDF loads once they are opened.
+  const details = screen.getByText("Package details").closest("details") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(screen.queryByTestId("pdf-view")).toBeNull();
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
   expect((await screen.findByTestId("pdf-view")).textContent).toContain(
     "/api/applications/example/preview?path=" + encodeURIComponent("applications/example/Lab Version 1.pdf"),
   );

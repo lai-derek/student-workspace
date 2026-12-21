@@ -907,3 +907,66 @@ it("settles a preparation question answered in the package, listing it once", as
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false));
   expect(screen.queryByRole("button", { name: "Submit answer" })).toBeNull();
 });
+
+// ---------- 5.6: the overview shows only what needs action ----------
+
+const twoQuestions = {
+  ...scanned(""),
+  package: {
+    ...scanned("").package,
+    answers: { why: "", city: "Los Angeles" },
+    fields: [
+      { ...field, id: "why", label: "Why this role?" },
+      { ...field, id: "city", label: "City", kind: "text", required: false },
+    ],
+  },
+};
+const issue = (key: string, field: string | null = null) => ({ key, severity: "blocking", message: "", action: "", field, file: null });
+
+it("keeps the overview to action items and folds history, files, posting and details behind section links", async () => {
+  renderApplication({ ...application, link: FORM_URL, resume: null, next_action: null }, (path) => {
+    if (path.endsWith("/drafting/readiness")) return { state: "needs_input", issues: [issue("field:why", "why")] };
+    if (path.endsWith("/drafting")) return twoQuestions;
+    return undefined;
+  });
+  // The overview: the next step, the open questions, the résumé status. Nothing else.
+  const facts = await screen.findByRole("list", { name: "Needs action" });
+  const open = await within(facts).findByRole("link", { name: "1 open question" });
+  expect(open.getAttribute("href")).toBe(`/applications/${APP}#answers`);
+  expect(within(facts).getByRole("link", { name: "Résumé: none linked" }).getAttribute("href")).toBe(`/applications/${APP}#resume`);
+  const overview = document.getElementById("overview")!;
+  expect(overview.textContent).not.toMatch(/file|submission/i);
+  expect(within(overview).queryByRole("link", { name: "Confirm" })).toBeNull();
+
+  // The rest is folded, and nothing is gone.
+  const folded = (id: string) => document.getElementById(id) as HTMLDetailsElement;
+  await screen.findByRole("heading", { name: "Review answers" });
+  expect(folded("files").open).toBe(false);
+  expect(within(folded("files")).getByText("essay.md")).toBeTruthy();
+  expect(folded("submissions").open).toBe(false);
+  expect(within(folded("submissions")).getByText(/2026-12-02/)).toBeTruthy();
+  expect(folded("posting").open).toBe(false);
+  expect((screen.getByText(/1 completed answer/).closest("details") as HTMLDetailsElement).open).toBe(false);
+  expect((screen.getByText("Package details").closest("details") as HTMLDetailsElement).open).toBe(false);
+  // The open question itself stays open where it is answered.
+  expect(folded("answers").open).toBe(true);
+
+  // Each is one click away from its section link.
+  const nav = screen.getByRole("navigation", { name: "Application sections" });
+  for (const [label, id] of [["Files", "files"], ["Submissions", "submissions"], ["Posting", "posting"]]) {
+    fireEvent.click(within(nav).getByRole("link", { name: label }));
+    await waitFor(() => expect(folded(id).open).toBe(true));
+  }
+});
+
+it("offers Confirm in the overview once nothing blocks the package", async () => {
+  renderApplication({ ...application, link: FORM_URL, resume: null, next_action: null }, (path) => {
+    if (path.endsWith("/drafting/readiness")) return { state: "ready", issues: [{ ...issue("confirm"), severity: "info" }] };
+    if (path.endsWith("/drafting")) return scanned("Because I like sensors.");
+    return undefined;
+  });
+  await screen.findByRole("list", { name: "Needs action" });
+  const confirm = await within(document.getElementById("overview")!).findByRole("link", { name: "Confirm" });
+  expect(confirm.getAttribute("href")).toBe(`/applications/${APP}#confirm`);
+  expect(screen.getByRole("link", { name: "No open questions" })).toBeTruthy();
+});
