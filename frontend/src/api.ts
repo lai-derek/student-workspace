@@ -250,12 +250,15 @@ export interface AssistantEditResult {
 /** One logged edit of a conversation turn, and what it is now. */
 export interface ChatChange {
   id: string;
-  op: "rewrite" | "hide" | "show" | string;
+  op: "rewrite" | "hide" | "show" | "add" | string;
   target: string;
   label: string;
-  /** Wording for a rewrite; for hide and show, whether the item was hidden. */
+  /**
+   * Wording for a rewrite; for hide and show, whether the item was hidden. For add, after is the
+   * library wording of an added bullet, or how many library bullets came with an added entry.
+   */
   before: string | boolean | null;
-  after: string | boolean | null;
+  after: string | boolean | number | null;
   why: string;
   sources: string[];
   status: "applied" | "undone" | "changed" | "not_applied";

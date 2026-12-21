@@ -266,3 +266,143 @@ def test_a_turn_needs_a_message_and_an_existing_version(root, wire, keyed, resum
     post(api, f"/api/studio/versions/{resume['version']}/chat", {"message": "  ", **MODEL}, status=400)
     post(api, "/api/studio/versions/ver_000000000000/chat/undo", {}, status=400)
     assert wire.calls == []
+
+
+ENTRY_NOTE = "Private: only list this if the role is audio"
+
+
+def add(target, text=None):
+    return {"op": "add", "target": target, "text": text, "evidence": [], "why": "Room for another project."}
+
+
+@pytest.fixture
+def library(root, resume):
+    """Library items this version doesn't have: a project, a job, and one more Audio Transcriber bullet."""
+    with Studio(root) as studio:
+        modular = studio.create_entry("project", "Modular synth playground", dates="2025", note=ENTRY_NOTE)
+        patch = studio.create_bullet(modular, "Built a browser patching surface for modular synthesis.")
+        voices = studio.create_bullet(modular, "Wrote 12 oscillator and filter modules.")
+        job = studio.create_entry("experience", "Lab assistant", subtitle="Campus lab", dates="2024")
+        duty = studio.create_bullet(job, "Kept the lab's measurement benches calibrated.")
+        extra = studio.create_bullet(resume["audio"], "Packaged the app as a signed installer.")
+    return {"modular": modular, "patch": patch, "voices": voices, "job": job, "duty": duty, "extra": extra}
+
+
+def entry_ids(root, version_id):
+    with Studio(root) as studio:
+        version = studio.version(version_id)
+    return {s["title"]: [e["id"] for e in s["entries"]] for s in version["sections"]}
+
+
+def test_making_room_adds_a_library_project_with_its_wording_and_undo_takes_it_out(
+    root, wire, keyed, resume, library
+):
+    api = client(root)
+    version = resume["version"]
+    wire.output.append(
+        answer(
+            "I hid the scheduler bullet and added your modular synth project.",
+            toggle("hide", resume["c"]),
+            add(library["modular"], "Invented wording the model should not get to place."),
+        )
+    )
+    turn = chat(api, version, "Make room for another project")["turn"]
+    assert [(c["op"], c["status"]) for c in turn["changes"]] == [("hide", "applied"), ("add", "applied")]
+    assert turn["changes"][1]["label"] == "Modular synth playground" and turn["changes"][1]["after"] == 2
+    assert entry_ids(root, version)["Projects"] == [resume["audio"], resume["synth"], library["modular"]]
+    now = texts(root, version)
+    # The library wording, in library order; the model's text is never used.
+    assert now[library["patch"]] == "Built a browser patching surface for modular synthesis."
+    assert now[library["voices"]] == "Wrote 12 oscillator and filter modules."
+    assert "Invented" not in json.dumps(now)
+    # The library is the student's own: what it offered, and never an entry's private note.
+    request = sent(wire)
+    assert "Modular synth playground" in request and library["patch"] in request
+    assert ENTRY_NOTE not in request
+
+    result = post(api, f"/api/studio/versions/{version}/chat/undo", {"turn_id": turn["id"]})
+    assert len(result["undone"]) == 2 and result["skipped"] == []
+    assert entry_ids(root, version)["Projects"] == [resume["audio"], resume["synth"]]
+    assert library["patch"] not in texts(root, version) and hidden(root, version) == set()
+    with Studio(root) as studio:  # the library keeps the entry and its bullets
+        kept = {e["id"]: [b["id"] for b in e["bullets"]] for e in studio.library()}
+    assert kept[library["modular"]] == [library["patch"], library["voices"]]
+
+
+def test_single_library_bullets_join_their_entry_or_bring_it_in_a_new_section(
+    root, wire, keyed, resume, library
+):
+    api = client(root)
+    version = resume["version"]
+    wire.output.append(
+        answer(
+            "Added the installer bullet and your lab job.",
+            add(library["extra"]),
+            add(library["duty"]),
+            add(library["voices"]),
+            add(resume["a"]),  # already shown: no change
+            add("bul_000000000000"),
+        )
+    )
+    turn = chat(api, version, "Add the installer bullet, my lab job and the modules bullet")["turn"]
+    status = {c["target"]: (c["status"], c["reason"]) for c in turn["changes"]}
+    assert status[library["extra"]][0] == "applied"
+    assert status[library["job"]][0] == "applied"  # the bullet brought its entry in
+    assert status[library["modular"]][0] == "applied"
+    assert status["bul_000000000000"] == (
+        "not_applied",
+        "The assistant named something that isn't in your résumé library.",
+    )
+    assert resume["a"] not in status
+    sections = entry_ids(root, version)
+    assert sections["Experience"] == [library["job"]]  # made, since the version had none
+    assert sections["Projects"] == [resume["audio"], resume["synth"], library["modular"]]
+    now = texts(root, version)
+    assert library["extra"] in now and library["duty"] in now
+    assert library["voices"] in now and library["patch"] not in now  # only the bullet asked for
+
+    post(api, f"/api/studio/versions/{version}/chat/undo", {"turn_id": turn["id"]})
+    assert entry_ids(root, version) == {"Projects": [resume["audio"], resume["synth"]]}
+    assert library["extra"] not in texts(root, version)
+
+
+def test_an_added_item_edited_since_is_kept_by_undo(root, wire, keyed, resume, library):
+    api = client(root)
+    version = resume["version"]
+    wire.output.append(answer("Added.", add(library["extra"]), add(library["modular"])))
+    turn = chat(api, version, "Add the installer bullet and the synth playground")["turn"]
+    with Studio(root) as studio:
+        studio.edit_bullet(version, library["extra"], "Shipped a signed installer.")
+    view = api.get(f"/api/studio/versions/{version}/chat").json()
+    assert [c["status"] for c in view["turns"][0]["changes"]] == ["changed", "applied"]
+    result = post(api, f"/api/studio/versions/{version}/chat/undo", {"turn_id": turn["id"]})
+    assert len(result["undone"]) == 1 and len(result["skipped"]) == 1
+    assert texts(root, version)[library["extra"]] == "Shipped a signed installer."
+    assert library["modular"] not in entry_ids(root, version)["Projects"]
+
+
+def test_adding_to_a_pinned_version_goes_to_a_working_copy(root, wire, keyed, resume, library):
+    api = client(root)
+    base = resume["version"]
+    with Studio(root) as studio:
+        studio.set_pinned(base, True)
+        before = studio.version(base)
+    wire.output.append(answer("Added.", add(library["modular"])))
+    result = chat(api, base, "Make room for my synth playground")
+    working = result["version_id"]
+    assert working != base and result["turn"]["changes"][0]["status"] == "applied"
+    assert library["modular"] in entry_ids(root, working)["Projects"]
+    with Studio(root) as studio:
+        assert studio.version(base) == before
+
+
+def test_an_entry_is_not_added_into_a_hidden_section(root, wire, keyed, resume, library):
+    api = client(root)
+    version = resume["version"]
+    with Studio(root) as studio:
+        section = studio.version(version)["sections"][0]["id"]
+        studio.set_hidden(version, "section", section, True)
+    wire.output.append(answer("Added.", add(library["modular"])))
+    change = chat(api, version, "Add my synth playground")["turn"]["changes"][0]
+    assert change["status"] == "not_applied" and "hidden" in change["reason"]
+    assert library["modular"] not in entry_ids(root, version)["Projects"]

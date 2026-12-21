@@ -400,6 +400,28 @@ describe("Assistant conversation", () => {
     expect(undo).toHaveBeenCalledWith("ver_1", null);
   });
 
+  it("logs library items the assistant added, with how many bullets came along", async () => {
+    quietStudio();
+    vi.spyOn(api, "version").mockResolvedValue(makeVersion("Built an offline form.", SHORT));
+    vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
+    const base = chatTurn("applied");
+    const added: ChatTurn = {
+      ...base,
+      request: "Make room for another project",
+      changes: [
+        { ...base.changes[0], id: "chg_3", op: "add", target: "ent_m", label: "Modular synth playground", before: null, after: 2 },
+        { ...base.changes[0], id: "chg_4", op: "add", target: "bul_x", label: "Field Survey App: Packaged the app.", before: null, after: "Packaged the app." },
+      ],
+    };
+    vi.spyOn(api, "chat").mockResolvedValue({ version_id: "ver_1", protected: null, turns: [added], can_undo: true });
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const log = await screen.findByLabelText("Changes in this turn");
+    expect(log.textContent).toContain("Add Modular synth playground with 2 bullets from your library");
+    expect(log.textContent).toContain("Add Field Survey App: Packaged the app. from your library");
+  });
+
   it("opens the working version the assistant made from a pinned one, on the Assistant tab", async () => {
     quietStudio();
     const pinned = { ...makeVersion("Built an offline form.", "Tested the sync service with volunteers."), pinned: true };
