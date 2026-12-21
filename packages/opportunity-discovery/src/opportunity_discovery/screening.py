@@ -1262,8 +1262,68 @@ def _candidates(root: Path, manifest_path: Path) -> tuple[dict[str, Any], list[d
     return manifest, with_added(root, candidates)
 
 
+def _file_digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _unchanged_key(root: Path, manifest_path: Path) -> dict[str, Any] | None:
+    """The exact bytes a screening read: the export, its candidates, the board, profile and findings.
+
+    When every one is byte-for-byte what the last full screening validated and wrote, nothing
+    can screen differently, so a refresh skips parsing and re-validating thousands of records.
+    The candidates file is still checked against the export manifest's hash, and a change to
+    this module's code starts a full screening again.
+    """
+    from .adding import _board_path
+
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+        entry = next(
+            item
+            for item in manifest.get("files") or []
+            if isinstance(item, dict) and item.get("filename") == "candidates.jsonl"
+        )
+        payload = _file_digest(manifest_path.parent / "candidates.jsonl")
+        if payload is None or payload != entry.get("sha256"):
+            return None
+        return {
+            "screening_version": SCREENING_VERSION,
+            "code": _file_digest(Path(__file__)),
+            "manifest": _file_digest(manifest_path),
+            "generation_id": manifest.get("generation_id"),
+            "candidates": payload,
+            "board": _file_digest(_board_path(root)),
+            "profile": _file_digest(_path(root, "screening-profile.json")),
+            "screening": _file_digest(_path(root, "screening.json")),
+        }
+    except OSError, ValueError, StopIteration, AttributeError, WorkspaceStateError:
+        return None
+
+
 def screen_collection(root: Path, manifest_path: Path) -> dict[str, Any]:
     """Explicitly screen every candidate; persist unchanged findings without churn."""
+    check = _path(root, "screening-check.json")
+    key = _unchanged_key(root, manifest_path)
+    last = read_json(check, {}) if key else {}
+    if key and last.get("key") == key and isinstance(last.get("collection_count"), int):
+        return {
+            "schema_version": "1.0",
+            "collection_count": last["collection_count"],
+            "updated": 0,
+            "carried_forward": last["collection_count"],
+            "generation_id": key["generation_id"],
+        }
+    result = _screen_all(root, manifest_path)
+    key = _unchanged_key(root, manifest_path)
+    if key is not None:
+        atomic_json(check, {"key": key, "collection_count": result["collection_count"]})
+    return result
+
+
+def _screen_all(root: Path, manifest_path: Path) -> dict[str, Any]:
     profile = load_profile(root)
     manifest, candidates = _candidates(root, manifest_path)
     state = _state(root)
