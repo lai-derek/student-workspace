@@ -195,6 +195,27 @@ def test_a_question_finds_notes_that_share_only_some_of_its_words(root):
     assert paths(find(root, "appointments"))[0] == "inbox/visa.md"
 
 
+def test_a_question_in_everyday_words_finds_a_note_in_other_words(root):
+    write(root, "inbox/exchange.md", "Exchange tuition and fees are paid to the home campus.\n")
+    write(root, "inbox/lunch.md", "Lunch with Sam on Friday.\n")
+    assert paths(find(root, "How much will going overseas cost?")) == ["inbox/exchange.md"]
+
+
+def test_notes_with_the_students_own_words_rank_before_related_ones(root):
+    write(root, "inbox/related.md", "Tuition went up this year.\n")
+    write(root, "inbox/own.md", "The cost of the trip is listed here.\n")
+    assert paths(find(root, "trip cost")) == ["inbox/own.md", "inbox/related.md"]
+
+
+def test_related_words_leave_out_the_query_and_unknown_words():
+    from student_workspace.search_terms import related
+
+    widened = related("cost")
+    assert "fees" in widened and "tuition" in widened
+    assert "cost" not in widened
+    assert related("glaciology") == []
+
+
 def test_results_point_at_the_right_line_and_heading(root):
     filler = "Ordinary sentence about nothing in particular.\n" * 80
     text = f"# Start\n{filler}\n## Costs\nThe bursary covers rent.\n"
