@@ -27,7 +27,17 @@ from ..agent import model_choice
 from ..agent.provider import OpenAI
 from ..sources import read_source_manifest
 from ..state import WorkspaceStateError, secure_workspace_path
-from ..studio import ats, bullet_edits, export, handoff, importer, resume_import, review, usage
+from ..studio import (
+    assistant_chat,
+    ats,
+    bullet_edits,
+    export,
+    handoff,
+    importer,
+    resume_import,
+    review,
+    usage,
+)
 from ..studio.render import Rendered, Renderer
 from ..studio.store import ENTRY_KINDS, Studio, StudioError, recent_resumes
 
@@ -175,6 +185,18 @@ class AssistantEditBody(BaseModel):
     use_role: bool = False
     source: Literal["chatgpt", "api_key"] | None = None
     model: str | None = Field(default=None, max_length=128)
+
+
+class ChatBody(BaseModel):
+    message: str = Field(max_length=1500)
+    application_id: str | None = None
+    use_role: bool = False
+    source: Literal["chatgpt", "api_key"] | None = None
+    model: str | None = Field(default=None, max_length=128)
+
+
+class ChatUndoBody(BaseModel):
+    turn_id: str | None = Field(default=None, max_length=64)
 
 
 MAX_SOURCE_FILES = 400
@@ -600,17 +622,20 @@ def studio_router(root: Path) -> APIRouter:
         with opened() as s:
             return bullet_edits.edits(s, version_id, bullet_id)
 
-    @router.post("/versions/{version_id}/bullets/{bullet_id}/assistant")
-    def assistant_edit(version_id: str, bullet_id: str, body: AssistantEditBody) -> dict[str, Any]:
+    def chosen_model(source: str | None, model: str | None) -> tuple[str, str]:
         try:
             choice = model_choice.resolve(
-                root, provider.status(), provider.models, source=body.source or None, model=body.model or None
+                root, provider.status(), provider.models, source=source or None, model=model or None
             )
         except model_choice.ModelChoiceError as exc:
-            if exc.problem == "no_connection" and not body.source:
+            if exc.problem == "no_connection" and not source:
                 raise WorkspaceStateError("Connect AI in Assistant to edit with it.") from None
             raise
-        source, model = choice.source, choice.model
+        return choice.source, choice.model
+
+    @router.post("/versions/{version_id}/bullets/{bullet_id}/assistant")
+    def assistant_edit(version_id: str, bullet_id: str, body: AssistantEditBody) -> dict[str, Any]:
+        source, model = chosen_model(body.source, body.model)
         result = bullet_edits.request_edit(
             root,
             provider,
@@ -634,6 +659,36 @@ def studio_router(root: Path) -> APIRouter:
         with opened() as s:
             edit = bullet_edits.undo(s, edit_id)
             return {"edit": edit, "version": full(s, edit["version_id"])}
+
+    # ---------- the Assistant tab's conversation: edits apply at once, with Undo ----------
+
+    @router.get("/versions/{version_id}/chat")
+    def chat(version_id: str) -> dict[str, Any]:
+        return assistant_chat.conversation(root, version_id)
+
+    @router.post("/versions/{version_id}/chat")
+    def chat_turn(version_id: str, body: ChatBody) -> dict[str, Any]:
+        source, model = chosen_model(body.source, body.model)
+        result = assistant_chat.turn(
+            root,
+            provider,
+            source=source,
+            model=model,
+            version_id=version_id,
+            message=body.message,
+            application_id=body.application_id or None,
+            use_role=body.use_role,
+        )
+        with opened() as s:
+            result["version"] = full(s, result["version_id"])
+        return result
+
+    @router.post("/versions/{version_id}/chat/undo")
+    def chat_undo(version_id: str, body: ChatUndoBody) -> dict[str, Any]:
+        result = assistant_chat.undo(root, version_id, body.turn_id)
+        with opened() as s:
+            result["version"] = full(s, version_id)
+        return result
 
     # ---------- evidence ----------
 
