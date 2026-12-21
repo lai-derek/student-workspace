@@ -7,6 +7,7 @@ import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
 import { ModelChooser, refreshModelChoice, useModelChoice } from "./modelChoice";
 import ConversationView from "./shell/ConversationView";
 import CurrentSearch from "./finder/CurrentSearch";
+import ChangeView from "./pages/ChangeView";
 
 interface Settings {
   chatgpt: boolean;
@@ -364,6 +365,11 @@ function PostingReadout({ result }: { result: Posting }) {
   );
 }
 
+/** A proposed or original value as plain text: strings as they are, anything else as indented JSON. */
+function readable(value: unknown) {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
 function ProfileFields({ before, after }: { before?: unknown; after: unknown }) {
   type Profile = Record<string, unknown> & { custom?: { assistant_evidence?: Record<string, string> } };
   const current = (before ?? {}) as Profile;
@@ -379,7 +385,7 @@ function ProfileFields({ before, after }: { before?: unknown; after: unknown }) 
           <dd>{key === "location_regions" && Array.isArray(value)
             ? value.map((region) => region.label).join(", ") || "Unknown" : format(value)}</dd>
           {current[key] !== undefined && JSON.stringify(current[key]) !== JSON.stringify(value) &&
-            <dd>Previously {format(current[key])}</dd>}
+            <dd className="muted small">Previously {format(current[key])}</dd>}
           {evidence[key] && <dd className="muted">{evidence[key]}</dd>}
         </div>
       ))}
@@ -429,12 +435,15 @@ export function RunReview() {
                 <p>{proposal.status}</p>
                 {proposal.inbox_path && <p><code>{proposal.inbox_path}</code></p>}
                 {proposal.output && <p><code>{proposal.output}</code></p>}
-                {proposal.diff && <pre style={{ whiteSpace: "pre-wrap" }}>{proposal.diff}</pre>}
-                {proposal.after != null && (
+                {proposal.after != null ? (
                   proposal.label === "Opportunity screening profile"
                     ? <ProfileFields before={proposal.before} after={proposal.after} />
-                    : <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify({ before: proposal.before, after: proposal.after }, null, 2)}</pre>
-                )}
+                    : <ChangeView
+                        proposed={<pre className="prewrap">{readable(proposal.after)}</pre>}
+                        changes={proposal.diff && <pre className="prewrap">{proposal.diff}</pre>}
+                        original={proposal.before !== undefined ? <pre className="prewrap">{readable(proposal.before)}</pre> : undefined}
+                      />
+                ) : proposal.diff && <pre style={{ whiteSpace: "pre-wrap" }}>{proposal.diff}</pre>}
                 {proposal.url && <p style={{ overflowWrap: "anywhere" }}>{proposal.url}</p>}
                 {proposal.related_run && <Link to={"/assistant/runs/" + proposal.related_run}>Posting result</Link>}
                 {proposal.review_url && <Link to={proposal.review_url}>Open review</Link>}

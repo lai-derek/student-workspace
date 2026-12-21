@@ -5,7 +5,8 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { api, type ChangeRow, type DocumentReview as Review, type ReviewComment } from "../api";
 import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
 import { requestStatus } from "./ApplicationPage";
-import { ChoiceButtons, Diff } from "./WordingReview";
+import { ChoiceButtons } from "./WordingReview";
+import ChangeView, { Diff } from "./ChangeView";
 
 const STATE = {
   current: null,
@@ -222,12 +223,21 @@ export default function DocumentReview() {
                   {!comment.decision && STATE[comment.state] && <Badge tone="warning">{STATE[comment.state]}</Badge>}
                   {comment.decision && <Badge tone="ok">{comment.decision.choice}</Badge>}
                 </div>
-                <blockquote>{comment.quote}</blockquote>
-                <p>{comment.comment}</p>
-                {comment.suggestion !== null && (
-                  <p className="small">
-                    <b>Suggestion:</b> {comment.proposed ? <span>{comment.proposed}</span> : comment.suggestion}
-                  </p>
+                {comment.suggestion !== null ? (
+                  // A suggestion reads proposed-first: the suggested text, then the agent's reason, then the
+                  // quoted passage it would replace, folded.
+                  <ChangeView
+                    proposedLabel="Suggestion"
+                    proposed={<span className="prewrap">{comment.proposed || comment.suggestion}</span>}
+                    why={<p>{comment.comment}</p>}
+                    originalLabel="Quoted passage"
+                    original={<blockquote>{comment.quote}</blockquote>}
+                  />
+                ) : (
+                  <>
+                    <blockquote>{comment.quote}</blockquote>
+                    <p>{comment.comment}</p>
+                  </>
                 )}
                 {comment.accept === "choose" && (
                   <ChoiceButtons chosen={comment.decision?.choice} disabled={busy} onChoose={(choice) => choose(comment, choice)} />

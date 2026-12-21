@@ -409,3 +409,15 @@ a.btn-primary { color: var(--accent-text); }
 .fit-missing-evidence strong, .fit-unknown strong { color: var(--warn); }
 .finder-idea { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; margin: 12px 0; }
 .finder-idea legend { font-weight: 600; padding: 0 4px; }
+
+/* Reviewing a change (5.1): the proposed text first and plain, then the change log, the original folded. */
+.change-view { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 8px; }
+.change-label { display: block; font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.change-proposed-text { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.change-proposed-text p, .change-proposed-text pre { margin: 0; }
+.change-log { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--line); background: var(--surface-2); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; color: var(--muted); }
+.change-log p { margin: 2px 0; }
+.change-log-row .diff { color: var(--text); }
+.change-original summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.change-original-text { margin-top: 4px; overflow-wrap: anywhere; }
+.change-original-text blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); white-space: pre-wrap; }
