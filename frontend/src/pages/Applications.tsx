@@ -306,7 +306,7 @@ export default function Applications() {
         </div>
       ))}
       {showNew && (
-        <form onSubmit={submitRoleLink} className="card" style={{ background: "#fafbfc" }}>
+        <form onSubmit={submitRoleLink} className="card card-inset">
           <Field
             label="Role link"
             hint="Paste a valid role link to start an application without naming it or finding a folder."
@@ -441,7 +441,7 @@ export default function Applications() {
             </Button>
           </div>
           {moreForm && (
-            <form onSubmit={submitMore} className="card" style={{ background: "#fafbfc", marginBottom: 0 }}>
+            <form onSubmit={submitMore} className="card card-inset" style={{ marginBottom: 0 }}>
               {moreForm === "folder" && (
                 <Field
                   label="Folder"
