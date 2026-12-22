@@ -20,13 +20,15 @@ NOTICE = (
     "the roles it gathers. "
     "Evaluation sends shortlisted public posting excerpts and selected screening preferences to OpenAI. Find "
     "also sends your request as you typed it, your profile's interests, major, year and graduation month, "
-    "the titles and résumé bullets of your library projects, and the skills on your résumé. Your name, "
+    "the titles and résumé bullets of your library projects, the skills on your résumé, and a short "
+    "summary of the roles you recently saved, dismissed (with the reason you chose) and applied to, "
+    "which you can read, correct or clear under Find. Your name, "
     "contact details, "
     "links, full résumé and private notes are never sent, and everything passes the app's private-details "
     "filter first. The web search service gets only the searches, never your request or background. "
     "It uses your authorized ChatGPT plan when available, or your connected API key. It may count toward "
-    "usage limits or incur API charges. One Find counts once toward the daily limit, though it makes two "
-    "or three AI calls. Change the setting and daily limit in Workspace → Settings."
+    "usage limits or incur API charges. One Find counts once toward the daily limit, though it makes several "
+    "AI calls. Change the setting and daily limit in Workspace → Settings."
 )
 PROVIDER_TIMEOUT = 90.0
 # Find's review reads up to 40 roles and answers for each; reasoning models think first, so it

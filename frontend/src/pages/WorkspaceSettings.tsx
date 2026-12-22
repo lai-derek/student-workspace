@@ -120,7 +120,8 @@ export default function WorkspaceSettings() {
           </p>
           <p className="small">
             The same switch and daily cap cover Find. When you press Find, the AI reads your request and writes the
-            searches, then reviews what was found: two or three AI calls, which count once toward the daily cap.
+            searches, skims what was found, reads the best postings and lists their skills: several AI calls,
+            which count once toward the daily cap. Each follow-up and each weekly saved search counts once too.
           </p>
           <label>
             <input type="checkbox" checked={draft.auto_evaluate}
