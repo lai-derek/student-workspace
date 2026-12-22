@@ -147,7 +147,8 @@ def test_assistant_tools_search_locally_and_read_a_shared_run(tmp_path):
         context,
         {"request": REQUEST, "location": "Boston", "term": None, "interests": ["analog"], "kinds": None},
     )
-    assert found["filters"]["location"] == "Boston" and found["filter_sources"]["location"] == "request"
+    # Fields the Assistant names count as set by hand.
+    assert found["filters"]["location"] == "Boston" and found["filter_sources"]["location"] == "you"
     assert found["results"] == [] and found["explanation"].startswith("I searched")
     started = finder.run_local(root, SearchRequest(filters=Filters(location="Los Angeles")), corpus=corpus())
     shared = tools["read_search_run"].invoke(context, {"run_id": started["id"]})

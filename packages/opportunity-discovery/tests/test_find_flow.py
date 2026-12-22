@@ -166,9 +166,9 @@ def test_fit_my_profile_fills_interests_and_beginner_sets_the_level():
     )
 
 
-def test_a_broad_place_gets_one_question_instead_of_a_blank_search():
-    read = finder.interpret("analog internships in California", PROFILE, date(2026, 12, 21))
-    assert read["question"] == "Los Angeles area, San Diego, the Bay Area, or anywhere in California?"
+def test_a_broad_place_is_searched_broadly_not_asked_about():
+    read = finder.interpret("hardware internships anywhere in California", PROFILE, date(2026, 12, 21))
+    assert read["filters"]["location"] == "California" and read["question"] is None
     lower = finder.interpret("hardware internship in los angeles", PROFILE, date(2026, 12, 21))
     assert lower["filters"]["location"] == "Los Angeles" and lower["question"] is None
 
@@ -279,8 +279,23 @@ def test_the_review_can_never_put_a_new_grad_role_among_the_matches(root):
     first.answers = [bad, bad]
     run = find(root, first)
     assert [row["result_id"] for row in run["review"]["matches"]] == [intern]
-    assert len(first.sent) == 2 and "new-grad role" in " ".join(first.sent[1][1])
+    # Dropping one bad pick isn't a reason for a second call.
+    assert len(first.sent) == 1
     assert any("new-grad role" in problem for problem in run["review"]["dropped"])
+    # It can still be worth a look, with its type on the card.
+    first.sent.clear()
+    first.answers = [
+        {
+            "verdict": "One fit.",
+            "matches": [],
+            "also_consider": [
+                {"result_id": gtm, "label": "Customer side", "why": "Hardware.", "trade_off": ""}
+            ],
+            "assessments": [],
+        }
+    ]
+    also = find(root, first)["review"]["also_consider"]
+    assert [row["result_id"] for row in also] == [gtm]
 
 
 # ---------- 3.4 the AI review, its validator and what the model sees ----------
@@ -326,60 +341,104 @@ def test_the_review_result_with_matches_and_also_worth_a_look(root):
         "Outside LA, but strong hardware fit",
         "New grad, different field",
     ]
-    # Exploration found San Diego; it was never offered as matchable.
+    # Exploration found San Diego; it can be a match like any other role.
     sent = {row["result_id"]: row for row in reviewer.sent[0][0]["candidates"]}
-    assert sent[san_diego]["found_by"] == "exploration" and not sent[san_diego]["matchable"]
-    # The model never receives the student's name or their own words.
+    assert sent[san_diego]["found_by"] == "exploration" and sent[san_diego]["matchable"]
+    # The model gets the request as typed, never the student's name.
     payload = str(reviewer.sent[0][0])
-    assert "Avery" not in payload and "fit the profile" not in payload
+    assert (
+        "Avery" not in payload
+        and reviewer.sent[0][0]["request"] == "beginner internship I fit the profile for"
+    )
     # The exploration searches went out with the description's, through the privacy check.
     queries = run["sources"]["web"]["queries"]
     assert "internship Los Angeles" in queries and "hardware internship California" in queries
     assert any(step["text"].startswith("Searching the web for") for step in run["progress"])
 
 
-def test_the_validator_drops_only_the_picks_that_break_a_rule():
+def test_the_validator_keeps_the_four_rules_and_nothing_more():
     pool = [
         _candidate(
             "opp_" + "a" * 16, opening="verified-opening", pay="$30 per hour", metro="Greater Los Angeles"
         ),
         _candidate("opp_" + "b" * 16, opening="closed"),
         _candidate("opp_" + "c" * 16, opening="listed", metro="Greater Los Angeles"),
+        _candidate("opp_" + "e" * 16, opening="listed", via="explore-area"),
     ]
-    a, b, c = (item["id"] for item in pool)
+    a, b, c, e = (item["id"] for item in pool)
     answer = {
+        "verdict": "Two fits.",
         "matches": [
-            {"result_id": a, "why": "Pays $45 per hour.", "uses": []},
+            # Wording the old checks refused: a pay figure, "closed-loop", a place, funding news.
+            {"result_id": a, "why": "Closed-loop motor control; the company raised $20 million.", "uses": []},
             {"result_id": b, "why": "Good fit.", "uses": []},
-            {"result_id": c, "why": "Good fit in San Diego.", "uses": []},
+            {
+                "result_id": c,
+                "why": "Good fit in San Diego, " + "very " * 60 + "much.",
+                "uses": ["Secret Project"],
+            },
             {"result_id": "opp_" + "d" * 16, "why": "Made up.", "uses": []},
-            {"result_id": c, "why": "Twice.", "uses": ["Secret Project"]},
+            {"result_id": c, "why": "Twice.", "uses": []},
+            # An exploration result can be a match.
+            {"result_id": e, "why": "Found by exploring.", "uses": ["Bench Synth"]},
         ],
         "also_consider": [],
         "assessments": [],
     }
     kept, problems = find_review.validate(answer, pool, FILTERS)
-    assert kept["matches"] == []
+    assert [row["result_id"] for row in kept["matches"]] == [a, c, e]
+    assert kept["matches"][0]["why"].startswith("Closed-loop motor control")
+    # Long text is shortened, and experience that isn't the role's comes out of `uses`, not the pick.
+    assert len(kept["matches"][1]["why"]) == 200 and kept["matches"][1]["uses"] == []
+    assert kept["matches"][2]["uses"] == ["Bench Synth"]
+    assert kept["verdict"] == "Two fits."
     text = " ".join(problems)
-    assert "states pay" in text and "closed listing" in text and "names a place" in text
-    assert "isn't one of the candidates" in text and "isn't in its evidence" in text
-    good = {
-        "matches": [{"result_id": a, "why": "Paid $30 per hour in Los Angeles.", "uses": ["Bench Synth"]}],
-        "also_consider": [],
-        "assessments": [],
-    }
-    kept, problems = find_review.validate(good, pool, FILTERS)
-    assert problems == [] and kept["matches"][0]["result_id"] == a
+    assert "closed listing" in text and "isn't one of the candidates" in text and "picked twice" in text
+    assert "states pay" not in text and "names a place" not in text
 
 
-def _candidate(identifier, *, opening, pay=None, metro=None):
+def test_a_failed_retry_keeps_the_valid_picks_of_the_first_answer():
+    pool = [_candidate("opp_" + "a" * 16, opening="listed")]
+    a = pool[0]["id"]
+
+    class Flaky:
+        def __init__(self, answers):
+            self.answers = answers
+            self.calls = 0
+
+        def available(self):
+            return True
+
+        def review(self, evidence, feedback=None):
+            self.calls += 1
+            answer = self.answers[self.calls - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer, {"model": "fake-model", "input_tokens": 1, "output_tokens": 1}
+
+    # Unreadable first: one retry, and its answer is used.
+    good = {"verdict": "One.", "matches": [{"result_id": a, "why": "Fit.", "uses": []}], "also_consider": []}
+    flaky = Flaky([RuntimeError("The AI returned an unreadable result."), good])
+    result = find_review.review(pool, FILTERS, flaky, {})
+    assert flaky.calls == 2 and [row["result_id"] for row in result["matches"]] == [a]
+    # Nothing valid left of a non-empty answer: one retry; when it fails, the first answer stays.
+    bad = {"verdict": "Some.", "matches": [{"result_id": "opp_" + "z" * 16, "why": "?", "uses": []}]}
+    flaky = Flaky([bad, RuntimeError("timed out")])
+    result = find_review.review(pool, FILTERS, flaky, {})
+    assert flaky.calls == 2 and result["matches"] == [] and result["verdict"] == "Some."
+    # A first answer with valid picks needs no retry.
+    flaky = Flaky([good, RuntimeError("never called")])
+    assert find_review.review(pool, FILTERS, flaky, {})["matches"] and flaky.calls == 1
+
+
+def _candidate(identifier, *, opening, pay=None, metro=None, via="description"):
     return {
         "id": identifier,
         "kind": "role",
         "title": "Analog Intern",
         "employer": "Synthetic",
         "opening": opening,
-        "via": "description",
+        "via": via,
         "evidence": {"work": {"value": ""}, "location": {"value": "Los Angeles"}},
         "facts": {
             "role_type": "intern",

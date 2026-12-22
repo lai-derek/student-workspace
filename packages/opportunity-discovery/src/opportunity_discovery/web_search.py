@@ -193,12 +193,14 @@ def http_transport(
 
 
 EXPLANATION = (
-    "When you press Find, web search sends Exa only short generic searches built from the fields: "
-    "kind of role, interests and a city or region, such as “analog circuits internship Los Angeles”. "
-    "It never sends your name, contact details, résumé, projects or your own words, and every search "
-    "is checked for them first. A run makes at most 8 searches and reads at most 10 companies' public "
-    "pages, 100 calls in all, and Cancel stops it. Exa may charge for these calls under your key."
+    "When you press Find, Exa gets only the web searches: with AI connected, short searches the AI "
+    "writes from your request, such as “small hardware companies Los Angeles internship”; without AI, "
+    "searches the app builds from the fields. Exa never gets your request, your name, contact details, "
+    "résumé or projects, and every search is checked for private details first; one that fails is "
+    "left out. A run makes at most 8 searches and reads at most 10 companies' public pages, 100 calls "
+    "in all, and Cancel stops it. Exa may charge for these calls under your key."
 )
+NOTICE_VERSION = "2026-12-22"
 
 
 def settings(root: Path) -> dict[str, Any]:
@@ -214,7 +216,26 @@ def settings(root: Path) -> dict[str, Any]:
         "provider": "Exa",
         "price_note": PRICE_NOTE,
         "explanation": EXPLANATION,
+        **ai_notice(root),
     }
+
+
+def ai_notice(root: Path) -> dict[str, Any]:
+    """What Find sends to AI, and whether the student has seen this version of it.
+
+    Find shows the notice before the first Find that would send the request to AI; the request
+    goes to AI only once the notice has been shown.
+    """
+    from student_workspace.agent.opportunity_evaluation import NOTICE
+
+    seen = read_json(finder._file(root, "ai-notice.json"), {}).get("version") == NOTICE_VERSION
+    return {"ai_notice": NOTICE, "ai_notice_seen": seen}
+
+
+def notice_seen(root: Path) -> None:
+    atomic_json(
+        finder._file(root, "ai-notice.json", create=True), {"version": NOTICE_VERSION, "seen_at": utc_now()}
+    )
 
 
 TEST_QUERY = "engineering internship"
@@ -814,6 +835,7 @@ def search_web(
     candidates: dict[str, dict[str, Any]] = {}
     stop: SearchStop | None = None
     hits = 0
+    left_out = 0
     try:
         for query in web["queries"]:
             if finder.cancelled(run["id"]):
@@ -826,7 +848,14 @@ def search_web(
                 "excludeDomains": sorted(finder.GATED_DOMAINS),
                 "contents": {"text": {"maxCharacters": limits.excerpt_chars}, "extras": {"links": 30}},
             }
-            check_outbound(root, payload, markers)
+            try:
+                check_outbound(root, payload, markers)
+            except PrivacyError:
+                # Left out, never repeated on screen; the other searches still go.
+                left_out += 1
+                note("search", "(left out: private details)", "blocked")
+                say("Left out one search that would have included private details.")
+                continue
             say(f"Searching the web for “{query}”")
             body = _provider_answer(*transport(SEARCH_URL, headers, payload, TIMEOUT_SECONDS))
             results = [item for item in body.get("results") or [] if isinstance(item, dict)]
@@ -947,6 +976,9 @@ def search_web(
         web["status"] = "partial"
         kept = "their last known facts are kept."
         web["detail"] = f"{page_failures} of {len(companies)} company sites couldn't be read; {kept}"
+    elif left_out and left_out == len(web["queries"]):
+        web["status"] = "blocked"
+        web["detail"] = "Every search would have included private details, so nothing was sent."
     else:
         web["status"] = "ok" if hits else "empty"
     _remember_public(root, companies)

@@ -159,9 +159,17 @@ def _review_view(run: dict[str, Any]) -> dict[str, Any] | None:
         result = by_id.get(identifier) or {}
         return f"{result.get('title') or result.get('employer')} at {result.get('employer')}"
 
+    fallback = review.get("fallback") or {}
     return {
         "with_ai": review.get("mode") == "ai",
-        "note": review.get("line"),
+        "verdict": review.get("verdict"),
+        "note": review.get("line") or (run.get("reading") or {}).get("line"),
+        "not_recommended_but_agree": {
+            "note": fallback.get("line"),
+            "roles": [name(row["result_id"]) for row in fallback.get("matches", [])[:PAGE_LIMIT]],
+        }
+        if fallback
+        else None,
         "matches": [
             {
                 "id": row["result_id"],
@@ -216,7 +224,6 @@ def _compact_run(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-    from datetime import date
 
     from . import finder
     from .fit import approved_projects
@@ -227,20 +234,18 @@ def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     except WorkspaceStateError:
         profile = None
     text = str(args.get("request") or "")[:2000]
-    read = finder.interpret(text, profile, date.today())
-    filters = dict(read["filters"])
+    # The AI reads the request in the Find flow itself; fields the Assistant names count as set.
+    filters: dict[str, Any] = {}
+    edited: set[str] = set()
     for key in ("location", "term"):
         if isinstance(args.get(key), str) and args[key].strip():
             filters[key] = args[key].strip()
-            read["origins"][key] = "request"
+            edited.add(key)
     if isinstance(args.get("interests"), list):
         filters["interests"] = [str(item)[:60] for item in args["interests"] if str(item).strip()][:12]
+        edited.add("interests")
     if isinstance(args.get("kinds"), list) and set(args["kinds"]) <= {"role", "company"} and args["kinds"]:
         filters["kinds"] = list(dict.fromkeys(args["kinds"]))
-    question = finder.question_for(finder.Filters(**filters))
-    if question:
-        # Ask once instead of running a blank search.
-        return {"question": question, "filters": filters, "filter_sources": read["origins"]}
     from . import find_flow, web_search
 
     current = web_search.settings(ctx.root)
@@ -251,9 +256,14 @@ def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         request,
         profile=profile,
         projects=approved_projects(ctx.root),
-        interpretation=read,
         reader=web_search.safe_reader(ctx.root) if mode == "combined" else None,
+        edited=edited,
+        # The Assistant shows what AI receives, this included, before it's used.
+        notice_seen=True,
     )
+    if run["status"] == "question":
+        # One question instead of a blank search; asked once, never again for the same request.
+        return {"question": run["question"], "filters": run["filters"], "filter_sources": run["origins"]}
     return _compact_run(run) | {"question": None}
 
 
