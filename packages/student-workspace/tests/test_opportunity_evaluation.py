@@ -198,3 +198,90 @@ def test_reading_a_request_is_one_strict_call_and_its_answer_is_cleaned(tmp_path
     assert all("sam@example.invalid" not in row["query"] for row in result["queries"])
     assert len(result["queries"]) == 2 and result["question"] is None
     assert meta["model"] == "gpt-4o-mini" and meta["input_tokens"] is None
+
+
+def _scripted(monkeypatch, answers, model="gpt-5-mini"):
+    """A provider that answers each call from `answers` in order and records every body."""
+    calls = []
+
+    class Provider:
+        def __init__(self, _root):
+            pass
+
+        def status(self):
+            return {"chatgpt": False, "chatgpt_signed_in": False, "api_key": True}
+
+        def models(self, source):
+            return [model]
+
+        def respond(self, source, body):
+            calls.append(body)
+            text = json.dumps(answers[len(calls) - 1])
+            return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+
+    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    return calls
+
+
+def test_skim_skills_and_follow_up_are_strict_calls_with_redacted_input(tmp_path, monkeypatch):
+    root = tmp_path / "Synthetic Workspace"
+    initialize_workspace(root)
+    calls = _scripted(
+        monkeypatch,
+        [
+            {"read": ["opp_1", "opp_2"]},
+            {
+                "roles": [
+                    {"role_id": "opp_1", "skills": [{"name": "C++", "as_written": "cpp", "required": True}]}
+                ]
+            },
+            {
+                "reply": "The second one is at a 12-person lab; write to sam@example.invalid.",
+                "action": "sideways",
+                "queries": ["small analog labs Torrance internship", "  "],
+            },
+        ],
+    )
+    evaluator = opportunity_evaluation.OpportunityEvaluator(root)
+    skimmed, _meta = evaluator.skim({"request": "hardware near LA", "entries": [["opp_1", "Intern"]]})
+    read, _meta = evaluator.skills({"roles": [{"role_id": "opp_1", "requirements": "cpp"}]})
+    answered, _meta = evaluator.follow_up(
+        {"request": "hardware near LA", "follow_ups": ["more like the second one, email sam@example.invalid"]}
+    )
+    names = [body["text"]["format"]["name"] for body in calls]
+    assert names == ["find_skim", "find_skills", "find_follow_up"]
+    assert all(body["text"]["format"]["strict"] is True for body in calls)
+    assert all(body["reasoning"] == {"effort": "low"} for body in calls)
+    assert [body["max_output_tokens"] for body in calls] == [
+        opportunity_evaluation.SKIM_TOKENS["reasoning"],
+        opportunity_evaluation.SKILLS_TOKENS["reasoning"],
+        opportunity_evaluation.FOLLOW_UP_TOKENS["reasoning"],
+    ]
+    assert "sam@example.invalid" not in calls[2]["input"][0]["content"]
+    assert skimmed["read"] == ["opp_1", "opp_2"] and read["roles"][0]["skills"][0]["name"] == "C++"
+    # The reply is cleaned, an unknown action becomes a plain answer, and empty queries go.
+    assert "sam@example.invalid" not in answered["reply"] and answered["action"] == "answer"
+    assert answered["queries"] == ["small analog labs Torrance internship"]
+
+
+def test_the_review_can_name_companies_worth_emailing(tmp_path, monkeypatch):
+    root = tmp_path / "Synthetic Workspace"
+    initialize_workspace(root)
+    calls = _scripted(
+        monkeypatch,
+        [
+            {
+                "verdict": "One small lab.",
+                "matches": [],
+                "also_consider": [],
+                "companies_to_email": [{"result_id": "org_1", "why": "  Small   analog lab nearby.  "}],
+                "assessments": [],
+            }
+        ],
+    )
+    answer, _meta = opportunity_evaluation.OpportunityEvaluator(root).review(
+        {"candidates": [], "companies": []}
+    )
+    schema = calls[0]["text"]["format"]["schema"]
+    assert "companies_to_email" in schema["required"]
+    assert answer["companies_to_email"] == [{"result_id": "org_1", "why": "Small analog lab nearby."}]
