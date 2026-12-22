@@ -4,6 +4,41 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-22: Stage 1, AI-led Find
+
+Cloud Linux, Python 3.14, at the commit that added this section. Fake model and fake search
+only; no live OpenAI or Exa call was made.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests scripts/demo_workspace.py` | 139 files already formatted |
+| `ruff check src tests scripts/demo_workspace.py` | All checks passed |
+| `mypy` | The same 1 Windows-only error |
+| `python -m pytest -m "not live"` | 820 passed, 2 skipped |
+| `opdisc audit .` | 247 publication-candidate files, 0 errors, 0 warnings |
+
+New tests: `tests/test_find_ai.py` (13): the AI's reading and other wants reach both calls
+but never Exa, and one Find makes two calls but counts once; a search with private details is
+left out and the rest are sent; the name, contact details and private notes reach neither AI
+call; a chip set by hand wins and stays, and only edited chips search again; "anywhere in
+California" is searched, in Find and the Assistant, and a question is never asked twice;
+exploration results and roles without a keyword reach the review (the pool's reserved places
+and source turns); the "recommends nothing" fallback; Find without AI, without a key and at the
+limit; no request is sent before the notice; Cancel stops the wait and keeps what was found.
+`tests/test_posting_dates.py` (5 tests, 15 cases): board dates trusted only from Ashby and
+SmartRecruiters, a web posting's date only when it states one, a month without a year, age and
+its weight, fit and recency ordered together. In `tests/test_find_flow.py`: broad places are
+searched, places in another state or country aren't California metros, California places keep
+their metro, the validator keeps the four rules and nothing more, and a failed retry keeps the
+valid picks of the first answer. In `tests/test_finder_web.py`: dismissing with and without a
+reason, old dismissals still load, an unknown reason is refused with 422.
+
+### Not verified
+
+- The AI reading real requests and writing useful searches, and the review's picks on real
+  postings: these need the owner's live run.
+- Live Exa results for AI-written searches.
+
 ## 2026-12-21 (later): unchanged refresh
 
 Same environment, at 9a10bf2 and later (no further discovery changes).

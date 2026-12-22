@@ -7,6 +7,43 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-22: Find is led by the AI; the app keeps four rules
+
+Replaces part of "2026-12-21: Find is one flow; the AI recommends, the app holds the facts".
+
+**Problem.** In rehearsal, Find read requests with fixed patterns, so wants like "small hardware
+teams" or "hands-on" were dropped, searches came from templates, and the validator overruled
+the AI's judgment: it refused picks whose wording differed from the computed facts, kept
+exploration results out of the matches, treated label words (entry level, associate) as type
+conflicts, and filtered locally by keyword before the AI saw anything. The review often had too
+little budget to finish with a reasoning model, and a whole-state place asked a question
+instead of searching.
+
+**Options.** (1) Add more patterns and rules. (2) Let the AI read the request, write the
+searches and choose from a wider pool, and keep only rules a wrong answer would make harmful.
+(3) Let the AI do everything, including what's gathered.
+
+**Choice.** (2). One call reads the request into fields (plus "other wants") and writes up to 8
+searches, each checked by the private-details filter; one call reviews up to 40 roles, with
+places kept for exploration and unmatched roles and sources taking turns. The app holds four
+rules: a pick was gathered in this run, appears once, isn't closed, and for an internship or
+co-op request isn't clearly new-grad, senior or experienced as a match. The rules this replaces:
+fact-wording checks on pay, place and status; exploration-only placement; entry-level as a type
+conflict; the keyword cutoff before review (roles without a keyword match now reach the review,
+up to 150); and the broad-place question. Reasoning models get a larger output budget (24,000
+tokens for the review, 8,000 for reading) and 180 seconds; a retry happens only when the answer
+is unreadable or no pick passes. One Find counts once toward the daily limit. Without AI the
+app's patterns and templates still run, with a line saying so.
+
+Alongside: posting dates are shown only when the posting states them or the board reports them
+reliably (Ashby, SmartRecruiters), and recency joins fit in the app's own order; California
+metros match only their metro, remote roles and the matching region words, never another
+state; dismiss reasons are stored but don't yet change later searches.
+
+**How we'll know.** In the owner's Windows pass, the five sample requests in the PR return
+matches that reflect their stated wants, no internship match is a new-grad or senior role, and
+the review finishes without hitting its budget.
+
 ## 2026-12-21: The Résumé Assistant can add library items, never new wording
 
 **Problem.** Asked to "make room for another project", the assistant could only hide or reword
