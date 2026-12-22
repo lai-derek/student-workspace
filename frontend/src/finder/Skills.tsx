@@ -1,5 +1,6 @@
-// Skills that recur in this search's roles, and the student's private list of skills to explore.
-// Counting happens in the workspace; no AI call is made and nothing is sent anywhere.
+// Skills that recur in this search's roles or across recent searches, and the student's private
+// list of skills to explore. With AI connected, the skill names come from the AI's reading of
+// each posting, checked against its words; counting happens in the workspace.
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
@@ -40,13 +41,15 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
   const [summary, setSummary] = useState<SkillsSummary | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scope, setScope] = useState<"run" | "recent">("run");
   const [list] = useTracked();
 
   useEffect(() => {
     const controller = new AbortController();
-    finder.runSkills(runId, controller.signal).then(setSummary, () => setSummary(null));
+    const load = scope === "run" ? finder.runSkills(runId, controller.signal) : finder.recentSkills(controller.signal);
+    load.then(setSummary, () => setSummary(null));
     return () => controller.abort();
-  }, [runId]);
+  }, [runId, scope]);
 
   if (!summary?.excluded || summary.roles === 0) return null;
   const excluded = Object.entries(summary.excluded).filter(([, count]) => count > 0);
@@ -63,9 +66,18 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
 
   return (
     <div className="finder-skills small" aria-label="Skills in these results">
-      <h4>Skills in these results</h4>
+      <h4>{scope === "run" ? "Skills in these results" : "Skills across your recent searches"}</h4>
+      <div className="row" role="group" aria-label="Count skills in">
+        <Button size="small" variant={scope === "run" ? "primary" : "ghost"} aria-pressed={scope === "run"} onClick={() => setScope("run")}>
+          This search
+        </Button>
+        <Button size="small" variant={scope === "recent" ? "primary" : "ghost"} aria-pressed={scope === "recent"} onClick={() => setScope("recent")}>
+          Recent searches
+        </Button>
+      </div>
       <p className="muted">
         {summary.usable} of {summary.roles} roles state their requirements.
+        {summary.read_by_ai ? ` The AI read the skills of ${summary.read_by_ai}; the rest use a fixed list.` : ""}
         {excluded.length > 0 && ` Not counted: ${excluded.map(([key, count]) => `${count} ${EXCLUDED[key] ?? key}`).join(", ")}.`}{" "}
         {summary.scope}
       </p>
@@ -129,9 +141,11 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
                     </details>
                   )}
                   <div className="row">
-                    <Button size="small" onClick={() => onShowRoles(entry.sources.filter((source) => source.level !== "mentioned").map((source) => source.role_id))}>
-                      View related opportunities
-                    </Button>
+                    {scope === "run" && (
+                      <Button size="small" onClick={() => onShowRoles(entry.sources.filter((source) => source.level !== "mentioned").map((source) => source.role_id))}>
+                        View related opportunities
+                      </Button>
+                    )}
                     <Button size="small" disabled={isTracked} onClick={() => void track(entry)}>
                       {isTracked ? "Tracked" : "Track skill"}
                     </Button>

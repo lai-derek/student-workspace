@@ -150,6 +150,12 @@ export interface Review {
   also_consider: AlsoConsider[];
   /** When the AI recommended nothing: the results that agree with the request, under a line. */
   fallback?: { line: string; matches: Match[] } | null;
+  /** Companies that list no matching role, named by the AI as worth a short email. Never openings. */
+  companies?: { result_id: string; why: string }[];
+  /** The review's passes: a skim of short entries, then a full read. */
+  passes?: { pass: "skim" | "read"; ok: boolean; entries?: number; chosen?: number; roles?: number }[];
+  /** A summary of the student's recent choices guided this review. */
+  used_choices?: boolean;
   model?: string | null;
   at?: string;
   calls?: number;
@@ -193,6 +199,50 @@ export interface Run {
   trail?: { at: string; action: string; target: string; status: string }[];
   review?: Review;
   left_out?: Record<string, number>;
+  /** Follow-ups typed after the result, each with the AI's reply. */
+  follow_ups?: FollowUp[];
+  /** Earlier results of this run, kept when a follow-up chose again. */
+  rounds?: { label: string; at: string | null; review: Review }[];
+  follow_up_pending?: { text: string; at: string } | null;
+  /** A weekly run of a saved search: the roles it found that the search hadn't shown before. */
+  only_new?: string[];
+  saved_search?: string;
+  saved_search_name?: string;
+  created_at?: string;
+  request_text?: string;
+}
+
+export interface FollowUp {
+  text: string;
+  reply: string;
+  action: "answer" | "review" | "search" | "none" | "failed";
+  at: string | null;
+  round?: number;
+  searches?: { sent: number; found: number; left_out?: number; note?: string };
+}
+
+export interface SavedSearch {
+  id: string;
+  name: string;
+  text: string;
+  weekly: boolean;
+  max_web_calls: number;
+  created_at: string;
+  last_run: string | null;
+  last_run_id: string | null;
+  last_status: string | null;
+  new: string[];
+  next_run: string | null;
+}
+
+export interface ChoicesSummary {
+  text: string | null;
+  edited: boolean;
+  choices: number;
+  enough: boolean;
+  cleared_at: string | null;
+  window_days: number;
+  min_choices: number;
 }
 
 export interface Settings {
@@ -301,7 +351,10 @@ export interface SkillCount {
 }
 
 export interface SkillsSummary {
-  run_id: string;
+  run_id?: string;
+  /** Roles whose skills the AI read from the posting; the rest use a fixed list. */
+  read_by_ai?: number;
+  searches?: number;
   roles: number;
   usable: number;
   excluded: Record<string, number>;
@@ -357,6 +410,16 @@ export const finder = {
     ),
   companyUrl: (url: string, filters: Filters) => request<Run>("POST", `${base}/company-url`, { url, filters }),
   runSkills: (id: string, signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/runs/${id}/skills`, undefined, signal),
+  recentSkills: (signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/skills/recent`, undefined, signal),
+  followUp: (id: string, text: string) => request<Run>("POST", `${base}/runs/${id}/follow-up`, { text }),
+  savedSearches: (signal?: AbortSignal) => request<SavedSearch[]>("GET", `${base}/saved-searches`, undefined, signal),
+  saveSearch: (run_id: string, name = "") => request<SavedSearch>("POST", `${base}/saved-searches`, { run_id, name }),
+  updateSearch: (id: string, body: { weekly?: boolean; max_web_calls?: number; name?: string }) =>
+    request<SavedSearch>("POST", `${base}/saved-searches/${id}`, body),
+  removeSearch: (id: string) => request<SavedSearch[]>("POST", `${base}/saved-searches/${id}/remove`),
+  choices: (signal?: AbortSignal) => request<ChoicesSummary>("GET", `${base}/choices`, undefined, signal),
+  correctChoices: (text: string) => request<ChoicesSummary>("POST", `${base}/choices`, { text }),
+  clearChoices: () => request<ChoicesSummary>("POST", `${base}/choices/clear`),
   trackedSkills: (signal?: AbortSignal) => request<TrackedSkill[]>("GET", `${base}/skills`, undefined, signal),
   trackSkill: (skill: string, sources: SkillSource[]) => request<TrackedSkill>("POST", `${base}/skills`, { skill, sources }),
   untrackSkill: (skill: string) => request<TrackedSkill[]>("POST", `${base}/skills/remove`, { skill }),
