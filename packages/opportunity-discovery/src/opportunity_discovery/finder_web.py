@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
@@ -43,6 +43,11 @@ class KeyBody(Body):
 class DismissBody(Body):
     id: str
     dismissed: bool = True
+    # Optional; send null to clear a reason chosen earlier. Leaving it out keeps the reason.
+    reason: (
+        Literal["too-senior", "wrong-field", "too-far", "not-interested-in-company", "too-old", "other"]
+        | None
+    ) = None
 
 
 class CompanyUrlBody(Body):
@@ -215,8 +220,12 @@ def router(root: Path) -> APIRouter:
 
     @api.post("/dismiss")
     def dismiss(body: DismissBody) -> dict[str, Any]:
-        finder.set_dismissed(root, body.id, body.dismissed)
-        return {"id": body.id, "dismissed": body.dismissed}
+        if "reason" in body.model_fields_set:
+            state = finder.set_dismissed(root, body.id, body.dismissed, body.reason)
+        else:
+            state = finder.set_dismissed(root, body.id, body.dismissed)
+        reason = state.get("dismiss_reasons", {}).get(body.id) or {}
+        return {"id": body.id, "dismissed": body.dismissed, "reason": reason.get("reason")}
 
     @api.post("/company-url")
     def company_url(body: CompanyUrlBody) -> dict[str, Any]:
