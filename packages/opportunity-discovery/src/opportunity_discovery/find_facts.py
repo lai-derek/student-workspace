@@ -217,6 +217,45 @@ _BROAD = {"california", "southern california", "socal", "northern california", "
 _CASE_SENSITIVE = {"la", "sf", "ontario", "corona", "orange", "carson", "valencia"}
 
 
+# A place's qualifier after a comma: a California one keeps its metro; any other state, province
+# or country means another place with the same name ("Pasadena, TX", "Toronto, Ontario").
+_CALIFORNIA = {"ca", "calif", "calif.", "california", "us", "usa", "u.s.", "united states"}
+_STATE_CODES = {
+    "al", "ak", "az", "ar", "co", "ct", "de", "dc", "fl", "ga", "hi", "id", "il", "in", "ia", "ks",
+    "ky", "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny",
+    "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv",
+    "wi", "wy", "pr", "on", "bc", "ab", "qc", "mb", "sk", "ns", "nb", "uk",
+}  # fmt: skip
+_REGIONS = {
+    "alabama", "alaska", "arizona", "arkansas", "colorado", "connecticut", "delaware", "florida",
+    "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+    "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
+    "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york",
+    "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+    "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia",
+    "washington", "west virginia", "wisconsin", "wyoming", "district of columbia", "puerto rico",
+    "ontario", "british columbia", "alberta", "quebec", "manitoba", "saskatchewan", "nova scotia",
+    "canada", "mexico", "united kingdom", "england", "germany", "france", "india", "china", "japan",
+    "singapore", "israel", "australia", "ireland", "netherlands", "taiwan", "korea", "south korea",
+}  # fmt: skip
+
+
+def _elsewhere(segment: str) -> bool:
+    """Whether one place ("City, ST" or "City, Region") names a state or country other than California."""
+    if "," not in segment:
+        return False
+    parts = [part.strip().strip(".").lower() for part in segment.split(",")[1:] if part.strip()]
+    qualifiers = [re.sub(r"\s+", " ", re.sub(r"[^a-z. ]", " ", part)).strip() for part in parts]
+    named = [part for part in qualifiers if part in _STATE_CODES or part in _REGIONS or part in _CALIFORNIA]
+    return bool(named) and not any(part in _CALIFORNIA for part in named)
+
+
+def _california_parts(text: str) -> str:
+    """The text without places that name another state or country, one place per line or `;`."""
+    segments = re.split(r"[;|\n/]+|\s+(?:or|and)\s+", text)
+    return " ; ".join(segment for segment in segments if not _elsewhere(segment))
+
+
 def _place_hits(text: str) -> list[tuple[int, int, str, str]]:
     hits = []
     for metro, names in METROS.items():
@@ -231,9 +270,15 @@ def _place_hits(text: str) -> list[tuple[int, int, str, str]]:
 
 
 def metros_in(text: str | None) -> list[str]:
-    """Every metro the text names, longest name first where two overlap."""
+    """Every metro the text names, longest name first where two overlap.
+
+    The metros are all in California, so a place that names another state or country never
+    counts: "New Orleans, LA" is Louisiana and "Riverside, IL" is Illinois. "LA" alone, or as in
+    "LA area", is Los Angeles.
+    """
     if not text:
         return []
+    text = _california_parts(text)
     hits = sorted(_place_hits(text), key=lambda hit: (-(hit[1] - hit[0]), hit[0]))
     taken: list[tuple[int, int]] = []
     found: list[str] = []

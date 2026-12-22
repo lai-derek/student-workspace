@@ -479,15 +479,23 @@ def location_match(location: str | None, text: str) -> str:
         return "unknown"
     if location.lower() == "remote":
         return "match" if "remote" in text else "mismatch"
+    from .find_facts import _california_parts, metro_of, metros_in
+
+    wanted = metro_of(location)
+    if wanted:
+        # A California metro: a city in the same metro counts (El Segundo or Long Beach is
+        # Greater Los Angeles), and a place in another state never does ("Pasadena, TX").
+        if wanted in metros_in(original) or "remote" in text:
+            return "match"
+        here = _california_parts(original).lower()
+        southern = wanted != "Bay Area"
+        regions = ("southern california", "socal") if southern else ("northern california", "norcal")
+        if any(re.search(rf"(?<![a-z]){region}(?![a-z])", here) for region in regions):
+            return "match"
+        return "mismatch"
     if any(re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", text) for term in _location_terms(location)):
         return "match"
     if "remote" in text:
-        return "match"
-    from .find_facts import metro_of
-
-    # A city in the same metro area counts: El Segundo or Long Beach is in Greater Los Angeles.
-    wanted = metro_of(location)
-    if wanted and wanted == metro_of(original):
         return "match"
     return "mismatch"
 
