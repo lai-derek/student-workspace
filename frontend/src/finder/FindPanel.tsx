@@ -3,12 +3,15 @@ import { Link } from "react-router";
 import { Button, ErrorNote, Field } from "../kit";
 import { notify } from "../notifications";
 import {
+  dismissReasons,
   finder,
   openingLabels,
+  postedLabel,
   roleTypeLabels,
   type AlsoConsider,
+  type DismissReason,
+  type FieldName,
   type Filters,
-  type Interpretation,
   type Kind,
   type Match,
   type Result,
@@ -19,9 +22,14 @@ import {
 import ResultDetail, { SavedView, savedHref } from "./ResultDetail";
 import { SkillsInResults, SkillsToExplore } from "./Skills";
 import { useStartFromResults } from "./startApplication";
-import { cancel, ensureLoaded, openResult, retry, setDraft, showRun, start, useFinder } from "./store";
+import { cancel, editField, ensureLoaded, openResult, resetField, retry, setDraft, showRun, start, useFinder } from "./store";
 
-const ORIGIN: Record<string, string> = { request: "from your request", profile: "from your profile" };
+const ORIGIN: Record<string, string> = {
+  request: "from your request",
+  profile: "from your profile",
+  ai: "read by AI",
+  you: "set by you",
+};
 const SOURCE_LABELS: Record<string, string> = { local: "Collected roles and saved companies", web: "Web search", manual: "Company website" };
 const STATUS_LABELS: Record<string, string> = {
   ok: "checked",
@@ -60,12 +68,15 @@ const defaultFilters = (kinds: Kind[]): Filters => ({
   smaller_companies: false,
   hands_on: false,
   include_closed: false,
+  other_wants: [],
 });
 
 /**
- * Find: one flow wherever it's opened. The student types a request and presses Find; the
- * request is read into editable fields, the app searches what's collected and (when a key is set
- * up) the web, and the AI reviews what it found. Nothing needs approving after Find.
+ * Find: one flow wherever it's opened. The student types a request and presses Find; the AI
+ * reads the whole request into editable fields and writes the searches, the app searches what's
+ * collected and (when a key is set up) the web, and the AI reviews what it found against the
+ * request. A field the student sets by hand wins over the AI's reading and stays when the
+ * request changes. Nothing needs approving after Find.
  */
 export default function FindPanel({ companiesOnly = false }: { companiesOnly?: boolean }) {
   const state = useFinder();
@@ -73,8 +84,6 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
   const shared = state.filters ?? defaultFilters(kinds);
   // Outreach searches for companies; the run and its other fields are the same everywhere.
   const filters = companiesOnly ? { ...shared, kinds } : shared;
-  const [read, setRead] = useState<Pick<Interpretation, "origins" | "notes" | "question"> | null>(null);
-  const [readText, setReadText] = useState<string | null>(state.filters ? state.text : null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
@@ -91,35 +100,26 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
   }, []);
 
   function update(next: Partial<Filters>) {
-    setDraft({ filters: { ...filters, ...next } });
+    const field = Object.keys(next)[0];
+    const merged = { ...filters, ...next };
+    if (["location", "term", "interests", "engagement", "level", "other_wants"].includes(field)) {
+      editField(field as FieldName, merged);
+    } else {
+      setDraft({ filters: merged });
+    }
   }
+
+  // The notice on what Find sends to AI shows until the student has seen it; it shows here,
+  // before the Find that would first send the request.
+  const showNotice = Boolean(settings?.ai_notice && !settings.ai_notice_seen);
 
   async function find(event: FormEvent) {
     event.preventDefault();
     if (busy || running) return;
     setError(null);
-    let next = filters;
-    // A new or changed request is read into fields first. Edited fields with the same request
-    // are searched as they are.
-    if (readText !== state.text || !state.filters) {
-      setBusy(true);
-      try {
-        const result = await finder.interpret(state.text);
-        next = companiesOnly ? { ...result.filters, kinds: ["company"] as Kind[] } : result.filters;
-        setDraft({ filters: next });
-        setRead(result);
-        setReadText(state.text);
-        setSettings(result.settings);
-        if (result.question) return; // one question instead of a blank search
-      } catch (e) {
-        setError((e as Error).message);
-        return;
-      } finally {
-        setBusy(false);
-      }
-    }
-    setRead((current) => current && { ...current, question: null });
-    await start({ filters: next });
+    // The AI reads the request in the run itself; the fields set by hand go with it.
+    await start({ filters, noticeSeen: showNotice });
+    if (showNotice) setSettings((current) => current && { ...current, ai_notice_seen: true });
   }
 
   async function readCompany(event: FormEvent) {
@@ -159,19 +159,29 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
           )}
         </div>
       </form>
-      {read?.question && (
+      {showNotice && (
+        <p className="small finder-notice" aria-label="What Find sends to AI">{settings?.ai_notice}</p>
+      )}
+      {run?.status === "question" && run.question && (
         <p className="finder-question" role="status">
-          {read.question} Change the request or the Location field, then press Find.
+          {run.question} Answer in the request or set the fields, then press Find.
         </p>
       )}
-      {read?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
+      {run?.reading?.line && <p className="small muted">{run.reading.line}</p>}
+      {run?.status !== "running" && run?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
       {state.filters && (
-        <FieldChips filters={filters} origins={read?.origins ?? run?.origins ?? {}} companiesOnly={companiesOnly} onChange={update} />
+        <FieldChips
+          filters={filters}
+          origins={run?.origins ?? {}}
+          edited={state.edited}
+          companiesOnly={companiesOnly}
+          onChange={update}
+        />
       )}
       <WebLine settings={settings} />
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
       {run && <Progress run={run} />}
-      {run && run.review && run.status !== "running" && <FindResult run={run} />}
+      {run && run.review && run.status !== "running" && run.status !== "question" && <FindResult run={run} />}
       {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
       {run && (
         <AllResults run={run} only={only} onClearOnly={() => setOnly(null)} open={state.open} expanded={!run.review || Boolean(only)} />
@@ -193,14 +203,32 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
 }
 
 /** The fields read from the request, as chips the student can correct before pressing Find again. */
-function FieldChips({ filters, origins, companiesOnly, onChange }: {
+function FieldChips({ filters, origins, edited, companiesOnly, onChange }: {
   filters: Filters;
   origins: Record<string, string>;
+  edited: FieldName[];
   companiesOnly: boolean;
   onChange: (next: Partial<Filters>) => void;
 }) {
   const [adding, setAdding] = useState("");
-  const origin = (key: string) => (ORIGIN[origins[key]] ? <span className="chip-origin">{ORIGIN[origins[key]]}</span> : null);
+  const [wanting, setWanting] = useState("");
+  const wants = filters.other_wants ?? [];
+  const origin = (key: FieldName) =>
+    edited.includes(key) ? (
+      <span className="chip-origin">
+        set by you{" "}
+        <button type="button" className="chip-reset" aria-label={`Let the AI read ${key.replace("_", " ")} again`} onClick={() => resetField(key)}>
+          Reset
+        </button>
+      </span>
+    ) : ORIGIN[origins[key]] ? (
+      <span className="chip-origin">{ORIGIN[origins[key]]}</span>
+    ) : null;
+  function addWant() {
+    const phrase = wanting.trim();
+    if (phrase && !wants.includes(phrase) && wants.length < 8) onChange({ other_wants: [...wants, phrase] });
+    setWanting("");
+  }
   function addInterest() {
     const word = adding.trim();
     if (word && !filters.interests.includes(word) && filters.interests.length < 12) onChange({ interests: [...filters.interests, word] });
@@ -225,6 +253,7 @@ function FieldChips({ filters, origins, companiesOnly, onChange }: {
           <select value={filters.engagement[0] ?? ""} onChange={(e) => onChange({ engagement: e.target.value ? [e.target.value] : [] })}>
             {KINDS.map((kind) => <option key={kind.value} value={kind.value}>{kind.label}</option>)}
           </select>
+          {origin("engagement")}
         </label>
       )}
       {!companiesOnly && (
@@ -256,6 +285,29 @@ function FieldChips({ filters, origins, companiesOnly, onChange }: {
           onBlur={addInterest}
         />
         {origin("interests")}
+      </div>
+      <div className="chip-field chip-list" role="group" aria-label="Also wants">
+        <span>Also wants</span>
+        {wants.map((phrase) => (
+          <span key={phrase} className="chip">
+            {phrase}
+            <button type="button" aria-label={`Remove ${phrase}`} onClick={() => onChange({ other_wants: wants.filter((item) => item !== phrase) })}>×</button>
+          </span>
+        ))}
+        <input
+          aria-label="Add something else you want"
+          value={wanting}
+          placeholder="add"
+          onChange={(e) => setWanting(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              addWant();
+            }
+          }}
+          onBlur={addWant}
+        />
+        {origin("other_wants")}
       </div>
       <div className="row small">
         {!companiesOnly && (["role", "company"] as Kind[]).map((kind) => (
@@ -348,6 +400,7 @@ function FindResult({ run }: { run: Run }) {
   const byId = new Map(run.results.map((result) => [result.id, result]));
   const matches = review.matches.filter((row) => byId.has(row.result_id));
   const also = review.also_consider.filter((row) => byId.has(row.result_id));
+  const fallback = (review.fallback?.matches ?? []).filter((row) => byId.has(row.result_id));
   const [more, setMore] = useState(false);
   const starter = useStartFromResults(run.id, run.status !== "running");
   const shown = more ? matches : matches.slice(0, SHOWN);
@@ -359,9 +412,22 @@ function FindResult({ run }: { run: Run }) {
         </p>
       )}
       {starter.dialog}
+      {review.verdict && <p className="finder-verdict">{review.verdict}</p>}
       <h3>Matches</h3>
-      {matches.length === 0 ? (
-        <p className="small muted">Nothing found agrees with every part of your description. All results are below.</p>
+      {matches.length === 0 && fallback.length > 0 ? (
+        <>
+          <p className="small muted">{review.fallback!.line}</p>
+          <ol className="finder-cards" aria-label="Agree with your request">
+            {fallback.map((row) => (
+              <ResultCard key={row.result_id} result={byId.get(row.result_id)!} match={row} starter={starter} runId={run.id} />
+            ))}
+          </ol>
+        </>
+      ) : matches.length === 0 ? (
+        <p className="small muted">
+          {review.mode === "ai" ? "The AI didn't recommend any of these." : "Nothing found agrees with every part of your description."} All
+          results are below.
+        </p>
       ) : (
         <ol className="finder-cards" aria-label="Matches">
           {shown.map((row) => (
@@ -401,6 +467,8 @@ function ResultCard({ result, match, also, starter, runId }: {
   const [details, setDetails] = useState(false);
   const [note, setNote] = useState<ReactNode>(null);
   const [saving, setSaving] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [reason, setReason] = useState<DismissReason | null>(null);
   const role = result.kind === "role";
   const facts = result.facts;
   const links = starter.links[result.id];
@@ -423,13 +491,25 @@ function ResultCard({ result, match, also, starter, runId }: {
   async function dismiss() {
     try {
       await finder.dismiss(result.id);
+      setDismissed(true);
       setNote("Hidden from later searches.");
     } catch (e) {
       setNote((e as Error).message);
     }
   }
 
+  // A reason is optional, one click, and can be taken back.
+  async function choose(next: DismissReason | null) {
+    try {
+      const answer = await finder.dismiss(result.id, true, next);
+      setReason(answer.reason);
+    } catch (e) {
+      setNote((e as Error).message);
+    }
+  }
+
   const title = result.title ?? result.employer;
+  const posted = postedLabel(result);
   return (
     <li className="finder-card">
       {also && <p className="finder-label">{also.label}</p>}
@@ -441,10 +521,12 @@ function ResultCard({ result, match, also, starter, runId }: {
           {location}
           {" · "}
           {openingLabels[result.opening]}
-          {facts && role && facts.role_type !== "intern" && ` · ${roleTypeLabels[facts.role_type]}`}
+          {facts && role && ` · ${roleTypeLabels[facts.role_type]}`}
           {facts?.pay && ` · ${facts.pay}`}
         </span>
       </p>
+      {/* The app's own facts sit beside the AI's sentence, so a mismatch shows. */}
+      {posted && <p className={`small ${posted.old ? "finder-old" : "muted"}`}>{posted.text}</p>}
       {(match?.why || also?.why) && <p className="small">{match?.why ?? also?.why}</p>}
       {also?.trade_off && <p className="small muted">Trade-off: {also.trade_off}</p>}
       {uses.length > 0 && <p className="small">Uses: {uses.join(", ")}</p>}
@@ -469,6 +551,27 @@ function ResultCard({ result, match, also, starter, runId }: {
         </div>
       )}
       {note && <p className="small" role="status">{note}</p>}
+      {dismissed && (
+        <div className="row small finder-reasons" role="group" aria-label="Why dismiss (optional)">
+          <span className="muted">Why? (optional)</span>
+          {dismissReasons.map((option) => (
+            <Button
+              key={option.value}
+              size="small"
+              variant={reason === option.value ? "primary" : "ghost"}
+              aria-pressed={reason === option.value}
+              onClick={() => void choose(reason === option.value ? null : option.value)}
+            >
+              {option.label}
+            </Button>
+          ))}
+          {reason && (
+            <Button size="small" variant="ghost" onClick={() => void choose(null)}>
+              Clear reason
+            </Button>
+          )}
+        </div>
+      )}
       {details && <ResultDetail result={result} actions={false} />}
     </li>
   );
@@ -525,7 +628,7 @@ function Shortlist({ results, open }: { results: Result[]; open: string | null }
               {openingLabels[result.opening]}
               {result.facts && result.kind === "role" && ` · ${roleTypeLabels[result.facts.role_type]}`}
               {result.new && " · New since last search"}
-              {result.observed_at && ` · Seen ${result.observed_at.slice(0, 10)}`}
+              {postedLabel(result) && ` · ${postedLabel(result)!.text}`}
             </span>
             {result.disagrees && result.disagrees.length > 0 && (
               <span className="small muted">Differs: {result.disagrees.join(", ")}</span>

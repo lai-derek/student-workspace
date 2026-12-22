@@ -19,7 +19,12 @@ export interface Filters {
   smaller_companies: boolean;
   hands_on: boolean;
   include_closed: boolean;
+  /** Anything else the request asks for, in plain phrases ("small teams"); read by the AI. */
+  other_wants?: string[];
 }
+
+/** The fields the AI reads from a request; one the student sets by hand wins over its reading. */
+export type FieldName = "location" | "term" | "interests" | "engagement" | "level" | "other_wants";
 
 export interface Evidence {
   value: string;
@@ -91,7 +96,11 @@ export interface Result {
   fit?: Fit;
   new?: boolean;
   /** Why the run gathered it: the student's description, or an exploration search. */
-  via?: "description" | "explore-field" | "explore-area";
+  via?: "description" | "explore" | "explore-field" | "explore-area";
+  /** When the role was posted, only from a source that states it. */
+  posted_date?: string | null;
+  /** When the app first saw it; never shown as the posting date. */
+  first_seen?: string | null;
   facts?: Facts;
   disagrees?: string[];
 }
@@ -111,6 +120,9 @@ export interface Facts {
   term: string;
   experience: string[];
   nearby?: boolean;
+  posted?: string | null;
+  age_days?: number | null;
+  first_seen?: string | null;
 }
 
 export interface Match {
@@ -132,8 +144,12 @@ export interface Review {
   status: string;
   line: string | null;
   warning: boolean;
+  /** One or two plain sentences on what was found. */
+  verdict?: string | null;
   matches: Match[];
   also_consider: AlsoConsider[];
+  /** When the AI recommended nothing: the results that agree with the request, under a line. */
+  fallback?: { line: string; matches: Match[] } | null;
   model?: string | null;
   at?: string;
   calls?: number;
@@ -156,7 +172,12 @@ export interface SourceStatus {
 
 export interface Run {
   id: string;
-  status: "running" | "done" | "partial" | "cancelled";
+  status: "running" | "done" | "partial" | "cancelled" | "question";
+  /** One question asked instead of a search; asked once. */
+  question?: string | null;
+  /** How the request was read: by the AI, or by the app's patterns, with a line saying why. */
+  reading?: { mode: "ai" | "patterns"; line: string | null; queries: string[] };
+  ai?: { calls: number; tokens: { input: number; output: number } };
   mode: Mode;
   filters: Filters;
   origins: Record<string, string>;
@@ -181,7 +202,20 @@ export interface Settings {
   provider: string;
   price_note: string;
   explanation?: string;
+  /** What Find sends to AI, shown before the first Find that sends the request. */
+  ai_notice?: string;
+  ai_notice_seen?: boolean;
 }
+
+export type DismissReason = "too-senior" | "wrong-field" | "too-far" | "not-interested-in-company" | "too-old" | "other";
+export const dismissReasons: { value: DismissReason; label: string }[] = [
+  { value: "too-senior", label: "Too senior" },
+  { value: "wrong-field", label: "Wrong field" },
+  { value: "too-far", label: "Too far" },
+  { value: "not-interested-in-company", label: "Not interested in the company" },
+  { value: "too-old", label: "Too old" },
+  { value: "other", label: "Other" },
+];
 
 export interface Interpretation {
   filters: Filters;
@@ -311,11 +345,16 @@ export const finder = {
   testKey: () => request<{ ok: boolean; message: string }>("POST", `${base}/settings/key/test`),
   applications: (id: string, signal?: AbortSignal) =>
     request<{ links: Record<string, RoleLinks> }>("GET", `${base}/runs/${id}/applications`, undefined, signal),
-  start: (body: { text: string; filters: Filters; mode?: Mode; client_key: string }) =>
+  start: (body: { text: string; filters: Filters; mode?: Mode; client_key: string; edited?: FieldName[]; notice_seen?: boolean }) =>
     request<Run>("POST", `${base}/runs`, body),
   run: (id: string, signal?: AbortSignal) => request<Run>("GET", `${base}/runs/${id}`, undefined, signal),
   cancel: (id: string) => request<Run>("POST", `${base}/runs/${id}/cancel`),
-  dismiss: (id: string, dismissed = true) => request<{ id: string }>("POST", `${base}/dismiss`, { id, dismissed }),
+  dismiss: (id: string, dismissed = true, reason?: DismissReason | null) =>
+    request<{ id: string; dismissed: boolean; reason: DismissReason | null }>(
+      "POST",
+      `${base}/dismiss`,
+      reason === undefined ? { id, dismissed } : { id, dismissed, reason },
+    ),
   companyUrl: (url: string, filters: Filters) => request<Run>("POST", `${base}/company-url`, { url, filters }),
   runSkills: (id: string, signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/runs/${id}/skills`, undefined, signal),
   trackedSkills: (signal?: AbortSignal) => request<TrackedSkill[]>("GET", `${base}/skills`, undefined, signal),
@@ -333,3 +372,19 @@ export const finder = {
   propose: (body: { run_id: string; result_id: string; requirement: string; project_id: string }) =>
     request<{ status: "proposed" | "manual"; idea?: Idea; message?: string }>("POST", `${base}/propose`, body),
 };
+
+/**
+ * When a role was posted, from the app's own facts. A posting more than a month old says so; an
+ * unknown date says it's unknown and, when known, when the app first saw the role (never shown as
+ * the posting date).
+ */
+export function postedLabel(result: Result): { text: string; old: boolean } | null {
+  if (result.kind !== "role") return null;
+  const age = result.facts?.age_days;
+  if (age === null || age === undefined) {
+    const seen = result.facts?.first_seen ?? result.first_seen;
+    return { text: `Posting date unknown${seen ? ` · first seen ${seen.slice(0, 10)}` : ""}`, old: false };
+  }
+  const when = age === 0 ? "today" : age === 1 ? "1 day ago" : `${age} days ago`;
+  return age > 30 ? { text: `Posted ${when} · over a month old`, old: true } : { text: `Posted ${when}`, old: false };
+}
