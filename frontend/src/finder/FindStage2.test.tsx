@@ -1,0 +1,203 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetNotificationsForTests } from "../notifications";
+import type { Facts, Filters, Result, Review, Run, SavedSearch } from "./client";
+import FindPanel from "./FindPanel";
+import { resetSavedSearchesForTests } from "./SavedSearches";
+import { resetSkillsForTests } from "./Skills";
+import { resetFinderForTests, start } from "./store";
+
+const filters: Filters = {
+  location: "Los Angeles", term: "summer 2027", interests: ["hardware"], category: null, kinds: ["role", "company"],
+  engagement: ["internship"], level: null, smaller_companies: false, hands_on: false, include_closed: false,
+};
+const facts = (over: Partial<Facts> = {}): Facts => ({
+  role_type: "intern", fields: ["hardware"], location: "Torrance, CA", location_source: "posting", metro: "Greater Los Angeles",
+  remote: false, pay: null, opening: "listed", term: "unknown", experience: [], ...over,
+});
+const evidence = (value: string) => ({ value, source: null });
+const role = (id: string, title: string): Result => ({
+  id, kind: "role", origin: "web", employer: "Synthetic Labs", company_id: "co_1", title, official_url: null, source_url: null,
+  source: "web-search", observed_at: null, evidence: { location: evidence("Torrance, CA"), size: evidence("unknown"), work: evidence("") },
+  opening: "listed", facts: facts(), via: "description", disagrees: [],
+});
+const company: Result = {
+  ...role("co_1111111111111111", ""), kind: "company", title: null, employer: "Synthetic Small Labs", opening: "no-opening-found",
+  facts: facts({ role_type: "company", opening: "no-opening-found" }),
+};
+const first = role("opp_aaaaaaaaaaaaaaaa", "Hardware Test Intern");
+const second = role("opp_bbbbbbbbbbbbbbbb", "Analog Bench Intern");
+const review: Review = {
+  mode: "ai", status: "ok", line: null, warning: false, model: "fake-model", at: "2026-12-22T00:00:00Z", verdict: "Two fits.",
+  matches: [{ result_id: first.id, why: "Bench work.", uses: [] }, { result_id: second.id, why: "Analog bench.", uses: [] }],
+  also_consider: [],
+  companies: [{ result_id: company.id, why: "Small analog lab nearby; no role listed yet." }],
+  passes: [{ pass: "skim", ok: true, entries: 300, chosen: 30 }, { pass: "read", ok: true, roles: 30 }],
+  used_choices: true,
+};
+const run = (over: Partial<Run> = {}): Run => ({
+  id: "find_0123456789abcdef", status: "done", mode: "combined", filters, origins: {}, notes: [], request_text: "hardware near LA",
+  sources: { local: { status: "ok" } }, results: [first, second, company], explanation: null,
+  usage: { searches: 0, pages: 0, calls: 0 }, review, left_out: {}, ...over,
+});
+const search = (over: Partial<SavedSearch> = {}): SavedSearch => ({
+  id: "saved_0123456789abcdef", name: "hardware near LA", text: "hardware near LA", weekly: false, max_web_calls: 30,
+  created_at: "2026-12-22T00:00:00Z", last_run: null, last_run_id: null, last_status: null, new: [], next_run: null, ...over,
+});
+
+let calls: { url: string; method: string; body: unknown }[] = [];
+function stub(handlers: Record<string, (body: unknown) => unknown>) {
+  calls = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : undefined;
+    calls.push({ url, method: options?.method ?? "GET", body });
+    const key = Object.keys(handlers).sort((a, b) => b.length - a.length).find((suffix) => url.split("?")[0].endsWith(suffix));
+    if (!key) return Response.json({ detail: "not stubbed" }, { status: 404 });
+    return Response.json(handlers[key](body));
+  }));
+}
+
+const common = {
+  "/finder/settings": () => ({ external_search: true, configured: true, provider: "Exa", price_note: "" }),
+  "/finder/runs/find_0123456789abcdef/applications": () => ({ links: {} }),
+  "/finder/runs/find_0123456789abcdef/skills": () => ({ roles: 2, usable: 0, excluded: {}, skills: [], more: 0, note: null, scope: "" }),
+  "/finder/skills": () => [],
+};
+
+async function open(handlers: Record<string, (body: unknown) => unknown>) {
+  stub({ ...common, "/finder/saved-searches": () => [], ...handlers });
+  render(
+    <MemoryRouter initialEntries={["/opportunities"]}>
+      <Routes><Route path="/opportunities" element={<FindPanel />} /></Routes>
+    </MemoryRouter>,
+  );
+  await start({ text: "hardware near LA", filters });
+}
+
+beforeEach(() => {
+  resetFinderForTests(20);
+  resetSkillsForTests();
+  resetSavedSearchesForTests();
+  resetNotificationsForTests();
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("names companies worth emailing apart from openings, and adds one to Outreach only when asked", async () => {
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/saved": () => ({ status: "saved", item: { id: company.id, links: { outreach_id: "org_1" }, target: { kind: "company" } } }),
+  });
+  const list = await screen.findByRole("list", { name: "Companies worth emailing" });
+  expect(within(list).getByText("Synthetic Small Labs")).toBeTruthy();
+  expect(within(list).getByText(/No matching role listed/)).toBeTruthy();
+  expect(calls.some((call) => call.url.endsWith("/finder/saved") && call.method === "POST")).toBe(false);
+  fireEvent.click(within(list).getByRole("button", { name: "Add to Outreach" }));
+  await within(list).findByRole("button", { name: "In Outreach" });
+  expect(calls.find((call) => call.url.endsWith("/finder/saved"))?.body).toEqual({ run_id: run().id, result_id: company.id, idea: null });
+  expect(screen.getByText(/skimmed 300 roles and read 30 in full, guided by your recent choices/)).toBeTruthy();
+});
+
+it("sends a follow-up, shows the reply and keeps the earlier result one click away", async () => {
+  let current = run();
+  await open({
+    "/finder/runs": () => current,
+    "/finder/runs/find_0123456789abcdef": () => current,
+    "/finder/runs/find_0123456789abcdef/follow-up": (body) => {
+      current = run({
+        follow_ups: [{ text: (body as { text: string }).text, reply: "Choosing smaller companies.", action: "review", at: "2026-12-22T01:00:00Z", round: 1 }],
+        rounds: [{ label: "hardware near LA", at: review.at!, review }],
+        review: { ...review, verdict: "One small fit.", matches: [{ result_id: second.id, why: "Smaller team.", uses: [] }] },
+      });
+      return current;
+    },
+  });
+  await screen.findByRole("list", { name: "Matches" });
+  fireEvent.change(screen.getByRole("textbox", { name: "Ask about these results" }), { target: { value: "smaller companies" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByText("Choosing smaller companies.")).toBeTruthy();
+  expect(await screen.findByText("One small fit.")).toBeTruthy();
+  const earlier = screen.getByRole("group", { name: "Earlier results" });
+  fireEvent.click(within(earlier).getByRole("button", { name: "Your request" }));
+  expect(await screen.findByText("Two fits.")).toBeTruthy();
+  expect(screen.getByText("An earlier result of this search.")).toBeTruthy();
+  fireEvent.click(within(earlier).getByRole("button", { name: "Back to the latest" }));
+  expect(await screen.findByText("One small fit.")).toBeTruthy();
+});
+
+it("saves a search, turns on its weekly run with its own limit, and shows only new roles", async () => {
+  let saved: SavedSearch[] = [];
+  const weekly = run({
+    id: "find_fedcba9876543210", saved_search: "saved_0123456789abcdef", saved_search_name: "hardware near LA",
+    only_new: [second.id], created_at: "2026-12-29T09:00:00Z",
+  });
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/saved-searches": (body) => {
+      if (body) saved = [search()];
+      return body ? saved[0] : saved;
+    },
+    "/finder/saved-searches/saved_0123456789abcdef": (body) => {
+      saved = [search({ ...(body as object), last_run: "2026-12-29T09:00:00Z", last_run_id: weekly.id, new: [second.id] })];
+      return saved[0];
+    },
+    "/finder/runs/find_fedcba9876543210": () => weekly,
+  });
+  await screen.findByRole("list", { name: "Matches" });
+  fireEvent.click(screen.getByRole("button", { name: "Save this search" }));
+  const weeklyBox = await screen.findByRole("checkbox", { name: "Run weekly" });
+  expect((weeklyBox as HTMLInputElement).checked).toBe(false); // off until turned on
+  fireEvent.click(weeklyBox);
+  await waitFor(() => expect((screen.getByRole("checkbox", { name: "Run weekly" }) as HTMLInputElement).checked).toBe(true));
+  expect(calls.find((call) => call.url.endsWith("/saved-searches/saved_0123456789abcdef"))?.body).toEqual({ weekly: true });
+  fireEvent.click(screen.getByRole("button", { name: "1 new role" }));
+  expect(await screen.findByText(/Weekly run of “hardware near LA” on 2026-12-29: 1 new role/)).toBeTruthy();
+  const matches = screen.getByRole("list", { name: "Matches" });
+  expect(within(matches).queryByText("Hardware Test Intern")).toBeNull();
+  expect(within(matches).getByText("Analog Bench Intern")).toBeTruthy();
+});
+
+it("shows what Find learned from choices, and lets the student correct and clear it", async () => {
+  let summary = { text: "Dismissed as too senior (2): Staff Engineer at Synthetic Labs.", edited: false, choices: 3, enough: true, cleared_at: null, window_days: 90, min_choices: 3 };
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/choices": (body) => {
+      if (body) summary = { ...summary, text: (body as { text: string }).text, edited: true };
+      return summary;
+    },
+    "/finder/choices/clear": () => ({ ...summary, text: null, edited: false, choices: 0, enough: false }),
+  });
+  await screen.findByRole("list", { name: "Matches" });
+  const label = screen.getByText("What Find learned from your choices");
+  fireEvent.click(label);
+  const box = label.closest("details")!;
+  expect(await within(box).findByText(/Dismissed as too senior \(2\)/)).toBeTruthy();
+  fireEvent.click(within(box).getByRole("button", { name: "Correct it" }));
+  fireEvent.change(within(box).getByRole("textbox", { name: "In your own words" }), { target: { value: "Small hardware teams only." } });
+  fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+  expect(await within(box).findByText("Small hardware teams only.")).toBeTruthy();
+  expect(within(box).getByText("In your words.")).toBeTruthy();
+  fireEvent.click(within(box).getByRole("button", { name: "Clear" }));
+  expect(await within(box).findByText("Nothing yet.")).toBeTruthy();
+});
+
+it("counts skills across recent searches, with the roles behind each count", async () => {
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/runs/find_0123456789abcdef/skills": () => ({ roles: 2, usable: 2, excluded: {}, skills: [], more: 0, note: "No skill appears in more than one of these roles.", scope: "These roles from this search only." }),
+    "/finder/skills/recent": () => ({
+      roles: 5, usable: 4, read_by_ai: 3, excluded: {}, more: 0, note: null, searches: 2,
+      scope: "Roles from your searches in the last 30 days (2 searches), each role once.",
+      skills: [{ skill: "Bench measurement", roles: 2, required: 2, preferred: 0, profile_evidence: null, sources: [
+        { role_id: first.id, title: "Hardware Test Intern", employer: "Synthetic Labs", url: null, observed_at: null, level: "required" },
+        { role_id: "opp_cccccccccccccccc", title: "Older Bench Intern", employer: "Synthetic Co", url: null, observed_at: null, level: "required" },
+      ] }],
+    }),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Recent searches" }));
+  const count = await screen.findByRole("button", { name: "Bench measurement · 2 of 4 roles" });
+  expect(screen.getByText(/The AI read the skills of 3; the rest use a fixed list/)).toBeTruthy();
+  fireEvent.click(count);
+  expect(await screen.findByText(/Older Bench Intern/)).toBeTruthy();
+  expect(screen.getByText(/which isn't the same as not having it/)).toBeTruthy();
+});
