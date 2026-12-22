@@ -315,3 +315,78 @@ def test_the_choices_summary_never_holds_private_notes(root):  # noqa: F811
     text = choices.summary(root)["text"]
     assert "Applied or applying (1): Hardware Intern at Synthetic Labs" in text
     assert "private note" not in text
+
+
+# ---------- 5.5 weekly saved searches ----------
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+from opportunity_discovery import ideas, saved_searches  # noqa: E402
+from opportunity_discovery.finder import Corpus  # noqa: E402
+
+COLLECTED = Corpus(
+    roles=[
+        {
+            "opportunity_id": "opp_" + "7" * 16,
+            "title": "Hardware Test Intern",
+            "organization": "Synthetic Bench Co",
+            "official_url": "https://synthetic-bench.invalid/jobs/7",
+            "location_text": "Torrance, CA",
+            "engagement_type": "internship",
+            "requirements_text": "Oscilloscopes and soldering.",
+        }
+    ]
+)
+
+
+def test_a_saved_search_runs_weekly_only_when_turned_on_and_shows_only_new_roles(root, monkeypatch):  # noqa: F811
+    ai = FakeAI()
+    run = test_find_ai.find(root, ai)
+    search = saved_searches.save(root, run["id"])
+    assert search["weekly"] is False and search["max_web_calls"] == saved_searches.DEFAULT_WEB_CALLS
+    assert set(search["seen"]) == {result["id"] for result in run["results"] if result["kind"] == "role"}
+    assert saved_searches.due(root) == [] and saved_searches.run_due(root, reviewer=ai, transport=Web()) == []
+    saved_searches.update(root, search["id"], weekly=True, max_web_calls=12)
+    # A role collected since the search was saved is new; the ones it showed before aren't.
+    monkeypatch.setattr(finder, "workspace_corpus", lambda _root: COLLECTED)
+    counted = _day_count(root)
+    (ran,) = saved_searches.run_due(root, reviewer=ai, transport=Web())
+    weekly = finder.read_run(root, ran)
+    assert weekly["limits"]["tool_calls"] == 12 and weekly["saved_search"] == search["id"]
+    titles = {result["id"]: result["title"] for result in weekly["results"]}
+    assert [titles[identifier] for identifier in weekly["only_new"]] == ["Hardware Test Intern"]
+    assert _day_count(root) == counted + 1  # one weekly run counts once
+    (current,) = saved_searches.listed(root)
+    assert current["last_run_id"] == ran and current["new"] == weekly["only_new"]
+    # Not due again for a week; due after it.
+    assert saved_searches.run_due(root, reviewer=ai, transport=Web()) == []
+    later = datetime.now(UTC) + timedelta(days=8)
+    assert [row["id"] for row in saved_searches.due(root, later)] == [search["id"]]
+    (again,) = saved_searches.run_due(root, later, reviewer=ai, transport=Web())
+    assert finder.read_run(root, again)["only_new"] == []
+    # It never saves, dismisses or applies.
+    assert ideas.items(root) == [] and not finder.decisions(root)["dismissed"]
+    # Turned off, nothing runs.
+    saved_searches.update(root, search["id"], weekly=False)
+    assert saved_searches.run_one(root, search["id"], reviewer=ai, transport=Web()) is None
+
+
+def test_a_weekly_run_respects_the_daily_ai_limit(root):  # noqa: F811
+    from opportunity_discovery.home_settings import HomeSettings, save_settings
+
+    ai = FakeAI()
+    run = test_find_ai.find(root, ai)
+    search = saved_searches.save(root, run["id"])
+    saved_searches.update(root, search["id"], weekly=True)
+    save_settings(root, HomeSettings(auto_evaluate=True, daily_cap=1))
+    reviewed = len(ai.review_sent)
+    (ran,) = saved_searches.run_due(root, reviewer=ai, transport=Web())
+    assert finder.read_run(root, ran)["review"]["status"] == "limit" and len(ai.review_sent) == reviewed
+
+
+def test_saved_search_limits_are_checked(root):  # noqa: F811
+    run = test_find_ai.find(root, FakeAI())
+    search = saved_searches.save(root, run["id"], "LA hardware")
+    with pytest.raises(Exception, match="1 to 100"):
+        saved_searches.update(root, search["id"], max_web_calls=500)
+    assert saved_searches.remove(root, search["id"]) == []

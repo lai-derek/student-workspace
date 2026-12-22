@@ -475,6 +475,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         from .auto_evaluation import after_collection
 
         after_collection(Path(args.collector_workspace).resolve())
+    if args.collector_workspace:
+        from .saved_searches import run_due
+
+        # Saved searches the student turned on for a weekly run, when they're due.
+        run_due(Path(args.collector_workspace).resolve())
     if args.json_output:
         print(json.dumps(summary.to_dict(), indent=2))
     elif not args.quiet:

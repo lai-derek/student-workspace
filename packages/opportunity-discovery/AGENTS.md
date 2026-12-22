@@ -52,6 +52,12 @@ checkout; it never belongs in public exports or fixtures.
    registered only when the student turns daily collection on. Registry edits
    are human/agent actions, reviewed, never automated. A successful run can
    invoke the configured private opportunity evaluator after exporting.
+   Find, with its AI calls and web searches, runs only when the student starts
+   it, with one exception: a saved search the student turned on for a weekly
+   run (`saved_searches.py`) may run from that scheduled run or while the app is
+   open, within its own web search limit and the daily AI limit. It only finds:
+   it never saves, dismisses, applies or sends. Nothing broader runs on a
+   schedule.
 7. **No application submission or authenticated-source automation is allowed.**
    No logins, no CAPTCHA bypassing, no rate-limit abuse, no scraping of paid
    or account-gated boards, no submissions/messages/uploads anywhere.
