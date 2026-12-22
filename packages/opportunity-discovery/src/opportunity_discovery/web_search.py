@@ -385,6 +385,9 @@ class Page:
     reason: str = ""
     # Link text and target, when the page gave them, so a title can be tied to its own posting.
     anchors: list[tuple[str, str]] = field(default_factory=list)
+    # The page's own structured posting (JSON-LD JobPosting: title and hiring organization), only
+    # when the page holds exactly one, so it can't belong to another opening.
+    posting: dict[str, str | None] | None = None
 
 
 class _Links(HTMLParser):
@@ -397,8 +400,12 @@ class _Links(HTMLParser):
         self._skip = 0
         self._href: str | None = None
         self._anchor: list[str] = []
+        self._json: list[str] | None = None
+        self.json_ld: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script" and (dict(attrs).get("type") or "").lower() == "application/ld+json":
+            self._json = []
         if tag in {"script", "style", "noscript"}:
             self._skip += 1
         href = dict(attrs).get("href") if tag == "a" else None
@@ -407,6 +414,9 @@ class _Links(HTMLParser):
             self._href, self._anchor = urljoin(self.base, href), []
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._json is not None:
+            self.json_ld.append("".join(self._json))
+            self._json = None
         if tag in {"script", "style", "noscript"} and self._skip:
             self._skip -= 1
         if tag == "a" and self._href:
@@ -416,6 +426,8 @@ class _Links(HTMLParser):
             self._href = None
 
     def handle_data(self, data: str) -> None:
+        if self._json is not None:
+            self._json.append(data)
         if not self._skip and data.strip():
             self.text.append(data.strip())
             if self._href:
@@ -427,7 +439,43 @@ def page_from_html(url: str, html: str) -> Page:
     parser.feed(html)
     page = Page(url, "ok", "\n".join(parser.text), parser.links, utc_now())
     page.anchors = parser.anchors
+    page.posting = _job_posting(parser.json_ld)
     return page
+
+
+def _job_posting(blocks: list[str]) -> dict[str, str | None] | None:
+    """The page's one JobPosting: its title and hiring organization. None when there's no posting or
+    more than one, since a second posting's details could be taken for the first's."""
+    found: list[dict[str, Any]] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            kinds = value.get("@type")
+            kinds = kinds if isinstance(kinds, list) else [kinds]
+            if "JobPosting" in kinds:
+                found.append(value)
+            for key in ("@graph", "itemListElement", "item"):
+                if key in value:
+                    walk(value[key])
+
+    for block in blocks:
+        try:
+            walk(json.loads(block))
+        except ValueError:
+            continue
+    if len(found) != 1:
+        return None
+    posting = found[0]
+    organization = posting.get("hiringOrganization")
+    name = organization.get("name") if isinstance(organization, dict) else organization
+    title = posting.get("title")
+    return {
+        "title": " ".join(title.split())[:120] if isinstance(title, str) and title.strip() else None,
+        "employer": _employer(name) if isinstance(name, str) else None,
+    }
 
 
 def page_from_text(url: str, text: str, kind: str) -> Page:
@@ -499,9 +547,143 @@ def role_title(line: str) -> bool:
     line = line.strip()
     if not _TITLE_SHAPE.match(line) or _HEADING_WORDS.search(line) or line.endswith((".", ":", "!", "?")):
         return False
+    framed = _APPLICATION_FRAME.match(line)
+    if framed:
+        return role_title(framed["title"].strip())
     head = re.split(r"\s+[-–|·]\s+|,|\(", line)[0].strip()
     words = head.lower().split()
-    return bool(words) and words[-1] in ROLE_NOUNS and len(words) <= 8
+    # One word ("Intern", "Engineer") is a label, such as a job type beside the title, not a title.
+    return 2 <= len(words) <= 8 and words[-1] in ROLE_NOUNS
+
+
+# Hiring boards host many employers' postings; the board is a source, never the employer.
+BOARD_LABELS = {
+    "greenhouse.io": "Greenhouse",
+    "lever.co": "Lever",
+    "ashbyhq.com": "Ashby",
+    "myworkdayjobs.com": "Workday",
+    "workable.com": "Workable",
+    "smartrecruiters.com": "SmartRecruiters",
+    "bamboohr.com": "BambooHR",
+    "recruitee.com": "Recruitee",
+}
+# A board's page title for one posting: "Job Application for Hardware Intern, Summer 2027 at Acme".
+_APPLICATION_FRAME = re.compile(
+    r"^(?:job application for|application for|apply(?: now)? (?:for|to))\s+(?P<title>.+?)\s+at\s+"
+    r"(?P<employer>[^|·–—]+?)\s*(?:\s[|·–—-]\s.*)?$",
+    re.I,
+)
+_AT_EMPLOYER = re.compile(r"^(?P<title>.+?)\s+(?:@|at)\s+(?P<employer>.+)$")
+_GENERIC_SEGMENT = re.compile(
+    r"^(?:(?:current |open )?(?:careers?|jobs?|openings|positions|opportunities)(?: page)?|job board|home|"
+    r"welcome|apply|apply now|join us|work with us)$",
+    re.I,
+)
+_CAREERS_WORDS = re.compile(r"^(?:careers?|jobs?) (?:at|@) |\s+(?:careers?|jobs?)$", re.I)
+
+
+def role_shaped(text: str) -> bool:
+    """Whether a phrase names a role rather than an employer: it ends in a role noun."""
+    head = re.split(r",|\(", text)[0].strip()
+    words = head.lower().split()
+    return bool(words) and words[-1].strip(".:") in ROLE_NOUNS
+
+
+def _employer(text: str | None) -> str | None:
+    """An employer's name as a page states it, or None when what's there isn't one."""
+    name = " ".join(str(text or "").split()).strip(" #|·–—-")
+    name = _CAREERS_WORDS.sub("", name).strip()
+    if not 2 <= len(name) <= 60 or _GENERIC_SEGMENT.match(name) or role_shaped(name):
+        return None
+    if name.lower() in {label.lower() for label in BOARD_LABELS.values()}:
+        return None
+    return name
+
+
+def branded(text: str) -> tuple[str | None, str | None]:
+    """The role title and employer a page or link title states, each None when it doesn't.
+
+    "Job Application for Hardware Intern at Acme" is a board's title for Acme's posting;
+    "Avionics Engineering Internship - Acme Space" names a role, then its employer; "Acme | Careers"
+    names only the employer. A segment shaped like a role is never taken for the employer.
+    """
+    text = " ".join(str(text or "").split()).strip("# ")
+    if not text:
+        return None, None
+    framed = _APPLICATION_FRAME.match(text)
+    if framed:
+        return framed["title"].strip(), _employer(framed["employer"])
+    segments = [segment.strip() for segment in re.split(r"\s+[|·–—-]\s+", text) if segment.strip()]
+    for segment in segments:
+        # "Hardware Intern @ Acme" or "Hardware Intern at Acme": a role, then its employer.
+        at = _AT_EMPLOYER.match(segment)
+        if at and role_shaped(at["title"]) and _employer(at["employer"]):
+            return at["title"].strip(), _employer(at["employer"])
+    title = next((segment for segment in segments if role_shaped(segment)), None)
+    employers = [
+        name for segment in segments if not role_shaped(segment) for name in [_employer(segment)] if name
+    ]
+    return title, employers[0] if employers else None
+
+
+def board_of(url: str) -> str | None:
+    """The hiring board's registrable host when the link is on one."""
+    host = (urlsplit(url).hostname or "").lower()
+    return next((name for name in BOARD_LABELS if host == name or host.endswith("." + name)), None)
+
+
+def board_key(url: str) -> str | None:
+    """Which employer's space on a hiring board a link is in ("greenhouse.io/acme"), so two
+    employers on one board stay two companies. None when the link isn't on a board."""
+    from .single import parse_link
+
+    board = board_of(url)
+    if board is None:
+        return None
+    parts = urlsplit(url)
+    org = parse_link(url).org
+    if not org and board == "myworkdayjobs.com":
+        org = (parts.hostname or "").split(".")[0]
+    if not org:
+        first = parts.path.strip("/").split("/")[0]
+        org = first or (parts.hostname or "").split(".")[0]
+    return f"{board}/{org.lower()}"
+
+
+def board_home(url: str) -> str | None:
+    """The employer's own page on a hiring board, such as https://job-boards.greenhouse.io/acme."""
+    key = board_key(url)
+    if key is None:
+        return None
+    parts = urlsplit(url)
+    org = key.split("/", 1)[1]
+    if (parts.hostname or "").lower().split(".")[0] == org:
+        return f"{parts.scheme}://{parts.hostname}/"
+    return f"{parts.scheme}://{parts.hostname}/{org}"
+
+
+def employer_on(pages: list[Page]) -> str | None:
+    """The employer the pages themselves state: a single JobPosting's hiring organization, then
+    a board's application title. None when they're silent or disagree."""
+    named = {
+        page.posting["employer"]
+        for page in pages
+        if page.status == "ok" and page.posting and page.posting["employer"]
+    }
+    if len(named) == 1:
+        return named.pop()
+    if named:
+        return None
+    framed = {
+        employer
+        for page in pages
+        if page.status == "ok"
+        for line in page.text.splitlines()[:40]
+        if _APPLICATION_FRAME.match(" ".join(line.split()).strip("# "))
+        for employer in [branded(line)[1]]
+        if employer
+    }
+    return framed.pop() if len(framed) == 1 else None
 
 
 def _slug(text: str) -> str:
@@ -561,7 +743,12 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
     """
     if page.kind != "careers" or page.status != "ok":
         return []
-    lines = [line.strip() for line in page.text.splitlines() if line.strip()]
+    # A Markdown heading's marks aren't part of the title it holds.
+    lines = [
+        line.strip().lstrip("#").strip()
+        for line in page.text.splitlines()
+        if line.strip().lstrip("#").strip()
+    ]
     titles = [index for index, line in enumerate(lines) if role_title(line)]
     found: dict[tuple[str, str, str], dict[str, Any]] = {}
     for position, index in enumerate(titles):
@@ -588,8 +775,10 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
         key = (line, url, req or "")
         if key in found:
             continue
+        title, stated = branded(line) if _APPLICATION_FRAME.match(line) else (line, None)
         found[key] = {
-            "title": line,
+            "title": title or line,
+            "employer": stated,
             "url": url,
             "page": page.url,
             "evidence": evidence,
@@ -598,11 +787,25 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
             "location": place,
             "pay": pay,
         }
-    return list(found.values())[:20]
+    roles = list(found.values())[:20]
+    posting = page.posting
+    # A posting page's own structured title wins for the role that page is, when it's the only one.
+    if posting and posting.get("title"):
+        same: list[dict[str, Any]] = [
+            item for item in roles if item["url"].rstrip("/") == page.url.rstrip("/")
+        ]
+        if len(roles) == 1 or len(same) == 1:
+            chosen = same[0] if same else roles[0]
+            chosen["title"] = posting["title"]
+            chosen["employer"] = posting.get("employer") or chosen.get("employer")
+    return roles
 
 
-def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> dict[str, Any]:
-    """What the company's own pages state. Size, pay and hiring are never estimated."""
+def company_facts(name: str | None, home: str, pages: list[Page], filters: Filters) -> dict[str, Any]:
+    """What the company's own pages state. Size, pay and hiring are never estimated.
+
+    On a hiring board, the company is the employer's space there (`board_key`), and its name is
+    only what the pages or titles state; the board itself is never the employer."""
     read = [page for page in pages if page.status == "ok"]
     text = "\n".join(page.text for page in read)
     careers = [page for page in read if page.kind == "careers"]
@@ -639,11 +842,14 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
     location = "unknown"
     if filters.location and finder.location_match(filters.location, text) == "match":
         location = filters.location
+    key = board_key(home) or domain_of(home)
+    name = name or employer_on(pages)
     return {
-        "id": company_id(domain_of(home), name),
+        "id": company_id(key, name or ""),
         "name": name,
+        "board": BOARD_LABELS.get(board_of(home) or ""),
         "website": home,
-        "domain": domain_of(home),
+        "domain": key,
         "location": location,
         "work": (about.text if about else text)[:600],
         "work_source": about.url if about else None,
@@ -652,7 +858,10 @@ def company_facts(name: str, home: str, pages: list[Page], filters: Filters) -> 
         "opening": opening,
         "opening_reason": reason,
         "roles": [
-            {key: role.get(key) for key in ("title", "url", "evidence", "requisition", "location", "pay")}
+            {
+                field: role.get(field)
+                for field in ("title", "employer", "url", "evidence", "requisition", "location", "pay")
+            }
             for role in verified
         ],
         "possible_roles": [role["title"] for role in possible],
@@ -779,10 +988,15 @@ def _provider_answer(status: int, body: Any) -> Any:
     return body
 
 
-def _name_from(title: str, domain: str) -> str:
-    title = re.split(r"\s+[|·–-]\s+", title.strip())[0] if title else ""
-    if 2 <= len(title) <= 60 and not re.search(r"\b(careers|jobs|home|welcome)\b", title, re.I):
-        return title
+def _name_from(title: str, url: str) -> str | None:
+    """The employer a search result's title names. Off a hiring board, the website's name is the
+    fallback; on one, None, since the board isn't the employer and its link alone doesn't say who is."""
+    employer = branded(title)[1]
+    if employer:
+        return employer
+    if board_of(url):
+        return None
+    domain = domain_of(url)
     return domain.split(".")[0].replace("-", " ").title()
 
 
@@ -865,16 +1079,16 @@ def search_web(
                 if not isinstance(url, str) or not valid_url(url) or gated(url):
                     continue
                 hits += 1
-                domain = domain_of(url)
+                domain = board_key(url) or domain_of(url)
                 if domain in candidates or len(candidates) >= limits.candidates:
                     continue
-                home = f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/"
+                home = board_home(url) or f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/"
                 links = [
                     link for link in (item.get("extras") or {}).get("links") or [] if isinstance(link, str)
                 ]
                 candidates[domain] = {
                     "via": via_of.get(query, "description"),
-                    "name": _name_from(str(item.get("title") or ""), domain),
+                    "name": _name_from(str(item.get("title") or ""), url),
                     "home": home,
                     "first": _text_page(url, str(item.get("text") or "")[: limits.excerpt_chars], links),
                     "snippet": str(item.get("text") or "")[:400],
@@ -897,7 +1111,7 @@ def search_web(
             break
         first: Page = candidate["first"]
         wanted = choose_links(candidate["home"], first.links, limits.pages_per_company)
-        say(f"Reading {candidate['name']}'s pages")
+        say(f"Reading {candidate['name'] or 'a company'}'s pages")
         pages = [first]
         try:
             if wanted:
@@ -1039,21 +1253,26 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
         # so each title there gets the exact composite identity, never a fuzzy match.
         alone = sum(1 for other in listed if other["url"] == url) == 1 and page_kind(url) == "careers"
         requisition = role.get("requisition")
+        employer = role.get("employer") or company["name"]
         if alone and urlsplit(url).path.rstrip("/").count("/") >= 2:
             identifier = link_identity(url)
         elif requisition:
             # Two requisitions with one title on one list page: the requisition number keeps them apart.
-            identifier = identity_key(organization=company["name"], provider_req_id=requisition)[0]
+            identifier = identity_key(
+                organization=employer or company["domain"], provider_req_id=requisition
+            )[0]
         else:
             identifier = identity_key(
-                organization=company["name"], title=role["title"], location_text=company["location"]
+                organization=employer or company["domain"],
+                title=role["title"],
+                location_text=company["location"],
             )[0]
         # A role takes the place its own lines or posting state; the company's place is the fallback.
         own_place = role.get("location")
         candidate = {
             "opportunity_id": identifier,
             "title": role["title"],
-            "organization": company["name"],
+            "organization": employer,
             "official_url": url,
             "location_text": own_place or company["location"],
             "compensation_text": role.get("pay"),
@@ -1071,6 +1290,8 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
             candidate["stale_since"] = company["stale_since"]
         result = finder.role_result(candidate, origin="web")
         result["company_id"] = company["id"]
+        if company.get("board"):
+            result["board"] = company["board"]
         result["own_location"] = own_place
         # A careers page lists every kind of role; each gets its own type from its own title.
         kind = role_type(result)
@@ -1136,7 +1357,7 @@ def add_company_url(root: Path, url: str, filters: Filters, reader: Reader) -> d
             page = reader(link)
             page.kind = page_kind(link)
             pages.append(page)
-    name = _name_from(home.text.splitlines()[0] if home.text else "", domain_of(url))
+    name = _name_from(home.text.splitlines()[0] if home.text else "", url)
     company = company_facts(name, f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/", pages, filters)
     company["source_url"] = url
     _remember_public(root, [company])
