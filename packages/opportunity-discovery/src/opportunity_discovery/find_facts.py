@@ -18,9 +18,11 @@ at a hardware company is a sales role.
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
 
 from .finder import Filters, interest_hits, location_match, term_match
+from .posting_dates import age_days
 
 ROLE_TYPES = ("intern", "co-op", "new-grad", "entry-level", "experienced", "unknown")
 TYPE_LABELS = {
@@ -395,6 +397,10 @@ def facts(result: dict[str, Any], filters: Filters) -> dict[str, Any]:
         "opening": result.get("opening", "unknown"),
         "term": result.get("term") or "unknown",
         "experience": experience(result.get("fit")),
+        # Only a date the posting or its board states; first seen is kept apart.
+        "posted": result.get("posted_date"),
+        "age_days": age_days(result.get("posted_date"), date.today()),
+        "first_seen": result.get("first_seen"),
     }
 
 
