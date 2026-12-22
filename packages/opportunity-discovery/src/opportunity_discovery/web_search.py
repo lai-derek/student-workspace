@@ -28,6 +28,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from student_workspace.state import WorkspaceStateError, atomic_json, read_json,
 from . import finder
 from .find_facts import role_type, stated_location
 from .finder import Filters, Limits, company_id, domain_of, gated
+from .posting_dates import stated_posted_date
 from .search_key import search_key
 
 SEARCH_URL = "https://api.exa.ai/search"
@@ -717,6 +719,10 @@ def _read_postings(
         if text and not role.get("pay"):
             match = _PAY.search(text)
             role["pay"] = match.group(0) if match else None
+        # A posting date only when the posting states it; never a search engine's page date.
+        if text and not role.get("posted"):
+            posted = stated_posted_date(text, date.today())
+            role["posted"] = posted.isoformat() if posted else None
 
 
 # ---------- the run ----------
@@ -1019,6 +1025,7 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
             "official_url": url,
             "location_text": own_place or company["location"],
             "compensation_text": role.get("pay"),
+            "posted_on": role.get("posted"),
             "opening": "verified-opening",
             "provenance": [
                 {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}

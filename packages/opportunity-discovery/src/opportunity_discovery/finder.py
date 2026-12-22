@@ -354,6 +354,10 @@ def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
     else:
         opening = "listed"
     employer = candidate.get("organization") or "Unknown organization"
+    from .posting_dates import trusted_posted_date
+
+    posted = candidate.get("posted_on") or trusted_posted_date(candidate, date.today())
+    first_seen = _first(candidate.get("first_seen"), *(row.get("first_seen") for row in provenance))
     return {
         "id": candidate["opportunity_id"],
         "kind": "role",
@@ -383,6 +387,10 @@ def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
         "engagement": candidate.get("engagement_type") or "unknown",
         "requirements_text": candidate.get("requirements_text") or "",
         "stale_since": candidate.get("stale_since"),
+        # When it was posted, only from a source that states it; when the app first saw it is
+        # kept apart and never shown as the posting date.
+        "posted_date": str(posted)[:10] if posted else None,
+        "first_seen": str(first_seen)[:10] if first_seen else None,
     }
 
 
@@ -766,18 +774,26 @@ def write_run(root: Path, run: dict[str, Any]) -> None:
     atomic_json(_run_path(root, run["id"]), run)
 
 
-def rank(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Hard conflicts last, then more supported matches, then verified openings, then ID.
+def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[str, Any]]:
+    """Hard conflicts last, then fit and recency together, then verified openings, then ID.
 
-    There is no match percentage: the order only reflects evidence the student can inspect.
+    Fit is the number of supported matches; recency adds one for a role posted this week and
+    takes two from one posted more than a month ago, so a new poor fit doesn't outrank a strong
+    fit from last week, and an equal fit posted recently comes first. An unknown posting date
+    counts as neither new nor old. There is no match percentage: the order only reflects
+    evidence the student can inspect.
     """
+    from .posting_dates import age_days, recency_weight
+
+    today = today or date.today()
     opening_order = {"verified-opening": 0, "listed": 1, "no-opening-found": 2, "unknown": 3, "closed": 4}
 
     def key(result: dict[str, Any]) -> tuple[Any, ...]:
         fit = result.get("fit") or {}
+        recency = recency_weight(age_days(result.get("posted_date"), today))
         return (
             1 if fit.get("hard_conflicts") else 0,
-            -len(fit.get("supported") or []),
+            -(len(fit.get("supported") or []) + recency),
             opening_order.get(result.get("opening", "unknown"), 3),
             result["id"],
         )
