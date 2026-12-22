@@ -198,10 +198,12 @@ it("pauses a refresh from its progress line and offers to resume it", async () =
   render(<MemoryRouter><Home /></MemoryRouter>);
 
   const button = await screen.findByRole("button", { name: "Pause" });
-  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "paused", checked: 12, total: 30 });
+  // The refresh reports "pausing" until the current source finishes, then "paused".
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "pausing", checked: 12, total: 30 });
   fireEvent.click(button);
   expect(pause).toHaveBeenCalledTimes(1);
   expect((await screen.findByRole("button", { name: "Pausing…" })).hasAttribute("disabled")).toBe(true);
+  vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "paused", checked: 12, total: 30 });
   expect(await screen.findByText(/Paused · 12 of 30 sources checked\./, {}, { timeout: 4000 })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Pause|Pausing/ })).toBeNull();
 
