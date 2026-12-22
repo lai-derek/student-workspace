@@ -38,7 +38,6 @@ const run = (status: Run["status"], results: Result[]): Run => ({
   results, explanation: null, usage: { searches: 0, pages: 0, calls: 0 },
 });
 const settings = { external_search: true, configured: true, provider: "Exa", price_note: "No price shown." };
-const interpret = () => ({ filters, origins: { location: "request", interests: "profile" }, notes: ['"this summer" read as Summer 2027.'], question: null, settings });
 
 let calls: { url: string; body: unknown }[] = [];
 function stub(handlers: Record<string, (body: unknown) => unknown>) {
@@ -68,29 +67,33 @@ function view(node: React.ReactNode) {
 it("keeps one run across Outreach, the Assistant and Opportunities, with no repeated start and no preflight", async () => {
   let polls = 0;
   const running = (): Run => ({ ...run("running", []), progress: [{ at: "", text: "Searching the web for “analog company Los Angeles”" }], trail: [{ at: "t1", action: "search", target: "analog company Los Angeles", status: "ok" }] });
+  const read = { ...filters, other_wants: ["small teams"] };
   stub({
     "/finder/settings": () => settings,
-    "/finder/interpret": interpret,
     "/finder/runs": () => running(),
-    "/finder/runs/find_0123456789abcdef": () => (++polls < 3 ? running() : run("done", [role, company])),
+    "/finder/runs/find_0123456789abcdef": () =>
+      ++polls < 3
+        ? running()
+        : { ...run("done", [role, company]), filters: read, origins: { location: "ai", interests: "ai", other_wants: "ai" }, notes: ['"this summer" read as Summer 2027.'] },
     "/finder/projects": () => [],
   });
   const first = view(<FindPanel companiesOnly />);
-  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog companies near Los Angeles" } });
+  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog companies near Los Angeles, small teams" } });
   const find = screen.getByRole("button", { name: "Find" });
   fireEvent.click(find);
   fireEvent.click(find); // a double click starts one search
-  expect(await screen.findByText('"this summer" read as Summer 2027.')).toBeTruthy();
-  // The fields are chips the student can correct, labeled with where they came from.
-  expect((screen.getByLabelText(/^Location/) as HTMLInputElement).value).toBe("Los Angeles");
-  expect(screen.getByText("from your request")).toBeTruthy();
   // Nothing to approve: each query shows as it's sent, with no preflight.
   expect(await screen.findByText("Sent “analog company Los Angeles”")).toBeTruthy();
   expect(screen.queryByLabelText("What web search sends")).toBeNull();
+  // The AI read the request in the run: its reading becomes the chips, labeled so.
+  expect(await screen.findByText('"this summer" read as Summer 2027.')).toBeTruthy();
+  expect((screen.getByLabelText(/^Location/) as HTMLInputElement).value).toBe("Los Angeles");
+  expect(screen.getAllByText("read by AI").length).toBeGreaterThan(0);
+  expect(within(screen.getByRole("group", { name: "Also wants" })).getByText("small teams")).toBeTruthy();
   const starts = calls.filter((call) => call.url.endsWith("/finder/runs"));
   expect(starts).toHaveLength(1);
   expect((starts[0].body as { filters: Filters }).filters.kinds).toEqual(["company"]);
-  expect(calls.some((call) => call.url.endsWith("/estimate"))).toBe(false);
+  expect(calls.some((call) => call.url.endsWith("/estimate") || call.url.endsWith("/interpret"))).toBe(false);
   first.unmount(); // the student moves to another tab while it runs
   view(<CurrentSearch />);
   expect(await screen.findByText(/Finished · 2 found/)).toBeTruthy();
@@ -101,30 +104,52 @@ it("keeps one run across Outreach, the Assistant and Opportunities, with no repe
   expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(1);
 });
 
-it("asks one question instead of a blank search, then searches the corrected fields", async () => {
+it("asks one question, and a Location typed by hand wins and survives a new request", async () => {
+  let answer: Run = { ...run("question", []), question: "Which part of California, or anywhere?", reading: { mode: "ai", line: null, queries: [] } };
   stub({
     "/finder/settings": () => ({ ...settings, configured: false }),
-    "/finder/interpret": () => ({ ...interpret(), filters: { ...filters, location: "California" }, question: "Los Angeles area, San Diego, the Bay Area, or anywhere in California?" }),
-    "/finder/runs": () => run("done", []),
+    "/finder/runs": () => ({ ...run("running", []) }),
+    "/finder/runs/find_0123456789abcdef": () => answer,
   });
   view(<FindPanel />);
   expect(await screen.findByText(/add an Exa key in/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog internships in California" } });
   fireEvent.click(screen.getByRole("button", { name: "Find" }));
-  expect(await screen.findByText(/Los Angeles area, San Diego, the Bay Area/)).toBeTruthy();
-  expect(calls.some((call) => call.url.endsWith("/finder/runs"))).toBe(false);
-  fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "Los Angeles" } });
+  expect(await screen.findByText(/Which part of California, or anywhere\?/)).toBeTruthy();
+  // The student types a Location; it's theirs now, and a changed request doesn't erase it.
+  fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "Pasadena" } });
+  expect(screen.getByText(/set by you/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog internships, small teams" } });
+  answer = { ...run("done", []), filters: { ...filters, location: "Pasadena" }, origins: { location: "you" } };
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  await waitFor(() => expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(2));
+  const body = calls.filter((call) => call.url.endsWith("/finder/runs"))[1].body as { filters: Filters; edited: string[]; text: string };
+  expect(body.filters.location).toBe("Pasadena");
+  expect(body.edited).toEqual(["location"]);
+  expect(body.text).toBe("analog internships, small teams");
+  await waitFor(() => expect((screen.getByLabelText(/^Location/) as HTMLInputElement).value).toBe("Pasadena"));
+  // Reset hands the field back to the AI's reading at the next Find.
+  fireEvent.click(screen.getByRole("button", { name: "Let the AI read location again" }));
+  expect(screen.queryByText(/set by you/)).toBeNull();
+});
+
+it("shows what Find sends to AI before the first Find, and says it was seen", async () => {
+  stub({
+    "/finder/settings": () => ({ ...settings, ai_notice: "Find also sends your request as you typed it.", ai_notice_seen: false }),
+    "/finder/runs": () => run("done", []),
+  });
+  view(<FindPanel />);
+  expect(await screen.findByLabelText("What Find sends to AI")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "hardware internships" } });
   fireEvent.click(screen.getByRole("button", { name: "Find" }));
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/finder/runs"))).toBe(true));
-  const body = calls.find((call) => call.url.endsWith("/finder/runs"))!.body as { filters: Filters };
-  expect(body.filters.location).toBe("Los Angeles");
-  expect(calls.filter((call) => call.url.endsWith("/interpret"))).toHaveLength(1);
+  expect((calls.find((call) => call.url.endsWith("/finder/runs"))!.body as { notice_seen: boolean }).notice_seen).toBe(true);
+  await waitFor(() => expect(screen.queryByLabelText("What Find sends to AI")).toBeNull());
 });
 
 it("saves a role and a company with no project prompt, and shows where each went", async () => {
   stub({
     "/finder/settings": () => settings,
-    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, company]),
     "/finder/skills": () => [],
     "/finder/saved": (body) => {
@@ -170,7 +195,6 @@ it("shows recurring skills with their denominator, filters to their roles and tr
   let tracked: unknown[] = [];
   stub({
     "/finder/settings": () => settings,
-    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, second, company]),
     [`/runs/${run("done", []).id}/skills`]: () => ({
       run_id: "x", roles: 3, usable: 3, excluded: { prospect: 1, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },
@@ -198,7 +222,7 @@ it("shows recurring skills with their denominator, filters to their roles and tr
 it("explains a connection failure and keeps the request", async () => {
   stub({
     "/finder/settings": () => ({ ...settings, configured: false }),
-    "/finder/interpret": () => Response.json({ detail: "The app couldn't be reached." }, { status: 503 }),
+    "/finder/runs": () => Response.json({ detail: "The app couldn't be reached." }, { status: 503 }),
   });
   view(<FindPanel />);
   expect(await screen.findByText(/add an Exa key in/)).toBeTruthy();
@@ -225,7 +249,6 @@ it("keeps general mentions apart, says when evidence is missing and labels the w
   };
   stub({
     "/finder/settings": () => settings,
-    "/finder/interpret": interpret,
     "/finder/runs": () => run("done", [role, second, third]),
     [`/runs/${run("done", []).id}/skills`]: () => ({
       run_id: "x", roles: 3, usable: 3, excluded: { prospect: 0, closed: 0, stale: 0, duplicate: 0, "no-requirements": 0 },

@@ -462,4 +462,9 @@ input[type="file"] { color: var(--text); }
 .finder-label { font-size: 12px; font-weight: 600; color: var(--accent); }
 .finder-warning { color: var(--warning-text, var(--error)); background: var(--warning-bg, var(--error-bg)); border-radius: 6px; padding: 6px 10px; }
 .finder-queries { margin: 4px 0; }
+.finder-verdict { margin: 4px 0 8px; font-weight: 500; overflow-wrap: anywhere; }
+.finder-notice { border-left: 3px solid var(--accent); padding: 4px 10px; color: var(--muted); }
+.finder-old { color: var(--warning-text, var(--muted)); font-weight: 500; }
+.finder-reasons { flex-wrap: wrap; align-items: center; gap: 4px; }
+.chip-reset { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0 2px; font: inherit; font-style: normal; text-decoration: underline; }
 .finder-all > summary { cursor: pointer; margin: 8px 0; }
