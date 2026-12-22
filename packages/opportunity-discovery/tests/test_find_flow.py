@@ -196,6 +196,53 @@ def test_role_types_and_metros():
     assert "Orange County" in find_facts.ADJACENT["Greater Los Angeles"]
 
 
+# ---------- 3.5 locations respect the state ----------
+
+
+@pytest.mark.parametrize(
+    ("place", "wanted"),
+    [
+        ("New Orleans, LA", "Los Angeles"),
+        ("Baton Rouge, LA", "Los Angeles"),
+        ("Pasadena, TX", "Los Angeles"),
+        ("Glendale, AZ", "Los Angeles"),
+        ("Lakewood, CO", "Los Angeles"),
+        ("Carson City, NV", "Los Angeles"),
+        ("Riverside, IL", "Inland Empire"),
+        ("Toronto, Ontario", "Inland Empire"),
+    ],
+)
+def test_a_place_in_another_state_or_country_is_not_a_california_metro(place, wanted):
+    assert find_facts.metro_of(place) is None
+    assert finder.location_match(wanted, place) == "mismatch"
+
+
+@pytest.mark.parametrize(
+    ("place", "metro"),
+    [
+        ("Los Angeles, CA", "Greater Los Angeles"),
+        ("El Segundo, CA", "Greater Los Angeles"),
+        ("Long Beach", "Greater Los Angeles"),
+        ("LA", "Greater Los Angeles"),
+        ("LA area", "Greater Los Angeles"),
+        ("Pasadena, California, United States", "Greater Los Angeles"),
+        ("Los Angeles, CA; Austin, TX", "Greater Los Angeles"),
+        ("Ontario, CA", "Inland Empire"),
+        ("Riverside, CA", "Inland Empire"),
+    ],
+)
+def test_california_places_keep_their_metro(place, metro):
+    assert find_facts.metro_of(place) == metro
+    wanted = "Los Angeles" if metro == "Greater Los Angeles" else "Inland Empire"
+    assert finder.location_match(wanted, place) == "match"
+
+
+def test_a_city_in_another_metro_or_a_broad_region():
+    assert finder.location_match("Los Angeles", "La Jolla, CA") == "mismatch"
+    assert finder.location_match("Los Angeles", "Southern California") == "match"
+    assert finder.location_match("Austin, TX", "Austin, TX") == "match"
+
+
 def test_gtm_new_grad_is_never_a_match_and_web_roles_keep_their_own_place(root):
     # Without AI: only roles whose facts agree with every part of the description match.
     run = find(root, Reviewer([], available=False))
