@@ -17,8 +17,15 @@ card always shows the app's own pay, place, status, type and posting date beside
 sentence. A second call is made only when the answer is unreadable or nothing valid is left of
 a non-empty answer; if it fails, the first answer's valid picks stay.
 
-Which roles reach the AI: the top of the order (fit and recency), with about ten places kept
-for exploration results and roles without a keyword match, and a mix of sources.
+Which roles reach the AI, in two passes: the AI first skims short entries (title, employer,
+place, age, type) for up to `SKIM` roles and chooses up to `READ` to read in full; the review
+then reads those. Ids it didn't see are ignored, and unused places go to the top of the order.
+A reviewer without the skim step, or a skim that fails, falls back to one pass over the top of
+the order (fit and recency), with about ten places kept for exploration results and roles
+without a keyword match, and a mix of sources.
+
+Companies worth emailing: companies that list no matching role reach the review apart from the
+roles, and it may name up to three that fit the request, each with why. They're never openings.
 
 The model sees the request as typed, what was understood, selected screening preferences and
 each candidate's public facts, through the evaluator's privacy filter. It never receives the
@@ -38,6 +45,11 @@ from .find_facts import TYPE_LABELS, WANTED_TYPES, disagreements, nearby
 from .finder import Filters
 
 POOL = 40
+# Two-pass review: short entries the AI skims, and how many full postings it then reads.
+SKIM = 300
+READ = 30
+COMPANIES = 10
+EMAIL_PICKS = 3
 # Places in the pool kept for exploration results and roles without a keyword match.
 RESERVED = 10
 SHOWN = 10
@@ -86,9 +98,15 @@ def evidence(
     preferences: dict[str, Any],
     earlier: dict[str, dict[str, Any]] | None = None,
     request: str = "",
+    *,
+    companies: list[dict[str, Any]] | None = None,
+    follow_ups: list[str] | None = None,
+    recent_choices: str | None = None,
 ) -> dict[str, Any]:
     """What the model receives: the request, what was understood, selected preferences and each
-    candidate's public facts, including how many days ago it was posted (null when unknown)."""
+    candidate's public facts, including how many days ago it was posted (null when unknown), the
+    companies that list no matching role, and, when there are any, the student's follow-ups and
+    the summary of their recent choices."""
     earlier = earlier or {}
     candidates = []
     for result in pool:
@@ -121,12 +139,84 @@ def evidence(
         if result["id"] in earlier:
             row["earlier_assessment"] = earlier[result["id"]]
         candidates.append(row)
-    return {
+    body: dict[str, Any] = {
         "request": request,
         "understood": _request(filters),
         "screening_preferences": preferences,
         "candidates": candidates,
+        "companies": [_company_row(result) for result in companies or []],
     }
+    if follow_ups:
+        body["follow_ups"] = list(follow_ups)
+    if recent_choices:
+        body["recent_choices"] = recent_choices
+    return body
+
+
+def _company_row(result: dict[str, Any]) -> dict[str, Any]:
+    fact = result["facts"]
+    return {
+        "result_id": result["id"],
+        "name": result.get("employer") or result.get("title"),
+        "location": fact["location"],
+        "metro": fact["metro"],
+        "fields": fact["fields"],
+        "opening": fact["opening"],
+        "work_excerpt": str(result["evidence"]["work"]["value"] or "")[:300],
+    }
+
+
+def email_candidates(candidates: list[dict[str, Any]], size: int = COMPANIES) -> list[dict[str, Any]]:
+    """Companies that list no matching role, nearby ones first, for "worth emailing"."""
+    companies = [
+        result
+        for result in candidates
+        if result.get("kind") == "company"
+        and result.get("opening") not in {"verified-opening", "listed", "closed"}
+    ]
+    companies.sort(key=lambda result: not (result.get("facts") or {}).get("nearby"))
+    return companies[:size]
+
+
+SKIM_COLUMNS = ("result_id", "title", "employer", "place", "age_days", "role_type", "found_by", "agrees")
+
+
+def skim_entries(roles: list[dict[str, Any]]) -> list[list[Any]]:
+    """The short entries the first pass reads, one row each in `SKIM_COLUMNS` order: no posting
+    text. Rows instead of objects keep a few hundred entries small."""
+    return [
+        [
+            result["id"],
+            result.get("title"),
+            result.get("employer"),
+            result["facts"]["location"],
+            result["facts"].get("age_days"),
+            result["facts"]["role_type"],
+            "request" if result.get("via", "description") == "description" else "exploration",
+            not result.get("disagrees"),
+        ]
+        for result in roles
+    ]
+
+
+def chosen_to_read(
+    answer: dict[str, Any], listed: list[dict[str, Any]], size: int = READ
+) -> list[dict[str, Any]]:
+    """The roles the skim chose, in its order, only from what it was shown; unused places go to
+    the top of the order."""
+    by_id = {result["id"]: result for result in listed}
+    picked: list[dict[str, Any]] = []
+    for identifier in answer.get("read") or []:
+        result = by_id.pop(str(identifier), None)
+        if result is not None and len(picked) < size:
+            picked.append(result)
+    for result in listed:
+        if len(picked) >= size:
+            break
+        if result["id"] in by_id:
+            picked.append(result)
+            by_id.pop(result["id"])
+    return picked
 
 
 def _matchable(result: dict[str, Any], filters: Filters) -> bool:
@@ -149,7 +239,10 @@ def _type_conflict(result: dict[str, Any], filters: Filters) -> bool:
 
 
 def validate(
-    answer: dict[str, Any], pool: list[dict[str, Any]], filters: Filters
+    answer: dict[str, Any],
+    pool: list[dict[str, Any]],
+    filters: Filters,
+    companies: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """The answer with only picks that keep the four rules, and every pick removed, in plain words.
 
@@ -210,6 +303,17 @@ def validate(
                 "trade_off": str(row.get("trade_off") or "").strip()[:160],
             }
         )
+    emails: list[dict[str, Any]] = []
+    email_ids = {result["id"] for result in companies or []}
+    for row in answer.get("companies_to_email") or []:
+        if not isinstance(row, dict) or row.get("result_id") not in email_ids:
+            problems.append("companies_to_email: only companies from `companies`")
+            continue
+        identifier = row["result_id"]
+        if identifier in seen or len(emails) >= EMAIL_PICKS:
+            continue
+        seen.add(identifier)
+        emails.append({"result_id": identifier, "why": str(row.get("why") or "").strip()[:200]})
     assessments = {}
     for row in answer.get("assessments") or []:
         if (
@@ -228,6 +332,7 @@ def validate(
         "verdict": verdict.strip()[:320] if isinstance(verdict, str) and verdict.strip() else None,
         "matches": matches,
         "also_consider": also,
+        "companies": emails,
         "assessments": assessments,
     }, problems
 
@@ -270,6 +375,7 @@ def without_ai(candidates: list[dict[str, Any]], filters: Filters, status: str) 
         "verdict": count_line(candidates, matches),
         "matches": matches,
         "also_consider": [],
+        "companies": [],
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -317,18 +423,71 @@ def review(
     preferences: dict[str, Any],
     earlier: dict[str, dict[str, Any]] | None = None,
     request: str = "",
+    *,
+    follow_ups: list[str] | None = None,
+    recent_choices: str | None = None,
 ) -> dict[str, Any]:
-    """One AI review over the pool, checked against the four rules.
+    """The AI review: a skim of short entries, then one full read checked against the four rules.
 
-    A second call is made only when the answer is unreadable or nothing valid is left of a
+    A second full read is made only when the answer is unreadable or nothing valid is left of a
     non-empty answer. If that call fails, the first answer's valid picks stay.
     """
-    pool = select_pool(candidates)
-    payload = evidence(pool, filters, preferences, earlier, request)
     calls = 0
     tokens = {"input": 0, "output": 0}
+    passes: list[dict[str, Any]] = []
+    roles = [result for result in candidates if result.get("kind") == "role"]
+    skimmer = getattr(reviewer, "skim", None)
+    pool: list[dict[str, Any]] | None = None
+    if callable(skimmer) and len(roles) > READ:
+        listed = select_pool(candidates, SKIM)
+        calls += 1
+        try:
+            answer, called = skimmer(
+                {
+                    "request": request,
+                    "understood": _request(filters),
+                    "read": READ,
+                    "columns": list(SKIM_COLUMNS),
+                    "entries": skim_entries(listed),
+                }
+            )
+        except Exception:  # noqa: BLE001 - a failed skim falls back to one pass
+            passes.append({"pass": "skim", "ok": False, "entries": len(listed)})
+        else:
+            tokens["input"] += called.get("input_tokens") or 0
+            tokens["output"] += called.get("output_tokens") or 0
+            pool = chosen_to_read(answer, listed)
+            passes.append(
+                {
+                    "pass": "skim",
+                    "ok": True,
+                    "entries": len(listed),
+                    "chosen": len(pool),
+                    "input_tokens": called.get("input_tokens"),
+                    "output_tokens": called.get("output_tokens"),
+                }
+            )
+    if pool is None:
+        pool = select_pool(candidates)
+    companies = email_candidates(candidates)
+    payload = evidence(
+        pool,
+        filters,
+        preferences,
+        earlier,
+        request,
+        companies=companies,
+        follow_ups=follow_ups,
+        recent_choices=recent_choices,
+    )
     meta: dict[str, Any] = {}
-    kept: dict[str, Any] = {"verdict": None, "matches": [], "also_consider": [], "assessments": {}}
+    kept: dict[str, Any] = {
+        "verdict": None,
+        "matches": [],
+        "also_consider": [],
+        "companies": [],
+        "assessments": {},
+    }
     problems: list[str] = []
     feedback: list[str] | None = None
     answered = False
@@ -346,7 +505,16 @@ def review(
         meta = called
         tokens["input"] += meta.get("input_tokens") or 0
         tokens["output"] += meta.get("output_tokens") or 0
-        checked, found = validate(answer, pool, filters)
+        passes.append(
+            {
+                "pass": "read",
+                "ok": True,
+                "roles": len(pool),
+                "input_tokens": meta.get("input_tokens"),
+                "output_tokens": meta.get("output_tokens"),
+            }
+        )
+        checked, found = validate(answer, pool, filters, companies)
         if not answered or checked["matches"] or checked["also_consider"]:
             kept, problems = checked, found
         answered = True
@@ -364,6 +532,7 @@ def review(
         "verdict": kept["verdict"],
         "matches": kept["matches"],
         "also_consider": kept["also_consider"],
+        "companies": kept.get("companies") or [],
         "assessments": kept["assessments"],
         "dropped": problems,
         "model": meta.get("model"),
@@ -372,6 +541,7 @@ def review(
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "calls": calls,
         "tokens": tokens if any(tokens.values()) else None,
+        "passes": passes,
         "reviewed": [result["id"] for result in pool],
     }
 

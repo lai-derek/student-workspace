@@ -262,6 +262,13 @@ def router(root: Path) -> APIRouter:
     def run_skills(run_id: str) -> dict[str, Any]:
         return skills.for_run(root, run_id)
 
+    @api.get("/skills/recent")
+    def recent_skills() -> dict[str, Any]:
+        """Recurring skills across recent searches, each role once."""
+        from . import skill_names
+
+        return skill_names.recent(root)
+
     @api.get("/skills")
     def tracked_skills() -> list[dict[str, Any]]:
         return skills.tracked(root)
