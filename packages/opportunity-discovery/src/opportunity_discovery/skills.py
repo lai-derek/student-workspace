@@ -1,6 +1,8 @@
 """Which skills keep appearing in the roles a search found, and which the student wants to explore.
 
-Counting is local and deterministic: no AI call, no external request. The sample is
+Counting is local and deterministic. The skill names come from the AI where it has read the
+posting (`skill_names`, checked against the posting's own words), otherwise from a small fixed
+list. The sample is
 the distinct active roles of one search run. A role counts only when a source gave
 its own requirements text; prospects without a posting, closed or stale roles,
 duplicates and roles with no readable requirements are excluded and counted as such.
@@ -122,7 +124,9 @@ def _mentions(text: str, already: set[str]) -> dict[str, str]:
 
 
 def _names(skill: str, text: str) -> bool:
-    return any(pattern.search(text) for pattern in _COMPILED[skill])
+    if skill in _COMPILED:
+        return any(pattern.search(text) for pattern in _COMPILED[skill])
+    return skill.lower() in text.lower()
 
 
 def _if_developed(
@@ -161,8 +165,16 @@ def _if_developed(
     return rows
 
 
-def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> dict[str, Any]:
-    """Recurring skills across the distinct active roles of one search, with denominators."""
+def in_results(
+    results: list[dict[str, Any]],
+    profile_support: Any = None,
+    extracted: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Recurring skills across the distinct active roles of one search, with denominators.
+
+    `extracted` holds what the AI read for a role (checked names, level and excerpt); a role
+    without it uses the fixed list."""
+    extracted = extracted or {}
     excluded = {"prospect": 0, "closed": 0, "stale": 0, "duplicate": 0, "no-requirements": 0}
     seen: set[str] = set()
     usable: list[tuple[dict[str, Any], dict[str, dict[str, Any]]]] = []
@@ -190,7 +202,7 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
         if not text.strip():
             excluded["no-requirements"] += 1
             continue
-        usable.append((result, skills_in(text)))
+        usable.append((result, extracted[key] if key in extracted else skills_in(text)))
     counts: dict[str, dict[str, Any]] = {}
     by_id = {result["id"]: result for result, _found in usable}
 
@@ -244,6 +256,7 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
     return {
         "roles": roles,
         "usable": len(usable),
+        "read_by_ai": sum(1 for result, _found in usable if result.get("id") in extracted),
         "excluded": excluded,
         "skills": recurring[:TOP] if enough else [],
         "more": max(0, len(recurring) - TOP) if enough else 0,
@@ -259,13 +272,17 @@ def in_results(results: list[dict[str, Any]], profile_support: Any = None) -> di
 
 def for_run(root: Path, run_id: str) -> dict[str, Any]:
     from .fit import _support, approved_projects
+    from .skill_names import for_results
 
     run = finder.read_run(root, run_id)
     profile = _profile(root)
     projects = approved_projects(root)
+    results = run.get("results") or []
     return {
         "run_id": run_id,
-        **in_results(run.get("results") or [], lambda skill: _support(skill, profile, projects)),
+        **in_results(
+            results, lambda skill: _support(skill, profile, projects), extracted=for_results(root, results)
+        ),
     }
 
 
@@ -292,7 +309,9 @@ def tracked(root: Path) -> list[dict[str, Any]]:
 
 def track(root: Path, skill: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
     """Add a skill to explore, or add new source roles to one already tracked."""
-    if skill not in SKILLS:
+    from .skill_names import key, known_names, stored
+
+    if skill not in SKILLS and key(skill) not in known_names(stored(root)):
         raise WorkspaceStateError("Choose a skill from the results.")
     now = utc_now()
     with workspace_lock(root, "finder-skills"):

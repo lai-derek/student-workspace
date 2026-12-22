@@ -9,8 +9,9 @@ and presses Find (or Send in the Assistant). From there nothing needs their appr
 2. `gather`: what's collected, and (when a web search key is set up) the AI's searches on the
    web, plus exploration; every query passes `check_outbound`, and one that fails is left out.
 3. Facts for every candidate (`find_facts`), which never remove a candidate.
-4. One AI review (`find_review.review`) against the student's own request, when AI is connected,
-   on and under today's cap; otherwise the result without AI.
+4. The AI review (`find_review.review`) against the student's own request, when AI is connected,
+   on and under today's cap: a skim of short entries, then a full read of the chosen postings;
+   otherwise the result without AI.
 
 One Find counts once toward the daily AI cap, however many calls it makes. The run file keeps
 the fields and their sources, the queries sent and pages read, every candidate with its facts,
@@ -277,6 +278,8 @@ def decide(
     status: str,
     request: str = "",
     run_id: str | None = None,
+    follow_ups: list[str] | None = None,
+    recent_choices: str | None = None,
 ) -> dict[str, Any]:
     """The AI review when it may run now, otherwise the result without AI, said plainly.
 
@@ -294,7 +297,16 @@ def decide(
     keys = _fingerprints(candidates, corpus, profile)
 
     def call() -> dict[str, Any]:
-        return review(candidates, filters, reviewer, preferences, _earlier(root, keys), request)
+        return review(
+            candidates,
+            filters,
+            reviewer,
+            preferences,
+            _earlier(root, keys),
+            request,
+            follow_ups=follow_ups,
+            recent_choices=recent_choices,
+        )
 
     try:
         result = _wait(run_id, call) if run_id else call()
@@ -455,11 +467,17 @@ def run(
         ai["steps"].append(
             {"step": "review", "model": state["review"].get("model"), "ok": state["review"]["mode"] == "ai"}
         )
+    if status == "ok" and state["review"]["mode"] == "ai":
+        try:
+            _read_skills(root, state, ai_reviewer, ai)
+        except Cancelled:
+            return _finish_cancelled(root, state, request.filters, ai, record_find_review)
     _record_once(root, ai, stored, record_find_review)
     shown = {row["result_id"] for row in state["review"]["matches"]} | {
         row["result_id"] for row in state["review"]["also_consider"]
     }
     shown |= {row["result_id"] for row in (state["review"].get("fallback") or {}).get("matches", [])}
+    shown |= {row["result_id"] for row in state["review"].get("companies") or []}
     state["left_out"] = left_out(state["results"], shown)
     state["explanation"] = None if state["results"] else state.get("explanation")
     web = state["sources"].get("web", {})
@@ -475,6 +493,37 @@ def run(
     _say(state, "Done.", None)
     finder.write_run(root, state)
     return state
+
+
+def _read_skills(root: Path, state: dict[str, Any], reviewer: Any, ai: dict[str, Any]) -> None:
+    """Have the AI read the skills of new postings, in the same Find. A failure changes nothing
+    but the skill names: the fixed list is used for those roles."""
+    from . import skill_names
+
+    call = getattr(reviewer, "skills", None)
+    if not callable(call) or not skill_names.unread(root, state["results"]):
+        return
+    try:
+        read = _wait(state["id"], lambda: skill_names.extract(root, state["results"], call))
+    except Cancelled:
+        ai["calls"] += 1
+        raise
+    except Exception:  # noqa: BLE001 - skill names fall back to the fixed list
+        ai["calls"] += 1
+        ai["steps"].append({"step": "read skills", "model": None, "ok": False})
+        return
+    ai["calls"] += read["calls"]
+    ai["tokens"]["input"] += read.get("input_tokens") or 0
+    ai["tokens"]["output"] += read.get("output_tokens") or 0
+    ai["steps"].append(
+        {
+            "step": "read skills",
+            "model": read.get("model"),
+            "ok": True,
+            "kept": read["kept"],
+            "refused": read["refused"],
+        }
+    )
 
 
 def _record_once(
