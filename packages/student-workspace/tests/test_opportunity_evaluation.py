@@ -116,7 +116,11 @@ def test_find_review_is_one_strict_call_with_redacted_evidence_and_feedback(tmp_
     content = payload["input"][0]["content"]
     assert "sam@example.invalid" not in content and "{{email}}" in content
     assert "opp_9 isn't one of the candidates" in content  # the retry tells the model what it broke
-    assert "Never put a role of another type" in payload["instructions"]
+    assert "can't be a match" in payload["instructions"] and "recent postings" in payload["instructions"]
+    # A reasoning model gets low effort and room for its thinking, so 40 roles don't run out.
+    assert payload["reasoning"] == {"effort": "low"}
+    assert payload["max_output_tokens"] == opportunity_evaluation.REVIEW_TOKENS["reasoning"]
+    assert "verdict" in payload["text"]["format"]["schema"]["required"]
     # What comes back is redacted too, and the call's facts are reported.
     assert "sam@example.invalid" not in result["matches"][0]["why"]
     assert meta == {
@@ -126,3 +130,71 @@ def test_find_review_is_one_strict_call_with_redacted_evidence_and_feedback(tmp_
         "input_tokens": 120,
         "output_tokens": 40,
     }
+
+
+def test_a_model_without_reasoning_gets_no_effort_setting():
+    body = opportunity_evaluation._sized(
+        {"model": "gpt-4o-mini"}, "gpt-4o-mini", {"reasoning": 9, "plain": 3}
+    )
+    assert body == {"model": "gpt-4o-mini", "max_output_tokens": 3}
+    assert opportunity_evaluation.reasoning_model("gpt-5-mini")
+    assert opportunity_evaluation.reasoning_model("gpt-6.2-sol")
+    assert not opportunity_evaluation.reasoning_model("gpt-4o")
+    assert not opportunity_evaluation.reasoning_model("gpt-5-chat-latest")
+
+
+def test_reading_a_request_is_one_strict_call_and_its_answer_is_cleaned(tmp_path, monkeypatch):
+    root = tmp_path / "Synthetic Workspace"
+    initialize_workspace(root)
+    calls = []
+    answer = {
+        "understood": {
+            "location": "Los Angeles",
+            "term": "summer 2027",
+            "kind_of_opportunity": "internship",
+            "level": None,
+            "interests": ["hardware", "  "],
+            "other_wants": ["small teams", "no pure software"],
+        },
+        "queries": [
+            {"query": "hardware internship Los Angeles small company", "explores": False},
+            {"query": "email sam@example.invalid", "explores": False},
+            {"query": "", "explores": True},
+        ],
+        "question": None,
+    }
+
+    class Provider:
+        def __init__(self, _root):
+            pass
+
+        def status(self):
+            return {"chatgpt": False, "chatgpt_signed_in": False, "api_key": True}
+
+        def models(self, source):
+            return ["gpt-4o-mini"]
+
+        def respond(self, source, body):
+            calls.append(body)
+            text = json.dumps(answer)
+            return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+
+    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    evaluator = opportunity_evaluation.OpportunityEvaluator(root)
+    request = {
+        "request": "hands-on hardware near LA, small teams, write to sam@example.invalid",
+        "today": "2026-12-22",
+    }
+    result, meta = evaluator.understand(request)
+    (payload,) = calls
+    assert payload["text"]["format"]["name"] == "find_request" and payload["text"]["format"]["strict"] is True
+    assert "reasoning" not in payload and payload["max_output_tokens"] == 2000
+    content = payload["input"][0]["content"]
+    assert "sam@example.invalid" not in content and "small teams" in content
+    assert result["understood"]["interests"] == ["hardware"]
+    assert result["understood"]["other_wants"] == ["small teams", "no pure software"]
+    # Empty queries go; a query with private details comes back redacted, and the caller checks it again.
+    assert [row["query"] for row in result["queries"]][0] == "hardware internship Los Angeles small company"
+    assert all("sam@example.invalid" not in row["query"] for row in result["queries"])
+    assert len(result["queries"]) == 2 and result["question"] is None
+    assert meta["model"] == "gpt-4o-mini" and meta["input_tokens"] is None
