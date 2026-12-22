@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useReadyAssistantRuns } from "../assistantStore";
 import { useConversation } from "../conversation";
-import { effectiveLabel, useModelChoice } from "../modelChoice";
+import { footerLabel, refreshModelChoice, useModelChoice } from "../modelChoice";
 import { clearActivity, dismissToast, useNotifications, useSaveState } from "../notifications";
 import { useTrackedPreparations } from "../preparationStore";
 import { preparationLabel } from "../kit";
@@ -13,14 +13,20 @@ import { preparationLabel } from "../kit";
  * and never cover the Assistant; failures stay in Activity after they fade.
  */
 export default function StatusBar({ assistantOpen, onAssistant }: { assistantOpen?: boolean; onAssistant?: () => void }) {
-  const { view } = useModelChoice({ load: false });
+  // The footer loads the shared connection and model state itself, so it's right from launch on
+  // any page, and reads it again when the window comes back into focus.
+  const choice = useModelChoice();
+  useEffect(() => {
+    const again = () => void refreshModelChoice();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, []);
   const save = useSaveState();
   const { toasts, activity } = useNotifications();
   const preps = useTrackedPreparations();
   const ready = useReadyAssistantRuns();
   const { pending } = useConversation();
   const [open, setOpen] = useState(false);
-  const label = effectiveLabel(view);
   const running = preps.filter((item) => item.summary.status === "running").length + (pending ? 1 : 0);
   const items = [
     ...preps.map((item) => ({
@@ -59,7 +65,7 @@ export default function StatusBar({ assistantOpen, onAssistant }: { assistantOpe
         </section>
       )}
       <footer className="statusbar" aria-label="Status">
-        <span>{label ? `AI ${label}` : view?.problem ? "AI: choose a model" : "AI not connected"}</span>
+        <span>{footerLabel(choice)}</span>
         <span aria-live="polite">{save.state === "saving" ? "Saving…" : save.state === "saved" ? "Saved" : save.state === "failed" ? "Save failed" : ""}</span>
         <span className="statusbar-spacer" />
         <button type="button" className="btn btn-ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
