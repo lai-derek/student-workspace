@@ -335,3 +335,21 @@ from 6 to 14.
 Paraphrase recall is still well short of good: the right file comes first for only 1 of
 24 held-out paraphrases. One superseded question lost its first-place answer. Closing the
 rest of the gap likely needs the optional embedding search, which was not run here.
+
+## Find's review: one pass against two (2026-12-22)
+
+`packages/opportunity-discovery/scripts/measure_find_review.py` builds the exact payloads
+Find's review would send for synthetic roles with requirements of a typical posting's length,
+with no network and no model, and prints their size. Tokens are estimated as characters / 4.
+Cloud Linux:
+
+| Roles found | One pass (Stage 1) | Two passes (Stage 2) |
+| --- | --- | --- |
+| 100 | 1 call, reads 40: 51,200 chars (about 12,800 tokens) | 2 calls, skims 100 and reads 30: 50,917 chars (about 12,700 tokens) |
+| 300 | 1 call, reads 40: 51,200 chars (about 12,800 tokens) | 2 calls, skims 300 and reads 30: 75,335 chars (about 18,800 tokens) |
+
+The app's own work is about 1 ms either way. Two passes send about the same at 100 roles and
+about half again as much at 300, in exchange for every role being seen. The extra call adds
+one model round trip; how long that takes, and the output tokens, depend on the model and
+weren't measured (no live calls). The skim sends a row per role (`find_review.SKIM_COLUMNS`)
+instead of an object, which halved its size.

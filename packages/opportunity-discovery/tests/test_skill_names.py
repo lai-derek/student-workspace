@@ -42,7 +42,11 @@ class Reader:
 
     def __call__(self, payload):
         self.sent.append(payload)
-        return self.answers[len(self.sent) - 1], {"model": "fake-model", "input_tokens": 30, "output_tokens": 9}
+        return self.answers[len(self.sent) - 1], {
+            "model": "fake-model",
+            "input_tokens": 30,
+            "output_tokens": 9,
+        }
 
 
 def _skill(name, as_written, required=True):

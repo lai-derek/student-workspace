@@ -4,6 +4,21 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-22 (later): Stage 2
+
+Same environment, at the commit that added this section.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .` | 163 files already formatted |
+| `ruff check .` | All checks passed |
+| `mypy` | The same 7 Windows-only errors |
+| `python -m pytest` | 679 passed, 257 failed, 14 skipped |
+
+The 257 failures are the same list as before. New tests in `tests/test_opportunity_evaluation.py`:
+the skim, skills and follow-up calls are strict, sized for a reasoning model and redacted; the
+review can name companies worth emailing.
+
 ## 2026-12-22: Stage 1, AI-led Find and the launch fix
 
 Cloud Linux, Python 3.14, at the commit that added this section. Run from this folder.

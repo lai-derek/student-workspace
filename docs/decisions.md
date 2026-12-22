@@ -7,6 +7,51 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-22: Weekly saved searches may run Find without the student starting it
+
+**Problem.** The owner wants a search to keep looking every week. Until now Find, with its AI
+calls and web searches, ran only when the student started it; only collection and Home's
+evaluation ran on a schedule.
+
+**Options.** (1) A reminder to run the search by hand. (2) A weekly run the student turns on per
+search, fully automatic once on. (3) A schedule for every saved search.
+
+**Choice.** (2), as the owner chose. Off by default; each search has its own web search limit
+(30 calls unless changed) and counts once toward the daily AI limit. It runs from the scheduled
+collection run and, while the app is open, from an hourly check; no new scheduled task is
+registered. It shows only roles it hadn't found before and never saves, dismisses, applies or
+sends. The discovery `AGENTS.md` (hard rule 6) now allows exactly this and nothing broader.
+
+**How we'll know.** In the owner's Windows pass, a search turned on runs within the week, its
+result lists only new roles, and turning it off stops the next run.
+
+---
+
+## 2026-12-22: Find reads more, talks back and learns from choices
+
+**Problem.** Stage 1's review read at most 40 roles, so most of a large search never reached
+the AI; the student couldn't ask about a result; companies with no posting were buried under
+All results; skill counts used a fixed list of about 15 skills for one search; and the student's
+own choices never informed the next search.
+
+**Options.** For reading more: a larger single read (too many tokens), or two passes. For
+skills: a longer fixed list, or names read by AI and checked by the app. For choices: hidden
+learning, or a summary the student can see.
+
+**Choice.** Two passes: the AI skims a row per role for up to 300 and reads the 30 it picks;
+Stage 1's single pass stays as the fallback. Follow-ups answer from the results, choose again or
+search more within a Find's limits, and keep earlier results. The review may name up to three
+companies with no matching role as worth emailing, never as openings. Skill names come from the
+AI only when the quoted words are in the posting and not negated, are merged, and count across
+30 days with each role once. A summary of saves, dismissals with reasons and applications (90
+days, no notes) guides the review once there are three choices, never as a filter, and the
+student can correct or clear it. Each of these counts once toward the daily AI limit.
+
+**How we'll know.** The owner repeats the five searches and compares them with Stage 1: better
+matches for the stated wants, sensible follow-up answers, and no company shown as an opening.
+
+---
+
 ## 2026-12-22: Find is led by the AI; the app keeps four rules
 
 Replaces part of "2026-12-21: Find is one flow; the AI recommends, the app holds the facts".

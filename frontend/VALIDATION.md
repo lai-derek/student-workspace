@@ -3,6 +3,24 @@
 Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
 jsdom tests don't verify layout, theme or WebView2 behavior.
 
+## 2026-12-22 (later): Stage 2
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 36 files, 250 tests passed |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+New tests: `finder/FindStage2.test.tsx` (companies worth emailing and Add to Outreach; a
+follow-up with its reply and the earlier result one click away; saving a search, turning on its
+weekly run and seeing only new roles; reading, correcting and clearing learned choices; skills
+across recent searches with the roles behind each count).
+
+### Not verified (needs Windows)
+
+- The follow-up box, saved searches, companies and choices panels at 800×600 in light and dark
+  mode in WebView2.
+
 ## 2026-12-22: Stage 1, AI-led Find
 
 Run from `frontend/`.
