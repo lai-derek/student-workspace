@@ -161,3 +161,73 @@ it("keeps the role saved when the start fails, and offers Retry", async () => {
   // The retry didn't save the role a second time.
   await waitFor(() => expect(calls.filter((call) => call.url.endsWith("/finder/saved"))).toHaveLength(1));
 });
+
+it("shows the verdict above Matches, and each card's own facts and posting age beside the AI's sentence", async () => {
+  const fresh = { ...intern, facts: facts({ age_days: 3, posted: "2026-12-19" }) };
+  const old = result("opp_dddddddddddddddd", "Board Test Intern", { facts: facts({ age_days: 40, posted: "2026-11-12" }) });
+  const unknown = result("opp_eeeeeeeeeeeeeeee", "Lab Intern", { facts: facts({ age_days: null, first_seen: "2026-12-10" }) });
+  const review: Review = {
+    ...aiReview,
+    verdict: "Three strong fits, one posted this week. Most small LA companies here don't list summer roles yet.",
+    matches: [
+      { result_id: fresh.id, why: "Hands-on analog work.", uses: [] },
+      { result_id: old.id, why: "Board test work.", uses: [] },
+      { result_id: unknown.id, why: "Lab work.", uses: [] },
+    ],
+    also_consider: [],
+  };
+  stub({
+    "/finder/settings": () => settings,
+    "/finder/runs": () => done(review, [fresh, old, unknown]),
+    "/finder/runs/find_0123456789abcdef/applications": () => ({ links: {} }),
+    "/finder/runs/find_0123456789abcdef/skills": () => ({ run_id: "x", roles: 3, usable: 0, excluded: {}, skills: [], more: 0, note: null, scope: "" }),
+    "/finder/skills": () => [],
+  });
+  render(<MemoryRouter><FindPanel /></MemoryRouter>);
+  await start({ text: "hardware internships", filters });
+  const matches = await screen.findByRole("list", { name: "Matches" });
+  expect(screen.getByText(/Three strong fits, one posted this week/)).toBeTruthy();
+  expect(within(matches).getByText("Posted 3 days ago")).toBeTruthy();
+  expect(within(matches).getByText("Posted 40 days ago · over a month old")).toBeTruthy();
+  // An unknown date is never shown as old, and first seen is never shown as the posting date.
+  expect(within(matches).getByText("Posting date unknown · first seen 2026-12-10")).toBeTruthy();
+  // The app's own type, place, status and pay stay on the card next to the AI's words.
+  expect(within(matches).getAllByText(/Internship · \$34 per hour/).length).toBe(3);
+});
+
+it("shows the agreeing results under a line when the AI recommends nothing", async () => {
+  const review: Review = {
+    ...aiReview,
+    verdict: "Nothing here fits well yet.",
+    matches: [],
+    also_consider: [],
+    fallback: { line: "The AI didn't recommend any of these results. These agree with every part of your request:", matches: [{ result_id: intern.id, why: null, uses: [] }] },
+  };
+  const list = await showRun(review).catch(() => null);
+  expect(list).toBeNull(); // no AI matches list
+  expect(await screen.findByText(/The AI didn't recommend any of these results/)).toBeTruthy();
+  const agree = screen.getByRole("list", { name: "Agree with your request" });
+  expect(within(agree).getByText("Hardware Engineering Intern")).toBeTruthy();
+});
+
+it("dismisses with or without a reason, and a reason can be taken back", async () => {
+  const dismissed: unknown[] = [];
+  const matches = await showRun(aiReview, {
+    "/finder/dismiss": (body) => {
+      dismissed.push(body);
+      const { reason } = body as { reason?: string | null };
+      return { id: intern.id, dismissed: true, reason: reason ?? null };
+    },
+  });
+  const card = within(matches).getByText("Hardware Engineering Intern").closest("li")!;
+  fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+  expect(await within(card).findByText("Hidden from later searches.")).toBeTruthy();
+  expect(dismissed[0]).toEqual({ id: intern.id, dismissed: true }); // no reason needed
+  const reasons = within(card).getByRole("group", { name: "Why dismiss (optional)" });
+  fireEvent.click(within(reasons).getByRole("button", { name: "Too senior" }));
+  await waitFor(() => expect(within(reasons).getByRole("button", { name: "Too senior" }).getAttribute("aria-pressed")).toBe("true"));
+  expect(dismissed[1]).toEqual({ id: intern.id, dismissed: true, reason: "too-senior" });
+  fireEvent.click(within(reasons).getByRole("button", { name: "Clear reason" }));
+  await waitFor(() => expect(within(reasons).getByRole("button", { name: "Too senior" }).getAttribute("aria-pressed")).toBe("false"));
+  expect(dismissed[2]).toEqual({ id: intern.id, dismissed: true, reason: null });
+});
