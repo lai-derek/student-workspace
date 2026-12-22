@@ -102,7 +102,10 @@ def test_finds_companies_beyond_the_boards_and_verifies_only_official_openings(r
     assert role["pay"] is None and role["opening"] == "verified-opening"
     # The board role a search hit repeated is one result, and the gated site was never read.
     assert run["duplicates"] >= 1
-    assert sum(r["employer"] == "Example Circuits" for r in run["results"]) == 1
+    assert sum(r["employer"] == "Example Circuits" for r in run["results"] if r["kind"] == "role") == 1
+    # "Analog Hardware Intern - Example Circuits" names the employer second; the role isn't the company.
+    assert "Example Circuits" in {r["employer"] for r in run["results"] if r["kind"] == "company"}
+    assert "Analog Hardware Intern" not in {r["employer"] for r in run["results"]}
     assert all(
         "linkedin" not in str(body) or url == web_search.SEARCH_URL for url, _h, body in transport.sent
     )
@@ -256,6 +259,8 @@ def test_a_real_posting_with_its_own_link_stays_verified():
     (role,) = web_search.roles_on(page)
     assert role == {
         "title": "Analog Design Intern",
+        # The careers page doesn't name another employer for it.
+        "employer": None,
         "url": "https://boards.greenhouse.io/realposting/jobs/4000123",
         "page": "https://real-posting.invalid/careers",
         "evidence": "job-board",
