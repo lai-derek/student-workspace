@@ -18,7 +18,7 @@ from typing import Any
 
 from student_workspace.state import WorkspaceStateError, utc_now
 
-from . import find_flow, find_review, find_understand, finder, web_search
+from . import choices, find_flow, find_review, find_understand, finder, web_search
 from .find_facts import facts as compute_facts
 from .finder import Corpus, Filters, SearchRequest
 
@@ -174,7 +174,7 @@ def follow_up(
             status="ok",
             request=run.get("request_text") or "",
             follow_ups=[*(item["text"] for item in follow_ups), text],
-            recent_choices=run.get("recent_choices"),
+            recent_choices=choices.for_ai(root),
         )
         stored = decided.pop("stored", {})
         entry["calls"] += decided.get("calls") or 0

@@ -33,7 +33,7 @@ from typing import Any
 
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now
 
-from . import find_understand, finder, web_search
+from . import choices, find_understand, finder, web_search
 from .find_facts import facts as compute_facts
 from .find_review import NOTHING_LINE, Reviewer, annotate, left_out, review, without_ai
 from .finder import Corpus, Filters, SearchRequest
@@ -443,6 +443,7 @@ def run(
     if finder.cancelled(state["id"]):
         return _finish_cancelled(root, state, request.filters, ai, record_find_review)
     _say(state, "Reviewing what was found…", save)
+    guide = choices.for_ai(root) if status == "ok" else None
     try:
         state["review"] = decide(
             root,
@@ -454,11 +455,13 @@ def run(
             status=status,
             request=request.text,
             run_id=state["id"],
+            recent_choices=guide,
         )
     except Cancelled:
         ai["calls"] += 1
         return _finish_cancelled(root, state, request.filters, ai, record_find_review)
     stored = state["review"].pop("stored", {})
+    state["review"]["used_choices"] = bool(guide) and state["review"]["mode"] == "ai"
     if state["review"].get("calls"):
         ai["calls"] += state["review"]["calls"]
         tokens = state["review"].get("tokens") or {}

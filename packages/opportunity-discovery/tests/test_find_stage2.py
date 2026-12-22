@@ -266,3 +266,52 @@ def test_one_follow_up_at_a_time(root):  # noqa: F811
     with pytest.raises(Exception, match="still being answered"):
         find_follow_up.start(root, run["id"], "and remote ones")
     assert finder.read_run(root, run["id"])["status"] == "running"
+
+
+# ---------- 5.6 learning from choices ----------
+
+from opportunity_discovery import choices  # noqa: E402
+
+
+def test_the_choices_summary_guides_the_ai_and_can_be_read_corrected_and_cleared(root):  # noqa: F811
+    ai = FakeAI()
+    run = test_find_ai.find(root, ai)
+    roles = [result for result in run["results"] if result["kind"] == "role"]
+    assert choices.for_ai(root) is None  # too little history: nothing is sent
+    assert "recent_choices" not in ai.review_sent[-1]
+    finder.set_dismissed(root, roles[0]["id"], True, "too-senior")
+    finder.set_dismissed(root, "opp_" + "d" * 16, True)
+    current = choices.summary(root)
+    assert current["choices"] == 2 and not current["enough"]
+    finder.set_dismissed(root, "opp_" + "e" * 16, True, "too-far")
+    current = choices.summary(root)
+    assert current["enough"] and current["choices"] == 3
+    assert f"Dismissed as too senior (1): {roles[0]['title']}" in current["text"]
+    assert "Dismissed without a reason: 1." in current["text"]
+    # It guides the next review, which is told it's never a filter.
+    test_find_ai.find(root, ai)
+    assert ai.review_sent[-1]["recent_choices"] == current["text"]
+    # The student can put it in their own words, and clear it.
+    corrected = choices.correct(root, "I prefer small hardware teams; senior roles are out.")
+    assert (
+        corrected["edited"] and choices.for_ai(root) == "I prefer small hardware teams; senior roles are out."
+    )
+    cleared = choices.clear(root)
+    assert cleared["choices"] == 0 and not cleared["edited"] and choices.for_ai(root) is None
+    # Choices after clearing count again.
+    for index in range(3):
+        finder.set_dismissed(root, f"opp_{index + 1:016x}", True, "wrong-field")
+    assert choices.summary(root)["choices"] == 3
+
+
+def test_the_choices_summary_never_holds_private_notes(root):  # noqa: F811
+    from student_workspace.applications import start_application
+
+    start_application(
+        root, title="Hardware Intern at Synthetic Labs", note="My private note about the recruiter"
+    )
+    for index in range(2):
+        finder.set_dismissed(root, f"opp_{index + 1:016x}", True, "too-old")
+    text = choices.summary(root)["text"]
+    assert "Applied or applying (1): Hardware Intern at Synthetic Labs" in text
+    assert "private note" not in text

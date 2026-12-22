@@ -42,6 +42,10 @@ class FollowUpBody(Body):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class ChoicesBody(Body):
+    text: Annotated[str, StringConstraints(max_length=1500)] = ""
+
+
 class SettingsBody(Body):
     external_search: bool
 
@@ -307,6 +311,25 @@ def router(root: Path) -> APIRouter:
     @api.get("/runs/{run_id}/skills")
     def run_skills(run_id: str) -> dict[str, Any]:
         return skills.for_run(root, run_id)
+
+    @api.get("/choices")
+    def get_choices() -> dict[str, Any]:
+        """The summary of recent choices that guides the AI, as it's sent."""
+        from . import choices
+
+        return choices.summary(root)
+
+    @api.post("/choices")
+    def correct_choices(body: ChoicesBody) -> dict[str, Any]:
+        from . import choices
+
+        return choices.correct(root, body.text)
+
+    @api.post("/choices/clear")
+    def clear_choices() -> dict[str, Any]:
+        from . import choices
+
+        return choices.clear(root)
 
     @api.get("/skills/recent")
     def recent_skills() -> dict[str, Any]:
