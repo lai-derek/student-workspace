@@ -53,7 +53,18 @@ def launch(tmp_path):
         }
     finally:
         status.shutdown()
-        process.kill()
+        status.server_close()
+        # Stop the server as the shell does, by closing its stdin, so it shuts down cleanly and
+        # leaves nothing running for the tests after it; kill it only if it doesn't stop.
+        try:
+            if process.stdin:
+                process.stdin.close()
+            process.wait(timeout=40)
+        except Exception:  # noqa: BLE001 - killed below either way
+            pass
+        finally:
+            process.kill()
+            process.wait(timeout=10)
 
 
 def _page(playwright, channel):
