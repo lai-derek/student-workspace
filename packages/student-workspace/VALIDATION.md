@@ -4,6 +4,33 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-22: Stage 1, AI-led Find and the launch fix
+
+Cloud Linux, Python 3.14, at the commit that added this section. Run from this folder.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .` | 163 files already formatted |
+| `ruff check .` | All checks passed |
+| `mypy` | The same 7 Windows-only errors |
+| `python -m pytest` | 677 passed, 257 failed, 14 skipped |
+
+The 257 failures are the same list as before (the 255 Linux-only failures on 7bfff40 and the 2
+Chrome-only tests in `tests/test_checkbox_groups.py`); none is new and none is in the changed
+files. The 4 new skips are `tests/test_desktop_launch.py`, which runs only on Windows.
+
+New or changed tests: `tests/test_desktop_launch.py` (the launch address opened as the shell
+opens it gives the app; opened from a script in a `tauri.localhost` page gives 401; Chrome and
+Edge) and `tests/test_opportunity_evaluation.py` (reading a request is one strict call and its answer
+is cleaned; the review returns a verdict; a reasoning model gets `reasoning.effort` and the
+larger budget, a model without reasoning gets the smaller budget and no effort setting).
+
+### Not verified
+
+- `tests/test_desktop_launch.py` on Windows: it runs in Windows CI (see the PR's checks).
+- Whether the ChatGPT-plan connection accepts `reasoning.effort` and the larger
+  `max_output_tokens`; only the fake provider was used. No live OpenAI call was made.
+
 ## 2026-12-21 (later): follow-ups on the same branch
 
 Same environment, at the commit that added this section (after 1272d65).
