@@ -43,8 +43,9 @@ with its own patterns and writes standard searches, and a line says which happen
 
 The AI receives, after the private-details filter: your request as you typed it, your
 profile's interests, major, year and graduation month, your screening preferences, the titles
-and résumé bullets of your library projects, the skills on your profile or résumé, and the
-public text and facts of the postings found. It never receives your name, email, phone, address or links,
+and résumé bullets of your library projects, the skills on your profile or résumé, the
+summary of your recent choices (see below), your follow-ups, and the public text and facts of
+the postings found. It never receives your name, email, phone, address or links,
 your full résumé, private or entry notes, or anything you marked never-held, and a request
 that would carry them isn't sent.
 
@@ -52,9 +53,11 @@ that would carry them isn't sent.
 
 Find searches what's collected (roles that don't share a word with your request are kept for
 the review too, up to 150) and, when web search is set up, the web. When AI is connected, the
-AI then reviews up to 40 roles as an advisor would. About 10 of those places are kept for
-exploration results and roles that matched no keyword, and the sources take turns, so one
-board can't fill the pool. You get:
+AI then reviews in two passes, as an advisor would: it skims a short line for each of up to
+300 roles (title, employer, place, how old the posting is, type) and chooses up to 30 to read
+in full, then reads those. With 30 roles or fewer it reads them all. If the skim fails, the
+review reads the top 40 instead, with about 10 places kept for exploration results and roles
+that matched no keyword, and the sources taking turns. You get:
 
 - **A verdict**: one or two sentences on how this search went for you, such as "Two strong
   fits, both small teams in LA; most other roles were new-grad."
@@ -62,6 +65,9 @@ board can't fill the pool. You get:
   which of your experience applies. About 10 show, then **Show more**.
 - **Also worth a look**: up to three picks for another reason, such as higher pay in another
   field or a strong fit in another place, each labeled with the angle and its trade-off.
+- **Companies worth emailing**: up to three companies that list no matching role but fit your
+  request well enough for a short email, each with why and **Add to Outreach**. They're never
+  shown as openings, and nothing is sent.
 - **All N results**, collapsed: everything found, with how many were left out and why.
 
 The app holds the AI's picks to four rules: a pick must be a role this run gathered; a role
@@ -83,6 +89,35 @@ Without AI (not connected, turned off in Settings, or the day's limit used), the
 the roles whose facts agree with every part of your description, there's no "also worth a
 look", and the verdict line counts what was found. The result says why, and warns when AI
 isn't available right now.
+
+### Follow-ups
+
+Under the result, ask about it: "more like the second one", "smaller companies", "why not this
+one?". The AI answers from the results shown and, when it helps, chooses the picks again or
+writes more searches. More searches run within a Find's limits and are checked for private
+details like any other. The new result replaces the one shown, and **Earlier results** opens
+every earlier one. Each follow-up counts once toward the daily AI limit. Without AI, a
+follow-up says so and changes nothing. A search takes up to 10 follow-ups.
+
+### What Find learns from your choices
+
+**What Find learned from your choices** shows a short summary of the roles you saved,
+dismissed (with the reason you chose) and applied to in the last 90 days, by title and
+employer. The app writes it, with no AI; notes are never part of it. It's sent with the review
+once there are three choices, to guide the AI, and never hides a role. **Correct it** puts it
+in your own words, **Use the app's summary** goes back, and **Clear** forgets every choice made
+until then.
+
+### Saved searches
+
+**Save this search** keeps the request and its fields. Under **Saved searches**, each one has
+**Run weekly**, off until you turn it on. Once on, it runs the same Find about once a week by
+itself: from the scheduled collection run when daily collection is on, and while the app is
+open. Each weekly run has its own limit on web search calls (30 unless you change it, 1 to 100)
+and counts once toward the daily AI limit, which it respects like any Find. Its result shows
+only roles the search hadn't found before, with the date of the run; everything is still under
+All results. A weekly run never saves, applies, dismisses or sends anything. Turning it off
+stops it at once.
 
 ### Posting dates
 
@@ -173,6 +208,14 @@ whether you qualify. There is no match percentage.
 
 After a search, **Skills in these results** shows up to three skills that recur in the
 roles it found, each as a count with its denominator, such as "Python · 4 of 6 roles".
+**Recent searches** counts across your searches of the last 30 days instead, each role once
+however many searches found it.
+
+With AI connected, the AI reads which skills each new posting's requirements name, in the
+same Find. The app keeps a skill only when the words the AI quotes are in that posting's
+requirements and not negated, takes required or preferred from the posting's own line, and
+merges names ("cpp" is C++; two spellings of one skill count as one). A posting is read once
+while its text is unchanged. Roles the AI hasn't read use a fixed list of about 15 skills.
 Only roles whose own posting states requirements are counted; the panel says how many
 roles were left out and why (companies without a posting, closed, from an earlier read,
 duplicates, no stated requirements). A skill counts once per role, required wins over
@@ -186,7 +229,7 @@ narrows the list to those roles. **Track skill** adds it to **Skills to explore*
 list that keeps the roles that motivated each skill. Tracking a skill twice adds new roles,
 not a second copy; a posting that expires stays listed; removing a skill keeps its roles.
 A tracked skill never counts as experience and never changes ranking, your profile or a
-résumé. Counting uses no AI and sends nothing anywhere.
+résumé. Counting happens in your workspace; only the posting text goes to the AI.
 
 ## Saving
 
