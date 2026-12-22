@@ -38,6 +38,10 @@ class RunBody(Body):
     client_key: Annotated[str, StringConstraints(max_length=64)] = ""
 
 
+class FollowUpBody(Body):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class SettingsBody(Body):
     external_search: bool
 
@@ -224,6 +228,48 @@ def router(root: Path) -> APIRouter:
     def run_applications(run_id: str) -> dict[str, Any]:
         """For each role in the run: whether it's saved, and the application started for it, if any."""
         return {"links": applications_for(root, finder.read_run(root, run_id))}
+
+    @api.post("/runs/{run_id}/follow-up")
+    def follow_up(run_id: str, body: FollowUpBody) -> dict[str, Any]:
+        """Accept a follow-up on a finished search; the answer and any new result arrive in the run."""
+        from . import find_follow_up
+        from .fit import approved_projects
+
+        run = find_follow_up.start(root, run_id, body.text)
+
+        def answer() -> None:
+            try:
+                find_follow_up.follow_up(
+                    root,
+                    run_id,
+                    body.text,
+                    profile=_profile(root),
+                    projects=approved_projects(root),
+                    reader=web_search.safe_reader(root),
+                    pending=True,
+                )
+            except Exception:  # noqa: BLE001 - the run says the follow-up failed; its results stay
+                current = finder.read_run(root, run_id)
+                pending = current.pop("follow_up_pending", None) or {}
+                current["status"] = pending.get("status") or "done"
+                current.setdefault("follow_ups", []).append(
+                    {
+                        "text": pending.get("text") or body.text,
+                        "at": pending.get("at"),
+                        "reply": "Something went wrong answering this. The results above haven't changed.",
+                        "action": "failed",
+                    }
+                )
+                finder.write_run(root, current)
+
+        threading.Thread(target=answer, name="finder-follow-up-" + run_id, daemon=True).start()
+        return run
+
+    @api.get("/runs/{run_id}/rounds/{index}")
+    def run_round(run_id: str, index: int) -> dict[str, Any]:
+        from . import find_follow_up
+
+        return find_follow_up.show_round(root, run_id, index)
 
     @api.post("/runs/{run_id}/cancel")
     def cancel(run_id: str) -> dict[str, Any]:
