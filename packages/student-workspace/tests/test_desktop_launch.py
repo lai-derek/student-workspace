@@ -79,7 +79,7 @@ def test_the_shell_started_move_from_the_status_page_opens_the_app(launch, chann
                 page.goto(launch["launch"])
             assert arrived.value.status == 200
             assert page.url == launch["home"]
-            assert "Open Student Workspace from the Start menu" not in page.content()
+            assert "Open Student Workspace from the Start menu" not in arrived.value.text()
         finally:
             browser.close()
 
@@ -94,7 +94,7 @@ def test_a_script_started_move_from_the_status_page_is_refused(launch, channel):
             with page.expect_response(launch["home"]) as arrived:
                 page.evaluate(f"window.location.replace({json.dumps(launch['launch'])})")
             assert arrived.value.status == 401
-            page.wait_for_load_state()
-            assert "Open Student Workspace from the Start menu" in page.content()
+            # The 401 page's own text; the page may still be loading it.
+            assert "Open Student Workspace from the Start menu" in arrived.value.text()
         finally:
             browser.close()
