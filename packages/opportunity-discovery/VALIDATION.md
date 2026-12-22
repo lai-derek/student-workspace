@@ -4,6 +4,38 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-22 (later): Stage 2, built without the owner's Stage 1 search notes
+
+Cloud Linux, Python 3.14, at the commit that added this section. Fake model and fake search
+only; no live OpenAI or Exa call was made.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests scripts/demo_workspace.py scripts/measure_find_review.py` | 146 files already formatted |
+| `ruff check` (same paths) | All checks passed |
+| `mypy` | The same 1 Windows-only error |
+| `python -m pytest -m "not live"` | 842 passed, 2 skipped (was 820) |
+| `opdisc audit .` | 254 publication-candidate files, 0 errors, 0 warnings |
+| `python scripts/measure_find_review.py` | 300 roles: one pass 51,200 chars, two passes 75,335 chars; 100 roles: 51,200 and 50,917 (see docs/benchmarks.md) |
+
+New tests: `tests/test_find_stage2.py` (19): the skim sees short rows only and the read gets its
+picks first, unknown and repeated ids ignored; 30 roles or fewer skip the skim; a failed skim or
+a reviewer without one keeps one pass; the skim sees at most 300; companies worth emailing come
+only from companies without a listed role, at most three, never a role; follow-ups answered from
+the results, choosing again with the earlier result kept, searching more with a private search
+left out, saying so without AI, one at a time; the choices summary guides the review only with
+enough history, never holds notes, and can be corrected and cleared; a saved search runs weekly
+only when turned on, with its own web limit, shows only new roles, respects the daily AI limit,
+and never saves, dismisses or applies. `tests/test_skill_names.py` (3): only skills in the
+posting's own words are kept and names merged; counts use the AI's names and fall back to the
+fixed list; recent searches count each role once.
+
+### Not verified
+
+- Any of this with a live model or live Exa: the skim's picks, follow-up answers, company picks
+  and skill names on real postings, and how long two passes take.
+- A weekly run from the Windows Task Scheduler (`run.ps1`) on a real machine.
+
 ## 2026-12-22: Stage 1, AI-led Find
 
 Cloud Linux, Python 3.14, at the commit that added this section. Fake model and fake search
