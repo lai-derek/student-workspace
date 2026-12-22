@@ -272,12 +272,6 @@ fn show_status(app: &AppHandle, title: &str, detail: &str, lines: &[String], log
     }
 }
 
-/// A script that loads `url` in place of the current page, leaving no history entry behind it.
-fn replace_location_script(url: &str) -> String {
-    let quoted = serde_json::to_string(url).expect("a string always serializes");
-    format!("window.location.replace({quoted});")
-}
-
 fn encode_component(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
@@ -337,11 +331,11 @@ fn open_workspace(app: &AppHandle, mut workspace: Option<PathBuf>, _exclusive: &
                 let url = Url::parse(&server.launch_url()).expect("the launch address is valid");
                 *shell.server.lock().unwrap() = Some(server);
                 if let Some(window) = app.get_webview_window(WINDOW) {
-                    // Replace the status page in the window's history, so Back can't return to
-                    // "Opening your workspace…". Navigating is the fallback if the script can't run.
-                    if window.eval(replace_location_script(url.as_str())).is_err() {
-                        let _ = window.navigate(url);
-                    }
+                    // A navigation the shell starts, not a script in the status page: the status
+                    // page is another site (tauri.localhost), so a page-started move would arrive
+                    // without the session's SameSite=Strict cookie and the app would answer 401.
+                    // The app page keeps Back from returning to the status page (backGuard.ts).
+                    let _ = window.navigate(url);
                 }
                 return;
             }
@@ -693,15 +687,6 @@ fn check_for_updates(app: &AppHandle, asked: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_app_replaces_the_status_page_in_history() {
-        let script = replace_location_script("http://127.0.0.1:5123/launch?token=a\"b");
-        assert_eq!(
-            script,
-            "window.location.replace(\"http://127.0.0.1:5123/launch?token=a\\\"b\");"
-        );
-    }
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
