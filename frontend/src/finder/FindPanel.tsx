@@ -600,6 +600,7 @@ function ResultCard({ result, match, also, starter, runId }: {
           {location}
           {" · "}
           {openingLabels[result.opening]}
+          {result.board && ` · via ${result.board}`}
           {facts && role && ` · ${roleTypeLabels[facts.role_type]}`}
           {facts?.pay && ` · ${facts.pay}`}
         </span>

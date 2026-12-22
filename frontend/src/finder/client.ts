@@ -103,6 +103,8 @@ export interface Result {
   first_seen?: string | null;
   facts?: Facts;
   disagrees?: string[];
+  /** The hiring board the posting is on, when it's on one. A source, never the employer. */
+  board?: string | null;
 }
 
 export type RoleType = "intern" | "co-op" | "new-grad" | "entry-level" | "experienced" | "unknown" | "company";
