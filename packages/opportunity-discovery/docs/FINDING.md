@@ -14,56 +14,101 @@ the existing filters and adding a posting work as before, without AI.
 
 ## Fields
 
-Write what you're looking for, such as "beginner internship I fit the profile for", and press
-**Find**. The app reads it into a few fields, shown as chips you can correct, each labeled
-with where it came from:
+Write what you're looking for, such as "beginner internship I fit the profile for, small
+hardware teams in LA", and press **Find**. Before the first Find that would send your request
+to AI, the panel shows **What Find sends to AI**; the app records that you've seen it for this
+workspace, and until then Find reads the request with simple patterns and says so.
 
-- **Location**: a place you named wins. Otherwise the first region in your opportunity
-  profile is used and labeled as such. Your home town is never assumed.
-- **Term**: "this summer" and similar phrases are resolved to a season and year, and the
-  app says how it read them.
-- **Interests**: the words you name, or your profile's interest keywords when you ask for
-  "my interests", "roles I fit", "for me", "what I'm qualified for" or "based on my
-  background". These are the words web search would receive.
-- **Type** and **Beginner level**: "internship", "co-op" and similar set the type;
-  "beginner", "entry level" and "first internship" set the level.
+With AI connected, the AI reads the whole request, including phrases the app's patterns can't
+read such as "small teams" or "hands-on hardware", and writes the searches. What it read shows
+as chips you can correct:
 
-When the place is a whole state or a broad region, Find asks one question instead, such as
-"Los Angeles area, San Diego, the Bay Area, or anywhere in California?". Correct the
-Location chip or the request and press Find again. Changing a chip and pressing Find again
-searches the chips as they are.
+- **Location**, **Term**, **Type**, **Level** and **Interests**, each labeled **read by AI** or
+  **set by you**.
+- **Also wants**: anything else the request asks for, such as smaller companies or hands-on
+  work, which the review takes into account.
+
+Change a chip and it stays **set by you** for later Finds; its **Reset** button ("Let the AI
+read … again") hands it back to the AI. A place you named wins; otherwise the first region in
+your opportunity profile is used and labeled as such, and your home town is never assumed. A
+whole state or broad region is searched as it is, not turned into a question. When the request
+leaves something the search can't do without, Find asks one short question and waits; an
+answer or a changed chip lets it go on. The same question isn't asked again for a day.
+
+The AI writes up to 8 searches, each labeled with what it explores (the request itself, the
+same kind of role in another field, the same field over a wider area). Each search is checked
+for private details before it's used, and one that fails the check is left out with a line
+saying how many were. Without AI, or when the AI can't read the request, the app reads it
+with its own patterns and writes standard searches, and a line says which happened.
+
+The AI receives, after the private-details filter: your request as you typed it, your
+profile's interests, major, year and graduation month, your screening preferences, the titles
+and résumé bullets of your library projects, the skills on your profile or résumé, and the
+public text and facts of the postings found. It never receives your name, email, phone, address or links,
+your full résumé, private or entry notes, or anything you marked never-held, and a request
+that would carry them isn't sent.
 
 ## The result
 
-Find searches what's collected and, when web search is set up, the web, plus about two
-exploration searches: the same kind of role in the same area in any field, and the same field
-over a wider area. Then, when AI is connected, the AI reviews what was found as an advisor
-would, and you get:
+Find searches what's collected (roles that don't share a word with your request are kept for
+the review too, up to 150) and, when web search is set up, the web. When AI is connected, the
+AI then reviews up to 40 roles as an advisor would. About 10 of those places are kept for
+exploration results and roles that matched no keyword, and the sources take turns, so one
+board can't fill the pool. You get:
 
-- **Matches**: every role it judges you fit for your description, best first, each with why
-  and which of your experience applies. About 10 show, then **Show more**.
+- **A verdict**: one or two sentences on how this search went for you, such as "Two strong
+  fits, both small teams in LA; most other roles were new-grad."
+- **Matches**: every role it judges you fit for your request, best first, each with why and
+  which of your experience applies. About 10 show, then **Show more**.
 - **Also worth a look**: up to three picks for another reason, such as higher pay in another
   field or a strong fit in another place, each labeled with the angle and its trade-off.
-  Exploration results can only appear here.
 - **All N results**, collapsed: everything found, with how many were left out and why.
 
-The review is the AI's judgment, but the app checks it against facts it computes for every
-role: its type (internship, co-op, new grad, entry level, experienced), field, its own stated
-place and metro area, stated pay, opening state and the experience that supports it. A closed
-listing is never recommended, a new-grad or full-time role never appears among the matches
-for an internship search, and pay, place and status are never stated differently from the
-facts. The model never receives your name, contact details, full résumé, your own words or
-private notes. One review counts as one call toward the daily AI limit in Workspace →
-Settings, which Find shares with Home's automatic evaluation.
+The app holds the AI's picks to four rules: a pick must be a role this run gathered; a role
+appears once; a closed listing is never recommended; and for an internship or co-op request,
+a role that's clearly for new graduates, senior or experienced people is never a match (it
+can appear under Also worth a look). Everything else, including fit, field, place, pay and
+the angle of each pick, is the AI's judgment from the posting's own text and facts. The model
+never receives the details listed under Fields.
+
+The review gets enough room and time to think (up to 3 minutes; Cancel stops waiting at once
+and keeps what was found). If its answer can't be read, or none of its picks passes the four
+rules, it's asked once more; if that fails too, the first answer is kept. When it recommends
+nothing, the result says so and lists the roles that agree with every part of your request
+under "Agree with your request". One Find counts once toward the daily AI limit in Workspace →
+Settings, though it makes two or three AI calls; Find shares that limit with Home's automatic
+evaluation.
 
 Without AI (not connected, turned off in Settings, or the day's limit used), the matches are
-the roles whose facts agree with every part of your description, and there's no "also worth
-a look". The result says why, and warns when AI isn't available right now.
+the roles whose facts agree with every part of your description, there's no "also worth a
+look", and the verdict line counts what was found. The result says why, and warns when AI
+isn't available right now.
+
+### Posting dates
+
+Each role card shows when it was posted, such as "Posted 3 days ago", when the date can be
+trusted: the posting's own text states it ("Posted Dec 12", "Posted 5 days ago", a
+`datePosted` field), or the board reports it reliably (Ashby and SmartRecruiters). Otherwise
+the card says "Posting date unknown" and when the app first saw it. A posting over a month
+old is marked as such. In the app's own order, used without AI and for All results, a
+posting from the last week ranks higher and one over a month old ranks lower, alongside how
+well your experience supports it; the AI is told each role's age.
+
+### Places
+
+A California metro area matches only roles in that metro, remote roles, and roles that name
+the matching part of the state ("Southern California"). A place in another state never
+matches: "Portland, OR" isn't Los Angeles, and "La Jolla" isn't "LA".
 
 Each card has **Start application** (or **Open application** when one exists), **Save**,
 **Dismiss** and **Details**. Start application saves the role first if needed, asks which
 folder if the usual one is taken, and opens the application. If saving works but starting
 doesn't, the role stays saved and the error offers Retry.
+
+**Dismiss** can take an optional reason: Too senior, Wrong field, Too far, Not interested in
+the company, Too old or Other. The reason is kept with the dismissal in this workspace and
+**Clear reason** removes it; restoring the role drops it. Reasons are stored only for now and
+don't change later searches.
 
 If nothing comes back, the app says what it searched and what it left out (closed,
 another place, another term, dismissed).
@@ -81,11 +126,11 @@ it from the next search, with no restart. **Test** checks it with one generic se
 overrides a saved key. That page explains once what web search sends; Find doesn't ask
 again before each search, and its progress line shows each query as it's sent.
 
-Only generic queries are sent: your approved interest words, the kind of work and a coarse
-place. Your name, contact details, address, résumé, projects and your own words are never
-sent, and every request is checked for them first; a request that would carry them is not
-sent. Defaults: up to 6 searches from your description plus 2 exploration searches (8 at
-most) of 10 results each, up to 40 candidate companies, 10 companies read, 6 pages each,
+Exa gets only the searches: with AI connected, short searches the AI writes from your
+request; without AI, searches the app builds from the fields. Exa never gets your request,
+your name, contact details, address, résumé or projects, and every search is checked for
+private details first; one that would carry them is left out. When every search is left
+out, web search is marked blocked and local results stay. Defaults: up to 8 searches of 10 results each, up to 40 candidate companies, 10 companies read, 6 pages each,
 100 calls. The hard ceilings are 15 searches, 100 candidates, 25 companies,
 10 pages each and 250 calls. Cancel stops the run and keeps what it found.
 

@@ -22,6 +22,8 @@ the case that must not come back).
 | `cargo clippy`, `cargo test` | Not run here (no WebKitGTK on the cloud Linux machine); CI's desktop job runs them |
 | `pytest tests/test_desktop_launch.py` | 4 skipped on Linux; runs in Windows CI |
 
+The Windows CI result for `tests/test_desktop_launch.py` is in PR 43's checks.
+
 ### Not verified (needs Windows)
 
 - The real window: a development shell with an isolated `LOCALAPPDATA` opening a demo workspace,

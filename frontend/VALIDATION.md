@@ -3,6 +3,27 @@
 Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
 jsdom tests don't verify layout, theme or WebView2 behavior.
 
+## 2026-12-22: Stage 1, AI-led Find
+
+Run from `frontend/`.
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 35 files, 245 tests passed |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+New or changed tests: `finder/FindPanel.test.tsx` (the notice above Find, chips labeled read by
+AI or set by you with Reset, Also wants, the question, the verdict, the "Agree with your
+request" fallback) and `finder/FindResult.test.tsx` (posting age and the over-a-month mark,
+"Posting date unknown" with first seen, dismiss with and without a reason, Clear reason).
+`pages/Home.test.tsx`: the pause test holds progress at "pausing" before it shows paused, which
+fixes a timing failure seen on Windows CI.
+
+### Not verified (needs Windows)
+
+- The Find panel, chips and dismiss reasons at 800×600 in light and dark mode in WebView2.
+
 ## 2026-12-21 (later): follow-ups on the same branch
 
 | Command | Result |
