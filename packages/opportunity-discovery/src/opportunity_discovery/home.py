@@ -42,6 +42,7 @@ from .discovery import (
 )
 from .extraction import reliable_pay, work_summary
 from .home_settings import Window, settings
+from .posting_dates import trusted_posted_date
 
 WINDOW_HOURS = {"visit": 72, "24h": 24, "3d": 72, "7d": 168}
 CLOSED = {"closed", "future-cycle", "notification-only", "anticipated"}
@@ -242,10 +243,7 @@ def shortlist(
         urgency = bool(deadline and deadline["date"] <= (today + timedelta(days=1)).isoformat())
         age = (now - freshness).total_seconds() / 3600
         score = fit_score + 25 * watched + max(0.0, 18 - age / 7)
-        posted = _day(candidate.get("posted_date"))
-        # Older exports used Greenhouse's updated_at as posted_date.
-        if candidate.get("provider") not in {"ashby", "smartrecruiters"} or (posted and posted > today):
-            posted = None
+        posted = trusted_posted_date(candidate, today)
         assessment, assessment_state, assessment_tier = _assessment_info(candidate, profile, ledger, now)
         results.append(
             {
