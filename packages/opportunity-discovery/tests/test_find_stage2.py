@@ -164,3 +164,105 @@ def test_without_ai_no_company_is_named():
 def test_a_role_is_never_a_company_to_email(roles):
     candidates = [*_roles(roles), _company("org_" + "1" * 16, opening="unknown")]
     assert all(result["kind"] == "company" for result in find_review.email_candidates(candidates))
+
+
+# ---------- 5.2 follow-up messages ----------
+
+from opportunity_discovery import auto_evaluation, find_follow_up, finder  # noqa: E402
+from tests import test_find_ai  # noqa: E402
+from tests.test_find_ai import FakeAI  # noqa: E402
+from tests.test_find_flow import Web, root  # noqa: E402, F401
+
+
+def _pick_first(evidence):
+    first = evidence["candidates"][0]["result_id"]
+    return {
+        "verdict": "One fits.",
+        "matches": [{"result_id": first, "why": "Fit.", "uses": []}],
+        "also_consider": [],
+    }
+
+
+class Conversing(FakeAI):
+    def __init__(self, replies, **kwargs):
+        super().__init__(reviews=[_pick_first], **kwargs)
+        self.replies = replies
+        self.followed: list[dict] = []
+
+    def follow_up(self, conversation):
+        self.followed.append(conversation)
+        return self.replies[len(self.followed) - 1], {
+            "model": "fake-model",
+            "input_tokens": 5,
+            "output_tokens": 2,
+        }
+
+
+def _day_count(root):  # noqa: F811
+    days = auto_evaluation.find_reviews(root)["days"]
+    return sum(days.values())
+
+
+def test_a_follow_up_answered_from_the_results_changes_nothing_else(root):  # noqa: F811
+    ai = Conversing([{"reply": "It's a small lab in Torrance.", "action": "answer", "queries": []}])
+    run = test_find_ai.find(root, ai)
+    before, counted = run["review"], _day_count(root)
+    run = find_follow_up.follow_up(root, run["id"], "why not the second one?", reviewer=ai, transport=Web())
+    (conversation,) = ai.followed
+    assert conversation["follow_ups"] == ["why not the second one?"]
+    assert conversation["shown"][0]["number"] == 1 and conversation["shown"][0]["why"] == "Fit."
+    assert conversation["columns"] == list(find_review.SKIM_COLUMNS)
+    assert run["follow_ups"][-1]["reply"] == "It's a small lab in Torrance."
+    assert run["review"] == before and not run.get("rounds") and run["status"] in {"done", "partial"}
+    assert _day_count(root) == counted + 1  # a follow-up counts once
+
+
+def test_a_follow_up_can_choose_again_and_the_earlier_result_stays_reachable(root):  # noqa: F811
+    ai = Conversing([{"reply": "Choosing smaller companies.", "action": "review", "queries": []}])
+    run = test_find_ai.find(root, ai)
+    first = run["review"]
+    run = find_follow_up.follow_up(root, run["id"], "smaller companies", reviewer=ai, transport=Web())
+    assert ai.review_sent[-1]["follow_ups"] == ["smaller companies"]
+    assert run["rounds"][0]["review"]["matches"] == first["matches"]
+    assert find_follow_up.show_round(root, run["id"], 0)["label"] == run["request_text"]
+    assert run["follow_ups"][-1]["round"] == 1 and run["review"]["mode"] == "ai"
+
+
+def test_a_follow_up_can_search_more_within_the_limits_and_never_sends_private_details(root):  # noqa: F811
+    web = Web()
+    ai = Conversing(
+        [
+            {
+                "reply": "Searching for more like it.",
+                "action": "search",
+                "queries": ["analog test labs Torrance internship", "Avery Example hardware internship"],
+            }
+        ]
+    )
+    run = test_find_ai.find(root, ai, web=web)
+    sent_before = len(web.sent)
+    run = find_follow_up.follow_up(root, run["id"], "more like the first one", reviewer=ai, transport=web)
+    queries = [body["query"] for body in web.sent[sent_before:] if "query" in body]
+    assert queries == ["analog test labs Torrance internship"]
+    assert (
+        run["follow_ups"][-1]["searches"]["sent"] == 1 and run["follow_ups"][-1]["searches"]["left_out"] == 1
+    )
+    assert len(run["rounds"]) == 1
+
+
+def test_without_ai_a_follow_up_says_so_and_changes_nothing(root):  # noqa: F811
+    run = test_find_ai.find(root, FakeAI())
+    off = Conversing([], available=False)
+    run = find_follow_up.follow_up(root, run["id"], "smaller companies", reviewer=off, transport=Web())
+    assert (
+        run["follow_ups"][-1]["action"] == "none" and "AI isn't connected" in run["follow_ups"][-1]["reply"]
+    )
+    assert off.followed == []
+
+
+def test_one_follow_up_at_a_time(root):  # noqa: F811
+    run = test_find_ai.find(root, FakeAI())
+    find_follow_up.start(root, run["id"], "smaller companies")
+    with pytest.raises(Exception, match="still being answered"):
+        find_follow_up.start(root, run["id"], "and remote ones")
+    assert finder.read_run(root, run["id"])["status"] == "running"
