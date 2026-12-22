@@ -46,3 +46,37 @@ def test_interpret_start_poll_and_repeat(tmp_path, monkeypatch):
     assert app.get(f"/finder/runs/{run['id']}/applications") == {"links": {}}
     assert app.get("/finder/saved") == [] and app.get("/finder/projects") == []
     app.post("/finder/dismiss", {"id": "../x"}, status=400)
+
+
+def test_dismissing_works_with_and_without_a_reason_and_old_dismissals_still_load(tmp_path):
+    from student_workspace.state import atomic_json
+
+    from opportunity_discovery import finder
+
+    root = make_workspace(tmp_path)
+    app = Section(root)
+    # A dismissal saved before reasons existed.
+    old = "opp_" + "0" * 16
+    atomic_json(
+        finder._file(root, "decisions.json", create=True),
+        {"dismissed": {old: "2026-11-01T00:00:00Z"}, "surfaced": {}},
+    )
+    assert old in finder.decisions(root)["dismissed"]
+
+    plain = "opp_" + "1" * 16
+    assert app.post("/finder/dismiss", {"id": plain}) == {"id": plain, "dismissed": True, "reason": None}
+    reasoned = "opp_" + "2" * 16
+    assert app.post("/finder/dismiss", {"id": reasoned, "reason": "too-senior"})["reason"] == "too-senior"
+    # Choosing a reason after dismissing, changing it, and taking it back.
+    assert app.post("/finder/dismiss", {"id": plain, "reason": "too-far"})["reason"] == "too-far"
+    assert app.post("/finder/dismiss", {"id": plain, "reason": None})["reason"] is None
+    assert app.post("/finder/dismiss", {"id": reasoned})["reason"] == "too-senior"  # left out keeps it
+    app.post("/finder/dismiss", {"id": reasoned, "reason": "too-cheap"}, status=422)
+    state = finder.decisions(root)
+    assert set(state["dismissed"]) == {old, plain, reasoned}
+    assert state["dismiss_reasons"] == {
+        reasoned: {"reason": "too-senior", "at": state["dismiss_reasons"][reasoned]["at"]}
+    }
+    # Restoring a result drops its reason with the dismissal.
+    app.post("/finder/dismiss", {"id": reasoned, "dismissed": False})
+    assert reasoned not in finder.decisions(root)["dismiss_reasons"]
