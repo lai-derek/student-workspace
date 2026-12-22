@@ -118,13 +118,17 @@ export default function WorkspaceSettings() {
             to OpenAI. This can use ChatGPT plan limits or incur API charges. Collection and local screening work
             without an AI connection.
           </p>
+          <p className="small">
+            The same switch and daily cap cover Find. When you press Find, the AI reads your request and writes the
+            searches, then reviews what was found: two or three AI calls, which count once toward the daily cap.
+          </p>
           <label>
             <input type="checkbox" checked={draft.auto_evaluate}
               onChange={(event) => { setSaved(false); setDraft({ ...draft, auto_evaluate: event.target.checked }); }}
             />{" "}Automatically evaluate shortlisted opportunities
           </label>
           <div className="home-settings-fields">
-            <Field label="Daily AI evaluation cap" hint="Distinct candidates, counted by local calendar day.">
+            <Field label="Daily AI evaluation cap" hint="Distinct candidates, plus one for each Find, counted by local calendar day.">
               <input type="number" required min={1} max={50} value={draft.daily_cap || ""}
                 onChange={(event) => { setSaved(false); setDraft({ ...draft, daily_cap: Number(event.target.value) }); }} />
             </Field>
