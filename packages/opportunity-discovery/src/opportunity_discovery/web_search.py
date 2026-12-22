@@ -200,7 +200,7 @@ EXPLANATION = (
     "left out. A run makes at most 8 searches and reads at most 10 companies' public pages, 100 calls "
     "in all, and Cancel stops it. Exa may charge for these calls under your key."
 )
-NOTICE_VERSION = "2026-12-22"
+NOTICE_VERSION = "2026-12-22.2"
 
 
 def settings(root: Path) -> dict[str, Any]:
