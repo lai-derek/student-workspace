@@ -30,6 +30,8 @@ interface State {
   error: string | null;
   // The last save that failed, so Retry repeats exactly it.
   failed?: { source: Source; model: string | null };
+  // The last read of the status failed; a later read that works clears it.
+  loadError?: string | null;
 }
 
 let state: State = { saving: false, error: null };
@@ -59,8 +61,8 @@ function normalize(view: Partial<ModelChoiceView> | null | undefined): ModelChoi
 let loading: Promise<void> | null = null;
 export function refreshModelChoice(): Promise<void> {
   loading ??= request<ModelChoiceView>("GET", "/api/ai/model-choice").then(
-    (view) => set({ view: normalize(view) }),
-    (reason: Error) => set({ error: reason.message }),
+    (view) => set({ view: normalize(view), loadError: null }),
+    (reason: Error) => set({ error: reason.message, loadError: reason.message }),
   ).finally(() => { loading = null; });
   return loading;
 }
@@ -95,6 +97,20 @@ export function useModelChoice({ load = true }: { load?: boolean } = {}) {
     if (load && !snapshot.view && !loading) void refreshModelChoice();
   }, [load, snapshot.view]);
   return snapshot;
+}
+
+/**
+ * What the status bar says about AI. It tells apart a state still loading, a status the app
+ * couldn't read, a provider that's connected but needs a model, and a confirmed lack of a
+ * connection, so the footer never says "not connected" while AI work is succeeding.
+ */
+export function footerLabel(snapshot: Pick<State, "view" | "loadError">): string {
+  const { view, loadError } = snapshot;
+  if (!view) return loadError ? "AI status unavailable" : "AI: checking…";
+  const label = effectiveLabel(view);
+  if (view.effective) return `AI ${label}`;
+  if (view.problem && view.problem.problem !== "no_connection") return "AI: choose a model";
+  return "AI not connected";
 }
 
 /** "gpt-6.2-sol · default" for the status bar and progress lines. */
