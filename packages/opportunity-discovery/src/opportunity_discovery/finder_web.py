@@ -46,6 +46,17 @@ class ChoicesBody(Body):
     text: Annotated[str, StringConstraints(max_length=1500)] = ""
 
 
+class SaveSearchBody(Body):
+    run_id: str
+    name: Annotated[str, StringConstraints(max_length=80)] = ""
+
+
+class SavedSearchBody(Body):
+    weekly: bool | None = None
+    max_web_calls: int | None = Field(default=None, ge=1, le=100)
+    name: Annotated[str, StringConstraints(max_length=80)] | None = None
+
+
 class SettingsBody(Body):
     external_search: bool
 
@@ -311,6 +322,34 @@ def router(root: Path) -> APIRouter:
     @api.get("/runs/{run_id}/skills")
     def run_skills(run_id: str) -> dict[str, Any]:
         return skills.for_run(root, run_id)
+
+    @api.get("/saved-searches")
+    def saved_searches() -> list[dict[str, Any]]:
+        """Saved searches; opening them also starts the hourly check for due weekly runs."""
+        from . import saved_searches as saved
+
+        saved.watch(root)
+        return saved.listed(root)
+
+    @api.post("/saved-searches")
+    def save_search(body: SaveSearchBody) -> dict[str, Any]:
+        from . import saved_searches as saved
+
+        return saved.save(root, body.run_id, body.name)
+
+    @api.post("/saved-searches/{identifier}")
+    def update_search(identifier: str, body: SavedSearchBody) -> dict[str, Any]:
+        from . import saved_searches as saved
+
+        return saved.update(
+            root, identifier, weekly=body.weekly, max_web_calls=body.max_web_calls, name=body.name
+        )
+
+    @api.post("/saved-searches/{identifier}/remove")
+    def remove_search(identifier: str) -> list[dict[str, Any]]:
+        from . import saved_searches as saved
+
+        return saved.remove(root, identifier)
 
     @api.get("/choices")
     def get_choices() -> dict[str, Any]:
