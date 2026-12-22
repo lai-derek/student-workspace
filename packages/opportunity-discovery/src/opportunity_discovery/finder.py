@@ -679,15 +679,32 @@ def decisions(root: Path) -> dict[str, Any]:
     return read_json(_file(root, "decisions.json"), {"dismissed": {}, "surfaced": {}})
 
 
-def set_dismissed(root: Path, identifier: str, dismissed: bool) -> dict[str, Any]:
+# Optional one-click reasons for a dismissal. Kept with the dismissal in the private workspace;
+# nothing reads them yet.
+DISMISS_REASONS = ("too-senior", "wrong-field", "too-far", "not-interested-in-company", "too-old", "other")
+_KEEP = object()
+
+
+def set_dismissed(root: Path, identifier: str, dismissed: bool, reason: Any = _KEEP) -> dict[str, Any]:
+    """Dismiss or restore a result. A reason is optional, can be changed or cleared (None), and
+    is stored beside the dismissal, so dismissals saved before reasons existed load as they are."""
     if not re.fullmatch(r"(?:opp|co)_[0-9a-f]{16,32}", identifier):
         raise WorkspaceStateError("Choose a result from the list.")
+    if reason is not _KEEP and reason is not None and reason not in DISMISS_REASONS:
+        raise WorkspaceStateError("Choose one of the listed reasons.")
     with workspace_lock(root, "finder-decisions"):
         state = decisions(root)
+        reasons = state.setdefault("dismiss_reasons", {})
         if dismissed:
-            state["dismissed"][identifier] = utc_now()
+            state["dismissed"].setdefault(identifier, utc_now())
+            if reason is not _KEEP:
+                if reason is None:
+                    reasons.pop(identifier, None)
+                else:
+                    reasons[identifier] = {"reason": reason, "at": utc_now()}
         else:
             state["dismissed"].pop(identifier, None)
+            reasons.pop(identifier, None)
         atomic_json(_file(root, "decisions.json", create=True), state)
     return state
 
