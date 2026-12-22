@@ -102,6 +102,9 @@ class Filters(Record):
     smaller_companies: bool = False
     hands_on: bool = False
     include_closed: bool = False
+    # Anything else the request asks for, in plain phrases ("small teams", "no pure software").
+    # The AI reads them from the request; they guide its searches and review, never a filter.
+    other_wants: list[Keyword] = Field(default_factory=list, max_length=8)
 
 
 class Limits(Record):
@@ -177,15 +180,6 @@ _FROM_PROFILE = re.compile(
     re.I,
 )
 _BEGINNER = re.compile(r"\bbeginners?\b|\bentry[- ]level\b|\bfirst internship\b|\bno experience\b", re.I)
-# A whole state or a broad region: one question settles which part of it is meant.
-_BROAD_PLACES = {
-    "california": "California",
-    "ca": "California",
-    "socal": "Southern California",
-    "southern california": "Southern California",
-    "norcal": "Northern California",
-    "northern california": "Northern California",
-}
 
 
 def _named_place(text: str) -> str | None:
@@ -201,20 +195,6 @@ def _named_place(text: str) -> str | None:
         None,
     )
     return found or known_place(text)
-
-
-def place_question(location: str | None) -> str | None:
-    """One question when the place is a whole state or broad region instead of an area."""
-    if not location:
-        return None
-    broad = _BROAD_PLACES.get(location.strip().lower())
-    if broad is None:
-        return None
-    if broad == "Northern California":
-        return "The Bay Area, or anywhere in Northern California?"
-    if broad == "Southern California":
-        return "The Los Angeles area, Orange County, San Diego, or anywhere in Southern California?"
-    return "Los Angeles area, San Diego, the Bay Area, or anywhere in California?"
 
 
 def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[str, Any]:
@@ -286,9 +266,7 @@ def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[st
 
 def question_for(filters: Filters) -> str | None:
     """One question when the fields leave the search unclear, instead of running a blank search."""
-    question = place_question(filters.location)
-    if question:
-        return question
+    # A broad place ("California") is searched broadly; it is never asked about again.
     if filters.location is None:
         return "Where should I look? Name a city or region, or say remote."
     if not filters.interests and filters.category is None:
@@ -536,13 +514,30 @@ def _role_text(candidate: dict[str, Any]) -> list[Any]:
     ]
 
 
-def local_search(filters: Filters, corpus: Corpus, *, dismissed: Iterable[str] = ()) -> dict[str, Any]:
-    """Roles and companies in the workspace that fit the filters, with what was excluded and why."""
+# Roles without an interest keyword that may still reach the AI, so a large collection doesn't
+# flood the run; the best of them by fit and recency stay.
+UNMATCHED_ROLES = 150
+
+
+def local_search(
+    filters: Filters,
+    corpus: Corpus,
+    *,
+    dismissed: Iterable[str] = (),
+    require_keyword: bool = True,
+) -> dict[str, Any]:
+    """Roles and companies in the workspace that fit the filters, with what was excluded and why.
+
+    With `require_keyword` off (AI review available), a role without an interest keyword stays,
+    marked `matched.keyword` false, so a role such as "Electronics Test Intern" for a hardware
+    request can still reach the AI; keywords then affect only the order.
+    """
     dismissed = set(dismissed)
     excluded: dict[str, int] = {}
     results: list[dict[str, Any]] = []
     seen_urls: dict[str, str] = {}
     seen_ids: set[str] = set()
+    unmatched: list[dict[str, Any]] = []
     duplicates = 0
 
     def exclude(reason: str) -> None:
@@ -596,11 +591,15 @@ def local_search(filters: Filters, corpus: Corpus, *, dismissed: Iterable[str] =
             category = bool(filters.category) and bool(
                 interest_hits([filters.category or ""], *_role_text(candidate))
             )
-            if (filters.interests or filters.category) and not hits and not category:
+            keyword = bool(hits or category or not (filters.interests or filters.category))
+            if not keyword and require_keyword:
                 exclude("no match for the interests")
                 continue
-            result["matched"] = {"interests": hits, "location": place, "term": when}
-            results.append(result)
+            result["matched"] = {"interests": hits, "location": place, "term": when, "keyword": keyword}
+            (results if keyword else unmatched).append(result)
+        results += rank(unmatched)[:UNMATCHED_ROLES]
+        if len(unmatched) > UNMATCHED_ROLES:
+            excluded["no match for the interests"] = len(unmatched) - UNMATCHED_ROLES
     if "company" in filters.kinds:
         by_id: dict[str, dict[str, Any]] = {}
         for company in corpus.companies:
@@ -818,21 +817,23 @@ def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[
     return sorted(results, key=key)
 
 
-def run_local(
+def search_local(
     root: Path,
     request: SearchRequest,
+    run: dict[str, Any],
     *,
     corpus: Corpus | None = None,
     profile: dict[str, Any] | None = None,
     projects: list[dict[str, Any]] | None = None,
-    interpretation: dict[str, Any] | None = None,
+    require_keyword: bool = True,
 ) -> dict[str, Any]:
-    """A complete local-only search, saved as a run in the private workspace."""
+    """Search what's collected into an existing run, with each result's fit."""
     from .fit import explain
 
-    run = new_run(root, request, interpretation)
     corpus = corpus if corpus is not None else workspace_corpus(root)
-    found = local_search(request.filters, corpus, dismissed=decisions(root)["dismissed"])
+    found = local_search(
+        request.filters, corpus, dismissed=decisions(root)["dismissed"], require_keyword=require_keyword
+    )
     for result in found["results"]:
         result["fit"] = explain(result, request.filters, profile, projects or [])
     run["results"] = rank(found["results"])
@@ -844,12 +845,30 @@ def run_local(
         "companies": len(corpus.companies),
         "checked_at": utc_now(),
     }
-    if not run["results"]:
-        run["explanation"] = explain_empty(
+    run["explanation"] = (
+        None
+        if run["results"]
+        else explain_empty(
             request.filters,
             {"roles": len(corpus.roles), "companies": len(corpus.companies)},
             found["excluded"],
         )
+    )
+    return run
+
+
+def run_local(
+    root: Path,
+    request: SearchRequest,
+    *,
+    corpus: Corpus | None = None,
+    profile: dict[str, Any] | None = None,
+    projects: list[dict[str, Any]] | None = None,
+    interpretation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A complete local-only search, saved as a run in the private workspace."""
+    run = new_run(root, request, interpretation)
+    search_local(root, request, run, corpus=corpus, profile=profile, projects=projects)
     if request.mode == "local":
         run["status"] = "done"
     write_run(root, run)

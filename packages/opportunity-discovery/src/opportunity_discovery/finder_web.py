@@ -26,6 +26,12 @@ class InterpretBody(Body):
 class RunBody(Body):
     text: Annotated[str, StringConstraints(max_length=2000)] = ""
     filters: Filters
+    # Fields the student set by hand; they win over the AI's reading of the request.
+    edited: list[Literal["location", "term", "interests", "engagement", "level", "other_wants"]] = Field(
+        default_factory=list, max_length=6
+    )
+    # The panel showed what Find sends to AI before this Find.
+    notice_seen: bool = False
     mode: Mode = "local"
     limits: Limits = Limits()
     # The same key from a repeated click returns the run already started.
@@ -135,7 +141,7 @@ def router(root: Path) -> APIRouter:
     started: dict[str, str] = {}
     started_lock = threading.Lock()
 
-    def execute(request: SearchRequest, run: dict[str, Any]) -> None:
+    def execute(request: SearchRequest, run: dict[str, Any], edited: set[str], notice: bool) -> None:
         from .fit import approved_projects
 
         try:
@@ -146,6 +152,8 @@ def router(root: Path) -> APIRouter:
                 projects=approved_projects(root),
                 reader=web_search.safe_reader(root) if request.mode == "combined" else None,
                 run=run,
+                edited=edited,
+                notice_seen=notice,
             )
         except Exception as exc:  # noqa: BLE001 - the run records the failure; local results stay
             current = finder.read_run(root, run["id"])
@@ -184,8 +192,6 @@ def router(root: Path) -> APIRouter:
 
     @api.post("/runs")
     def start(body: RunBody) -> dict[str, Any]:
-        from .fit import approved_projects
-
         with started_lock:
             if body.client_key and body.client_key in started:
                 return finder.read_run(root, started[body.client_key])
@@ -193,16 +199,21 @@ def router(root: Path) -> APIRouter:
             current = web_search.settings(root)
             mode: Mode = "combined" if current["configured"] and current["external_search"] else "local"
             request = SearchRequest(text=body.text, filters=body.filters, mode=mode, limits=body.limits)
-            run = finder.run_local(root, request, profile=_profile(root), projects=approved_projects(root))
-            # The review runs after the search, so the run stays open until it's done.
-            run["status"] = "running"
-            run["progress"] = [
-                {"at": run["created_at"], "text": "Searching what's collected in your workspace…"}
-            ]
+            if body.notice_seen:
+                web_search.notice_seen(root)
+            notice = body.notice_seen or bool(current["ai_notice_seen"])
+            # The run opens at once; reading, searching and the review happen beside it.
+            run = finder.new_run(root, request)
+            run["progress"] = [{"at": run["created_at"], "text": "Reading your request…"}]
             finder.write_run(root, run)
             if body.client_key:
                 started[body.client_key] = run["id"]
-        threading.Thread(target=execute, args=(request, run), name="finder-" + run["id"], daemon=True).start()
+        threading.Thread(
+            target=execute,
+            args=(request, run, set(body.edited), notice),
+            name="finder-" + run["id"],
+            daemon=True,
+        ).start()
         return run
 
     @api.get("/runs/{run_id}")
