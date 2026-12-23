@@ -22,22 +22,9 @@ from .single import parse_link
 
 TOP_LINES = 25  # the heading and the facts under it; similar jobs and footers come later
 TOP_CHARS = 1500
-# Sites that list other companies' roles. Any other site counts as one only when the page itself
-# names an employer the site doesn't belong to.
-JOB_SITES = frozenset(
-    {
-        "builtin.com",
-        "feeny.ai",
-        "getjobbed.dev",
-        "hirocareers.com",
-        "interninsider.me",
-        "internships.com",
-        "jobspring.pro",
-        "simplify.jobs",
-        "themuse.com",
-        "welcometothejungle.com",
-    }
-)
+# Sites that list other companies' roles and whose address doesn't say so (see `job_site`).
+JOB_SITES = frozenset({"builtin.com", "feeny.ai", "simplify.jobs", "themuse.com", "welcometothejungle.com"})
+_JOB_WORD = re.compile(r"interns|^intern(?!at|et|al)|internship|job|career|hiring|^hire|recruit", re.I)
 _LIST_PAGE = re.compile(r"^(?:careers?|jobs?|openings|positions|internships?|opportunities|search)$", re.I)
 _CUT = re.compile(r"\s*[|·•]\s*")
 _CHUNK = re.compile(r"\s+[-–—]\s+|\s*[,(]")
@@ -60,6 +47,11 @@ _WORK_HEADING = re.compile(
     r"^\W*(?:about the (?:role|job|position|internship)|the role|role overview|job description|"
     r"full description|responsibilities|what you(?:'|’)?ll (?:do|be doing)|what you will do)\W*$",
     re.I | re.M,
+)
+# How a posting names who's hiring in its closing line: "RTX is an Equal Opportunity Employer".
+_SIGNED = re.compile(
+    r"(?:^|[.*\n]\s*)(?!(?:We|It|This|Our|The)\b)([A-Z][\w&]*(?: [A-Z][\w&]*){0,3}) is an? "
+    r"(?i:(?:[\w/-]+ ){0,3}equal opportunity)",
 )
 _LEGAL = re.compile(r"\b(?:inc|llc|ltd|corp|corporation|company|co|industries|technologies)\b\.?", re.I)
 
@@ -96,8 +88,25 @@ def role_at(text: str) -> tuple[str, str] | None:
     match = _AT.match(_FRAME.sub("", text.strip()))
     if not match or not names_role(match["title"]):
         return None
-    employer = web._employer(match["employer"])
+    employer = _named(match["employer"])
     return (match["title"].strip(), employer) if employer else None
+
+
+def _named(text: str | None) -> str | None:
+    """An employer's name, without a place after it: "Acme, Los Angeles" is Acme."""
+    head, comma, tail = str(text or "").partition(", ")
+    if comma and web._not_an_employer(tail):
+        return web._employer(head)
+    return web._employer(text)
+
+
+def job_site(url: str) -> bool:
+    """Whether a site lists other companies' roles, from its own address ("hardwarejobs.com"). A
+    company's careers subdomain ("careers.acme.com") isn't one."""
+    domain = domain_of(url)
+    if web.board_of(url):
+        return False
+    return domain in JOB_SITES or bool(_JOB_WORD.search(domain.split(".")[0]))
 
 
 def _compact(text: str) -> str:
@@ -124,16 +133,19 @@ def _spelled(name: str, body: str) -> str:
     """A board's one-word form of a name ("Orbitalworks") as the posting itself writes it
     ("Orbital Works"), when it does; a longer slug ("Orbitfuturecorp") as the name it starts with."""
     slug = _compact(name)
-    if " " in name or len(slug) < 8:
+    if " " in name:
         return name
     words = re.findall(r"[A-Z][\w&]*", body)
-    for size in (4, 3, 2):
+    for size in (4, 3, 2, 1):
         for match in re.finditer(rf"\b(?=([A-Z]\w*(?: [A-Z]\w*){{{size - 1}}})\b)", body):
-            if _compact(match.group(1)) == slug:
+            if _compact(match.group(1)) == slug and match.group(1) != name:
                 return match.group(1)
     starts = {word for word in words if 5 <= len(word) < len(slug) and slug.startswith(word.lower())}
     often = [word for word in starts if words.count(word) >= 2]
-    return max(often, key=len) if often else name
+    if often:
+        return max(often, key=len)
+    signed = _SIGNED.search(body)
+    return signed.group(1).strip() if signed else name
 
 
 def _place(text: str | None) -> str | None:
@@ -158,7 +170,7 @@ def remembered_as_company(facts: dict[str, Any]) -> bool:
     """Whether saved facts describe a company. Earlier versions could save a job search site, or a
     posting's own title, as one."""
     website, name = facts.get("website") or "", str(facts.get("name") or "")
-    return domain_of(website) not in JOB_SITES and not names_role(name) and not web._not_an_employer(name)
+    return not job_site(website) and not names_role(name) and not web._not_an_employer(name)
 
 
 def _lines(text: str) -> list[str]:
@@ -188,7 +200,7 @@ def _headline(headline: str, lines: list[str]) -> tuple[str | None, str | None, 
         title = _whole(title, lines) if title and "…" in title else title
         name = _whole(name, lines) if name and "…" in name else name
         if title and names_role(title):
-            return title, web._employer(name), bool(name)
+            return title, _named(name), bool(name)
         return None, None, False
     outright = role_at(first)
     if outright:
@@ -211,7 +223,7 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
     lines = _lines(text)
     top = lines[:TOP_LINES]
     heading = next((line.lstrip("# ") for line in top if line.startswith("#")), "")
-    job_site = domain_of(url) in JOB_SITES
+    listing_site = job_site(url)
     role: str | None = None
     employer: str | None = None
     outright = False
@@ -219,7 +231,7 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
         filter(None, [title.strip("# "), lines[0].strip("# ") if lines else "", heading])
     ):
         found, name, clear = _headline(headline, top)
-        if name and job_site and belongs_to(url, name):
+        if name and listing_site and belongs_to(url, name):
             name = None  # the site's own name, not who hires
         plain = re.sub(r"^20\d\d\s+", "", found or "").replace("’", "'")
         if role is None and found and (clear or web.board_of(url) or web.role_title(plain)):
@@ -240,7 +252,7 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
             break
     block = "\n".join(top)[:TOP_CHARS]
     third_party = web.board_of(url) is None and (
-        job_site or bool(employer and outright and not belongs_to(url, employer))
+        listing_site or bool(employer and not belongs_to(url, employer))
     )
     expires = _EXPIRES.search(block)
     ended = stated_day(expires.group(1)) if expires else None
@@ -249,12 +261,17 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
     requisition = web._REQ.search(block)
     posted = listed_posted_date(block, today)
     body = "\n".join(lines)
+    space = _compact((web.board_key(url) or "/").split("/", 1)[1])
+    if space and (employer is None or _compact(employer) == space):
+        # The board's own code for the employer, or nothing: use the name the posting writes.
+        spelled = _spelled(employer or space, body)
+        employer = spelled if employer or _compact(spelled) == space and spelled != space else None
     # "Acme · Torrance, CA" gives the place its own line.
     place = stated_location("\n".join(part.lstrip("-* ") for line in top for part in _CUT.split(line)))
     start = _WORK_HEADING.search(body)
     return Posting(
         title=role,
-        employer=_spelled(employer, body) if employer else None,
+        employer=employer,
         third_party=third_party,
         location=_place(place),
         pay=pay["pay"].strip()[:120] if pay else amount.group(0) if amount else None,

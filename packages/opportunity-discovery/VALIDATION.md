@@ -12,7 +12,7 @@ runs in the installed app; the tests use synthetic companies in the layouts thos
 | Command | Result |
 | --- | --- |
 | `ruff format --check src tests`, `ruff check src tests`, `mypy` | Pass |
-| `python -m pytest -m "not live"` | 933 passed |
+| `python -m pytest -m "not live"` | 949 passed |
 | `opdisc audit .` | 0 errors, 0 warnings |
 
 - **One posting's page is one role** (`posting_page.py`): its title, employer, place, pay, date
@@ -21,6 +21,8 @@ runs in the installed app; the tests use synthetic companies in the layouts thos
 - **Somebody else's site** (an investor's job board, a school's career page, a job search site)
   is named as where the role is listed. It is never the employer, the employer's website or
   "Opening on the employer's site".
+- **Whose site it is** comes from comparing the site with the employer, so a job site nobody
+  listed is still recognized, and a job site's list page is never one company's roles.
 - **Dates** in short form ("Posted 19d ago"), **headings** such as "Qualifications You Must
   Have", and a board's one-word **name** for a company are read as the posting writes them.
 - **Skills** count an earlier result's own roles while it's open.

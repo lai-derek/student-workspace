@@ -1204,6 +1204,7 @@ def search_web(
     stop: SearchStop | None = None
     hits = 0
     left_out = 0
+    from .posting_page import job_site
     from .posting_page import read as read_posting
 
     try:
@@ -1238,6 +1239,8 @@ def search_web(
                 text = str(item.get("text") or "")[: limits.excerpt_chars]
                 heading = str(item.get("title") or "")
                 posting = read_posting(heading, url, text)
+                if posting is None and job_site(url):
+                    continue  # a job site's lists name roles, not who is hiring for each
                 domain = board_key(url) or domain_of(url)
                 if posting and posting.third_party:
                     # Each employer on somebody else's site is its own company there.
