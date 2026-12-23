@@ -306,9 +306,13 @@ def _first(*values: Any) -> Any:
     return next((value for value in values if value not in (None, "", [])), None)
 
 
+# An amount that is pay: a range, or one figure with its unit. "$500M in funding" is neither.
+_FIGURE = r"\$?\s?\d[\d,.]*[kK]?\b(?:\s*USD)?"
+_PER = r"\s*(?:(?:/|per|an)\s*(?:hour|hr|year|yr|month|week)\b|hourly|annually|yearly)"
 _AMOUNT = re.compile(
-    r"\$\s?\d[\d,.]*[kK]?(?:\s*(?:USD)?\s*(?:-|–|—|to)\s*\$?\s?\d[\d,.]*[kK]?)?"
-    r"(?:\s*(?:/|per|an)\s*(?:hour|hr|year|yr|month|week)\b)?"
+    rf"(?:\$\s?\d[\d,.]*[kK]?|\b\d[\d,.]*[kK]?(?=\s*USD))\b(?:\s*USD)?"
+    rf"(?:\s*(?:-|–|—|to)\s*{_FIGURE}(?:{_PER})?|{_PER})",
+    re.I,
 )
 
 
@@ -319,7 +323,10 @@ def _pay(text: Any) -> dict[str, Any] | None:
     match = re.search(r"\b(?:per|an|/)\s*(hour|hr|year|yr|month|week)\b", text, re.I)
     unit = {"hr": "hour", "yr": "year"}.get(match.group(1).lower(), match.group(1).lower()) if match else None
     stated = text.strip()
-    if len(stated) > 60 and (amount := _AMOUNT.search(stated)):
+    if len(stated) > 60:
+        amount = _AMOUNT.search(stated)
+        if amount is None:
+            return None
         # A posting's whole pay paragraph: the amount it states, with its unit, is what a card shows.
         stated = amount.group(0).strip()
         if unit and not re.search(rf"\b(?:{unit}|{unit[0]}r)\b", stated, re.I):

@@ -319,6 +319,7 @@ def test_skills_of_an_earlier_result_count_only_its_roles(root):
         ("Orbitfuturecorp", "Orbit builds machines. At Orbit you will learn.", "Orbit"),
         ("Orbitfuturecorp", "Orbit is named once.", "Orbitfuturecorp"),
         ("Orbital Works", "ORBITALWORKS", "Orbital Works"),
+        ("orbit", "About Orbit", "Orbit"),
     ],
 )
 def test_a_board_s_one_word_name_is_spelled_as_the_posting_spells_it(slug, body, name):
@@ -328,7 +329,7 @@ def test_a_board_s_one_word_name_is_spelled_as_the_posting_spells_it(slug, body,
 def test_a_title_that_ends_in_its_term_still_gives_up_its_employer():
     found = posting_page.read(
         "Turbopump Intern Summer 2027 at Orbitalworks",
-        BOARD,
+        BOARD.replace("syntheticforge", "orbitalworks"),
         "# Turbopump Intern Summer 2027 at Orbitalworks\n- **Company:** Orbitalworks\n"
         "- **Location:** US-CA-EL SEGUNDO-E01 ~ 1 Example Blvd ~ BLDG E01\nAt Orbital Works we build.",
         TODAY,
@@ -383,3 +384,91 @@ def test_a_pay_paragraph_shows_its_amount():
     paragraph = "Compensation and Benefits\nThe hourly pay for this role is $30\u2013$40 per hour, depending."
     assert finder._pay(paragraph) == {"text": "$30\u2013$40 per hour", "unit": "hour"}
     assert finder._pay("$34 per hour")["text"] == "$34 per hour"
+
+
+# ---------- whose site it is, decided by the site and the employer, not a list of names ----------
+
+
+@pytest.mark.parametrize(
+    ("url", "listing"),
+    [
+        ("https://hardwareinterns.invalid/internships/orbit-1", True),
+        ("https://careersinhardware.invalid/jobs/test-intern-12t8", True),
+        ("https://getjobbed.dev/jobs/orbit/1", True),
+        ("https://builtin.com/job/x/1", True),
+        ("https://careers.orbit.invalid/roles/1", False),
+        ("https://orbit.invalid/careers/1", False),
+        ("https://internationalorbit.invalid/1", False),
+        ("https://jobs.lever.co/orbit/1", False),
+    ],
+)
+def test_a_job_site_is_known_by_its_own_address(url, listing):
+    assert posting_page.job_site(url) is listing
+
+
+def test_an_employer_with_a_place_after_it_and_a_site_that_is_not_its_own():
+    title = "Test Intern (Summer 2027) at Orbit, Los Angeles"
+    found = posting_page.read(
+        title, "https://hardwareinterns.invalid/internships/orbit-1", f"# {title}", TODAY
+    )
+    assert (found.title, found.employer, found.third_party) == ("Test Intern (Summer 2027)", "Orbit", True)
+    # Without the word "at", a name the site doesn't share still isn't the site's owner.
+    quiet = posting_page.read("Test Intern | Orbit", "https://school.invalid/listing/1", "Test Intern", TODAY)
+    assert (quiet.employer, quiet.third_party) == ("Orbit", True)
+
+
+def test_a_job_site_s_list_is_never_one_company_s_roles(root):
+    url = "https://careersinhardware.invalid/jobs"
+    listing = "Hardware jobs\nTest Engineer\nApply now\nBench Technician\nApply now"
+    found, transport = find(
+        root,
+        hit("Hardware jobs", url + "?skill=bench", listing),
+        hit(
+            "Test Intern at Orbit | Careers in Hardware",
+            url + "/test-intern-1",
+            "# Test Intern" + BODY,
+            [url],
+        ),
+    )
+    roles = [result for result in found if result["kind"] == "role"]
+    assert [(role["employer"], role["title"], role["opening"]) for role in roles] == [
+        ("Orbit", "Test Intern", "listed")
+    ]
+    assert transport.read == []
+
+
+def test_only_a_board_s_own_code_is_respelled_and_a_missing_name_is_found():
+    text = "# Test Intern\nAbout Synthetic Forge\nEqual Opportunity Orbit is an equal opportunity employer."
+    named = posting_page.read("Test Intern at Orbit", BOARD, text, TODAY)
+    assert named.employer == "Orbit"
+    assert posting_page.read("Test Intern", BOARD, text, TODAY).employer == "Synthetic Forge"
+    assert posting_page.read("Test Intern", BOARD, "# Test Intern\nApply", TODAY).employer is None
+
+
+def test_a_tenant_code_gives_way_to_the_employer_the_posting_signs_with():
+    body = "Build things.\n*Orbit Defense is an Equal Opportunity Employer. All welcome.*"
+    assert posting_page._spelled("Globalcode", body) == "Orbit Defense"
+    assert posting_page._spelled("Globalcode", "At Globalcode\n" + body) == "Orbit Defense"
+    assert posting_page._spelled("Globalcode", "We are an Equal Opportunity Employer.") == "Globalcode"
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (
+            "We raised more than $500M in funding and offer up to $350/day for childcare.",
+            None,
+        ),
+        (
+            "The salary range for this role is 42,000 USD - 88,000 USD. It is a good faith estimate.",
+            "42,000 USD - 88,000 USD",
+        ),
+        (
+            "Interns are paid well for their work, at a rate of $28.00 USD Hourly in California.",
+            "$28.00 USD Hourly",
+        ),
+    ],
+)
+def test_only_an_amount_that_is_pay_is_shown_as_pay(text, shown):
+    pay = finder._pay(text)
+    assert (pay and pay["text"]) == shown
