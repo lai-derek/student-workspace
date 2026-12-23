@@ -228,3 +228,58 @@ it("shows a saved search by its whole request, keeps a name the student gave, an
   expect(within(third).getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
   for (const box of screen.getAllByRole("checkbox", { name: "Run weekly" })) expect((box as HTMLInputElement).checked).toBe(false);
 });
+
+it("shows each earlier result with its own count and list, a legacy one without a total, and the latest again", async () => {
+  const third = role("opp_cccccccccccccccc", "Board Bring-up Intern");
+  const reviewOf = (verdict: string, ids: string[]): Review => ({
+    ...review, verdict, matches: ids.map((id) => ({ result_id: id, why: "Fit.", uses: [] })), companies: [],
+  });
+  const current = run({
+    results: [first, second, company, third],
+    left_out: { "outside the area": 1 },
+    review: reviewOf("Latest pick.", [third.id]),
+    rounds: [
+      // Kept before rounds recorded their results: only the review.
+      { label: "hardware near LA", at: "2026-12-22T00:00:00Z", review: reviewOf("Legacy pick.", [first.id]) },
+      {
+        label: "more like the first", at: "2026-12-22T01:00:00Z", review: reviewOf("Original pick.", [first.id]),
+        count: 2, result_ids: [second.id, first.id], left_out: {}, duplicates: 0,
+      },
+      {
+        label: "smaller companies", at: "2026-12-22T02:00:00Z", review: reviewOf("Re-review pick.", [second.id]),
+        count: 3, result_ids: [first.id, second.id, company.id], left_out: {}, duplicates: 0,
+      },
+    ],
+    follow_ups: [],
+  });
+  await open({ "/finder/runs": () => current });
+  expect(await screen.findByText("Latest pick.")).toBeTruthy();
+  const progress = () => document.querySelector(".finder-progress p")!.textContent!;
+  const allSummary = () => document.querySelector(".finder-all summary")!.textContent!;
+  const listed = () => [...document.querySelectorAll(".finder-all .finder-results > li strong")].map((node) => node.textContent);
+  expect(progress()).toMatch(/4 found\./);
+  expect(allSummary()).toBe("All 4 results");
+
+  const earlier = screen.getByRole("group", { name: "Earlier results" });
+  fireEvent.click(within(earlier).getByRole("button", { name: "“more like the first”" }));
+  expect(await screen.findByText("Original pick.")).toBeTruthy();
+  expect(progress()).toMatch(/2 found for this earlier result\./);
+  expect(allSummary()).toBe("All 2 results of this earlier result");
+  expect(listed()).toEqual(["Analog Bench Intern", "Hardware Test Intern"]);
+
+  fireEvent.click(within(earlier).getByRole("button", { name: "“smaller companies”" }));
+  expect(await screen.findByText("Re-review pick.")).toBeTruthy();
+  expect(progress()).toMatch(/3 found for this earlier result\./);
+  expect(listed()).toEqual(["Hardware Test Intern", "Analog Bench Intern", "Synthetic Small Labs"]);
+
+  // A round kept before its list was: its shortlist shows, its total doesn't, and the list says what it covers.
+  fireEvent.click(within(earlier).getByRole("button", { name: "Your request" }));
+  expect(await screen.findByText("Legacy pick.")).toBeTruthy();
+  expect(progress()).not.toMatch(/found/);
+  expect(allSummary()).toBe("All 4 results found so far, including later searches");
+
+  fireEvent.click(within(earlier).getByRole("button", { name: "Back to the latest" }));
+  expect(await screen.findByText("Latest pick.")).toBeTruthy();
+  expect(progress()).toMatch(/4 found\./);
+  expect(allSummary()).toBe("All 4 results");
+});

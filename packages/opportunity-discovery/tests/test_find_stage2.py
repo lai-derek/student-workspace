@@ -429,3 +429,51 @@ def test_an_earlier_cut_off_name_shows_the_whole_request_and_a_custom_name_stays
     assert path.read_text() == before  # showing them rewrote nothing
     renamed = saved_searches.update(root, plain["id"], name="Weekly hardware")
     assert renamed["name"] == "Weekly hardware" and renamed["named"]
+
+
+# ---------- follow-up D: an earlier result keeps its own count and list ----------
+
+
+class MoreWeb(Web):
+    """The synthetic provider, plus one more company that only a follow-up's search finds."""
+
+    def __call__(self, url, headers, body, timeout):
+        from opportunity_discovery import web_search
+        from tests.test_find_flow import FILLER
+
+        if url == web_search.SEARCH_URL and "Ventura" in body["query"]:
+            self.sent.append(body)
+            text = f"Ventura Analog designs analog hardware based in Los Angeles. {FILLER}"
+            hit = {"url": "https://ventura-analog.invalid/", "title": "Ventura Analog", "text": text}
+            return 200, {"results": [{**hit, "extras": {"links": []}}]}
+        return super().__call__(url, headers, body, timeout)
+
+
+def test_each_earlier_result_keeps_its_own_count_and_list_after_a_reload(root):  # noqa: F811
+    web = MoreWeb()
+    ai = Conversing(
+        [
+            {
+                "reply": "Searching for more.",
+                "action": "search",
+                "queries": ["analog labs Ventura internship"],
+            },
+            {"reply": "Choosing again.", "action": "review", "queries": []},
+            {"reply": "It's a small lab.", "action": "answer", "queries": []},
+        ]
+    )
+    run = test_find_ai.find(root, ai, web=web)
+    original = [result["id"] for result in run["results"]]
+    run = find_follow_up.follow_up(root, run["id"], "more like the first one", reviewer=ai, transport=web)
+    searched = [result["id"] for result in run["results"]]
+    assert len(searched) > len(original)  # the search found more, so the totals differ
+    run = find_follow_up.follow_up(root, run["id"], "smaller companies", reviewer=ai, transport=web)
+    run = find_follow_up.follow_up(root, run["id"], "why the first?", reviewer=ai, transport=web)
+    assert len(run["rounds"]) == 2  # an answer alone adds no round
+    reloaded = finder.read_run(root, run["id"])  # read again from the workspace, as after a restart
+    first, second = reloaded["rounds"]
+    assert first["count"] == len(original) and first["result_ids"] == original
+    # The re-review was over the same results as the search before it.
+    assert second["count"] == len(searched) and second["result_ids"] == searched
+    assert isinstance(first["left_out"], dict) and first["duplicates"] >= 0
+    assert find_follow_up.show_round(root, run["id"], 0)["count"] == len(original)
