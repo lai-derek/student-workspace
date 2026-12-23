@@ -390,3 +390,42 @@ def test_saved_search_limits_are_checked(root):  # noqa: F811
     with pytest.raises(Exception, match="1 to 100"):
         saved_searches.update(root, search["id"], max_web_calls=500)
     assert saved_searches.remove(root, search["id"]) == []
+
+
+# ---------- follow-up C: a saved search shows its whole request ----------
+
+LONG_REQUEST = "Summer 2027 hardware internships near LA, hands-on at small teams, no pure software."
+
+
+def test_a_saved_search_is_shown_by_its_whole_request_and_stays_off_after_a_reload(root):  # noqa: F811
+    run = test_find_ai.find(root, FakeAI(), text=LONG_REQUEST)
+    search = saved_searches.save(root, run["id"])
+    assert search["name"] == LONG_REQUEST and not search["named"]
+    assert search["weekly"] is False
+    (reloaded,) = saved_searches.listed(root)  # read again from the workspace, as after a restart
+    assert reloaded["name"] == LONG_REQUEST and reloaded["weekly"] is False
+    assert saved_searches.run_due(root, reviewer=FakeAI(), transport=Web()) == []
+
+
+def test_an_earlier_cut_off_name_shows_the_whole_request_and_a_custom_name_stays(root):  # noqa: F811
+    from student_workspace.state import atomic_json, read_json
+
+    run = test_find_ai.find(root, FakeAI(), text=LONG_REQUEST)
+    custom = saved_searches.save(root, run["id"], "LA hardware")
+    plain = saved_searches.save(root, run["id"])
+    path = saved_searches._path(root)
+    data = read_json(path, {})
+    # As this build stored them before the fix: no `named`, the request cut at 80 characters, and
+    # a label the student typed that isn't the request's start.
+    for identifier, name in ((plain["id"], LONG_REQUEST[:80]), (custom["id"], "LA hardware")):
+        data["searches"][identifier].pop("named")
+        data["searches"][identifier]["name"] = name
+    atomic_json(path, data)
+    before = path.read_text()
+    shown = {row["id"]: row for row in saved_searches.listed(root)}
+    assert LONG_REQUEST[:80].endswith("no pure softw")
+    assert shown[plain["id"]]["name"] == LONG_REQUEST and not shown[plain["id"]]["named"]
+    assert shown[custom["id"]]["name"] == "LA hardware" and shown[custom["id"]]["named"]
+    assert path.read_text() == before  # showing them rewrote nothing
+    renamed = saved_searches.update(root, plain["id"], name="Weekly hardware")
+    assert renamed["name"] == "Weekly hardware" and renamed["named"]

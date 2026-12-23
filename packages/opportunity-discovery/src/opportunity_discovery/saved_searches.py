@@ -40,10 +40,43 @@ def _load(root: Path) -> dict[str, Any]:
     return read_json(_path(root), {"searches": {}})
 
 
+# Searches saved before names were kept apart stored the request cut at this many characters.
+OLD_NAME_LIMIT = 80
+
+
+def custom_name(search: dict[str, Any]) -> str | None:
+    """The name the student gave the search, or None when it's named by its request.
+
+    Records saved before this was kept say so with `named`; older ones stored the request cut at 80
+    characters as the name, which is recognized and treated as no name. Any other stored name is
+    kept as the student's, since it may be one."""
+    name = " ".join(str(search.get("name") or "").split())
+    if "named" in search:
+        return (name or None) if search["named"] else None
+    text = " ".join(str(search.get("text") or "").split())
+    if not name or name == "Saved search" or (text and name == text[:OLD_NAME_LIMIT]):
+        return None
+    return name
+
+
+def label(search: dict[str, Any]) -> str:
+    """What the search is shown as: its own name, or its whole request."""
+    text = " ".join(str(search.get("text") or "").split())
+    return custom_name(search) or text or "Saved search"
+
+
+def _view(search: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **search,
+        "name": label(search),
+        "named": custom_name(search) is not None,
+        "next_run": _next(search),
+    }
+
+
 def listed(root: Path) -> list[dict[str, Any]]:
-    searches = list(_load(root)["searches"].values())
-    for search in searches:
-        search["next_run"] = _next(search)
+    """Saved searches as shown. Stored records are read, never rewritten, to show them."""
+    searches = [_view(search) for search in _load(root)["searches"].values()]
     return sorted(searches, key=lambda search: search["created_at"])
 
 
@@ -66,7 +99,9 @@ def save(root: Path, run_id: str, name: str = "") -> dict[str, Any]:
     now = utc_now()
     search = {
         "id": SAVED_ID + secrets.token_hex(8),
-        "name": (" ".join(name.split()) or text or "Saved search")[:80],
+        # A name only when the student gives one; otherwise the search is shown by its whole request.
+        "name": " ".join(name.split())[:80] or None,
+        "named": bool(name.strip()),
         "text": text[:2000],
         "filters": run.get("filters") or {},
         "edited": edited,
@@ -89,7 +124,7 @@ def save(root: Path, run_id: str, name: str = "") -> dict[str, Any]:
             raise WorkspaceStateError(f"You can keep {MAX_SAVED} saved searches. Remove one first.")
         data["searches"][search["id"]] = search
         atomic_json(_path(root, create=True), data)
-    return search
+    return _view(search)
 
 
 def update(
@@ -116,9 +151,9 @@ def update(
             search["max_web_calls"] = max_web_calls
         if name is not None and name.strip():
             search["name"] = " ".join(name.split())[:80]
+            search["named"] = True
         atomic_json(_path(root, create=True), data)
-    search["next_run"] = _next(search)
-    return search
+    return _view(search)
 
 
 def remove(root: Path, identifier: str) -> list[dict[str, Any]]:
@@ -214,7 +249,7 @@ def run_one(
             )
             atomic_json(_path(root, create=True), data)
         finished["only_new"] = new
-        finished["saved_search_name"] = search["name"]
+        finished["saved_search_name"] = label(search)
         finder.write_run(root, finished)
         return finished
     finally:

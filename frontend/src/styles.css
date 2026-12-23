@@ -472,6 +472,7 @@ input[type="file"] { color: var(--text); }
 .finder-conversation p { margin: 2px 0; }
 .finder-choices { white-space: pre-line; overflow-wrap: anywhere; }
 .finder-saved-searches > li { margin: 8px 0; }
+.finder-search-name { overflow-wrap: anywhere; }
 .finder-saved-searches input[type="number"] { width: 5rem; }
 .chip-reset { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0 2px; font: inherit; font-style: normal; text-decoration: underline; }
 .finder-all > summary { cursor: pointer; margin: 8px 0; }

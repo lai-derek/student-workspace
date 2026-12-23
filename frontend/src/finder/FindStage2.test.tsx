@@ -201,3 +201,30 @@ it("counts skills across recent searches, with the roles behind each count", asy
   expect(await screen.findByText(/Older Bench Intern/)).toBeTruthy();
   expect(screen.getByText(/which isn't the same as not having it/)).toBeTruthy();
 });
+
+it("shows a saved search by its whole request, keeps a name the student gave, and leaves weekly runs off", async () => {
+  const request = "Summer 2027 hardware internships near LA, hands-on at small teams, no pure software.";
+  const long = `${request} ${"Prefer analog bench work, test fixtures and board bring-up over firmware. ".repeat(2)}`.trim();
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/saved-searches": () => [
+      search({ id: "saved_aaaaaaaaaaaaaaaa", name: request, text: request, named: false }),
+      search({ id: "saved_bbbbbbbbbbbbbbbb", name: "LA hardware", text: request, named: true }),
+      search({ id: "saved_cccccccccccccccc", name: long, text: long, named: false }),
+    ],
+  });
+  const items = (await screen.findByText(request)).closest("ul")!.querySelectorAll(":scope > li");
+  expect(items.length).toBe(3);
+  // The request in full, not cut at 80 characters, and the student's own label as they gave it.
+  expect(within(items[0] as HTMLElement).getByText(request)).toBeTruthy();
+  expect(within(items[1] as HTMLElement).getByText("LA hardware")).toBeTruthy();
+  // A very long request shows its start; the whole of it is one press away, by mouse or keyboard.
+  const third = items[2] as HTMLElement;
+  expect(within(third).queryByText(long)).toBeNull();
+  const more = within(third).getByRole("button", { name: "Show the whole request" });
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(more);
+  expect(within(third).getByText(long)).toBeTruthy();
+  expect(within(third).getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  for (const box of screen.getAllByRole("checkbox", { name: "Run weekly" })) expect((box as HTMLInputElement).checked).toBe(false);
+});
