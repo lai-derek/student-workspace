@@ -225,7 +225,10 @@ export interface FollowUp {
 
 export interface SavedSearch {
   id: string;
+  /** The student's own name for it, or else its whole request. */
   name: string;
+  /** Whether the student named it; otherwise it's shown by its request. */
+  named?: boolean;
   text: string;
   weekly: boolean;
   max_web_calls: number;
