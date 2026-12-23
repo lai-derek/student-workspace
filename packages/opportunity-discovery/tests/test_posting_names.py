@@ -189,3 +189,145 @@ def test_board_keys_keep_two_employers_on_one_board_apart():
     )
     assert web_search.board_key(ORBIT) is None
     assert web_search.board_home(FORGE) == "https://job-boards.greenhouse.io/syntheticforge"
+
+
+# ---------- PR 44 review: titles that start with a role noun, and what isn't an employer ----------
+
+REAL_TITLES = [
+    "Intern, Hardware Engineering",
+    "Intern - Avionics",
+    "Internship, Electrical Engineering (Summer 2027)",
+    "Engineer, Propulsion",
+    "Co-op, Test Engineering",
+]
+
+
+@pytest.mark.parametrize("title", REAL_TITLES)
+def test_a_title_that_starts_with_a_one_word_role_is_still_a_title(title):
+    assert web_search.role_title(title)
+
+
+@pytest.mark.parametrize("label", ["Intern", "Engineer", "Co-op", "Internship"])
+def test_a_bare_one_word_label_is_not_a_title(label):
+    assert not web_search.role_title(label)
+
+
+def test_a_careers_page_lists_each_title_that_starts_with_a_role_noun():
+    text = "\n".join(line for title in REAL_TITLES for line in (title, "Location: Torrance, CA", "Apply now"))
+    page = web_search.page_from_text(
+        "https://synthetic-orbit.invalid/careers", f"Open roles\n{text}\nIntern", "careers"
+    )
+    assert [role["title"] for role in web_search.roles_on(page)] == REAL_TITLES
+
+
+ORBIT_SITE = "https://synthetic-orbit.invalid/careers/hardware-intern"
+ORBIT_BOARD = "https://job-boards.greenhouse.io/syntheticorbit/jobs/5550002"
+
+
+@pytest.mark.parametrize(
+    ("title", "branded", "on_site", "on_board"),
+    [
+        (
+            "Hardware Engineering Intern - Los Angeles, CA",
+            ("Hardware Engineering Intern", None),
+            "Synthetic Orbit",
+            None,
+        ),
+        (
+            "Hardware Intern - Summer 2027 - Synthetic Orbit Industries",
+            ("Hardware Intern", "Synthetic Orbit Industries"),
+            "Synthetic Orbit Industries",
+            "Synthetic Orbit Industries",
+        ),
+        (
+            "Hardware Intern | Remote | Synthetic Orbit",
+            ("Hardware Intern", "Synthetic Orbit"),
+            "Synthetic Orbit",
+            "Synthetic Orbit",
+        ),
+        ("Hardware Intern | Full-time", ("Hardware Intern", None), "Synthetic Orbit", None),
+        (
+            "About Us | Synthetic Orbit Industries",
+            (None, "Synthetic Orbit Industries"),
+            "Synthetic Orbit Industries",
+            "Synthetic Orbit Industries",
+        ),
+        (
+            "Contact - Synthetic Orbit Industries",
+            (None, "Synthetic Orbit Industries"),
+            "Synthetic Orbit Industries",
+            "Synthetic Orbit Industries",
+        ),
+        ("About Us", (None, None), "Synthetic Orbit", None),
+        (
+            "Test Engineer - Torrance - Synthetic Labs, Inc.",
+            ("Test Engineer", "Synthetic Labs, Inc."),
+            "Synthetic Labs, Inc.",
+            "Synthetic Labs, Inc.",
+        ),
+    ],
+)
+def test_a_place_term_job_type_or_page_name_is_never_the_employer(title, branded, on_site, on_board):
+    assert web_search.branded(title) == branded
+    # With no employer left, the website's name, or unknown on a hiring board.
+    assert web_search._name_from(title, ORBIT_SITE) == on_site
+    assert web_search._name_from(title, ORBIT_BOARD) == on_board
+
+
+def _orbit_posting_page():
+    html = (
+        "<html><head><title>Hardware Engineering Intern | Synthetic Orbit</title>"
+        "<script type='application/ld+json'>{}</script></head><body><h1>Hardware Engineering Intern</h1>"
+        "<p>Location: Torrance, CA</p><p>Req ID: HW-2027-01</p><a href='/apply'>Apply now</a></body></html>"
+    ).format(_posting("Hardware Engineering Intern, Summer 2027", "Synthetic Orbit Industries"))
+    page = web_search.page_from_html(ORBIT_SITE, html)
+    page.kind = "careers"
+    return page
+
+
+def test_the_page_s_own_posting_names_the_employer_over_the_search_title():
+    facts = web_search.company_facts(
+        "Los Angeles, CA", "https://synthetic-orbit.invalid/", [_orbit_posting_page()], FILTERS
+    )
+    assert facts["name"] == "Synthetic Orbit Industries"
+    (role,) = facts["roles"]
+    assert role["employer"] == "Synthetic Orbit Industries"
+    # Without a posting, the search title's name still stands.
+    plain = web_search.page_from_text(
+        ORBIT_SITE, "Hardware Engineering Intern\nLocation: Torrance, CA\nApply", "careers"
+    )
+    assert (
+        web_search.company_facts("Synthetic Orbit", "https://synthetic-orbit.invalid/", [plain], FILTERS)[
+            "name"
+        ]
+        == "Synthetic Orbit"
+    )
+
+
+def test_a_posting_page_named_by_its_browser_title_and_its_heading_is_one_role():
+    page = _orbit_posting_page()
+    lines = page.text.splitlines()
+    assert (
+        lines[0] == "Hardware Engineering Intern | Synthetic Orbit"
+        and lines[1] == "Hardware Engineering Intern"
+    )
+    (role,) = web_search.roles_on(page)
+    assert role["title"] == "Hardware Engineering Intern, Summer 2027"
+    assert role["employer"] == "Synthetic Orbit Industries"
+    assert role["requisition"] == "HW-2027-01" and role["location"] == "Torrance, CA"
+
+
+def test_the_corrected_names_reach_find_cards(root):
+    found = find(
+        root,
+        [
+            hit(
+                "https://synthetic-orbit.invalid/careers/avionics-intern",
+                "Intern, Avionics - Los Angeles, CA",
+                "Intern, Avionics\nLocation: Torrance, CA\nApply now",
+            )
+        ],
+    )
+    (role,) = [result for result in found if result["kind"] == "role"]
+    assert role["title"] == "Intern, Avionics"
+    assert role["employer"] == "Synthetic Orbit" and "Los Angeles" not in {r["employer"] for r in found}

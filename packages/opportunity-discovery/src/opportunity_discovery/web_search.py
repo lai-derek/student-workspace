@@ -552,8 +552,11 @@ def role_title(line: str) -> bool:
         return role_title(framed["title"].strip())
     head = re.split(r"\s+[-–|·]\s+|,|\(", line)[0].strip()
     words = head.lower().split()
-    # One word ("Intern", "Engineer") is a label, such as a job type beside the title, not a title.
-    return 2 <= len(words) <= 8 and words[-1] in ROLE_NOUNS
+    # A bare one-word label ("Intern", "Engineer") is a job type beside the title, not a title. With
+    # something after it, it is one: "Intern, Hardware Engineering", "Engineer, Propulsion".
+    if len(line.split()) < 2:
+        return False
+    return 1 <= len(words) <= 8 and words[-1] in ROLE_NOUNS
 
 
 # Hiring boards host many employers' postings; the board is a source, never the employer.
@@ -580,6 +583,46 @@ _GENERIC_SEGMENT = re.compile(
     re.I,
 )
 _CAREERS_WORDS = re.compile(r"^(?:careers?|jobs?) (?:at|@) |\s+(?:careers?|jobs?)$", re.I)
+# Title segments that say where, when or how a role is, or which page this is, never who hires.
+_PAGE_NAME = re.compile(
+    r"^(?:about(?: us)?|contact(?: us)?|team|our team|leadership|company|home(?: ?page)?|blog|news|"
+    r"press|products?|solutions|services|technology|privacy(?: policy)?|terms(?: of (?:use|service))?|"
+    r"faq|support|search(?: results)?|locations?|benefits|culture|life at .+)$",
+    re.I,
+)
+_TERM = re.compile(
+    r"^(?:(?:summer|fall|autumn|winter|spring)(?:\s*/\s*(?:summer|fall|autumn|winter|spring))?"
+    r"(?: (?:19|20)\d{2})?|(?:19|20)\d{2}(?:\s*[-–/]\s*(?:19|20)?\d{2})?|"
+    r"(?:summer|fall|winter|spring) (?:term|semester|quarter)|new grad(?:uate)?)$",
+    re.I,
+)
+_JOB_TYPE = re.compile(
+    r"^(?:full[- ]?time|part[- ]?time|contract(?:or)?|temporary|temp|seasonal|permanent|paid|unpaid|"
+    r"on[- ]?site|onsite|in[- ]?office|in[- ]?person|hybrid|remote(?: \(.*\)| - .*| or .*)?|"
+    r"fully remote|anywhere|entry[- ]level|internship|co-?op|apprenticeship|req(?:uisition)?\b.*|"
+    r"job id\b.*|#?\d[\w-]*)$",
+    re.I,
+)
+_COUNTRY = re.compile(
+    r"^(?:united states(?: of america)?|usa|u\.s\.a?\.?|us|canada|uk|united kingdom)$", re.I
+)
+_PLACE_STATE = re.compile(
+    r"^[A-Z][A-Za-z.' -]{1,40},\s*(?!(?i:inc|llc|ltd|corp|co|corporation|company|gmbh|lp|llp|pbc|plc)\b)"
+    r"(?:[A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+)?)(?:,\s*[A-Za-z .]+)?$"
+)
+
+
+def _not_an_employer(segment: str) -> bool:
+    """Whether a title segment is a place, term, job type or page name rather than an employer."""
+    from .find_facts import METROS
+
+    text = segment.strip()
+    lowered = text.lower()
+    if _PAGE_NAME.match(text) or _TERM.match(text) or _JOB_TYPE.match(text) or _COUNTRY.match(text):
+        return True
+    if _PLACE_STATE.match(text):
+        return True
+    return any(lowered == name for names in METROS.values() for name in names)
 
 
 def role_shaped(text: str) -> bool:
@@ -594,6 +637,8 @@ def _employer(text: str | None) -> str | None:
     name = " ".join(str(text or "").split()).strip(" #|·–—-")
     name = _CAREERS_WORDS.sub("", name).strip()
     if not 2 <= len(name) <= 60 or _GENERIC_SEGMENT.match(name) or role_shaped(name):
+        return None
+    if _not_an_employer(name):
         return None
     if name.lower() in {label.lower() for label in BOARD_LABELS.values()}:
         return None
@@ -787,18 +832,31 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
             "location": place,
             "pay": pay,
         }
-    roles = list(found.values())[:20]
+    roles = list(found.values())
     posting = page.posting
-    # A posting page's own structured title wins for the role that page is, when it's the only one.
+    # A posting page is one role, whatever lines name it (its browser title and its heading): keep
+    # one, with the page's own structured title and employer. Roles linking elsewhere stay.
     if posting and posting.get("title"):
         same: list[dict[str, Any]] = [
             item for item in roles if item["url"].rstrip("/") == page.url.rstrip("/")
         ]
-        if len(roles) == 1 or len(same) == 1:
-            chosen = same[0] if same else roles[0]
+        if not same and len(roles) == 1:
+            same = roles
+        if same:
+            chosen = same[0]
             chosen["title"] = posting["title"]
-            chosen["employer"] = posting.get("employer") or chosen.get("employer")
-    return roles
+            chosen["employer"] = posting.get("employer") or next(
+                (item["employer"] for item in same if item.get("employer")), None
+            )
+            for item in same[1:]:
+                chosen["requisition"] = chosen["requisition"] or item["requisition"]
+                chosen["location"] = chosen["location"] or item["location"]
+                chosen["pay"] = chosen["pay"] or item["pay"]
+                chosen["evidence"] = chosen["evidence"] or item["evidence"]
+                chosen["closed"] = chosen["closed"] or item["closed"]
+            merged = {id(item) for item in same[1:]}
+            roles = [item for item in roles if id(item) not in merged]
+    return roles[:20]
 
 
 def company_facts(name: str | None, home: str, pages: list[Page], filters: Filters) -> dict[str, Any]:
@@ -843,7 +901,8 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
     if filters.location and finder.location_match(filters.location, text) == "match":
         location = filters.location
     key = board_key(home) or domain_of(home)
-    name = name or employer_on(pages)
+    # What the pages themselves state (a JobPosting's hiring organization) wins over a search title.
+    name = employer_on(pages) or name
     return {
         "id": company_id(key, name or ""),
         "name": name,
