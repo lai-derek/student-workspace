@@ -147,6 +147,12 @@ def follow_up(
                 or "Your request",
                 "at": (run.get("review") or {}).get("at"),
                 "review": run["review"],
+                # What this result was over, before a follow-up adds to it: its count, and the
+                # results' ids in order, so the earlier list and its total can be shown again.
+                "count": len(run.get("results") or []),
+                "result_ids": [result["id"] for result in run.get("results") or []],
+                "left_out": dict(run.get("left_out") or {}),
+                "duplicates": run.get("duplicates") or 0,
             }
         )
         run["status"] = "running"
