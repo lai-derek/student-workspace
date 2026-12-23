@@ -320,8 +320,8 @@ def router(root: Path) -> APIRouter:
         return run
 
     @api.get("/runs/{run_id}/skills")
-    def run_skills(run_id: str) -> dict[str, Any]:
-        return skills.for_run(root, run_id)
+    def run_skills(run_id: str, round: int | None = None) -> dict[str, Any]:
+        return skills.for_run(root, run_id, round)
 
     @api.get("/saved-searches")
     def saved_searches() -> list[dict[str, Any]]:

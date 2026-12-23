@@ -196,7 +196,7 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
           <div className="row"><SaveSearchButton run={run} /></div>
         </>
       )}
-      {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
+      {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} viewing={viewing} onShowRoles={setOnly} />}
       {run && (
         <AllResults
           run={run}

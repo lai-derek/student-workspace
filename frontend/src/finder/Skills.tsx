@@ -37,7 +37,7 @@ function useTracked(): [TrackedSkill[] | null, (list: TrackedSkill[]) => void] {
   return [list, setTracked];
 }
 
-export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowRoles: (ids: string[] | null) => void }) {
+export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string; viewing: number | null; onShowRoles: (ids: string[] | null) => void }) {
   const [summary, setSummary] = useState<SkillsSummary | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,10 +46,10 @@ export function SkillsInResults({ runId, onShowRoles }: { runId: string; onShowR
 
   useEffect(() => {
     const controller = new AbortController();
-    const load = scope === "run" ? finder.runSkills(runId, controller.signal) : finder.recentSkills(controller.signal);
+    const load = scope === "run" ? finder.runSkills(runId, viewing, controller.signal) : finder.recentSkills(controller.signal);
     load.then(setSummary, () => setSummary(null));
     return () => controller.abort();
-  }, [runId, scope]);
+  }, [runId, viewing, scope]);
 
   if (!summary?.excluded || summary.roles === 0) return null;
   const excluded = Object.entries(summary.excluded).filter(([, count]) => count > 0);
