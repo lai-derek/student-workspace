@@ -21,7 +21,7 @@ import {
   type Settings,
 } from "./client";
 import Choices from "./Choices";
-import FollowUps, { reviewShown } from "./FollowUps";
+import FollowUps, { reviewShown, scopeShown, type Scope } from "./FollowUps";
 import ResultDetail, { SavedView, savedHref } from "./ResultDetail";
 import { SaveSearchButton, SavedSearches } from "./SavedSearches";
 import { SkillsInResults, SkillsToExplore } from "./Skills";
@@ -186,7 +186,7 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       )}
       <WebLine settings={settings} />
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
-      {run && <Progress run={run} />}
+      {run && <Progress run={run} scope={scopeShown(run, viewing)} />}
       {run && run.review && (run.status !== "running" || run.follow_up_pending) && run.status !== "question" && (
         <FindResult run={run} review={reviewShown(run, viewing)!} earlier={viewing !== null} />
       )}
@@ -198,7 +198,14 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       )}
       {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} onShowRoles={setOnly} />}
       {run && (
-        <AllResults run={run} only={only} onClearOnly={() => setOnly(null)} open={state.open} expanded={!run.review || Boolean(only)} />
+        <AllResults
+          run={run}
+          scope={scopeShown(run, viewing)}
+          only={only}
+          onClearOnly={() => setOnly(null)}
+          open={state.open}
+          expanded={!run.review || Boolean(only)}
+        />
       )}
       {run && run.status !== "running" && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
       <details className="finder-manual">
@@ -373,7 +380,7 @@ function WebLine({ settings }: { settings: Settings | null }) {
 }
 
 /** The progress line: each step as it happens and each query as it's sent. */
-function Progress({ run }: { run: Run }) {
+function Progress({ run, scope }: { run: Run; scope: Scope }) {
   const steps = run.progress ?? [];
   const queries = (run.trail ?? []).filter((step) => step.action === "search");
   const latest = steps[steps.length - 1]?.text;
@@ -386,8 +393,14 @@ function Progress({ run }: { run: Run }) {
             ? "Stopped."
             : run.status === "partial"
               ? "Finished with partial results."
-              : "Finished."}{" "}
-        {run.results.length} found{run.duplicates ? `, ${run.duplicates} duplicate${run.duplicates === 1 ? "" : "s"} combined` : ""}.
+              : "Finished."}
+        {scope.count !== null && (
+          <>
+            {" "}
+            {scope.count} found{scope.duplicates ? `, ${scope.duplicates} duplicate${scope.duplicates === 1 ? "" : "s"} combined` : ""}
+            {scope.kind === "earlier" ? " for this earlier result" : ""}.
+          </>
+        )}
       </p>
       {queries.length > 0 && (
         <ul className="plain finder-queries" aria-label="Searches sent">
@@ -658,15 +671,16 @@ function ResultCard({ result, match, also, starter, runId }: {
 }
 
 /** Everything the run found, collapsed once there's a result, with left-out counts by reason. */
-function AllResults({ run, only, onClearOnly, open, expanded }: {
+function AllResults({ run, scope, only, onClearOnly, open, expanded }: {
   run: Run;
+  scope: Scope;
   only: string[] | null;
   onClearOnly: () => void;
   open: string | null;
   expanded: boolean;
 }) {
-  const results = only ? run.results.filter((result) => only.includes(result.id)) : run.results;
-  const leftOut = Object.entries(run.left_out ?? {});
+  const results = only ? run.results.filter((result) => only.includes(result.id)) : scope.results;
+  const leftOut = Object.entries(scope.leftOut);
   if (run.results.length === 0) return null;
   const body = (
     <>
@@ -685,7 +699,11 @@ function AllResults({ run, only, onClearOnly, open, expanded }: {
   if (expanded) return body;
   return (
     <details className="finder-all">
-      <summary>All {run.results.length} results</summary>
+      <summary>
+        {scope.kind === "so-far"
+          ? `All ${run.results.length} results found so far, including later searches`
+          : `All ${scope.results.length} results${scope.kind === "earlier" ? " of this earlier result" : ""}`}
+      </summary>
       {body}
     </details>
   );

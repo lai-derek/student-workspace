@@ -178,6 +178,19 @@ export interface SourceStatus {
   companies?: number;
 }
 
+/** An earlier result of a run, kept when a follow-up chose again or searched more. */
+export interface Round {
+  label: string;
+  at: string | null;
+  review: Review;
+  /** How many results the run had then. Rounds kept before 1.0.0's follow-up fix have none. */
+  count?: number;
+  /** The results it was over, in order. */
+  result_ids?: string[];
+  left_out?: Record<string, number>;
+  duplicates?: number;
+}
+
 export interface Run {
   id: string;
   status: "running" | "done" | "partial" | "cancelled" | "question";
@@ -204,7 +217,7 @@ export interface Run {
   /** Follow-ups typed after the result, each with the AI's reply. */
   follow_ups?: FollowUp[];
   /** Earlier results of this run, kept when a follow-up chose again. */
-  rounds?: { label: string; at: string | null; review: Review }[];
+  rounds?: Round[];
   follow_up_pending?: { text: string; at: string } | null;
   /** A weekly run of a saved search: the roles it found that the search hadn't shown before. */
   only_new?: string[];
