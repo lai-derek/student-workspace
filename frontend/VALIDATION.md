@@ -3,6 +3,39 @@
 Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
 jsdom tests don't verify layout, theme or WebView2 behavior.
 
+## 2026-12-23: Find rehearsal follow-up
+
+Run from `frontend/`.
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 37 files, 256 tests passed (was 250) |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+- **B. Status bar AI state.** The footer read a model choice only Settings or the Assistant had
+  loaded, so a cold launch into Opportunities said "AI not connected" while an AI review worked.
+  It now loads the shared state itself, reads it again when the window regains focus, and says
+  "AI: checking…" while loading, "AI status unavailable" when the read fails, "AI: choose a
+  model" when a connection needs one, and "AI not connected" only when there is no connection.
+  New `shell/StatusBar.test.tsx` (4): a cold launch into Opportunities with a connected model;
+  checking while loading; needs a model, not connected and unreadable told apart; a connection
+  change and a window focus refresh the footer.
+- **A.** Cards name the hiring board as a source ("via Greenhouse").
+- **C.** New test in `finder/FindStage2.test.tsx`: an unnamed search shows its whole request, a
+  custom name stays, a very long request shows its start with "Show the whole request"
+  (`aria-expanded`), and weekly runs are off.
+- **D.** New test in `finder/FindStage2.test.tsx`: two earlier results with different totals and
+  lists, a legacy round with only its review (no total, list labeled as everything found so far),
+  and Back to the latest, each restoring its own count.
+
+### Not verified (needs Windows)
+
+- The footer on a real cold launch from the Start menu, and after connecting or disconnecting
+  in the installed app.
+- Long saved search names and the earlier results row at 800×600 in light and dark mode in
+  WebView2.
+
 ## 2026-12-22 (later): Stage 2
 
 | Command | Result |

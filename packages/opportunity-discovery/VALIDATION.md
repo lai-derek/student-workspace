@@ -4,6 +4,55 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-23: Find rehearsal follow-up (branch `claude/1.0.0-find-rehearsal-follow-up`)
+
+Fixes for four Find defects from the owner's Windows rehearsal of PR 43, branched from its head
+`f08a31f`. Cloud Linux, Python 3.14, at the commit that added this section. Synthetic pages and
+a fake model only; no live OpenAI or Exa call was made.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests scripts/demo_workspace.py scripts/measure_find_review.py` | 147 files already formatted |
+| `ruff check` (same paths) | All checks passed |
+| `mypy` | The same 1 Windows-only error |
+| `python -m pytest -m "not live"` | 859 passed, 2 skipped (was 842) |
+| `opdisc audit .` | 255 publication-candidate files, 0 errors, 0 warnings |
+
+What each fix changed and the check that covers it:
+
+- **A. Card title and employer.** A card took its employer from the hiring board's domain
+  ("Greenhouse"), from the first part of a "Role - Employer" title, or from a browser title
+  ("Job Application for … at …"), and could take a one-word label ("Intern") as the role. The
+  title and employer now come from the posting itself: a single schema.org JobPosting on the
+  page, an application frame, or an "at Employer" title part. A board is kept as the source
+  (`board`), never the employer, and each employer on a board is its own company. When the
+  posting names no employer the card says so. New `tests/test_posting_names.py` (14): a board
+  posting's title and employer, two employers on one board kept apart, the saved idea agrees with
+  the card, a generic label beside the real title, an unknown employer with its board, title
+  splitting cases, one-word labels, JobPosting data trusted only when single and not naming a
+  board, pages that disagree leave the employer unknown, and board keys. Two older tests in
+  `tests/test_web_search.py` encoded the wrong employer and were corrected.
+- **C. Saved search title.** A search the student doesn't name is shown by its whole request, not
+  its first 80 characters. Records saved before this are read, never rewritten: a stored name
+  that is the request cut at 80 characters shows the whole request; any other name is kept as the
+  student's. New tests in `tests/test_find_stage2.py`: save and reload the rehearsal's example
+  request with weekly runs still off; an earlier cut-off record, a custom label, and a rename.
+- **D. Earlier results count.** A follow-up that chooses again or searches more now records the
+  round's result count, result ids in order, what was left out and duplicates combined, before it
+  changes them. New test in `tests/test_find_stage2.py`: a search that adds a company, a
+  re-review over the same results, an answer that adds no round, all read back after a reload.
+
+B (the status bar) is a frontend change; see `frontend/VALIDATION.md`.
+
+Runs stored before this keep the cards they were built with; a new Find shows the corrected ones.
+Saved records and application data aren't changed.
+
+### Not verified
+
+- Titles and employers on live boards and company sites through Exa; the fixtures cover the
+  shapes seen in the rehearsal (Greenhouse, application frames, "Role - Employer" titles).
+- Repeating the rehearsal's hardware internship query and its follow-ups on Windows.
+
 ## 2026-12-22 (later): Stage 2, built without the owner's Stage 1 search notes
 
 Cloud Linux, Python 3.14, at the commit that added this section. Fake model and fake search
