@@ -104,21 +104,58 @@ def approved_projects(root: Path) -> list[dict[str, Any]]:
     ]
 
 
+_ASKED = r"(?:qualifications|requirements|skills|experience|success criteria)"
+_AND_MORE = rf"(?:\s*(?:&|and|/)\s*{_ASKED})?"
+_PREFERRED_HEADING = re.compile(
+    rf"(?:preferred|desired|bonus)(?:\s+{_ASKED}{_AND_MORE})?|nice[- ]to[- ]haves?|bonus points|"
+    r"(?:these )?qualifications (?:we prefer|(?:that )?would be nice to have)",
+    re.I,
+)
+_REQUIRED_HEADING = re.compile(
+    rf"(?:(?:minimum|basic|required|key)\s+)?{_ASKED}{_AND_MORE}|required|qualifications you must have|"
+    r"you(?:'ll| will) bring these qualifications|what you(?:'ll| will)? (?:need|bring)|"
+    r"what we(?:'re| are) looking for|who you are|you (?:have|bring)",
+    re.I,
+)
+_UNRELATED_HEADING = re.compile(
+    r"(?:about\b.*|what we offer|what to expect|(?:our |company )?(?:benefits|perks|culture|values)\b.*|"
+    r"(?:pay|salary|compensation)\b.*|equal opportunity\b.*|location|additional information|career centers?|"
+    r"learn more\b.*|privacy\b.*|how to apply|responsibilities|roles and responsibilities)",
+    re.I,
+)
+
+
+def _heading(line: str) -> str:
+    """A line's words without its heading marks: "**Basic Qualifications:**" is "Basic Qualifications"."""
+    return line.strip().strip("#*_ \t").rstrip(":").strip("*_ ").replace("’", "'")
+
+
+def requirement_heading(line: str) -> bool:
+    text = _heading(line)
+    return bool(_REQUIRED_HEADING.fullmatch(text) or _PREFERRED_HEADING.fullmatch(text))
+
+
+def unrelated_heading(line: str) -> bool:
+    """A marked heading that starts something other than qualifications ("**What We Offer:**")."""
+    raw = line.strip()
+    marked = raw.startswith(("#", "**")) or raw.endswith(":") or raw.isupper()
+    return marked and len(raw) <= 80 and bool(_UNRELATED_HEADING.fullmatch(_heading(raw)))
+
+
 def requirements(text: str) -> list[dict[str, Any]]:
     """Requirement lines, each marked mandatory or preferred as the posting words it."""
     lines = [
         line.strip(" -•*\t")
-        for line in re.split(r"[\n;]|(?<=[.!?])\s+(?=[A-Z])", text or "")
+        for line in re.split(r"[\n;]|(?<=[.!?])(?<!\bU\.)(?<!\bU\.S\.)\s+(?=[A-Z])", text or "")
         if len(line.strip(" -•*\t")) > 3
     ]
     section_preferred = False
     found = []
     for line in lines[:30]:
-        lowered = line.lower()
-        if re.fullmatch(r"(preferred(?: qualifications| skills)?|nice to have|bonus)\s*:?", lowered):
+        if _PREFERRED_HEADING.fullmatch(_heading(line)):
             section_preferred = True
             continue
-        if re.fullmatch(r"(required|requirements|(?:minimum |basic )?qualifications)\s*:?", lowered):
+        if _REQUIRED_HEADING.fullmatch(_heading(line)):
             section_preferred = False
             continue
         preferred = bool(_PREFERRED.search(line)) or (section_preferred and not _MANDATORY.search(line))

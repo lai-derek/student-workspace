@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 from student_workspace.state import WorkspaceStateError
 
-from opportunity_discovery import finder, posting_page, skills, web_search
+from opportunity_discovery import finder, fit, posting_page, skills, web_search
 from opportunity_discovery.finder import Filters, SearchRequest
 from tests.test_review import make_workspace
 
@@ -307,3 +307,79 @@ def test_skills_of_an_earlier_result_count_only_its_roles(root):
     assert skills.for_run(root, run["id"], 1)["roles"] == 5  # kept before its list was
     with pytest.raises(WorkspaceStateError):
         skills.for_run(root, run["id"], 2)
+
+
+# ---------- names, places, pay and qualifications as real postings write them ----------
+
+
+@pytest.mark.parametrize(
+    ("slug", "body", "name"),
+    [
+        ("Orbitalworks", "At Orbital Works, we build engines.", "Orbital Works"),
+        ("Orbitfuturecorp", "Orbit builds machines. At Orbit you will learn.", "Orbit"),
+        ("Orbitfuturecorp", "Orbit is named once.", "Orbitfuturecorp"),
+        ("Orbital Works", "ORBITALWORKS", "Orbital Works"),
+    ],
+)
+def test_a_board_s_one_word_name_is_spelled_as_the_posting_spells_it(slug, body, name):
+    assert posting_page._spelled(slug, body) == name
+
+
+def test_a_title_that_ends_in_its_term_still_gives_up_its_employer():
+    found = posting_page.read(
+        "Turbopump Intern Summer 2027 at Orbitalworks",
+        BOARD,
+        "# Turbopump Intern Summer 2027 at Orbitalworks\n- **Company:** Orbitalworks\n"
+        "- **Location:** US-CA-EL SEGUNDO-E01 ~ 1 Example Blvd ~ BLDG E01\nAt Orbital Works we build.",
+        TODAY,
+    )
+    assert (found.title, found.employer) == ("Turbopump Intern Summer 2027", "Orbital Works")
+    assert found.location == "El Segundo, CA"
+
+
+@pytest.mark.parametrize(
+    ("required", "preferred"),
+    [
+        ("**Basic Qualifications:**", "**Preferred Skills & Experience:**"),
+        ("## Required qualifications", "## Desired qualifications"),
+        ("**Qualifications You Must Have:**", "**Qualifications We Prefer:**"),
+        ("### **Basic Success Criteria**", "### **Preferred Success Criteria**"),
+        ("YOU\u2019LL BRING THESE QUALIFICATIONS ", "THESE QUALIFICATIONS WOULD BE NICE TO HAVE "),
+        ("Basic Qualifications:", "Nice to Have:"),
+    ],
+)
+def test_qualifications_are_found_under_the_headings_employers_use(required, preferred):
+    text = (
+        f"# Test Intern\nWe build rigs.\n{required}\n- Pursuing an engineering degree\n{preferred}\n"
+        "- Python\n**What We Offer:**\n- Free lunch"
+    )
+    section = web_search.requirements_section(text)
+    assert "Free lunch" not in section and "We build rigs" not in section
+    rows = fit.requirements(section)
+    assert [(row["text"], row["mandatory"]) for row in rows] == [
+        ("Pursuing an engineering degree", True),
+        ("Python", False),
+    ]
+
+
+def test_qualifications_listed_under_no_heading_are_the_posting_s_own_bullets():
+    text = (
+        "# Test Intern\n- Build test rigs\n- Pursuing a degree in engineering\n- Lab experience\n"
+        "## Benefits\n- Lunch"
+    )
+    assert web_search.requirements_section(text) == "- Pursuing a degree in engineering\n- Lab experience"
+    assert web_search.requirements_section("# About us\nWe value experience.") == ""
+
+
+def test_a_preference_in_a_sentence_is_not_a_heading_and_us_does_not_end_one():
+    rows = fit.requirements("Preferred experience with Python\nMust be a U.S. Person by the start date.")
+    assert [row["text"] for row in rows] == [
+        "Preferred experience with Python",
+        "Must be a U.S. Person by the start date.",
+    ]
+
+
+def test_a_pay_paragraph_shows_its_amount():
+    paragraph = "Compensation and Benefits\nThe hourly pay for this role is $30\u2013$40 per hour, depending."
+    assert finder._pay(paragraph) == {"text": "$30\u2013$40 per hour", "unit": "hour"}
+    assert finder._pay("$34 per hour")["text"] == "$34 per hour"

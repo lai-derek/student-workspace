@@ -1030,22 +1030,33 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
     }
 
 
-_REQUIREMENTS_HEADING = re.compile(
-    r"^\s*#*\s*(?:(?:minimum |basic |preferred )?qualifications|requirements|what you(?:'ll| will) need|"
-    r"what we(?:'re| are) looking for|who you are|you (?:have|bring)|skills)\s*:?\s*$",
-    re.I | re.M,
-)
 MAX_REQUIREMENTS = 4000
+_BULLET = re.compile(r"^\s*[-•*]\s+")
+# A bullet that asks something of the applicant, for a posting that lists them under no heading.
+_ASKS = re.compile(
+    r"\b(?:degree|bachelor|pursuing|enrolled|majoring|experience|proficien\w+|familiar\w*|gpa)\b", re.I
+)
 
 
 def requirements_section(text: str) -> str:
-    """The posting's own qualifications section, from its first heading on; empty when it has none.
+    """The posting's own qualifications, from their first heading to the next unrelated one; empty
+    when it has none. A posting that lists them under no heading gives its own bullets.
 
     A role's requirements come only from its own posting. A company page, a search snippet or a
     careers heading never supplies them.
     """
-    match = _REQUIREMENTS_HEADING.search(text or "")
-    return text[match.start() :][:MAX_REQUIREMENTS].strip() if match else ""
+    from .fit import requirement_heading, unrelated_heading
+
+    lines = (text or "").splitlines()
+    start = next((at for at, line in enumerate(lines) if requirement_heading(line)), None)
+    if start is None:
+        start = next(
+            (at for at, line in enumerate(lines) if _BULLET.match(line) and _ASKS.search(line)), None
+        )
+    if start is None:
+        return ""
+    end = next((at for at in range(start + 1, len(lines)) if unrelated_heading(lines[at])), len(lines))
+    return "\n".join(lines[start:end])[:MAX_REQUIREMENTS].strip()
 
 
 def _read_postings(

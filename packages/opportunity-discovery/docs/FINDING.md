@@ -196,7 +196,8 @@ listing of the same role is found too, that one is kept.
 
 Two requisitions that share a title stay two roles when their own links or requisition
 numbers differ. Pay a company states for everyone is never copied onto a role. A verified
-role's own posting is read, within the run's limits, for its qualifications section; a
+role's own posting is read, within the run's limits, for its qualifications, under the
+headings employers use ("Basic Qualifications", "Nice to Have") or its own bullets; a
 company page never supplies a role's requirements. Pay, size and hiring are shown only when
 a page states them.
 
