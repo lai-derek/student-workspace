@@ -1,6 +1,6 @@
 // Saved searches. Each can run weekly once the student turns it on, with its own web search limit;
 // a weekly run shows only roles the search hadn't found before and never saves, applies or sends.
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button, ErrorNote } from "../kit";
 import { finder, type Run, type SavedSearch } from "./client";
 import { showRun } from "./store";
@@ -26,6 +26,27 @@ function useSaved(): SavedSearch[] | null {
     };
   }, []);
   return list;
+}
+
+// A request longer than this shows its start, with the whole of it one press away.
+const SHORT = 140;
+
+/** A saved search's name in full, or for a very long request its start with a button that shows all
+ * of it on the same screen, by mouse or keyboard. */
+function SearchName({ name }: { name: string }) {
+  const [whole, setWhole] = useState(false);
+  const id = useId();
+  if (name.length <= SHORT) return <strong className="finder-search-name">{name}</strong>;
+  const cut = name.slice(0, SHORT);
+  const start = cut.slice(0, Math.max(cut.lastIndexOf(" "), 60)).replace(/[\s,.;:]+$/, "");
+  return (
+    <span className="finder-search-name">
+      <strong id={id}>{whole ? name : `${start}…`}</strong>{" "}
+      <button type="button" className="link" aria-expanded={whole} aria-controls={id} onClick={() => setWhole(!whole)}>
+        {whole ? "Show less" : "Show the whole request"}
+      </button>
+    </span>
+  );
 }
 
 export function SaveSearchButton({ run }: { run: Run }) {
@@ -86,7 +107,7 @@ export function SavedSearches() {
       <ul className="plain small finder-saved-searches">
         {list.map((search) => (
           <li key={search.id}>
-            <strong>{search.name}</strong>
+            <SearchName name={search.name} />
             <div className="row">
               <label>
                 <input type="checkbox" checked={search.weekly} onChange={(e) => change(search, { weekly: e.target.checked })} />{" "}
