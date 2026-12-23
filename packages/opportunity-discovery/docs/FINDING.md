@@ -122,7 +122,7 @@ stops it at once.
 ### Posting dates
 
 Each role card shows when it was posted, such as "Posted 3 days ago", when the date can be
-trusted: the posting's own text states it ("Posted Dec 12", "Posted 5 days ago", a
+trusted: the posting's own text states it ("Posted Dec 12", "Posted 5 days ago", "Posted 19d ago", a
 `datePosted` field), or the board reports it reliably (Ashby and SmartRecruiters). Otherwise
 the card says "Posting date unknown" and when the app first saw it. A posting over a month
 old is marked as such. In the app's own order, used without AI and for All results, a
@@ -180,12 +180,19 @@ page, or apply, location or job-type details beside it. Team and culture heading
 | What you see | Why |
 | --- | --- |
 | Opening on the employer's site | A role is listed with structural evidence. |
+| Listed on a board · via another site | The posting is on somebody else's site, such as an investor's job board, a school's career center or a job search site. |
 | No opening found: the page says so | The careers page says there are no openings, such as "No internship openings". |
 | No opening found: none listed | The careers page was read and lists no role. |
 | No opening found: closed only | The only roles found are marked closed or filled. |
 | Opening unknown: check the page | A role-like title with nothing showing it's open. |
 | Opening unknown: couldn't be read | The careers page failed or was blocked. |
 | From an earlier read | The latest read failed; the last successful facts and their date are kept, and nothing is upgraded. |
+
+A search often lands on one posting's own page. That page is one role, with the title,
+employer, place, pay, date and qualifications it states, however often its heading repeats. On
+somebody else's site, the site is never the employer or its website, its other pages aren't
+read, and a link to the employer's own hiring board is followed. When the employer's own
+listing of the same role is found too, that one is kept.
 
 Two requisitions that share a title stay two roles when their own links or requisition
 numbers differ. Pay a company states for everyone is never copied onto a role. A verified
@@ -209,7 +216,8 @@ whether you qualify. There is no match percentage.
 After a search, **Skills in these results** shows up to three skills that recur in the
 roles it found, each as a count with its denominator, such as "Python · 4 of 6 roles".
 **Recent searches** counts across your searches of the last 30 days instead, each role once
-however many searches found it.
+however many searches found it. While an earlier result is open, the counts cover that
+result's roles.
 
 With AI connected, the AI reads which skills each new posting's requirements name, in the
 same Find. The app keeps a skill only when the words the AI quotes are in that posting's

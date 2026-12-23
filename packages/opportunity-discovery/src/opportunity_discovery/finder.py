@@ -433,7 +433,13 @@ def workspace_corpus(root: Path) -> Corpus:
         }
         for company in outreach.load(root).companies
     ]
-    companies += [{**item, "origin": "web"} for item in public_facts(root)["companies"].values()]
+    from .posting_page import remembered_as_company
+
+    companies += [
+        {**item, "origin": "web"}
+        for item in public_facts(root)["companies"].values()
+        if remembered_as_company(item)
+    ]
     return Corpus(roles=roles, companies=companies)
 
 

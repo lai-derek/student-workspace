@@ -31,16 +31,19 @@ from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now, valid_url
 
 from . import finder
-from .find_facts import role_type, stated_location
+from .find_facts import metro_of, role_type, stated_location
 from .finder import Filters, Limits, company_id, domain_of, gated
 from .posting_dates import stated_posted_date
 from .search_key import search_key
+
+if TYPE_CHECKING:
+    from .posting_page import Posting
 
 SEARCH_URL = "https://api.exa.ai/search"
 CONTENTS_URL = "https://api.exa.ai/contents"
@@ -56,6 +59,11 @@ ATS_HOSTS = (
     "smartrecruiters.com",
     "bamboohr.com",
     "recruitee.com",
+    "gem.com",
+    "pinpointhq.com",
+    "breezy.hr",
+    "teamtailor.com",
+    "rippling.com",
 )
 PAGE_KINDS = (
     ("careers", re.compile(r"career|jobs?\b|join|hiring|work-with-us|openings|positions", re.I)),
@@ -129,6 +137,7 @@ _REQ = re.compile(r"\breq(?:uisition)?\s*(?:id|#|no\.?|number)?\s*[:#]?\s*([A-Z0
 # Why a company's opening status is what it is; the student sees one plain sentence for each.
 OPENING_REASONS = {
     "listed": "A role is listed on the company's own careers page or hiring board.",
+    "listed-elsewhere": "A role is listed on another website, not the company's own.",
     "no-openings-stated": "The careers page says there are no openings right now.",
     "none-found": "The checked pages list no roles.",
     "closed-only": "The only roles found are marked closed or filled.",
@@ -388,6 +397,8 @@ class Page:
     # The page's own structured posting (JSON-LD JobPosting: title and hiring organization), only
     # when the page holds exactly one, so it can't belong to another opening.
     posting: dict[str, str | None] | None = None
+    # What the page says when a search result is one posting's page (`posting_page.read`).
+    single: Posting | None = None
 
 
 class _Links(HTMLParser):
@@ -569,7 +580,16 @@ BOARD_LABELS = {
     "smartrecruiters.com": "SmartRecruiters",
     "bamboohr.com": "BambooHR",
     "recruitee.com": "Recruitee",
+    "gem.com": "Gem",
+    "pinpointhq.com": "Pinpoint",
+    "breezy.hr": "Breezy",
+    "teamtailor.com": "Teamtailor",
+    "rippling.com": "Rippling",
 }
+# Boards that give each employer a subdomain ("acme.recruitee.com") rather than a path.
+_SUBDOMAIN_BOARDS = frozenset(
+    {"bamboohr.com", "recruitee.com", "pinpointhq.com", "breezy.hr", "teamtailor.com", "myworkdayjobs.com"}
+)
 # A board's page title for one posting: "Job Application for Hardware Intern, Summer 2027 at Acme".
 _APPLICATION_FRAME = re.compile(
     r"^(?:job application for|application for|apply(?: now)? (?:for|to))\s+(?P<title>.+?)\s+at\s+"
@@ -583,6 +603,8 @@ _GENERIC_SEGMENT = re.compile(
     re.I,
 )
 _CAREERS_WORDS = re.compile(r"^(?:careers?|jobs?) (?:at|@) |\s+(?:careers?|jobs?)$", re.I)
+# Whose site it is, not who hires: an investor's board, or a school's career center.
+_LISTING_SITE = re.compile(r"\bjob board$|\bcareer (?:development )?(?:office|center|services)\b", re.I)
 # Title segments that say where, when or how a role is, or which page this is, never who hires.
 _PAGE_NAME = re.compile(
     r"^(?:about(?: us)?|contact(?: us)?|team|our team|leadership|company|home(?: ?page)?|blog|news|"
@@ -635,7 +657,9 @@ def role_shaped(text: str) -> bool:
 def _employer(text: str | None) -> str | None:
     """An employer's name as a page states it, or None when what's there isn't one."""
     name = " ".join(str(text or "").split()).strip(" #|·–—-")
-    name = _CAREERS_WORDS.sub("", name).strip()
+    name = re.sub(r"\s*\((?:confidential|stealth)\)$", "", _CAREERS_WORDS.sub("", name), flags=re.I).strip()
+    if "…" in name or _LISTING_SITE.search(name):
+        return None
     if not 2 <= len(name) <= 60 or _GENERIC_SEGMENT.match(name) or role_shaped(name):
         return None
     if _not_an_employer(name):
@@ -658,6 +682,11 @@ def branded(text: str) -> tuple[str | None, str | None]:
     framed = _APPLICATION_FRAME.match(text)
     if framed:
         return framed["title"].strip(), _employer(framed["employer"])
+    from .posting_page import role_at
+
+    whole = role_at(re.split(r"\s+[|·]\s+", text)[0])
+    if whole:
+        return whole
     segments = [segment.strip() for segment in re.split(r"\s+[|·–—-]\s+", text) if segment.strip()]
     for segment in segments:
         # "Hardware Intern @ Acme" or "Hardware Intern at Acme": a role, then its employer.
@@ -687,7 +716,7 @@ def board_key(url: str) -> str | None:
         return None
     parts = urlsplit(url)
     org = parse_link(url).org
-    if not org and board == "myworkdayjobs.com":
+    if not org and board in _SUBDOMAIN_BOARDS:
         org = (parts.hostname or "").split(".")[0]
     if not org:
         first = parts.path.strip("/").split("/")[0]
@@ -729,6 +758,14 @@ def employer_on(pages: list[Page]) -> str | None:
         if employer
     }
     return framed.pop() if len(framed) == 1 else None
+
+
+def _space_of(url: str, employer: str) -> bool:
+    """Whether a hiring board's link is in this employer's space there."""
+    from .posting_page import belongs_to
+
+    space = (board_key(url) or "/").split("/", 1)[1]
+    return bool(space) and belongs_to(f"https://{_slug(space)}.invalid/", employer)
 
 
 def _slug(text: str) -> str:
@@ -774,6 +811,31 @@ def _closed(line: str) -> bool:
 DETAIL_LINES = 3
 
 
+def _single_role(page: Page, posting: Posting) -> dict[str, Any]:
+    """The one role a posting's page holds, with everything its own page states."""
+    evidence = "details" if posting.stated else None
+    if posting.third_party:
+        evidence = "third-party"
+    elif _ats(page.url):
+        evidence = "job-board"
+    return {
+        "title": posting.title,
+        "employer": posting.employer,
+        "url": page.url,
+        "page": page.url,
+        "evidence": evidence,
+        "requisition": posting.requisition,
+        "closed": posting.closed,
+        "location": posting.location,
+        "pay": posting.pay,
+        "posted": posting.posted,
+        "work": posting.work,
+        "requirements_text": requirements_section(page.text) or None,
+        "requirements_source": page.url,
+        "requirements_read_at": page.read_at,
+    }
+
+
 def roles_on(page: Page) -> list[dict[str, Any]]:
     """Role titles on a careers page, each with the structural evidence that it is a vacancy.
 
@@ -786,6 +848,10 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
     title or its own details say the role is closed or filled. Two requisitions that share a title
     stay two roles when their own links or requisition numbers differ.
     """
+    from .posting_page import role_at
+
+    if page.single and page.status == "ok":
+        return [_single_role(page, page.single)]
     if page.kind != "careers" or page.status != "ok":
         return []
     # A Markdown heading's marks aren't part of the title it holds.
@@ -820,7 +886,7 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
         key = (line, url, req or "")
         if key in found:
             continue
-        title, stated = branded(line) if _APPLICATION_FRAME.match(line) else (line, None)
+        title, stated = branded(line) if _APPLICATION_FRAME.match(line) else role_at(line) or (line, None)
         found[key] = {
             "title": title or line,
             "employer": stated,
@@ -866,7 +932,7 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
     only what the pages or titles state; the board itself is never the employer."""
     read = [page for page in pages if page.status == "ok"]
     text = "\n".join(page.text for page in read)
-    careers = [page for page in read if page.kind == "careers"]
+    careers = [page for page in read if page.kind == "careers" or page.single]
     found = [role for page in careers for role in roles_on(page)]
     open_roles = [role for role in found if not role["closed"]]
     verified = [role for role in open_roles if role["evidence"]]
@@ -875,7 +941,9 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
     failed = any(page.status == "failed" for page in pages)
     careers_unread = [page for page in pages if page.kind == "careers" and page.status != "ok"]
     says_none = any(_NO_OPENINGS.search(page.text) for page in careers)
-    if verified:
+    if verified and all(role["evidence"] == "third-party" for role in verified):
+        opening, reason = "listed", "listed-elsewhere"
+    elif verified:
         opening, reason = "verified-opening", "listed"
     elif possible and not says_none:
         # A role-like line with nothing around it that shows a vacancy: the page needs a look.
@@ -900,14 +968,16 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
     location = "unknown"
     if filters.location and finder.location_match(filters.location, text) == "match":
         location = filters.location
-    key = board_key(home) or domain_of(home)
+    # A page on somebody else's site says nothing about the employer's own website.
+    elsewhere = bool(pages) and all(page.single and page.single.third_party for page in pages)
+    key = "" if elsewhere else board_key(home) or domain_of(home)
     # What the pages themselves state (a JobPosting's hiring organization) wins over a search title.
     name = employer_on(pages) or name
     return {
-        "id": company_id(key, name or ""),
+        "id": company_id(key, name or (pages[0].url if elsewhere else "")),
         "name": name,
         "board": BOARD_LABELS.get(board_of(home) or ""),
-        "website": home,
+        "website": None if elsewhere else home,
         "domain": key,
         "location": location,
         "work": (about.text if about else text)[:600],
@@ -919,7 +989,21 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
         "roles": [
             {
                 field: role.get(field)
-                for field in ("title", "employer", "url", "evidence", "requisition", "location", "pay")
+                for field in (
+                    "title",
+                    "employer",
+                    "url",
+                    "evidence",
+                    "requisition",
+                    "location",
+                    "pay",
+                    "posted",
+                    "work",
+                    "requirements_text",
+                    "requirements_source",
+                    "requirements_read_at",
+                )
+                if field in role
             }
             for role in verified
         ],
@@ -942,7 +1026,7 @@ def company_facts(name: str | None, home: str, pages: list[Page], filters: Filte
             for page in pages
         ],
         "observed_at": utc_now(),
-        "source_url": home,
+        "source_url": pages[0].url if elsewhere else home,
     }
 
 
@@ -1109,6 +1193,8 @@ def search_web(
     stop: SearchStop | None = None
     hits = 0
     left_out = 0
+    from .posting_page import read as read_posting
+
     try:
         for query in web["queries"]:
             if finder.cancelled(run["id"]):
@@ -1138,18 +1224,35 @@ def search_web(
                 if not isinstance(url, str) or not valid_url(url) or gated(url):
                     continue
                 hits += 1
+                text = str(item.get("text") or "")[: limits.excerpt_chars]
+                heading = str(item.get("title") or "")
+                posting = read_posting(heading, url, text)
                 domain = board_key(url) or domain_of(url)
-                if domain in candidates or len(candidates) >= limits.candidates:
+                if posting and posting.third_party:
+                    # Each employer on somebody else's site is its own company there.
+                    domain = f"{domain}/{_slug(posting.employer or posting.title)}"
+                known = candidates.get(domain)
+                if known and posting and url not in {page.url for page in [known["first"], *known["more"]]}:
+                    # Another posting from the same employer, already read by this search.
+                    if len(known["more"]) < 5:
+                        known["more"].append(_text_page(url, text, []))
+                        known["more"][-1].single = posting
+                    continue
+                if known or len(candidates) >= limits.candidates:
                     continue
                 home = board_home(url) or f"{urlsplit(url).scheme}://{urlsplit(url).hostname}/"
                 links = [
                     link for link in (item.get("extras") or {}).get("links") or [] if isinstance(link, str)
                 ]
+                first = _text_page(url, text, links)
+                first.single = posting
                 candidates[domain] = {
                     "via": via_of.get(query, "description"),
-                    "name": _name_from(str(item.get("title") or ""), url),
+                    "name": (posting.employer if posting else None)
+                    or (None if posting and posting.third_party else _name_from(heading, url)),
                     "home": home,
-                    "first": _text_page(url, str(item.get("text") or "")[: limits.excerpt_chars], links),
+                    "first": first,
+                    "more": [],
                     "snippet": str(item.get("text") or "")[:400],
                     "score": len(
                         finder.interest_hits(filters.interests, item.get("title"), item.get("text"))
@@ -1168,10 +1271,14 @@ def search_web(
         if finder.cancelled(run["id"]):
             stop = SearchStop("cancelled", "Stopped.")
             break
-        first: Page = candidate["first"]
+        first = candidate["first"]
         wanted = choose_links(candidate["home"], first.links, limits.pages_per_company)
+        if first.single and first.single.third_party:
+            # The site's own pages describe the site. Only the employer's hiring board helps.
+            employer = first.single.employer
+            wanted = [link for link in wanted if employer and _ats(link) and _space_of(link, employer)]
         say(f"Reading {candidate['name'] or 'a company'}'s pages")
-        pages = [first]
+        pages = [first, *candidate["more"]]
         try:
             if wanted:
                 meter.take("page")
@@ -1259,7 +1366,8 @@ def search_web(
     for company in companies:
         result = finder.company_result(company, origin="web")
         result["via"] = company.get("via", "description")
-        results.append(result)
+        if company["name"] or company["website"]:  # a role elsewhere can leave its employer unnamed
+            results.append(result)
         results += web_roles(company)
     return results
 
@@ -1270,6 +1378,8 @@ def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
     def update(facts: dict[str, Any]) -> None:
         saved = facts.setdefault("companies", {})
         for company in companies:
+            if company["website"] is None:
+                continue  # known only from somebody else's site; the role itself stays in the run
             previous = saved.get(company["id"])
             if company["opening"] == "unknown" and previous and previous.get("opening") != "unknown":
                 previous["stale_since"] = company["observed_at"]
@@ -1302,6 +1412,7 @@ def _remember_public(root: Path, companies: list[dict[str, Any]]) -> None:
 def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
     """Roles an official page lists, with the repository's identity rules for their IDs."""
     from .identity import identity_key
+    from .posting_page import term_of
     from .single import link_identity
 
     roles = []
@@ -1310,7 +1421,10 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
         url = role["url"]
         # A page for one role is identified by its link. A list page names several roles at one link,
         # so each title there gets the exact composite identity, never a fuzzy match.
-        alone = sum(1 for other in listed if other["url"] == url) == 1 and page_kind(url) == "careers"
+        elsewhere = role.get("evidence") == "third-party"
+        alone = sum(1 for other in listed if other["url"] == url) == 1 and (
+            elsewhere or page_kind(url) == "careers"
+        )
         requisition = role.get("requisition")
         employer = role.get("employer") or company["name"]
         if alone and urlsplit(url).path.rstrip("/").count("/") >= 2:
@@ -1331,16 +1445,17 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
         candidate = {
             "opportunity_id": identifier,
             "title": role["title"],
+            "season": term_of(role["title"]),
             "organization": employer,
             "official_url": url,
             "location_text": own_place or company["location"],
             "compensation_text": role.get("pay"),
             "posted_on": role.get("posted"),
-            "opening": "verified-opening",
+            "opening": "listed" if elsewhere else "verified-opening",
             "provenance": [
                 {"source_id": "web-search", "source_url": url, "last_seen": company["observed_at"]}
             ],
-            "description_excerpt": company["work"][:300],
+            "description_excerpt": (role.get("work") or company["work"])[:300],
             # Pay comes only from the role's own lines or posting, never from a company page. Requirements
             # come only from the role's own posting.
             "requirements_text": role.get("requirements_text") or "",
@@ -1349,8 +1464,10 @@ def web_roles(company: dict[str, Any]) -> list[dict[str, Any]]:
             candidate["stale_since"] = company["stale_since"]
         result = finder.role_result(candidate, origin="web")
         result["company_id"] = company["id"]
-        if company.get("board"):
-            result["board"] = company["board"]
+        # Where it's listed: a hiring board, or somebody else's site by its address.
+        board = finder.domain_of(url) if elsewhere else company.get("board")
+        if board:
+            result["board"] = board
         result["own_location"] = own_place
         # A careers page lists every kind of role; each gets its own type from its own title.
         kind = role_type(result)
@@ -1373,15 +1490,30 @@ def merge(local: list[dict[str, Any]], web: list[dict[str, Any]]) -> tuple[list[
         for r in local
         if r.get("official_url") and r["kind"] == "role"
     }
+    # A role listed on somebody else's site is the same one when its employer and title already show.
+    # The employer's own listing is kept, so those go first.
+    named = {_same_role(result): result["id"] for result in local if result["kind"] == "role"}
+
+    def twin_elsewhere(result: dict[str, Any]) -> str | None:
+        found = named.get(_same_role(result))
+        if result.get("employer") == "Unknown organization":
+            return None
+        if found is None or result["kind"] != "role" or result.get("opening") != "listed":
+            return None
+        places = {metro_of(r["evidence"]["location"]["value"]) for r in (merged[found], result)} - {None}
+        return found if len(places) < 2 else None
+
     duplicates = 0
-    for result in web:
+    for result in sorted(web, key=lambda r: r["kind"] == "role" and r.get("opening") == "listed"):
         key = (
             normalize_url(result["official_url"])
             if result.get("official_url") and result["kind"] == "role"
             else None
         )
-        if result["id"] in merged or (key and key in urls):
-            existing = merged[result["id"] if result["id"] in merged else urls[key]]  # type: ignore[index]
+        twin = result["id"] if result["id"] in merged else urls.get(key) if key else None
+        twin = twin or twin_elsewhere(result)
+        if twin:
+            existing = merged[twin]
             existing.setdefault("also_seen", []).append(result["source_url"])
             # Fresh evidence from the employer's own page can verify a listed role. Evidence kept from
             # an earlier read never upgrades a status, and a role closed by the collector stays closed.
@@ -1397,7 +1529,15 @@ def merge(local: list[dict[str, Any]], web: list[dict[str, Any]]) -> tuple[list[
             duplicates += 1
             continue
         merged[result["id"]] = result
+        if result["kind"] == "role":
+            named.setdefault(_same_role(result), result["id"])
     return list(merged.values()), duplicates
+
+
+def _same_role(result: dict[str, Any]) -> tuple[str, str]:
+    """A role's employer and title without case, punctuation or a company suffix."""
+    employer = re.sub(r"\b(?:inc|llc|ltd|corp|co|industries)\b", "", str(result.get("employer")).lower())
+    return re.sub(r"\W+", "", employer), re.sub(r"\W+", "", str(result.get("title")).lower())
 
 
 def add_company_url(root: Path, url: str, filters: Filters, reader: Reader) -> dict[str, Any]:

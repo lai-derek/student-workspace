@@ -25,6 +25,14 @@ def no_background_preparation(monkeypatch):
             manager.wait(application_id, timeout=60)
 
 
+@pytest.fixture(autouse=True)
+def no_real_connections(tmp_path_factory, monkeypatch):
+    """A test never reads or changes this computer's saved AI connection or web search key, so none
+    makes a real model call or search."""
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("local-app-data")))
+
+
 @pytest.fixture()
 def mock_fetcher():
     from tests.helpers import MockFetcher
