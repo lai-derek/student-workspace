@@ -306,13 +306,25 @@ def _first(*values: Any) -> Any:
     return next((value for value in values if value not in (None, "", [])), None)
 
 
+_AMOUNT = re.compile(
+    r"\$\s?\d[\d,.]*[kK]?(?:\s*(?:USD)?\s*(?:-|–|—|to)\s*\$?\s?\d[\d,.]*[kK]?)?"
+    r"(?:\s*(?:/|per|an)\s*(?:hour|hr|year|yr|month|week)\b)?"
+)
+
+
 def _pay(text: Any) -> dict[str, Any] | None:
     """Pay only as the source states it, with its unit; nothing is estimated."""
     if not isinstance(text, str) or not text.strip():
         return None
     match = re.search(r"\b(?:per|an|/)\s*(hour|hr|year|yr|month|week)\b", text, re.I)
     unit = {"hr": "hour", "yr": "year"}.get(match.group(1).lower(), match.group(1).lower()) if match else None
-    return {"text": text.strip()[:200], "unit": unit}
+    stated = text.strip()
+    if len(stated) > 60 and (amount := _AMOUNT.search(stated)):
+        # A posting's whole pay paragraph: the amount it states, with its unit, is what a card shows.
+        stated = amount.group(0).strip()
+        if unit and not re.search(rf"\b(?:{unit}|{unit[0]}r)\b", stated, re.I):
+            stated += f" per {unit}"
+    return {"text": stated[:200], "unit": unit}
 
 
 def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:

@@ -87,7 +87,8 @@ def term_of(title: str) -> str | None:
 
 
 def names_role(text: str) -> bool:
-    return any(web.role_shaped(chunk) for chunk in _CHUNK.split(text) if chunk.strip())
+    """Whether any part of a title is a role: "Test Intern Summer 2027 - Avionics"."""
+    return any(web.role_shaped(_TERM.sub("", chunk).strip()) for chunk in _CHUNK.split(text) if chunk.strip())
 
 
 def role_at(text: str) -> tuple[str, str] | None:
@@ -117,6 +118,32 @@ def belongs_to(url: str, employer: str) -> bool:
         if any(len(word) >= 5 and label.startswith(word) for word in words[:1]):
             return True
     return False
+
+
+def _spelled(name: str, body: str) -> str:
+    """A board's one-word form of a name ("Orbitalworks") as the posting itself writes it
+    ("Orbital Works"), when it does; a longer slug ("Orbitfuturecorp") as the name it starts with."""
+    slug = _compact(name)
+    if " " in name or len(slug) < 8:
+        return name
+    words = re.findall(r"[A-Z][\w&]*", body)
+    for size in (4, 3, 2):
+        for match in re.finditer(rf"\b(?=([A-Z]\w*(?: [A-Z]\w*){{{size - 1}}})\b)", body):
+            if _compact(match.group(1)) == slug:
+                return match.group(1)
+    starts = {word for word in words if 5 <= len(word) < len(slug) and slug.startswith(word.lower())}
+    often = [word for word in starts if words.count(word) >= 2]
+    return max(often, key=len) if often else name
+
+
+def _place(text: str | None) -> str | None:
+    """A stated place as a person writes it: Workday's "US-CA-EL SEGUNDO-E01 ~ ..." is El Segundo, CA."""
+    if not text:
+        return None
+    coded = re.match(r"US-([A-Z]{2})-([A-Z][A-Z .']+?)(?:-|\s*~|$)", text)
+    if coded:
+        return f"{coded.group(2).strip().title()}, {coded.group(1)}"
+    return re.sub(r"^office (?:located )?in\s+", "", text, flags=re.I)
 
 
 def posting_link(url: str) -> bool:
@@ -227,9 +254,9 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
     start = _WORK_HEADING.search(body)
     return Posting(
         title=role,
-        employer=employer,
+        employer=_spelled(employer, body) if employer else None,
         third_party=third_party,
-        location=re.sub(r"^office (?:located )?in\s+", "", place, flags=re.I) if place else None,
+        location=_place(place),
         pay=pay["pay"].strip()[:120] if pay else amount.group(0) if amount else None,
         posted=posted.isoformat() if posted else None,
         closed=any(web._closed(line) for line in top[:12]) or bool(ended and ended < today),

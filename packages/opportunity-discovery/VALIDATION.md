@@ -4,6 +4,28 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-23: posting pages, from live Finds on Windows
+
+Native Windows 11, Python 3.14. Unlike the entries below, these came from live OpenAI and Exa
+runs in the installed app; the tests use synthetic companies in the layouts those runs returned.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests`, `ruff check src tests`, `mypy` | Pass |
+| `python -m pytest -m "not live"` | 933 passed |
+| `opdisc audit .` | 0 errors, 0 warnings |
+
+- **One posting's page is one role** (`posting_page.py`): its title, employer, place, pay, date
+  and qualifications. Before, a heading repeated in capitals made a second role, and a posting
+  the search landed on never had its qualifications read.
+- **Somebody else's site** (an investor's job board, a school's career page, a job search site)
+  is named as where the role is listed. It is never the employer, the employer's website or
+  "Opening on the employer's site".
+- **Dates** in short form ("Posted 19d ago"), **headings** such as "Qualifications You Must
+  Have", and a board's one-word **name** for a company are read as the posting writes them.
+- **Skills** count an earlier result's own roles while it's open.
+- Tests in both packages no longer reach this computer's saved AI connection or search key.
+
 ## 2026-12-23 (later): PR 44 review, titles and employers
 
 The owner's review of PR 44 found two more problems in `web_search.py`. Cloud Linux, Python
