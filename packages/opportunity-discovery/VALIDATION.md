@@ -4,6 +4,34 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-23 (later): PR 44 review, titles and employers
+
+The owner's review of PR 44 found two more problems in `web_search.py`. Cloud Linux, Python
+3.14, at the commit that added this section; synthetic pages only, no live Exa call.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests scripts/demo_workspace.py scripts/measure_find_review.py` | 147 files already formatted |
+| `ruff check` (same paths) | All checks passed |
+| `mypy` | The same 1 Windows-only error |
+| `python -m pytest -m "not live"` | 880 passed, 2 skipped (was 859) |
+| `opdisc audit .` | 255 publication-candidate files, 0 errors, 0 warnings |
+
+- **Titles that start with a one-word role.** `role_title()` rejected "Intern, Hardware
+  Engineering", "Intern - Avionics", "Internship, Electrical Engineering (Summer 2027)", "Engineer,
+  Propulsion" and "Co-op, Test Engineering". Now only a bare label with nothing after it is
+  rejected. Tests: each title, the bare labels, and a careers page through `roles_on()`.
+- **Places, terms, job types and page names as the employer.** `branded()` and `_name_from()`
+  skip a segment such as "Los Angeles, CA", "Summer 2027", "Remote", "Full-time", "About Us" or
+  "Contact" and use the real employer if one remains, else the website's name, or unknown on a
+  board. "Acme, Inc." is still an employer. `company_facts()` now takes the page's own JobPosting
+  employer over the search title's name, and a posting page named by both its browser title and
+  its heading is one role with the structured title and employer. Tests: eight title cases on a
+  company site and on a board, the posting's employer over a bad search title, one role per
+  posting page with its requisition and location kept, and a Find card end to end.
+
+The 21 new tests in `tests/test_posting_names.py`: 16 failed before the fix.
+
 ## 2026-12-23: Find rehearsal follow-up (branch `claude/1.0.0-find-rehearsal-follow-up`)
 
 Fixes for four Find defects from the owner's Windows rehearsal of PR 43, branched from its head
