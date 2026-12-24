@@ -343,6 +343,7 @@ def run(
     run: dict[str, Any] | None = None,
     edited: set[str] | frozenset[str] | None = None,
     notice_seen: bool = True,
+    ask: bool = True,
 ) -> dict[str, Any]:
     """Read, search, compute facts and review, in one run every entry point reads the same way.
 
@@ -350,6 +351,8 @@ def run(
     every field the caller filled in counts as set by hand.
     `notice_seen` says the student has been shown what Find sends to AI; until then the request
     is read with the app's patterns.
+    `ask` is False when nobody is there to answer, as in a weekly run: it searches with what the
+    request does say instead of stopping at a question.
     """
     from student_workspace.agent.opportunity_evaluation import OpportunityEvaluator
 
@@ -405,7 +408,7 @@ def run(
         "line": NOTICE_LINE if reading_status == "notice" and request.text.strip() else read["line"],
         "queries": [query for query, _via in read["queries"] or []],
     }
-    if read["question"]:
+    if read["question"] and ask:
         remember_question(root, read["question"])
         state["question"] = read["question"]
         state["status"] = "question"

@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -288,17 +290,29 @@ def test_two_confirmations_at_once_save_one_and_refuse_the_other(root, attempt):
         thread.join()
     kept = [item for item in results if isinstance(item, dict)]
     assert len(results) == 2 and kept == [saved(root)]
-    assert not (root / STATE_DIR / "student-workspace" / "changes.lock").exists()
 
 
 def test_a_held_lock_is_reported(root, monkeypatch):
     monkeypatch.setattr(changes, "LOCK_WAIT_SECONDS", 0.1)
-    lock = root / STATE_DIR / "student-workspace" / "changes.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text("1", encoding="utf-8")
-    with pytest.raises(WorkspaceStateError, match="another change is being saved"):
+    with changes._lock(root), pytest.raises(WorkspaceStateError, match="another change is being saved"):
         ask(root, plan())
-    assert lock.exists()
+    assert ask(root, plan())
+
+
+def test_a_change_can_be_saved_after_the_app_dies_while_saving_one(root):
+    code = (
+        "import sys, time; from pathlib import Path; from student_workspace import changes\n"
+        "with changes._lock(Path(sys.argv[1])):\n    print('held', flush=True); time.sleep(60)"
+    )
+    holder = subprocess.Popen([sys.executable, "-c", code, str(root)], stdout=subprocess.PIPE, text=True)
+    assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+    holder.kill()
+    holder.communicate()
+    # The file an earlier version left behind doesn't block anything either.
+    left = root / STATE_DIR / "student-workspace" / "changes.lock"
+    left.parent.mkdir(parents=True, exist_ok=True)
+    left.write_text("1", encoding="utf-8")
+    assert ask(root, plan())
 
 
 @pytest.mark.parametrize(

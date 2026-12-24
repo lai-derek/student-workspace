@@ -4,6 +4,27 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-24: fixes from the 1.0.0 audit
+
+Native Windows 11, Python 3.14, synthetic data only.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest` | 982 passed, in parallel parts |
+
+- **Private values in notes:** a labeled value is hidden in a list, quote, heading, table row or
+  bold label, and a GPA in a sentence. Not recognized: a value on the line below its label, and a
+  table with its labels in the top row. A posting's own line, such as "- Citizenship: ...", is
+  hidden from the AI too.
+- **No AI run starts** while the saved Personal details can't be opened.
+- **Backups:** a damaged database is copied as it is; a file another program has locked is named
+  and left out; a locked file of the app's own stops the backup. Restore refuses to replace a file
+  it couldn't save first, and a rollback never removes one the backup had to leave out.
+- **Forget Completely** refuses while the folder holds another application, damaged or not.
+- **The change lock** is released by Windows when the app dies; tested by killing the process.
+- **A damaged AI run record** is listed as unreadable and no longer hides the others.
+
 ## 2026-12-22 (later): Stage 2
 
 Same environment, at the commit that added this section.

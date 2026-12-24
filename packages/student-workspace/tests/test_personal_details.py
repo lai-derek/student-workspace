@@ -154,3 +154,90 @@ def test_model_text_keeps_record_ids_whose_digits_look_like_a_phone_number():
     ids = "sec_1135237978b3 bul_ab4567890123 ent_4567890123ab"
     assert clean_text(ids) == ids
     assert clean_text("Call 4567890123 or +1 456.789.0123.") == "Call {{phone}} or {{phone}}."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Citizenship: SECRET",
+        "- Citizenship: SECRET",
+        "* Date of birth: SECRET",
+        "1. Home address: SECRET",
+        "> Phone: SECRET",
+        "## Visa status: SECRET",
+        "- [x] Work authorization: SECRET",
+        "**Citizenship:** SECRET",
+        "- **Student ID**: SECRET",
+        "- `GPA` (unweighted): SECRET",
+        "| Citizenship | SECRET |",
+        "| **Disability** | SECRET |",
+    ],
+)
+def test_a_labeled_private_value_is_hidden_however_the_notes_are_written(line):
+    cleaned = clean_text(f"Before\n{line}\nAfter")
+    assert "SECRET" not in cleaned and "{{private_value}}" in cleaned
+    assert cleaned.startswith("Before\n") and cleaned.endswith("\nAfter")
+    assert clean_text(cleaned) == cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GPA of 3.72",
+        "GPA is 3.72",
+        "a **GPA** 3.72",
+        "a **GPA** (major): 3.72",
+        "3.72/4.0 GPA",
+        "3.72 cumulative GPA",
+    ],
+)
+def test_a_gpa_in_a_sentence_is_hidden(text):
+    cleaned = clean_text(f"Graduated with {text}.")
+    assert "3.72" not in cleaned and "{{gpa}}" in cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Built a health app: 3 releases",
+        "- Healthy habits: walking",
+        "Phone screens are 30 minutes",
+        "| GPA | Citizenship |".replace("GPA | Citizenship", "Term | Course"),
+        "Addressed 4 bugs: all fixed",
+        "- Medical devices team, 12 people",
+        "| Citizenship |",
+    ],
+)
+def test_ordinary_text_is_left_alone(text):
+    assert clean_text(text) == text
+
+
+def test_no_ai_run_starts_while_the_saved_details_cannot_be_opened(tmp_path):
+    from student_workspace.agent import runs
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+
+    personal_details.save(root, "citizenship", {"revision": None, "value": "Freedonia", "may_include": False})
+    personal_details._path(root).write_bytes(b"sealed on another computer")
+    before = set(runs.ACTIVE)
+    with pytest.raises(WorkspaceStateError, match="Re-enter"):
+        runs.Run(root, "assistant", "api_key", "model")
+    assert before == runs.ACTIVE
+    personal_details._path(root).unlink()
+    runs.Run(root, "assistant", "api_key", "model").finish()
+
+
+def test_a_damaged_ai_run_is_listed_and_does_not_hide_the_others(tmp_path):
+    from student_workspace.agent import runs
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+
+    good = runs.Run(root, "assistant", "api_key", "model")
+    good.finish()
+    for number, content in enumerate(("{", "{}", '{"id": "x"}')):
+        runs._run_path(root, f"airun_{number:016x}").write_text(content, encoding="utf-8")
+    listed = {row["id"]: row["status"] for row in runs.recent(root)}
+    assert listed.pop(good.data["id"]) == "completed"
+    assert set(listed.values()) == {"unreadable"} and len(listed) == 3

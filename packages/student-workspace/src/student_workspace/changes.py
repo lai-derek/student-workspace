@@ -14,12 +14,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import re
 import secrets
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -88,27 +85,10 @@ def read_record_file(path: Path) -> dict[str, Any]:
     return document
 
 
-@contextmanager
-def _lock(root: Path) -> Iterator[None]:
-    path = state_file(root, "student-workspace", "changes.lock", create=True)
-    deadline = time.monotonic() + LOCK_WAIT_SECONDS
-    while True:
-        try:
-            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-            break
-        except (FileExistsError, PermissionError) as exc:  # Windows denies a lock that is being deleted.
-            if time.monotonic() >= deadline:
-                raise WorkspaceStateError(
-                    "another change is being saved; remove "
-                    f"{STATE_DIR}/student-workspace/changes.lock only if no operation is running"
-                ) from exc
-            time.sleep(0.05)
-    try:
-        os.write(handle, str(os.getpid()).encode())
-        os.close(handle)
-        yield
-    finally:
-        path.unlink(missing_ok=True)
+def _lock(root: Path) -> AbstractContextManager[None]:
+    """One change at a time. The system drops this lock if the app dies while holding it; the
+    `changes.lock` file an earlier version could leave behind is ignored."""
+    return workspace_lock(root, "record-changes", wait=LOCK_WAIT_SECONDS)
 
 
 def _change_path(root: Path, change_id: str) -> Path:

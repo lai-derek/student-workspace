@@ -108,7 +108,7 @@ export function SavedSearches() {
         {list.map((search) => (
           <li key={search.id}>
             <SearchName name={search.name} />
-            <div className="row">
+            {!search.damaged && <div className="row">
               <label>
                 <input type="checkbox" checked={search.weekly} onChange={(e) => change(search, { weekly: e.target.checked })} />{" "}
                 Run weekly
@@ -127,12 +127,14 @@ export function SavedSearches() {
                   }}
                 />
               </label>
-            </div>
-            <p className="muted">
+            </div>}
+            {!search.damaged && <p className="muted">
               {search.last_run ? `Last run ${search.last_run.slice(0, 10)}` : "Not run yet"}
+              {search.last_run && search.last_status === "failed" ? " (it failed)" : ""}
+              {search.last_run && search.last_status === "question" ? " (it didn't search; the next run will)" : ""}
               {search.weekly && search.next_run ? ` · next about ${search.next_run.slice(0, 10)}` : ""}
               {!search.weekly && " · weekly run off"}
-            </p>
+            </p>}
             <div className="row">
               {search.last_run_id && (
                 <Button size="small" onClick={() => void open(search)}>

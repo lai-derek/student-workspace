@@ -1,6 +1,7 @@
 """Find, Stage 2: two-pass review and companies worth emailing. A fake AI and synthetic roles."""
 
 import pytest
+from student_workspace.agent import runs
 
 from opportunity_discovery import find_review
 from tests.test_find_flow import FILTERS, _candidate
@@ -266,6 +267,7 @@ def test_one_follow_up_at_a_time(root):  # noqa: F811
     with pytest.raises(Exception, match="still being answered"):
         find_follow_up.start(root, run["id"], "and remote ones")
     assert finder.read_run(root, run["id"])["status"] == "running"
+    runs.ACTIVE.discard(find_follow_up.key(run["id"]))
 
 
 # ---------- 5.6 learning from choices ----------

@@ -12,6 +12,7 @@ changes nothing.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -99,9 +100,11 @@ def follow_up(
     run = finder.read_run(root, run_id)
     if not pending:
         check(run)
-    finished = (run.pop("follow_up_pending", None) or {}).get("status") or run.get("status")
+    waiting = run.pop("follow_up_pending", None) or {}
+    finished = waiting.get("status") or run.get("status")
     if finished not in {"done", "partial"}:
         finished = "done"
+    waiting = {"text": text, "at": utc_now(), **waiting, "status": finished}
     ai_reviewer: Any = reviewer or OpportunityEvaluator(root)
     status = find_review_status(root, ai_reviewer)
     entry: dict[str, Any] = {"text": text, "at": utc_now(), "calls": 0}
@@ -117,6 +120,8 @@ def follow_up(
         return _finish(root, run, finished)
 
     def keep(state: dict[str, Any]) -> None:
+        # Until it's answered the saved run says so, or closing the app now would leave it running.
+        state = {**state, "follow_up_pending": waiting}
         (save or (lambda current: finder.write_run(root, current)))(state)
 
     ai: dict[str, Any] = run.setdefault("ai", {"calls": 0, "tokens": {"input": 0, "output": 0}, "steps": []})
@@ -215,16 +220,68 @@ def check(run: dict[str, Any]) -> None:
         raise WorkspaceStateError("This search has had its follow-ups. Start a new Find to go on.")
 
 
+INTERRUPTED_REPLY = "The app closed before this was answered. The results above haven't changed."
+FAILED_REPLY = "Something went wrong answering this. The results above haven't changed."
+_START_LOCK = threading.Lock()
+
+
+def key(run_id: str) -> str:
+    """What the app's list of work in progress calls this run's follow-up."""
+    return "follow-up:" + run_id
+
+
+def give_up(root: Path, run: dict[str, Any], reply: str) -> dict[str, Any]:
+    """Close a follow-up that will never be answered, leaving the results as they were."""
+    pending = run.pop("follow_up_pending", None) or {}
+    rounds = run.get("rounds") or []
+    if rounds and rounds[-1].get("review") == run.get("review"):
+        rounds.pop()  # kept for a new result that never came
+    run.setdefault("follow_ups", []).append(
+        {
+            "text": pending.get("text") or "",
+            "at": pending.get("at"),
+            "reply": reply,
+            "action": "failed",
+            "calls": 0,
+        }
+    )
+    return _finish(root, run, pending.get("status") or "done")
+
+
+def recovered(root: Path, run_id: str) -> dict[str, Any]:
+    """The run, with a follow-up that a closed app left unanswered marked as such."""
+    from student_workspace.agent import runs
+
+    run = finder.read_run(root, run_id)
+    if not run.get("follow_up_pending") or key(run_id) in runs.ACTIVE:
+        return run
+    with _START_LOCK:
+        run = finder.read_run(root, run_id)  # it may have been answered or started meanwhile
+        if not run.get("follow_up_pending") or key(run_id) in runs.ACTIVE:
+            return run
+        return give_up(root, run, INTERRUPTED_REPLY)
+
+
 def start(root: Path, run_id: str, text: str) -> dict[str, Any]:
-    """Accept a follow-up and mark the run as running; the caller answers it beside the request."""
+    """Accept a follow-up and mark the run as running; the caller answers it beside the request,
+    then takes `key(run_id)` off the list of work in progress."""
+    from student_workspace.agent import runs
+
     text = " ".join(text.split())[:500]
     if not text:
         raise WorkspaceStateError("Write a follow-up first.")
-    run = finder.read_run(root, run_id)
-    check(run)
-    run["follow_up_pending"] = {"text": text, "at": utc_now(), "status": run["status"]}
-    run["status"] = "running"
-    finder.write_run(root, run)
+    recovered(root, run_id)
+    with _START_LOCK:
+        run = finder.read_run(root, run_id)
+        check(run)
+        run["follow_up_pending"] = {"text": text, "at": utc_now(), "status": run["status"]}
+        run["status"] = "running"
+        runs.ACTIVE.add(key(run_id))
+        try:
+            finder.write_run(root, run)
+        except BaseException:
+            runs.ACTIVE.discard(key(run_id))
+            raise
     return run
 
 

@@ -10,12 +10,17 @@ from typing import Any, Self
 from .. import personal_details, sensitive_patterns
 from ..state import WorkspaceStateError
 
+# A label and its value on one line, however the notes are written: plain, in a Markdown list,
+# quote or heading, with a bold, italic or code label, or as a table row.
 _PERSONAL_LINES = re.compile(
-    r"(?im)^([ \t]*(?:home address|street address|address|phone|personal email|"
-    r"date of birth|birthday|student id|gpa|citizenship|nationality|work authorization|sponsorship status|"
-    r"passport|driver's license|immigration document|ssn|itin|national id|health|disability|medical|"
+    r"(?im)^((?:[ \t]|[>|]|[-+*](?=[ \t])|\d{1,3}[.)](?=[ \t])|#{1,6}(?=[ \t])|\[[ x]\](?=[ \t]))*[*_`]*"
+    r"(?:home address|street address|mailing address|address|phone(?: number)?|personal email|"
+    r"date of birth|dob|birthday|student id(?: number)?|gpa|citizenship|nationality|"
+    r"work authorization|sponsorship status|visa status|immigration status|"
+    r"passport|driver['’]s license|immigration document|ssn|itin|national id|health|disability|medical|"
     r"criminal history|background check|tax document|bank account|routing number|card number|"
-    r"password|security answer|2fa code)[ \t]*[:=])[^\r\n]+"
+    r"password|security answer|2fa code)[*_`]*(?:[ \t]*\([^()\r\n]{0,40}\))?[*_`]*[ \t]*[:=|][*_`]*)"
+    r"(?=[^\r\n]*\w)[^\r\n]+"
 )
 _EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 # A phone number stands apart from letters and underscores, so record IDs such as
@@ -24,7 +29,10 @@ _PHONE = re.compile(r"(?<!\w)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\
 # Web links keep their digits: a 10-digit job ID such as Greenhouse's gh_jid looks like a phone number.
 _WEB_LINK = re.compile(r"(?i)\bhttps?://[^\s<>\"'`]+")
 _API_KEY = re.compile(r"\bsk-(?:[A-Za-z0-9_-]{12,})\b")
-_GPA = re.compile(r"(?i)\b(?:GPA\s*[:=]?\s*[0-4](?:\.\d+)?|[0-4]\.\d+\s*GPA)\b")
+_GPA = re.compile(
+    r"(?i)\b(?:GPA[*_`]*(?:[ \t]*\([^()\r\n]{0,40}\))?[\s*_`:=|]*(?:(?:of|is|was)[\s*_`]+)?[0-4](?:\.\d+)?"
+    r"|[0-4]\.\d+(?:[ \t]*/[ \t]*[0-4](?:\.\d+)?)?[\s*_`]*(?:(?:cumulative|overall|major)[ \t]+)?GPA)\b"
+)
 
 
 class LocalIdentifier(str):
