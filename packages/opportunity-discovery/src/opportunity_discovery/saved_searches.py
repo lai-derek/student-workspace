@@ -12,8 +12,10 @@ saves, applies, dismisses or sends anything; it only finds. Turning it off stops
 
 from __future__ import annotations
 
+import re
 import secrets
 import threading
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,27 @@ def label(search: dict[str, Any]) -> str:
     return custom_name(search) or text or "Saved search"
 
 
+def _readable(search: Any) -> bool:
+    """Whether a stored search has what a run and the list need."""
+    if not isinstance(search, dict) or not all(
+        isinstance(search.get(key), str) for key in ("id", "text", "created_at")
+    ):
+        return False
+    try:
+        Filters(**search["filters"])
+        for key in ("created_at", "last_run", "weekly_since"):
+            if search.get(key) and datetime.fromisoformat(search[key]).tzinfo is None:
+                return False
+    except KeyError, TypeError, ValueError:
+        return False
+    calls = search.get("max_web_calls")
+    return (
+        type(calls) is int
+        and 1 <= calls <= 100
+        and all(isinstance(search.get(key), list) for key in ("edited", "seen", "new"))
+    )
+
+
 def _view(search: dict[str, Any]) -> dict[str, Any]:
     return {
         **search,
@@ -76,8 +99,26 @@ def _view(search: dict[str, Any]) -> dict[str, Any]:
 
 def listed(root: Path) -> list[dict[str, Any]]:
     """Saved searches as shown. Stored records are read, never rewritten, to show them."""
-    searches = [_view(search) for search in _load(root)["searches"].values()]
-    return sorted(searches, key=lambda search: search["created_at"])
+    stored = _load(root)["searches"]
+    searches = [_view(search) for search in stored.values() if _readable(search)]
+    damaged: list[dict[str, Any]] = [
+        {
+            "id": identifier,
+            "name": "A saved search that can't be read",
+            "text": "",
+            "weekly": False,
+            "max_web_calls": DEFAULT_WEB_CALLS,
+            "last_run": None,
+            "last_run_id": None,
+            "last_status": None,
+            "new": [],
+            "next_run": None,
+            "damaged": True,
+        }
+        for identifier, search in stored.items()
+        if not _readable(search)
+    ]
+    return [*sorted(searches, key=lambda search: search["created_at"]), *damaged]
 
 
 def _next(search: dict[str, Any]) -> str | None:
@@ -138,9 +179,11 @@ def update(
     """Turn the weekly run on or off, change its web search limit, or rename the search."""
     with workspace_lock(root, "finder-saved-searches"):
         data = _load(root)
-        search = data["searches"].get(identifier)
-        if search is None:
+        if identifier not in data["searches"]:
             raise WorkspaceStateError("That saved search can't be found.")
+        search = data["searches"][identifier]
+        if not _readable(search):
+            raise WorkspaceStateError("That saved search can't be read. Remove it and save it again.")
         if weekly is not None:
             if weekly and not search["weekly"]:
                 search["weekly_since"] = utc_now()
@@ -170,12 +213,10 @@ def due(root: Path, now: datetime | None = None) -> list[dict[str, Any]]:
     return [
         search
         for search in _load(root)["searches"].values()
-        if search.get("weekly") and datetime.fromisoformat(_next(search) or now.isoformat()) <= now
+        if _readable(search)
+        and search.get("weekly")
+        and datetime.fromisoformat(_next(search) or now.isoformat()) <= now
     ]
-
-
-_RUNNING: set[str] = set()
-_RUNNING_LOCK = threading.Lock()
 
 
 def run_one(
@@ -186,20 +227,29 @@ def run_one(
     transport: web_search.Transport | None = None,
     reader: web_search.Reader | None = None,
     now: datetime | None = None,
+    only_due: bool = False,
 ) -> dict[str, Any] | None:
-    """Run one saved search now, if it's still turned on and not already running."""
+    """Run one saved search now, if it's still turned on and not already running, here or in the
+    other process that runs them (the open app and the scheduled collection)."""
+    from student_workspace.agent import runs
+
     from . import find_flow
     from .finder_web import _profile
     from .fit import approved_projects
 
-    with _RUNNING_LOCK:
-        if identifier in _RUNNING:
+    if not re.fullmatch(SAVED_ID + "[0-9a-f]{16}", identifier):
+        return None
+    with ExitStack() as held:
+        try:
+            held.enter_context(workspace_lock(root, "weekly-" + identifier, wait=0))
+        except WorkspaceStateError:
             return None
-        _RUNNING.add(identifier)
-    try:
         search = _load(root)["searches"].get(identifier)
-        if search is None or not search.get("weekly"):
+        if not _readable(search) or not search.get("weekly"):
             return None  # turned off or removed meanwhile: nothing runs
+        if only_due and identifier not in {row["id"] for row in due(root, now)}:
+            return None  # the other process has just run it
+        held.enter_context(runs.active("weekly:" + identifier))
         current = web_search.settings(root)
         mode: Mode = "combined" if current["configured"] and current["external_search"] else "local"
         limits = Limits(tool_calls=search["max_web_calls"])
@@ -225,6 +275,7 @@ def run_one(
                 run=state,
                 edited=set(search["edited"]),
                 notice_seen=bool(current["ai_notice_seen"]),
+                ask=False,
             )
         except Exception:  # noqa: BLE001 - the run keeps what it found; the search says it failed
             finished = finder.read_run(root, state["id"])
@@ -252,16 +303,13 @@ def run_one(
         finished["saved_search_name"] = label(search)
         finder.write_run(root, finished)
         return finished
-    finally:
-        with _RUNNING_LOCK:
-            _RUNNING.discard(identifier)
 
 
 def run_due(root: Path, now: datetime | None = None, **options: Any) -> list[str]:
     """Run every saved search whose weekly run is on and due. Returns the run ids."""
     ran = []
     for search in due(root, now):
-        finished = run_one(root, search["id"], now=now, **options)
+        finished = run_one(root, search["id"], now=now, only_due=True, **options)
         if finished is not None:
             ran.append(finished["id"])
     return ran

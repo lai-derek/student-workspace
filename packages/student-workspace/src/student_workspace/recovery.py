@@ -11,12 +11,13 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import time
 import zipfile
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 from .sources import SOURCE_MANIFEST
 from .state import (
@@ -48,6 +49,7 @@ KEEP_PRE_RESTORE = 3
 BACKUP_MANIFEST = ".student-workspace-backup.json"
 SQLITE_HEADER = b"SQLite format 3\x00"
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+LOCKED_FILE_TRIES = 20
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ class BackupResult:
     file_count: int
     sha256: str
     skipped_symlinks: tuple[str, ...]
+    # Files another program kept locked: named here and in the archive's manifest, never saved.
+    skipped_unreadable: tuple[str, ...] = ()
     warning: str = "backup is an unencrypted ZIP containing private information"
 
     def to_dict(self) -> dict[str, Any]:
@@ -88,6 +92,7 @@ class BackupResult:
             "file_count": self.file_count,
             "sha256": self.sha256,
             "skipped_symlinks": list(self.skipped_symlinks),
+            "skipped_unreadable": list(self.skipped_unreadable),
             "warning": self.warning,
         }
 
@@ -572,7 +577,8 @@ def _backup_files(root: Path, kind: str, output_path: Path) -> tuple[list[Path],
 
 def _sqlite_copy(path: Path, target: Path) -> Path | None:
     """A consistent copy of a live SQLite database through the backup API, written to `target`
-    (replaced). None when the database was removed after it was listed."""
+    (replaced). None when the database was removed after it was listed. A damaged one is copied as
+    it is, so it can still be repaired from the backup."""
     target.unlink(missing_ok=True)
     try:
         source = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
@@ -585,17 +591,41 @@ def _sqlite_copy(path: Path, target: Path) -> Path | None:
         finally:
             source.close()
         return target
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
         if path.exists():
-            raise
+            raise WorkspaceStateError(f"could not copy the database {path}: {exc}") from exc
         return None
+    except sqlite3.DatabaseError:
+        return path
+
+
+class _Locked(Exception):
+    """Another program keeps this file from being read."""
+
+
+def _open_to_copy(source: Path) -> BinaryIO:
+    """Open a file and prove its content can be read, waiting briefly for another program."""
+    for attempt in range(LOCKED_FILE_TRIES):
+        handle = None
+        try:
+            handle = source.open("rb")
+            handle.read(1)
+            handle.seek(0)
+            return handle
+        except PermissionError as exc:
+            if handle is not None:
+                handle.close()
+            if attempt == LOCKED_FILE_TRIES - 1:
+                raise _Locked from exc
+            time.sleep(0.05)
+    raise AssertionError("unreachable")
 
 
 def _archive_file(archive: zipfile.ZipFile, source: Path, name: str) -> dict[str, Any] | None:
     """Stream `source` into the archive as `name`, hashing the very bytes written, so the
     manifest and the archive agree even while the file changes. None when it was removed."""
     try:
-        handle = source.open("rb")
+        handle = _open_to_copy(source)
     except FileNotFoundError:
         return None
     with handle:
@@ -621,8 +651,8 @@ def _is_workspace_backup(path: Path) -> bool:
     try:
         with zipfile.ZipFile(path) as archive:
             return BACKUP_MANIFEST in archive.namelist()
-    except zipfile.BadZipFile, FileNotFoundError:
-        return False
+    except zipfile.BadZipFile, OSError:
+        return False  # a locked file is reported when it's copied
 
 
 def backup_workspace(
@@ -663,6 +693,7 @@ def backup_workspace(
         scratch_dir = tempfile.TemporaryDirectory(prefix="student-workspace-backup-")
         scratch = Path(scratch_dir.name) / "database.sqlite"
         manifest_files: list[dict[str, Any]] = []
+        unreadable: list[str] = []
         try:
             with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for path in files:
@@ -670,7 +701,15 @@ def backup_workspace(
                     source: Path | None = path
                     if not _frozen(relative) and _is_sqlite(path):
                         source = _sqlite_copy(path, scratch)
-                    entry = None if source is None else _archive_file(archive, source, relative)
+                    try:
+                        entry = None if source is None else _archive_file(archive, source, relative)
+                    except _Locked as exc:
+                        if relative.startswith(f"{STATE_DIR}/"):
+                            raise WorkspaceStateError(
+                                f"{relative} is in use by another program. Close it and try again."
+                            ) from exc
+                        unreadable.append(relative)
+                        continue
                     if entry is not None:
                         manifest_files.append(entry)
                 manifest = {
@@ -679,6 +718,7 @@ def backup_workspace(
                     "created_at": timestamp,
                     "files": manifest_files,
                     "skipped_symlinks": skipped,
+                    "skipped_unreadable": unreadable,
                     "custom": {},
                 }
                 archive.writestr(BACKUP_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -688,7 +728,13 @@ def backup_workspace(
                 temporary.unlink()
             scratch_dir.cleanup()
         result = BackupResult(
-            root, output_path, kind, len(manifest_files), _sha256(output_path), tuple(skipped)
+            root,
+            output_path,
+            kind,
+            len(manifest_files),
+            _sha256(output_path),
+            tuple(skipped),
+            tuple(unreadable),
         )
         if record_checkpoint:
             write_checkpoint(
@@ -862,7 +908,14 @@ def restore_workspace_backup(
     )
     if pre_restore == archive_path:
         raise WorkspaceStateError("pre-restore backup path must differ from the archive being restored")
-    backup_workspace(root, pre_restore, kind="full", record_checkpoint=False)
+    saved = backup_workspace(root, pre_restore, kind="full", record_checkpoint=False)
+    # A file that couldn't be saved first is never replaced.
+    replaced = {str(entry["path"]).casefold() for entry in entries}
+    if locked := [name for name in saved.skipped_unreadable if name.casefold() in replaced]:
+        pre_restore.unlink(missing_ok=True)
+        raise WorkspaceStateError(
+            f"another program is using {', '.join(locked)}. Close it and restore again. Nothing was restored."
+        )
     archive_sha = _sha256(archive_path)
     operation_id = f"restore-{archive_sha[:12]}"
     completed = ["validated-backup", "created-pre-restore-backup"]
@@ -976,6 +1029,8 @@ def remove_files_not_in_backup(root: Path, archive_path: Path) -> list[str]:
         raise WorkspaceStateError("only a full backup says which files didn't exist yet")
     kept = {str(entry["path"]).casefold() for entry in entries}
     kept.add(f"{STATE_DIR}/checkpoint.json")
+    # These existed when the backup was made; it names them because it couldn't copy them.
+    kept.update(str(name).casefold() for name in manifest.get("skipped_unreadable") or [])
     removed: list[str] = []
     files, _skipped = _backup_files(root, "full", archive_path)
     for path in files:
@@ -1097,12 +1152,25 @@ def audit_workspace(root: Path) -> WorkspaceAuditReport:
                     "error", "missing-source", display, "manifest source file does not exist"
                 )
             )
-        elif path is not None and isinstance(raw.get("sha256"), str) and _sha256(path) != raw["sha256"]:
-            report.findings.append(
-                WorkspaceAuditFinding(
-                    "error", "source-hash-mismatch", display, "preserved source content changed"
+        elif path is not None and isinstance(raw.get("sha256"), str):
+            try:
+                changed = _sha256(path) != raw["sha256"]
+            except OSError:
+                report.findings.append(
+                    WorkspaceAuditFinding(
+                        "warning",
+                        "unreadable-source",
+                        display,
+                        "preserved source file is in use or unreadable",
+                    )
                 )
-            )
+                continue
+            if changed:
+                report.findings.append(
+                    WorkspaceAuditFinding(
+                        "error", "source-hash-mismatch", display, "preserved source content changed"
+                    )
+                )
     external = manifest.get("external_references", [])
     if not isinstance(external, list):
         report.findings.append(

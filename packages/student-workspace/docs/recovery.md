@@ -24,7 +24,9 @@ $backup = Join-Path $backupFolder ("workspace-" + (Get-Date -Format "yyyyMMdd-HH
 
 A full backup preserves your workspace files, including skills and folders you add. The command creates the backup folder if needed.
 
-Left out: Git history, caches and temporary files, earlier backup ZIPs, and files linked from outside your workspace. Databases such as the collector's are copied safely even while a tool is running.
+Left out: Git history, caches and temporary files, earlier backup ZIPs, and files linked from outside your workspace. Databases such as the collector's are copied safely even while a tool is running, and a damaged one is copied as it is.
+
+If another program keeps one of your files locked, the backup finishes without it and names it. Close that program and back up again to include it. A locked file of the app's own stops the backup.
 
 For a smaller backup, use `--kind state`. It keeps instructions, skills, knowledge, applications, `.student-workspace/` (board state, history, collector data) and the folders tools declare as theirs. It omits `inbox/`, `sources/`, and other custom folders.
 

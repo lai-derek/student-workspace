@@ -770,13 +770,18 @@ _CANCELLED: set[str] = set()
 _CANCEL_LOCK = threading.Lock()
 
 
+# A run is saved by its own thread and by Cancel; neither may overwrite what the other just wrote.
+_SAVE_LOCK = threading.Lock()
+
+
 def cancel(root: Path, run_id: str) -> dict[str, Any]:
-    with _CANCEL_LOCK:
-        _CANCELLED.add(run_id)
-    run = read_run(root, run_id)
-    if run["status"] == "running":
-        run["cancel_requested"] = True
-        atomic_json(_run_path(root, run_id), run)
+    with _SAVE_LOCK:
+        run = read_run(root, run_id)
+        if run["status"] == "running":
+            with _CANCEL_LOCK:
+                _CANCELLED.add(run_id)
+            run["cancel_requested"] = True
+            atomic_json(_run_path(root, run_id), run)
     return run
 
 
@@ -812,7 +817,8 @@ def new_run(
 
 
 def write_run(root: Path, run: dict[str, Any]) -> None:
-    atomic_json(_run_path(root, run["id"]), run)
+    with _SAVE_LOCK:
+        atomic_json(_run_path(root, run["id"]), run)
 
 
 def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[str, Any]]:

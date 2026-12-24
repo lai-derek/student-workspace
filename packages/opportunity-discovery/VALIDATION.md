@@ -4,6 +4,25 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-24: fixes from the 1.0.0 audit
+
+Native Windows 11, Python 3.14. A fake AI and synthetic pages; no live search.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check src tests`, `ruff check src tests`, `mypy` | Pass |
+| `python -m pytest -m "not live"` | 960 passed, in parallel parts |
+| `opdisc audit .` | 0 errors, 0 warnings |
+
+New tests in `tests/test_find_recovery.py`:
+
+- a weekly run searches with what the request says instead of stopping at a question;
+- the open app and the scheduled run never run the same saved search at once, or one after the other;
+- a follow-up the app was closed on is ended with its results kept, and another can be asked;
+- Cancel never marks a finished search as running;
+- a damaged saved search is listed, can be removed, and doesn't stop the others;
+- Find, its follow-ups and weekly runs count as work in progress when the app closes.
+
 ## 2026-12-23: posting pages, from live Finds on Windows
 
 Native Windows 11, Python 3.14. Unlike the entries below, these came from live OpenAI and Exa

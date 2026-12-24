@@ -8,7 +8,9 @@ import hashlib
 import os
 import re
 import secrets
-from contextlib import ExitStack, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -34,6 +36,16 @@ ARTIFACTS = "artifacts/student-workspace/ai"
 ACTIVE: set[str] = set()
 
 
+@contextmanager
+def active(identifier: str) -> Iterator[None]:
+    """Count work that isn't a `Run` of its own, such as a Find, as in progress while it runs."""
+    ACTIVE.add(identifier)
+    try:
+        yield
+    finally:
+        ACTIVE.discard(identifier)
+
+
 def _run_path(root: Path, identifier: str) -> Path:
     if not RUN_ID.fullmatch(identifier):
         raise WorkspaceStateError("Invalid AI run ID.")
@@ -48,10 +60,26 @@ def read(root: Path, identifier: str) -> dict[str, Any]:
 
 
 def recent(root: Path) -> list[dict[str, Any]]:
+    """The latest runs. A damaged record is listed as unreadable and doesn't hide the others."""
     folder = state_path(root, "student-workspace", "ai-runs")
-    runs = [read(root, path.stem) for path in folder.glob("airun_*.json") if RUN_ID.fullmatch(path.stem)]
-    runs.sort(key=lambda run: run["created_at"], reverse=True)
-    return [{key: run[key] for key in ("id", "kind", "created_at", "status")} for run in runs[:50]]
+    keys = ("id", "kind", "created_at", "status")
+    rows = []
+    for path in folder.glob("airun_*.json"):
+        if not RUN_ID.fullmatch(path.stem):
+            continue
+        try:
+            run = read(root, path.stem)
+            if not all(isinstance(run.get(key), str) for key in keys):
+                raise WorkspaceStateError("This AI run's record is incomplete.")
+            rows.append({key: run[key] for key in keys})
+        except WorkspaceStateError:
+            try:
+                changed = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
+            except FileNotFoundError:
+                continue
+            rows.append({"id": path.stem, "kind": "unknown", "created_at": changed, "status": "unreadable"})
+    rows.sort(key=lambda row: row["created_at"], reverse=True)
+    return rows[:50]
 
 
 def _path(root: Path, relative: str) -> Path:
@@ -110,7 +138,8 @@ def _file_apply(root: Path, proposal: dict[str, Any]) -> None:
 class Run:
     def __init__(self, root: Path, kind: str, source: str, model: str, *, model_origin: str = "run"):
         self.root, metadata = require_workspace(root)
-        self.privacy = Redactor(self.root)
+        # Saved details that can't be opened can't be kept out of a request, so no run starts.
+        self.privacy = Redactor(self.root, fail_closed=True)
         self.resources = ExitStack()
         self.scratch: dict[str, Any] = {}
         self.autosave = autosave_enabled(metadata, assistant=True)

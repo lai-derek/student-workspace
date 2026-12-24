@@ -807,3 +807,18 @@ def test_a_read_waits_briefly_for_a_file_being_replaced(
         refusals = iter([True] * 20)
         with pytest.raises(state.WorkspaceStateError, match="Permission denied"):
             state.read_json(path, {})
+
+
+def test_forgetting_refuses_while_a_damaged_application_is_inside(root: Path) -> None:
+    outer = records.start_application(root, title="Outer role")
+    inner = records.start_application(root, title="Inner role", folder=outer["path"] + "/inner")
+    (root / inner["path"] / "essay.md").write_text("the only draft", encoding="utf-8")
+    (root / inner["path"] / "application.json").write_text("{", encoding="utf-8")
+    for action in (records.forget_preview, records.forget_application):
+        with pytest.raises(records.ApplicationError, match="contains another application"):
+            action(root, outer["application_id"])
+    assert (root / inner["path"] / "essay.md").is_file()
+    # Moved out, as the message says, the outer one can go and the inner one stays.
+    (root / inner["path"]).rename(root / "applications" / "inner")
+    records.forget_application(root, outer["application_id"])
+    assert (root / "applications" / "inner" / "essay.md").is_file()

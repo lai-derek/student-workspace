@@ -157,6 +157,20 @@ it("saves a search, turns on its weekly run with its own limit, and shows only n
   expect(within(matches).getByText("Analog Bench Intern")).toBeTruthy();
 });
 
+it("offers only Remove for a saved search that can't be read, and says when a weekly run failed", async () => {
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/saved-searches": () => [
+      search({ last_run: "2026-12-29T09:00:00Z", last_status: "failed", weekly: true }),
+      search({ id: "saved_0000000000000000", name: "A saved search that can't be read", damaged: true }),
+    ],
+  });
+  expect(await screen.findByText(/Last run 2026-12-29 \(it failed\)/)).toBeTruthy();
+  const damaged = screen.getByText("A saved search that can't be read").closest("li")!;
+  expect(within(damaged).queryByRole("checkbox")).toBeNull();
+  expect(within(damaged).getByRole("button", { name: "Remove" })).toBeTruthy();
+});
+
 it("shows what Find learned from choices, and lets the student correct and clear it", async () => {
   let summary = { text: "Dismissed as too senior (2): Staff Engineer at Synthetic Labs.", edited: false, choices: 3, enough: true, cleared_at: null, window_days: 90, min_choices: 3 };
   await open({

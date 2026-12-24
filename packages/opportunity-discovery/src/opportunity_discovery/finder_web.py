@@ -161,19 +161,22 @@ def router(root: Path) -> APIRouter:
     started_lock = threading.Lock()
 
     def execute(request: SearchRequest, run: dict[str, Any], edited: set[str], notice: bool) -> None:
+        from student_workspace.agent import runs
+
         from .fit import approved_projects
 
         try:
-            find_flow.run(
-                root,
-                request,
-                profile=_profile(root),
-                projects=approved_projects(root),
-                reader=web_search.safe_reader(root) if request.mode == "combined" else None,
-                run=run,
-                edited=edited,
-                notice_seen=notice,
-            )
+            with runs.active(run["id"]):  # so closing the app asks first
+                find_flow.run(
+                    root,
+                    request,
+                    profile=_profile(root),
+                    projects=approved_projects(root),
+                    reader=web_search.safe_reader(root) if request.mode == "combined" else None,
+                    run=run,
+                    edited=edited,
+                    notice_seen=notice,
+                )
         except Exception as exc:  # noqa: BLE001 - the run records the failure; local results stay
             current = finder.read_run(root, run["id"])
             current["status"] = "partial"
@@ -237,7 +240,9 @@ def router(root: Path) -> APIRouter:
 
     @api.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
-        return finder.read_run(root, run_id)
+        from . import find_follow_up
+
+        return find_follow_up.recovered(root, run_id)
 
     @api.get("/runs/{run_id}/applications")
     def run_applications(run_id: str) -> dict[str, Any]:
@@ -247,6 +252,8 @@ def router(root: Path) -> APIRouter:
     @api.post("/runs/{run_id}/follow-up")
     def follow_up(run_id: str, body: FollowUpBody) -> dict[str, Any]:
         """Accept a follow-up on a finished search; the answer and any new result arrive in the run."""
+        from student_workspace.agent import runs
+
         from . import find_follow_up
         from .fit import approved_projects
 
@@ -264,18 +271,9 @@ def router(root: Path) -> APIRouter:
                     pending=True,
                 )
             except Exception:  # noqa: BLE001 - the run says the follow-up failed; its results stay
-                current = finder.read_run(root, run_id)
-                pending = current.pop("follow_up_pending", None) or {}
-                current["status"] = pending.get("status") or "done"
-                current.setdefault("follow_ups", []).append(
-                    {
-                        "text": pending.get("text") or body.text,
-                        "at": pending.get("at"),
-                        "reply": "Something went wrong answering this. The results above haven't changed.",
-                        "action": "failed",
-                    }
-                )
-                finder.write_run(root, current)
+                find_follow_up.give_up(root, finder.read_run(root, run_id), find_follow_up.FAILED_REPLY)
+            finally:
+                runs.ACTIVE.discard(find_follow_up.key(run_id))
 
         threading.Thread(target=answer, name="finder-follow-up-" + run_id, daemon=True).start()
         return run

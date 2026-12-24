@@ -997,10 +997,12 @@ def forget_preview(root: Path, application_id: str) -> dict[str, Any]:
         for path in folder.rglob("*")
         if path.is_file() or path.is_symlink()
     )
+    # Found by its record file, so a damaged application is as safe here as a readable one.
     nested = [
-        item["path"]
-        for item in list_applications(root)["applications"]
-        if item["path"].startswith(application["path"] + "/")
+        relative
+        for inner, error in _record_paths(root)
+        if error is None
+        and (relative := inner.relative_to(root).as_posix()).startswith(application["path"] + "/")
     ]
     if nested:
         raise ApplicationError(

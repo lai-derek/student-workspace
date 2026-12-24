@@ -249,6 +249,8 @@ export interface SavedSearch {
   last_run: string | null;
   last_run_id: string | null;
   last_status: string | null;
+  /** Its stored record can't be read: it can only be removed. */
+  damaged?: boolean;
   new: string[];
   next_run: string | null;
 }
