@@ -30,7 +30,7 @@ NO_AI_REPLY = (
 )
 REASONS = {
     "disconnected": "AI isn't connected",
-    "off": "AI review is off in Workspace → Settings",
+    "off": "AI review is off in Settings",
     "limit": "today's AI limit is used up",
 }
 
@@ -62,7 +62,8 @@ def _shown(run: dict[str, Any]) -> list[dict[str, Any]]:
 
 def conversation(run: dict[str, Any], text: str) -> dict[str, Any]:
     roles = [result for result in run.get("results") or [] if result.get("kind") == "role"]
-    listed = find_review.select_pool(roles, find_review.SKIM)
+    filters = Filters(**(run.get("filters") or {}))
+    listed = find_review.select_pool(roles, find_review.SKIM, filters)
     return {
         "request": run.get("request_text") or "",
         "follow_ups": [*(item["text"] for item in run.get("follow_ups") or []), text],
@@ -186,6 +187,7 @@ def follow_up(
             request=run.get("request_text") or "",
             follow_ups=[*(item["text"] for item in follow_ups), text],
             recent_choices=choices.for_ai(root),
+            first=answer.get("include"),
         )
         stored = decided.pop("stored", {})
         entry["calls"] += decided.get("calls") or 0
@@ -193,6 +195,19 @@ def follow_up(
         tokens["input"] += decided_tokens.get("input") or 0
         tokens["output"] += decided_tokens.get("output") or 0
         run["review"] = decided
+        if decided["mode"] == "ai" and decided.get("verdict"):
+            # The answer above was written before the new picks; the student reads the one about them.
+            entry["reply"] = decided["verdict"]
+        elif decided["mode"] != "ai":
+            # The review failed: the picks on screen stay rather than change to ones the AI didn't make.
+            run["review"] = run["rounds"].pop()["review"]
+            decided = run["review"]
+            entry.update(
+                {
+                    "reply": "The AI couldn't choose again just now, so the picks haven't changed.",
+                    "action": "failed",
+                }
+            )
         shown = {
             row["result_id"]
             for key in ("matches", "also_consider", "companies")

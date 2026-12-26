@@ -37,6 +37,9 @@ from student_workspace.state import (
 )
 from student_workspace.workspace import CATALOG_MD
 
+from .adapters.base import EMPLOYER_BOARDS
+from .config import load_workspace_config
+from .registry import load_sources
 from .review_contract import ReviewContractError, load_generation_candidates, validate_review_response
 
 OFFICIAL_SOURCE_KINDS = {"employer", "university", "sponsor", "organization", "other-official"}
@@ -433,6 +436,35 @@ def _validated_state(path: Path, default: dict[str, Any], collection: str) -> di
     require_object(state.get(collection), f"{path}.{collection}")
     require_object(state.get("custom", {}), f"{path}.custom")
     return state
+
+
+def name_board_employers(root: Path) -> None:
+    """Give roles saved from an employer's board the name the source list has for it.
+
+    The saved copy may still have the squashed one from the board's address ("thetradedesk").
+    """
+    path = root / STATE_DIR / "board.json"
+    if not path.is_file():
+        return
+    cfg, _errors = load_workspace_config(root)
+    sources, _problems = load_sources(cfg.sources_file)
+    names = {
+        (source.adapter, source.source_id): source.organization
+        for source in sources
+        if source.adapter in EMPLOYER_BOARDS
+    }
+    with workspace_lock(root, "board"):
+        board = _validated_board(path)
+        changed = False
+        for record in board["opportunities"].values():
+            snapshot = record.get("collector_snapshot") or {}
+            for seen in snapshot.get("provenance") or []:
+                name = names.get((str(snapshot.get("provider")), str(seen.get("source_id"))))
+                if name and snapshot.get("organization") != name:
+                    snapshot["organization"] = name
+                    changed = True
+        if changed:
+            atomic_json(path, board)
 
 
 def _validated_board(path: Path) -> dict[str, Any]:

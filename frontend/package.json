@@ -13,7 +13,9 @@
     "pdfjs-dist": "6.2.108",
     "react": "19.2.9",
     "react-dom": "19.2.9",
-    "react-router": "7.18.5"
+    "react-markdown": "10.1.0",
+    "react-router": "7.18.5",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@testing-library/react": "16.3.3",

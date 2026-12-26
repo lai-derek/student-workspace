@@ -3,8 +3,7 @@
 Home and Find read posting dates the same way:
 
 - A collected role's `posted_date` is trusted only from providers whose exports store the
-  posting date there (Ashby and SmartRecruiters). Older exports stored Greenhouse's update time in
-  the same field, so it isn't a posting date. A date in the future is never trusted.
+  posting date there (Greenhouse, Ashby and SmartRecruiters). A date in the future is never trusted.
 - A web role's date is read only when its own posting states it: structured data (`datePosted`)
   or text such as "Posted December 12" or "Posted 3 days ago". A search engine's date for a page
   is not a posting date.
@@ -18,7 +17,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-TRUSTED_PROVIDERS = frozenset({"ashby", "smartrecruiters"})
+TRUSTED_PROVIDERS = frozenset({"greenhouse", "ashby", "smartrecruiters"})
 RECENT_DAYS = 7
 OLD_DAYS = 30
 _MONTHS = {

@@ -34,14 +34,14 @@ it("pins, reorders and moves a card through the ordinary status change only", as
   const changed = vi.fn();
   render(<MemoryRouter><TrackerBoard items={[app("a", "in-progress"), app("b", "in-progress")]} onChanged={changed} /></MemoryRouter>);
   const column = screen.getByRole("listitem", { name: "In progress (2)" });
-  fireEvent.click(within(column).getByRole("button", { name: "Pin Role b" }));
+  fireEvent.click(within(within(column).getByRole("group", { name: "Actions for Role b" })).getByRole("button", { name: "Pin to the top" }));
   await waitFor(() => expect(calls.at(-1)?.body).toEqual({ changes: { tracker_pins: ["b"] } }));
-  fireEvent.change(within(column).getByRole("combobox", { name: "Move Role a to" }), { target: { value: "submitted" } });
+  fireEvent.click(within(within(column).getByRole("group", { name: "Actions for Role a" })).getByRole("button", { name: "Move to Submitted" }));
   await waitFor(() => expect(changed).toHaveBeenCalled());
   const status = calls.find((call) => call.url.endsWith("/status"))!;
   expect(status.url).toBe("/api/applications/a/status");
   expect(status.body).toMatchObject({ status: "submitted" });
-  // Moving to Applied only records the status: nothing is sent, filled or submitted.
+  // Moving to Submitted only records the status: nothing is sent, filled or submitted.
   expect(calls.some((call) => /submit|browser|drafting/.test(call.url))).toBe(false);
 });
 
@@ -51,9 +51,9 @@ it("puts a card back when the move fails, and asks for the interview date inline
     url.endsWith("/status") ? Response.json({ detail: "Disk is busy." }, { status: 400 }) : Response.json({})
   )));
   render(<MemoryRouter><TrackerBoard items={[app("a", "submitted")]} onChanged={() => undefined} /></MemoryRouter>);
-  fireEvent.change(screen.getByRole("combobox", { name: "Move Role a to" }), { target: { value: "interview" } });
+  fireEvent.click(within(screen.getByRole("group", { name: "Actions for Role a" })).getByRole("button", { name: /^Move to Interview/ }));
   fireEvent.change(screen.getByLabelText("Interview date"), { target: { value: "2027-01-12" } });
   fireEvent.click(screen.getByRole("button", { name: "Move" }));
   expect(await screen.findByText(/Role a stayed in its column: Disk is busy\./)).toBeTruthy();
-  expect(screen.getByRole("listitem", { name: "Applied (1)" })).toBeTruthy();
+  expect(screen.getByRole("listitem", { name: "Submitted (1)" })).toBeTruthy();
 });

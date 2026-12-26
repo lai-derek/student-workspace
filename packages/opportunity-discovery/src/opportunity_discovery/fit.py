@@ -158,6 +158,10 @@ def requirements(text: str) -> list[dict[str, Any]]:
         if _REQUIRED_HEADING.fullmatch(_heading(line)):
             section_preferred = False
             continue
+        if line.endswith(":") and len(line) <= 80:
+            # Any other short line ending in a colon introduces what follows; it asks for nothing itself.
+            section_preferred = bool(_PREFERRED.search(line))
+            continue
         preferred = bool(_PREFERRED.search(line)) or (section_preferred and not _MANDATORY.search(line))
         found.append({"text": line[:300], "mandatory": not preferred})
     return found

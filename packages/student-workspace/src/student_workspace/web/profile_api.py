@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from .. import applications, reusable_facts, ui_preferences
+from .. import applications, drafting, reusable_facts, ui_preferences
 from ..state import WorkspaceStateError
 
 
 class Correction(BaseModel):
     key: str = Field(min_length=1, max_length=40)
-    value: str = Field(min_length=1, max_length=300)
+    value: str = Field(max_length=300)  # empty clears it
 
 
 class Remember(Correction):
+    value: str = Field(min_length=1, max_length=300)
     application_id: str = Field(min_length=1, max_length=80)
     scope: Literal["profile", "application"] = "profile"
     replace: bool = False
@@ -56,7 +58,11 @@ def profile_router(root: Path) -> APIRouter:
 
     @router.post("")
     def correct(body: Correction) -> dict[str, Any]:
-        return reusable_facts.correct(root, body.key, body.value)
+        before = reusable_facts.lookup(root)
+        result = reusable_facts.correct(root, body.key, body.value)
+        with suppress(WorkspaceStateError, OSError):  # It is saved either way.
+            drafting.apply_profile(root, before)
+        return result
 
     @router.post("/remember")
     def remember(body: Remember) -> dict[str, Any]:

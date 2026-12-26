@@ -25,7 +25,7 @@ it("says when daily collection runs for another workspace", async () => {
   expect((await screen.findByText(/on for another workspace \(D:\\Other\)/)).textContent).toContain(
     "moves it to this one",
   );
-  expect((screen.getByRole("checkbox", { name: /collect new opportunities daily/i }) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("checkbox", { name: /look for new opportunities every day/i }) as HTMLInputElement).checked).toBe(false);
 });
 
 it("shows no note when the task is off or runs here", async () => {
@@ -38,7 +38,7 @@ it("shows no note when the task is off or runs here", async () => {
   vi.spyOn(home, "settings").mockResolvedValue({ auto_evaluate: true, daily_cap: 15, shortlist_count: 8, freshness: "3d" });
   render(<MemoryRouter><WorkspaceSettings /></MemoryRouter>);
 
-  expect(await screen.findByRole("checkbox", { name: /collect new opportunities daily/i, checked: true })).toBeTruthy();
+  expect(await screen.findByRole("checkbox", { name: /look for new opportunities every day/i, checked: true })).toBeTruthy();
   expect(screen.queryByText(/another workspace/)).toBeNull();
 });
 
@@ -57,19 +57,18 @@ it("toggles opt-in local diagnostics and clears diagnostics now", async () => {
   vi.spyOn(api, "sections").mockResolvedValue([]);
   render(<MemoryRouter><WorkspaceSettings /></MemoryRouter>);
 
-  const toggle = (await screen.findByRole("checkbox", { name: /enable local application diagnostics/i })) as HTMLInputElement;
+  const toggle = (await screen.findByRole("checkbox", { name: /keep a log/i })) as HTMLInputElement;
   expect(toggle.checked).toBe(false);
   expect(screen.getByText(/7 days/)).toBeTruthy();
-  expect(screen.getByText(/2\.0 KB used across 2 application\(s\)/)).toBeTruthy();
+  expect(screen.getByText(/2\.0 KB so far/)).toBeTruthy();
 
   fireEvent.click(toggle);
   await waitFor(() => expect(setDiag).toHaveBeenCalledWith(true));
-  expect(await screen.findByText("Local diagnostics enabled.")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "Clear diagnostics now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear log" }));
   await waitFor(() => expect(clearDiag).toHaveBeenCalled());
-  expect(await screen.findByText("Cleared diagnostics for 2 application(s).")).toBeTruthy();
-  expect(screen.getByText(/0 B used across 0 application\(s\)/)).toBeTruthy();
+  expect(await screen.findByText("Log cleared.")).toBeTruthy();
+  expect(screen.queryByText(/so far/)).toBeNull();
 });
 
 it("loads and toggles automatic application preparation via mocked fetch", async () => {
@@ -94,14 +93,13 @@ it("loads and toggles automatic application preparation via mocked fetch", async
   render(<MemoryRouter><WorkspaceSettings /></MemoryRouter>);
 
   const toggle = (await screen.findByRole("checkbox", {
-    name: /automatically prepare new applications/i,
+    name: /prepare each new application with AI/i,
   })) as HTMLInputElement;
   await waitFor(() => expect(toggle.disabled).toBe(false));
   expect(toggle.checked).toBe(true);
 
   fireEvent.click(toggle);
-  await waitFor(() => expect(screen.getByText("Automatic application preparation disabled.")).toBeTruthy());
-  expect(toggle.checked).toBe(false);
+  await waitFor(() => expect(toggle.checked).toBe(false));
 
   const postCall = fetchSpy.mock.calls.find(
     ([url, init]) => url === "/api/preparation/settings" && init?.method === "POST",

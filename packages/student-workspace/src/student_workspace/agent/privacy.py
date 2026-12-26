@@ -30,8 +30,10 @@ _PHONE = re.compile(r"(?<!\w)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\
 _WEB_LINK = re.compile(r"(?i)\bhttps?://[^\s<>\"'`]+")
 _API_KEY = re.compile(r"\bsk-(?:[A-Za-z0-9_-]{12,})\b")
 _GPA = re.compile(
-    r"(?i)\b(?:GPA[*_`]*(?:[ \t]*\([^()\r\n]{0,40}\))?[\s*_`:=|]*(?:(?:of|is|was)[\s*_`]+)?[0-4](?:\.\d+)?"
-    r"|[0-4]\.\d+(?:[ \t]*/[ \t]*[0-4](?:\.\d+)?)?[\s*_`]*(?:(?:cumulative|overall|major)[ \t]+)?GPA)\b"
+    r"(?i)\b(?:GPA[*_`]*(?:[ \t]*\([^()\r\n]{0,40}\))?[\s*_`:=|]*(?:(?:of|is|was|to|at|from)[\s*_`]+)?"
+    r"[0-5](?:\.\d+)?(?:[ \t]*(?:to|->|→)[ \t]*[0-5](?:\.\d+)?)?"
+    r"|GPA[ \t]+(?:[a-z]+[ \t]+){1,3}[0-5]\.\d+(?:[ \t]*(?:to|->|→)[ \t]*[0-5](?:\.\d+)?)?"
+    r"|[0-5]\.\d+(?:[ \t]*/[ \t]*[0-5](?:\.\d+)?)?[\s*_`]*(?:[a-z-]+[ \t]+){0,2}GPA)\b"
 )
 
 
@@ -97,11 +99,16 @@ class Redactor:
             fragments = dict.fromkeys([value, *(line.strip() for line in value.splitlines() if line.strip())])
             literal = "|".join(re.escape(fragment) for fragment in fragments)
             parts.append(f"(?P<{key}>{literal})")
+        # Kinds of value replaced that weren't the student's saved one, such as a recruiter's email.
+        self.others: set[str] = set()
         self._known = re.compile(r"(?<![\w{])(?:" + "|".join(parts) + r")(?![\w}])", re.I) if parts else None
 
     def text(self, value: str) -> str:
         if self._known is not None:
             value = self._known.sub(lambda match: "{{" + str(match.lastgroup) + "}}", value)
+        for kind, pattern in (("email", _EMAIL), ("phone", _PHONE), ("gpa", _GPA)):
+            if kind not in self.others and pattern.search(value):
+                self.others.add(kind)
         return clean_text(value)
 
     def data(self, value: Any) -> Any:

@@ -54,15 +54,18 @@ that would carry them isn't sent.
 Find searches what's collected (roles that don't share a word with your request are kept for
 the review too, up to 150) and, when web search is set up, the web. When AI is connected, the
 AI then reviews in two passes, as an advisor would: it skims a short line for each of up to
-300 roles (title, employer, place, how old the posting is, type) and chooses up to 30 to read
-in full, then reads those. With 30 roles or fewer it reads them all. If the skim fails, the
-review reads the top 40 instead, with about 10 places kept for exploration results and roles
+300 roles (title, employer, place, how old the posting is, type) and chooses up to 60 to read
+in full, then reads those. Roles of the kind you asked for come first, the same role listed
+twice is read once, and a senior role never takes an internship's place. With 60 roles or fewer
+it reads them all. If the skim fails, the
+review reads the top 60 instead, with about 10 places kept for exploration results and roles
 that matched no keyword, and the sources taking turns. You get:
 
 - **A verdict**: one or two sentences on how this search went for you, such as "Two strong
   fits, both small teams in LA; most other roles were new-grad."
-- **Matches**: every role it judges you fit for your request, best first, each with why and
-  which of your experience applies. About 10 show, then **Show more**.
+- **Matches**: every role it judges worth your time, usually 8 to 20 when that many are
+  plausible, best first. You don't have to meet every requirement: what's missing is said in why,
+  with which of your experience applies. About 10 show, then **Show more**.
 - **Also worth a look**: up to three picks for another reason, such as higher pay in another
   field or a strong fit in another place, each labeled with the angle and its trade-off.
 - **Companies worth emailing**: up to three companies that list no matching role but fit your
@@ -95,7 +98,7 @@ isn't available right now.
 Under the result, ask about it: "more like the second one", "smaller companies", "why not this
 one?". The AI answers from the results shown and, when it helps, chooses the picks again or
 writes more searches. More searches run within a Find's limits and are checked for private
-details like any other. The new result replaces the one shown, and **Earlier results** opens
+details like any other. The answer you read is written about the new picks. The new result replaces the one shown, and **Earlier results** opens
 every earlier one. Each follow-up counts once toward the daily AI limit. Without AI, a
 follow-up says so and changes nothing. A search takes up to 10 follow-ups.
 

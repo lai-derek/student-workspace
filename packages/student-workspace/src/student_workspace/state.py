@@ -323,3 +323,8 @@ def write_checkpoint(
         document["error"] = error[:1000]
     atomic_json(path, document)
     return path
+
+
+def counted(number: int, noun: str) -> str:
+    """A count with its noun: 1 step, 3 steps."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"

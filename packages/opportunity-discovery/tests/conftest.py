@@ -31,6 +31,10 @@ def no_real_connections(tmp_path_factory, monkeypatch):
     makes a real model call or search."""
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("local-app-data")))
+    from opportunity_discovery import posting_check
+    from opportunity_discovery.single import JobAnswer
+
+    monkeypatch.setattr(posting_check, "_asker", lambda _root: lambda _link, _url: JobAnswer(None, "offline"))
 
 
 @pytest.fixture()

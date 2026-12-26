@@ -295,6 +295,28 @@ def test_sign_in_wall_pauses_with_the_browser_open_and_continue_resumes(root, em
     assert employer.posts() == [] and result.form_map["status"] == "complete"
 
 
+def test_an_email_and_terms_page_before_the_form_is_left_to_the_student(root, employer):
+    with pytest.raises(scout.ScoutPaused) as paused:
+        run_scout(root, employer.url + "/listing-email-first")
+    assert paused.value.reason == "needs_sign_in" and employer.posts() == []
+
+
+def test_a_listing_its_own_scripts_draw_late_is_waited_for(root, employer):
+    _identifier, result = run_scout(root, employer.url + "/listing-late")
+    assert labels(result)[:2] == ["Full name", "Email"]
+
+
+def test_a_bot_check_that_replaces_the_form_is_left_to_the_student(root, employer):
+    with pytest.raises(scout.ScoutPaused) as paused:
+        run_scout(root, employer.url + "/listing-checked")
+    assert paused.value.reason == "human_check"
+
+
+def test_a_page_with_only_hidden_fields_is_not_a_form(root, employer):
+    with pytest.raises(Exception, match="couldn't find the application form"):
+        run_scout(root, employer.url + "/hidden-only")
+
+
 def listing_picker(refs):
     """A fake model that answers the scout's questions from a list of replies and keeps what it was sent."""
     seen = []

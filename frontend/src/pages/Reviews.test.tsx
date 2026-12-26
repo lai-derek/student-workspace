@@ -66,13 +66,13 @@ it("shows the changed words, evidence, conflict and page count, and saves a choi
   expect(original.closest("details")?.open).toBe(false);
   expect(proposed.compareDocumentPosition(original) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByText(/changed after the request/)).toBeTruthy();
-  expect(screen.getByText("cited by agent")).toBeTruthy();
+  expect(screen.getByText("cited")).toBeTruthy();
   expect(screen.getByText("not given to the agent")).toBeTruthy();
-  expect(screen.getByText(/makes the resume 2 pages/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(screen.getByText(/makes the résumé 2 pages/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Save for later" }));
   await waitFor(() => expect(choose).toHaveBeenCalled());
   expect(choose.mock.calls[0][0]).toMatchObject({ key: "bul_1:abc", choice: "keep", version_id: "ver_1" });
-  expect(await screen.findByText("1 of 1 reviewed")).toBeTruthy();
+  expect(await screen.findByText(/1 of 1 reviewed/)).toBeTruthy();
 });
 
 const doc: Doc = {

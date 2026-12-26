@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type Preview, type Version } from "../api";
@@ -144,7 +144,7 @@ describe("Studio", () => {
 
     expect((await screen.findByTestId("pdf-preview")).getAttribute("data-pdf")).toBe("PDF_OLD");
     const entryRow = document.querySelector('[data-entry="ent_edu"]')!;
-    fireEvent.click(entryRow.querySelector("button")!.parentElement!.querySelectorAll("button")[3]);
+    fireEvent.click(within(entryRow as HTMLElement).getAllByRole("button", { name: /^Edit/ })[0]);
     const titleInput = screen.getByLabelText("Title (school, role or project)") as HTMLInputElement;
     fireEvent.change(titleInput, { target: { value: "New College" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -176,7 +176,7 @@ describe("Studio", () => {
       .mockImplementationOnce(() => pv2.promise);
 
     renderStudio();
-    await screen.findByLabelText("Template");
+    fireEvent.click(await screen.findByRole("button", { name: "Layout" }));
     p1.resolve(makePreview("PDF_INITIAL"));
     expect((await screen.findByTestId("pdf-preview")).getAttribute("data-pdf")).toBe("PDF_INITIAL");
 
@@ -192,7 +192,7 @@ describe("Studio", () => {
     await waitFor(() => expect(screen.getByTestId("pdf-preview").getAttribute("data-pdf")).toBe("PDF_LATEST_EDIT"));
 
     // Switch versions while a request is in flight: stale ver_1 preview must not overwrite ver_2.
-    fireEvent.change(screen.getByLabelText("Resume version"), { target: { value: "ver_2" } });
+    fireEvent.change(screen.getByLabelText("Résumé version"), { target: { value: "ver_2" } });
     await waitFor(() => expect(api.preview).toHaveBeenCalledWith("ver_2", expect.any(AbortSignal)));
     pv2.resolve(makePreview("PDF_VER_2"));
     await waitFor(() => expect(screen.getByTestId("pdf-preview").getAttribute("data-pdf")).toBe("PDF_VER_2"));
@@ -211,6 +211,7 @@ describe("Studio", () => {
     renderStudio();
     expect((await screen.findByTestId("pdf-preview")).getAttribute("data-pdf")).toBe("PDF_V1");
 
+    fireEvent.click(screen.getByRole("button", { name: "Layout" }));
     fireEvent.change(screen.getByLabelText("Template"), { target: { value: "modern" } });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("typesetting failed");
@@ -260,11 +261,11 @@ describe("Studio", () => {
     // Edit is the first view with reorder, hide/show, direct editing, adjacent preview, and Header & skills panel.
     const editTab = screen.getByRole("tab", { name: "Edit" });
     expect(editTab.getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("tab", { name: "Header & skills" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Contact & skills" })).toBeTruthy();
 
     // Hide bul_2 (visibility choice).
     const bul2Row = document.querySelector('[data-bullet="bul_2"]')!;
-    fireEvent.click(bul2Row.querySelector('[aria-label="Hide"]')!);
+    fireEvent.click(within(bul2Row as HTMLElement).getByRole("button", { name: "Hide" }));
     await waitFor(() => expect(document.querySelector('[data-bullet="bul_2"]')?.classList.contains("hidden-item")).toBe(true));
 
     // Select bul_1, open its inline editor, and type an unsaved draft.
@@ -276,20 +277,20 @@ describe("Studio", () => {
     fireEvent.change(box, { target: { value: "Unsaved bullet draft" } });
 
     // Switch to Header & skills, enter an unsaved header draft, visit Screening checks, then return to Edit.
-    fireEvent.click(screen.getByRole("tab", { name: "Header & skills" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Contact & skills" }));
     const nameInput = screen.getByLabelText("Name") as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: "Unsaved Header Name" } });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Screening checks" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
 
     expect((screen.getByLabelText("Bullet text") as HTMLTextAreaElement).value).toBe("Unsaved bullet draft");
     expect(document.querySelector('[data-bullet="bul_1"]')?.classList.contains("selected")).toBe(true);
     expect(document.querySelector('[data-bullet="bul_2"]')?.classList.contains("hidden-item")).toBe(true);
-    expect(document.querySelector('[data-bullet="bul_2"] [aria-label="Show"]')).toBeTruthy();
+    expect(within(document.querySelector<HTMLElement>('[data-bullet="bul_2"]')!).getByRole("button", { name: "Show" })).toBeTruthy();
 
     // Switching back to Header & skills also preserves its unsaved draft.
-    fireEvent.click(screen.getByRole("tab", { name: "Header & skills" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Contact & skills" }));
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Unsaved Header Name");
   });
 
@@ -299,7 +300,8 @@ describe("Studio", () => {
     vi.spyOn(api, "preview").mockResolvedValue(makePreview("PDF_1"));
 
     renderStudio();
-    const templateSelect = (await screen.findByLabelText("Template")) as HTMLSelectElement;
+    fireEvent.click(await screen.findByRole("button", { name: "Layout" }));
+    const templateSelect = screen.getByLabelText("Template") as HTMLSelectElement;
     expect(Array.from(templateSelect.options).map((option) => option.textContent)).toEqual([
       "Technical",
       "Classic (Harvard-style)",
@@ -308,17 +310,15 @@ describe("Studio", () => {
     expect(templateSelect.value).toBe("jake");
   });
 
-  it("pins a version as a starting point with a normal-size button, not a small one", async () => {
+  it("makes a version a starting point from its menu", async () => {
     vi.spyOn(api, "version").mockResolvedValue(makeVersion());
     vi.spyOn(api, "preview").mockResolvedValue(makePreview("PDF_1"));
     const pin = vi.spyOn(api, "setPinned").mockResolvedValue(makeVersion({ pinned: true }));
 
     renderStudio();
-    const button = await screen.findByRole("button", { name: "Pin as a starting point" });
-    expect(button.className).toContain("btn-normal");
-    expect(button.className).not.toContain("btn-small");
+    const button = await screen.findByRole("button", { name: "Use as a starting point for AI" });
     fireEvent.click(button);
     await waitFor(() => expect(pin).toHaveBeenCalledWith("ver_1", true));
-    expect(await screen.findByRole("button", { name: "Unpin starting point" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Stop using as a starting point" })).toBeTruthy();
   });
 });

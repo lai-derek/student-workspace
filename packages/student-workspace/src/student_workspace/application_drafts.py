@@ -206,6 +206,16 @@ def _publish(folder: Path, name: str, content: bytes) -> Path:
     return path
 
 
+def _publish_pdf(folder: Path, title: str, pdf: bytes) -> Path:
+    """Write the PDF under the document's own title: the employer sees this name."""
+    name = re.sub(r"[^\w ,()&-]+", " ", re.sub(r"\bdraft\b", "", title, flags=re.I))
+    name = re.sub(r"\s+", " ", name).strip(" -,&")[:80].strip() or "Document"
+    for number in range(1, 100):
+        with suppress(FileExistsError):
+            return _publish(folder, f"{name}.pdf" if number == 1 else f"{name} ({number}).pdf", pdf)
+    raise WorkspaceStateError("Too many PDFs share this name. Rename the document or remove some first.")
+
+
 def save(root: Path, identifier: str, title: str, body: str, source: str | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
@@ -275,7 +285,7 @@ def render_pdf(root: Path, identifier: str, source: str) -> dict[str, str]:
                 pdf = typst.compile(PDF_LAYOUT, sys_inputs={"body": text})
             except typst.TypstError:
                 raise WorkspaceStateError("The saved document could not be rendered as a PDF.") from None
-            path = _publish(folder, f"{original.stem}-{secrets.token_hex(4)}.pdf", pdf)
+            path = _publish_pdf(folder, current["title"], pdf)
             relative = path.relative_to(root).as_posix()
     except Exception as exc:
         with suppress(Exception):

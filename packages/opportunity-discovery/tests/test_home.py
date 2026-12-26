@@ -19,6 +19,7 @@ from opportunity_discovery.cli import main
 from opportunity_discovery.config import load_workspace_config
 from opportunity_discovery.discovery import default_manifest_path
 from opportunity_discovery.home_settings import HomeSettings, save_settings
+from opportunity_discovery.models import RunSummary
 from opportunity_discovery.screening import set_screening_profile
 from tests.helpers import source, write_sources_toml
 from tests.section import section
@@ -126,7 +127,7 @@ def test_home_read_only_freshness_company_watch_dates_and_actions(tmp_path, monk
         assert by_id[strong["opportunity_id"]]["contact_count"] == 1
         assert by_id[newer["opportunity_id"]]["company_id"] is None
         assert by_id[strong["opportunity_id"]]["posted_on"] == "2035-08-09"
-        assert by_id[newer["opportunity_id"]]["posted_on"] is None
+        assert by_id[newer["opportunity_id"]]["posted_on"] == "2035-08-10"
         assert by_id[urgent["opportunity_id"]]["deadline"]["source"] == "stated"
         assert response["drafts"] == [{"id": watched["id"], "name": "North Example"}]
         assert response["follow_ups"][0]["date"] == "2035-08-13"
@@ -518,6 +519,49 @@ def test_manual_and_scheduled_collection_use_persisted_results(tmp_path, monkeyp
     assert home.collection_health(root)["last_success"] == observed[1]["last_success"]
 
 
+def test_one_bad_reply_costs_only_its_own_role_and_is_tried_again_another_day(tmp_path):
+    root = make_workspace(tmp_path)
+    publish(root, [candidate(number, ago=number) for number in range(1, 4)])
+
+    class OneBad(FakeEvaluator):
+        bad = 1
+
+        def evaluate(self, evidence):
+            self.calls.append(evidence)
+            if len(self.calls) <= self.bad:
+                raise RuntimeError("Synthetic bad reply")
+            return Evaluation(assessment="promising", reason="A plausible match.")
+
+    fake = OneBad()
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    ledger = auto_evaluation.evaluations(root)
+    assert len(fake.calls) == 3 and (ledger["status"], ledger["failure"]) == ("complete", None)
+    # Not again the same day, and only the failed role on the next.
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    assert len(fake.calls) == 3
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW + timedelta(days=1))
+    assert len(fake.calls) == 4 and fake.calls[3] == fake.calls[0]
+
+
+def test_two_bad_replies_in_a_row_end_the_batch(tmp_path):
+    root = make_workspace(tmp_path)
+    publish(root, [candidate(number, ago=number) for number in range(1, 5)])
+    fake = FakeEvaluator(fail=True)
+    auto_evaluation.after_collection(root, evaluator=fake, now=NOW)
+    ledger = auto_evaluation.evaluations(root)
+    assert len(fake.calls) == 2 and ledger["status"] == "partial"
+    assert ledger["failure"]["reason"] == "provider_error"
+
+
+def test_a_few_unreadable_sites_are_counted_not_raised_as_a_problem():
+    summary = RunSummary(run_id="run", started_at="2035-08-10")
+    summary.sources_succeeded, summary.sources_failed = 3, 1
+    progress = collection._progress(summary, "completed")
+    assert (progress["failed"], progress["failure"]) == (1, None)
+    summary.sources_succeeded = 0
+    assert collection._progress(summary, "failed")["failure"]["reason"] == "bad_source"
+
+
 @pytest.mark.parametrize("http_status", [200, 401, 429, 503])
 def test_collection_and_evaluation_failures_are_independent(tmp_path, monkeypatch, http_status):
     from student_workspace.agent.provider import ProviderError
@@ -678,6 +722,7 @@ def test_ai_assessments_apply_to_shared_recommendation_order_keeping_local_visib
 
 def test_reopening_home_is_read_only_with_unseen_roles_and_drafts(tmp_path, monkeypatch):
     root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "FEW", 1)  # A short list stays in its own period here.
     monkeypatch.setattr(home, "_default_now", lambda: NOW)
     save_settings(root, HomeSettings(freshness="visit"))
     baseline = (NOW - timedelta(hours=12)).isoformat()
@@ -714,6 +759,7 @@ def test_reopening_home_is_read_only_with_unseen_roles_and_drafts(tmp_path, monk
 
 def test_recommendations_cache_reuses_and_invalidates_on_dismiss_window_and_ledger(tmp_path, monkeypatch):
     root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "FEW", 1)  # A short list stays in its own period here.
     # Both cache stamps embed a minute-resolution clock: web.datetime in
     # _explore_state_stamp and home._default_now in _recommendations_state_stamp.
     # Freeze both to one mutable clock so a wall-clock minute boundary
@@ -811,3 +857,58 @@ def test_recommendations_cache_reuses_and_invalidates_on_dismiss_window_and_ledg
         clock["now"] += timedelta(minutes=1)
         app.get("/home")
         assert calls == 8
+
+
+def test_for_you_spreads_employers_and_keeps_each_tier_together():
+    def row(name, tier=1):
+        return {"candidate": {"opportunity_id": name, "organization": name[0]}, "assessment_tier": tier}
+
+    rows = [row("a0", 0), *(row(f"a{n}") for n in range(1, 5)), row("b1"), row("c1", 2)]
+    order = [entry["candidate"]["opportunity_id"] for entry in home._spread(rows, 3)]
+    assert order == ["a0", "a1", "a2", "b1", "a3", "a4", "c1"]
+
+
+def test_a_labelled_list_entry_shows_only_what_the_role_is():
+    from opportunity_discovery.extraction import work_summary
+
+    entry = "Status: \U0001f525 [CLOSING SOON] Organization: Synthetic Fund Program: Spring Award "
+    assert work_summary({"requirements_text": entry + "Type: Scholarship Deadline: May 1"}) == "Scholarship"
+    assert work_summary({"requirements_text": entry + "Eligibility: First-year students"}) == (
+        "First-year students"
+    )
+
+
+def test_a_quiet_few_days_show_the_newest_earlier_roles(tmp_path, monkeypatch):
+    root = make_workspace(tmp_path)
+    monkeypatch.setattr(home, "_default_now", lambda: NOW)
+    publish(root, [candidate(1, ago=24 * 12)])
+    with section(root) as app:
+        page = app.get("/home")
+        assert (page["window"], len(page["items"])) == ("30d", 1)
+        # A period the student picks is kept, even when it is empty.
+        assert app.get("/home", window="3d")["items"] == []
+
+
+def test_roles_in_the_first_listed_interests_come_before_another_colleges_scholarship(tmp_path):
+    root = make_workspace(tmp_path)
+    set_screening_profile(
+        root,
+        PROFILE
+        | {"opportunity_focus": "early-opportunities", "interest_keywords": ["electronics", "scholarship"]},
+    )
+    common = {"major_language": None, "class_year_language": None, "requirements_text": None}
+    award = {**common, "organization": "Example State University", "engagement_type": "program"}
+    publish(
+        root,
+        [
+            candidate(1, title="Freshman Scholarship", **award),
+            candidate(2, title="Electronics Intern", **common),
+            candidate(3, title="Electronics Discovery Program for First-Year Students", **common),
+        ],
+    )
+    titles = [row["title"] for row in home.dashboard(root, None, now=NOW)["items"]]
+    assert titles == [
+        "Electronics Discovery Program for First-Year Students",
+        "Electronics Intern",
+        "Freshman Scholarship",
+    ]

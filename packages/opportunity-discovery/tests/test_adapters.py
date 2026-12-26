@@ -1,6 +1,7 @@
 import json
 
 from opportunity_discovery.adapters.base import run_source
+from opportunity_discovery.adapters.greenhouse import GreenhouseAdapter
 from opportunity_discovery.constants import HEALTH_FORMAT_CHANGED
 from tests.helpers import load_fixture, source
 
@@ -15,6 +16,11 @@ def test_greenhouse_success(mock_fetcher):
     assert rec.location_text == "Santa Clara, CA"
     assert rec.remote_signal is None
     assert rec.posted_date is None  # updated_at is not a posting date.
+    job = {"id": 1, "title": "FPGA Intern", "first_published": "2026-11-13T15:41:55-05:00"}
+    assert GreenhouseAdapter()._record(job, "example", 400).posted_date == "2026-11-13"
+    assert GreenhouseAdapter()._record(job, "acmerobotics", 400).organization == "Acmerobotics"
+    job["company_name"] = "Acme Robotics Jobs"
+    assert GreenhouseAdapter()._record(job, "acmerobotics", 400).organization == "Acme Robotics"
 
 
 def test_greenhouse_empty_is_valid_empty(mock_fetcher):
@@ -361,6 +367,28 @@ def test_github_html_table_carries_continuation_organization(mock_fetcher):
         "Beta Robotics",
     ]
     assert all(record.evidence == "source-stated" for record in result.records)
+
+
+def test_github_html_table_reads_marks_and_separate_places(mock_fetcher):
+    from tests.helpers import source as src
+
+    spec = src(
+        source_id="gh-marks",
+        adapter="githublist",
+        endpoint_config={"url": "https://raw.example.org/marks.html", "format": "html_table"},
+    )
+    mock_fetcher.add(
+        "https://raw.example.org/marks.html",
+        200,
+        "<table><thead><tr><th>Company</th><th>Role</th><th>Location</th><th>Application</th></tr></thead>"
+        "<tbody><tr><td>\U0001f525 <a href='https://acme.example.org'>Acme Circuits</a></td>"
+        "<td>Research Intern \U0001f393</td><td>Canada<br>Santa Clara, CA</br>United States</td>"
+        "<td><a href='https://acme.example.org/jobs/1'>Apply</a></td></tr></tbody></table>",
+    )
+    [record] = run_source(spec, mock_fetcher).records
+    assert (record.organization, record.title) == ("Acme Circuits", "Research Intern")
+    assert record.location_text == "Canada; Santa Clara, CA; United States"
+    assert record.requirements_text == "Must be pursuing a Master's, PhD or MBA."
 
 
 def test_github_markdown_table_carries_continuation_organization(mock_fetcher):

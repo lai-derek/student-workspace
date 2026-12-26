@@ -4,6 +4,54 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-25: the stage slider
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest` | 986 passed |
+
+- For you says which interests a role matches, and spreads one employer's many roles through the list.
+- For you ranks by the order the student lists their interests in, and puts another college's own
+  scholarships lower. On the same copy, electrical engineering roles led all three stages.
+- When the last few days hold under five roles, Home and For you go back 7 days, then 30.
+- A pay range that repeats its unit, such as "$50/hr - $70/hr", keeps both ends. 56 roles in one
+  collection showed only the lower one.
+- Underclassmen, Upperclassmen and Grads order For you and All roles. On a copy of a workspace with
+  19,342 roles, changing it took about 6 seconds while AI work ran.
+- The internship list on GitHub reads places separately and its "advanced degree" mark as a requirement,
+  checked against the live list.
+
+**Not verified:** whether Find follows the stage with a real model.
+
+## 2026-12-24 (final): posting dates and plainer lists
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest` | 973 passed |
+
+- In one live Find, the posting check took 5 seconds, dated 31 of 60 roles and found 3 closed.
+- List entries made of labelled fields show only what the role is, checked in the installed app.
+
+## 2026-12-24 (later): fixes from installed-app testing
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest -m "not live"` | 973 passed |
+
+- Find reads roles of the requested type first, up to 60, and nothing pads the list with other types.
+- A follow-up changes the picks, and the reply shown is the one about the new picks.
+- Checked once with a real model on saved results: an internship request returned only internships,
+  and "more software ones" moved software roles up. Quality on other requests isn't measured.
+
 ## 2026-12-24: fixes from the 1.0.0 audit
 
 Native Windows 11, Python 3.14. A fake AI and synthetic pages; no live search.

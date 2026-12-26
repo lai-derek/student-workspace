@@ -30,6 +30,13 @@ def file_name(studio: Studio, version_id: str, kind: Format) -> str:
     return f"{safe or 'resume'} {version['name']}.{kind}"
 
 
+def sent_name(studio: Studio, version_id: str) -> str:
+    """What an employer sees the PDF called: whose résumé it is, not which version."""
+    name = str(studio.version(version_id)["header"].get("name") or "")
+    safe = "".join(ch if ch.isalnum() or ch in " .'-" else " " for ch in name)
+    return f"{' '.join(safe.split()).strip(' .')} Resume.pdf".strip()
+
+
 def write_file(studio: Studio, version_id: str, path: Path, *, replace: bool = False) -> Path:
     """Write a .pdf or .typ to a path the caller names; an existing file needs `replace`."""
     path = Path(path).expanduser().absolute()

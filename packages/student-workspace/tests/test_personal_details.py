@@ -241,3 +241,109 @@ def test_a_damaged_ai_run_is_listed_and_does_not_hide_the_others(tmp_path):
     listed = {row["id"]: row["status"] for row in runs.recent(root)}
     assert listed.pop(good.data["id"]) == "completed"
     assert set(listed.values()) == {"unreadable"} and len(listed) == 3
+
+
+# ---------- saved details answer forms without being asked for again ----------
+
+
+def _question(label, options=(), role=""):
+    return {
+        "label": label,
+        "question": label,
+        "kind": "text",
+        "role": role,
+        "options": [{"label": text, "value": text, "disabled": False} for text in options],
+        "multiple": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "key, value, label, options, expected",
+    [
+        (
+            "work_authorization",
+            "ANY_EMPLOYER",
+            "Are you authorized to work in the U.S.?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        ("work_authorization", "NOT_AUTHORIZED", "Are you legally authorized to work?", ("Yes", "No"), "No"),
+        (
+            "sponsorship",
+            "NEVER_SPONSORED",
+            "Will you now or in the future require sponsorship?",
+            ("Yes", "No"),
+            "No",
+        ),
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you now or in the future require sponsorship?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        # A program named as an example changes nothing about needing a sponsor.
+        (
+            "sponsorship",
+            "NEVER_SPONSORED",
+            "Will you require sponsorship for employment now or in the future (e.g, H1B visa)?",
+            ("Yes", "No"),
+            "No",
+        ),
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you now or in the future require sponsorship for employment visa status (e.g. H-1B)?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        # Not certain, so the student answers.
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you require sponsorship in the future, including OPT or CPT?",
+            ("Yes", "No"),
+            None,
+        ),
+        ("sponsorship", "NEVER_SPONSORED", "Are you on an H-1B visa?", ("Yes", "No"), None),
+        ("sponsorship", "SPONSORED_LATER", "Do you require sponsorship?", ("Yes", "No"), None),
+        ("sponsorship", "NEVER_SPONSORED", "Can you work without sponsorship?", ("Yes", "No"), None),
+        (
+            "work_authorization",
+            "WITH_VISA",
+            "Work authorization under CPT is limited. Are you authorized?",
+            ("Yes", "No"),
+            None,
+        ),
+        ("work_authorization", "ANY_EMPLOYER", "Work authorization", ("Citizen", "Visa"), None),
+    ],
+)
+def test_a_saved_work_status_answers_only_plain_questions(key, value, label, options, expected):
+    from student_workspace import drafting
+
+    field = _question(label, options)
+    assert drafting.private_answer(field, key, getattr(personal_details, value)) == expected
+
+
+def test_a_saved_detail_in_the_students_words_goes_in_a_text_field():
+    from student_workspace import drafting
+
+    assert drafting.private_answer(_question("Phone"), "phone", "310 555 0100") == "310 555 0100"
+    assert drafting.expand("{{phone}}", {"phone": "310 555 0100"}, _question("Phone")) == "310 555 0100"
+
+
+@pytest.mark.parametrize(
+    "label, options, expected",
+    [
+        ("GPA (Undergraduate)*", ("4.00", "3.90", "3.85"), "3.90"),
+        ("GPA (Undergraduate)*", ("3.5 or above", "Below 3.5"), None),
+        ("GPA (Graduate)*", ("4.00", "3.90"), None),
+        ("GPA (Doctorate)", (), None),
+        ("High school GPA", (), None),
+        ("Cumulative GPA", (), "3.9"),
+    ],
+)
+def test_the_saved_gpa_answers_only_its_own_program(label, options, expected):
+    from student_workspace import drafting
+
+    assert drafting.private_answer(_question(label, options), "gpa", "3.9") == expected

@@ -137,7 +137,7 @@ An export-only refresh has no current collection health; its header says so
 and treats any existing `run_summary.json` as an earlier run. In both cases,
 read `source_health.json` for individual source checks.
 
-The app's Consider first view reads imported workspace review decisions, not the
+The app's For you view reads imported workspace review decisions, not the
 collector packet. With a configured private screening profile, Explore reads
 all manifest-verified `candidates.jsonl` records, including leads excluded from
 the generic queue. Screening status and official research status are separate.

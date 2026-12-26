@@ -13,7 +13,9 @@ const PAY_RANGE = `${CURRENCY}\\s*${AMOUNT}(?:\\s*(?:-|–|—|to)\\s*(?:${CURRE
 const SUFFIX_UNIT =
   String.raw`(?:/\s*(?:hr|hour|wk|week|mo|month|yr|year|annum)\b|\b(?:per\s+(?:hour|hr|week|wk|month|mo|year|yr|annum)|an\s+hour|a\s+(?:week|month|year)|hourly|weekly|bi-?weekly|monthly|annually|annual(?:\s+(?:salary|base|pay|rate|stipend))?)\b)`;
 
-const SUFFIX_PAY_RE = new RegExp(`(${PAY_RANGE}\\s*${SUFFIX_UNIT})`, "i");
+// "$50/hr - $70/hr": each end of the range has its own unit.
+const UNIT_RANGE = `${CURRENCY}\\s*${AMOUNT}\\s*${SUFFIX_UNIT}\\s*(?:-|–|—|to)\\s*${PAY_RANGE}\\s*${SUFFIX_UNIT}`;
+const SUFFIX_PAY_RE = new RegExp(`(${UNIT_RANGE}|${PAY_RANGE}\\s*${SUFFIX_UNIT})`, "i");
 const PREFIX_UNIT_PAY_RE = new RegExp(
   `\\b(hourly|weekly|bi-?weekly|monthly|annual(?:ly)?)\\b(?:\\s+(?:pay|rate|wage|salary|base|stipend))?(?:\\s*(?:is|of|:|-|–))?\\s*(${PAY_RANGE})`,
   "i",
@@ -76,14 +78,69 @@ export function reliablePay(text: string | null | undefined): string | null {
 const RESPONSIBILITY_LABEL_RE =
   /(?:(?:key|primary|role|your|core)\s+)?responsibilities|what\s+you(?:'|’)ll\s+(?:do|be\s+doing|work\s+on)|what\s+you\s+will\s+(?:do|be\s+doing|work\s+on)|about\s+the\s+(?:role|position|internship|job)|the\s+role|(?:role|position|job)\s+(?:overview|summary|description)|in\s+this\s+role|day\s+to\s+day|your\s+impact|duties|projects/i;
 
+/** Text from a public list without its bold markers. */
+export const plain = (text: string) => text.replace(/\*\*/g, "");
+
 function clipText(text: string, limit: number): string | null {
-  const normalized = text.replace(/\s+/g, " ").trim();
+  let normalized = plain(text).replace(/\s+/g, " ").trim();
+  // A bulleted list run together on one line: "- Build boards - Test them".
+  if (/^[-•] /.test(normalized)) normalized = normalized.slice(2).replace(/ [-•] (?=[A-Z])/g, " · ");
   if (!normalized) return null;
   if (normalized.length <= limit) return normalized;
   const clipped = normalized.slice(0, limit - 3).trimEnd();
   const space = clipped.lastIndexOf(" ");
   const boundary = space > 20 ? clipped.slice(0, space).replace(/[ ,;:-]+$/, "") : clipped;
   return `${boundary || clipped}...`;
+}
+
+const LISTED_RE = /^Status:.*\bOrganization:/s;
+
+/** Some public lists put a whole entry in labelled fields; the card already shows the rest of them. */
+function listedEntry(raw: string): string | null {
+  const field = (name: string) => new RegExp(
+    `\\b${name}:\\s*(.+?)(?=\\s+(?:Amount|Eligibility|Deadline|Type|Location|Date Posted|State|Field):|$)`, "s",
+  ).exec(raw)?.[1] ?? null;
+  return field("Type") ?? field("Eligibility");
+}
+
+/** Requirements with each heading once: they are stored with their heading repeated above every item. */
+export function requirementLines(text: string): string {
+  if (LISTED_RE.test(text)) {
+    // One labelled field a line, without those the page shows anyway.
+    return text.split(/\s+(?=(?:Organization|Role|Program|Amount|Eligibility|Deadline|Type|Location|Date Posted|State|Field):\s)/)
+      .filter((field) => !/^(?:Status|Organization|Location|Date Posted|State):/.test(field.trim()))
+      .map((field) => field.replace(/\s*—\s*$/, "").trim()).join("\n");
+  }
+  const seen = new Set<string>();
+  return text.split("\n").filter((line) => {
+    const key = line.trim().toLowerCase();
+    if (key && seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join("\n");
+}
+
+/** A posting saved with an application: headings once, and no excerpt at the end that only repeats its start. */
+export function savedPosting(text: string): string {
+  const flat = (value: string) => value.replace(/\s+/g, " ").trim();
+  const at = text.lastIndexOf("\n\n");
+  const tail = at > 0 ? flat(text.slice(at)).replace(/(?:\.{3}|…)$/, "").trim() : "";
+  const own = tail && flat(text.slice(0, at)).startsWith(tail) ? text.slice(0, at) : text;
+  return plain(requirementLines(own));
+}
+
+/** What the posting says about the role, or null when the stored excerpt only repeats the requirements. */
+export function roleExcerpt(excerpt: string | null | undefined, requirements: string | null | undefined): string | null {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const own = flat(excerpt ?? "");
+  if (!own) return null;
+  return requirements && flat(requirements).startsWith(own.replace(/(?:\.{3}|…)$/, "").trim()) ? null : excerpt!.trim();
+}
+
+/** The requirements alone, without the headings repeated above them. */
+function requirementItems(text: string): string {
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.filter((line) => lines.indexOf(line) === lines.lastIndexOf(line)).join(" ");
 }
 
 export function workSummary(
@@ -95,10 +152,69 @@ export function workSummary(
   limit = 220,
 ): string | null {
   if (item.work_summary?.trim()) return clipText(item.work_summary, limit);
-  const raw = item.description_excerpt?.trim() || item.requirements_text?.trim();
+  const raw = roleExcerpt(item.description_excerpt, item.requirements_text) ?? requirementItems(item.requirements_text ?? "");
   if (!raw) return null;
+  if (LISTED_RE.test(raw)) return clipText(listedEntry(raw) ?? "", limit);
   const labeled = new RegExp(`(?:^|\\n)\\s*(?:${RESPONSIBILITY_LABEL_RE.source})\\s*:?\\s+(.+)`, "is").exec(raw);
   if (labeled?.[1]) return clipText(labeled[1], limit);
   const stripped = raw.replace(new RegExp(`^(?:${RESPONSIBILITY_LABEL_RE.source})\\s*:\\s*`, "i"), "");
   return clipText(stripped, limit);
+}
+
+/** Screening's own wording, by how it starts, in a student's words. An empty one is left out. */
+const CHECKS: [string, string][] = [
+  ["Requirements have not been captured", "The requirements weren't collected. Read them on the posting."],
+  ["Personal relevance is unclear", ""],
+  ["Opportunity type is unresolved", ""],
+  ["Configure interest keywords", ""],
+  ["Work location has not been captured", "Where the work is"],
+  ["Confirm location or relocation feasibility", "Whether you could work there"],
+  ["Confirm short program duration", "Travel"],
+  ["Confirm institution location", "Which colleges can apply"],
+  ["Confirm geographic and work-authorization", "Whether remote work is allowed where you live"],
+  ["Confirm the exact work-authorization", "Work authorization"],
+  ["Confirm additional security-clearance", "Security clearance"],
+  ["Clarify graduation restriction", "Graduation date"],
+  ["Check whether your major", "Major"],
+  ["Clarify whether the degree requirement", "Degree"],
+  ["Clarify whether the source's degree options", "Degree"],
+  ["Confirm completed degrees", "Degree"],
+  ["Confirm professional-school", "Degree"],
+  ["Confirm whether class standing", "Class year"],
+  ["Confirm completed study duration", "Credits completed"],
+  ["Confirm term-time work", "Whether you can work during the term"],
+  ["Confirm the applicable GPA", "GPA requirement"],
+  ["Confirm required coursework", "Required courses"],
+  ["Confirm experience requirement", "Experience"],
+];
+const QUOTED_CHARACTERS = 160;
+
+/** What to check about a role, each once and short: the posting itself stands below. */
+export function thingsToCheck(questions: string[]): string[] {
+  const shown = new Map<string, string>();
+  for (const question of questions) {
+    const label = CHECKS.find(([start]) => question.startsWith(start))?.[1];
+    if (label === "") continue;
+    const at = question.indexOf(": ");
+    let quote = at > 0 && !label?.startsWith("Whether") ? plain(question.slice(at + 2)).replace(/\s+/g, " ").trim() : "";
+    // A listing's whole entry, not a sentence: only who can apply matters here.
+    if (/^Status:/i.test(quote)) quote = /\bEligibility:\s*(.+)/i.exec(quote)?.[1] ?? "";
+    if (quote.length > QUOTED_CHARACTERS) quote = `${quote.slice(0, quote.lastIndexOf(" ", QUOTED_CHARACTERS))}…`;
+    const name = label ?? (at > 0 ? question.slice(0, at) : question);
+    if (!shown.has(name)) shown.set(name, quote ? `${name}: ${quote}` : name);
+  }
+  return [...shown.values()];
+}
+
+const WHY: Record<string, string> = {
+  "location-match": "In a place you chose",
+  "student-language": "Open to enrolled students",
+  "major-mentioned": "Names your major",
+  "graduation-window-match": "Fits your graduation date",
+};
+
+/** Why a role could fit, in a few words each. The chosen stage is what the list already shows. */
+export function reasonsToFit(reasons: { code?: string; message: string; evidence?: string | null }[]): string[] {
+  return reasons.filter((reason) => reason.code !== "opportunity-focus-match").map((reason) =>
+    reason.code === "interest-match" && reason.evidence ? `Matches ${reason.evidence}` : WHY[reason.code ?? ""] ?? reason.message);
 }

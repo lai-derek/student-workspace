@@ -507,6 +507,19 @@ class Studio:
             if c.execute("UPDATE versions SET pinned = ? WHERE id = ?", (pinned, version_id)).rowcount == 0:
                 raise StudioError("version not found")
 
+    def rename_version(self, version_id: str, name: str) -> None:
+        """Rename a version without changing its content timestamp."""
+        name = _text(name, "version name", limit=120)
+        resume_id = self._one("SELECT resume_id FROM versions WHERE id = ?", [version_id], "version")[0]
+        with self.transaction() as c:
+            taken = c.execute(
+                "SELECT 1 FROM versions WHERE resume_id = ? AND name = ? AND id <> ?",
+                (resume_id, name, version_id),
+            ).fetchone()
+            if taken:
+                raise StudioError(f"this resume already has a version named {name}")
+            c.execute("UPDATE versions SET name = ? WHERE id = ?", (name, version_id))
+
     def new_version(self, version_id: str, *, day: date | None = None) -> str:
         """Copy a version (order, visibility, overrides, settings) under today's name."""
         new_id = _id("ver")
@@ -960,6 +973,42 @@ class Studio:
                 (json.dumps(overrides), row["section_id"], entry_id),
             )
             self._touch(version_id)
+
+    def set_entry_overrides(self, version_id: str, entry_id: str, fields: dict[str, Any]) -> None:
+        """Change an entry's fields in this version only; the library and other versions keep theirs."""
+        values = self._entry_values(fields)
+        with self.transaction() as c:
+            row = self._one(
+                "SELECT ve.section_id, ve.overrides, e.* FROM version_entries ve JOIN version_sections s"
+                " ON s.id = ve.section_id JOIN entries e ON e.id = ve.entry_id"
+                " WHERE s.version_id = ? AND ve.entry_id = ?",
+                [version_id, entry_id],
+                "entry in this version",
+            )
+            merged = {**json.loads(row["overrides"] or "{}"), **values}
+            kept = {key: value for key, value in merged.items() if (value or "") != (row[key] or "")}
+            # A tailored entry keeps its own (possibly empty) overrides, so later edits stay in it.
+            stored = json.dumps(kept) if kept or row["overrides"] is not None else None
+            c.execute(
+                "UPDATE version_entries SET overrides = ? WHERE section_id = ? AND entry_id = ?",
+                (stored, row["section_id"], entry_id),
+            )
+            self._touch(version_id)
+
+    def delete_unused(self, kind: Literal["entry", "bullet"], target_id: str) -> bool:
+        """Delete a library entry or bullet that no version uses; True when it was deleted."""
+        if kind == "entry":
+            used = (
+                "SELECT 1 FROM version_entries WHERE entry_id = ? UNION ALL SELECT 1 FROM version_bullets vb"
+                " JOIN bullets b ON b.id = vb.bullet_id WHERE b.entry_id = ?"
+            )
+            params, table = [target_id, target_id], "entries"
+        else:
+            used, params, table = "SELECT 1 FROM version_bullets WHERE bullet_id = ?", [target_id], "bullets"
+        with self.transaction() as c:
+            if c.execute(used, params).fetchone():
+                return False
+            return bool(c.execute(f"DELETE FROM {table} WHERE id = ?", (target_id,)).rowcount)
 
     def place_tailored_entry(
         self, version_id: str, section_id: str, entry_id: str, fields: dict[str, Any]

@@ -245,6 +245,20 @@ def test_adding_through_the_app(board):
     assert app.post("/add/link", {"link": "ftp://synthetic.example"}, status=400)
 
 
+def test_the_stage_is_saved_alone(board):
+    root, app = board
+    from opportunity_discovery.screening import load_profile, set_screening_profile
+    from tests.test_screening import PROFILE
+
+    assert app.get("/stage") == {"stage": None}
+    set_screening_profile(root, PROFILE)
+    before = load_profile(root)
+    assert app.post("/stage", {"stage": "new-grad"}) == {"stage": "new-grad"}
+    assert app.get("/stage") == {"stage": "new-grad"}
+    assert load_profile(root) == {**before, "opportunity_focus": "new-grad"}
+    assert app.post("/stage", {"stage": "anything"}, status=400)
+
+
 def test_settings_say_when_daily_collection_runs_for_another_workspace(board, tmp_path, monkeypatch):
     from opportunity_discovery import tool_setup
     from opportunity_discovery import web as section_web
@@ -375,6 +389,7 @@ def test_screening_worker_uses_a_separate_process_and_recovers_after_exit(tmp_pa
     publish(root, [candidate(1), candidate(2)])
     screening.set_screening_profile(root, PROFILE)
     manifest = default_manifest_path(root)
+    screening.screen_collection(root, manifest)
     expected_explore = list_explore(root, manifest)
     expected_filtered = list_explore(root, manifest, search="engineering")
     expected_home = home.recommendations(root, now=NOW)
@@ -419,9 +434,9 @@ def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_o
 
     monkeypatch.setattr(screening_worker, "run", counted_recommendations)
 
-    counts = app.get("/counts")
-    rec_items = app.get("/items", view="recommended")
-    home_data = app.get("/home")
+    counts = app.get("/counts", window="3d")
+    rec_items = app.get("/items", view="recommended", window="3d")
+    home_data = app.get("/home", window="3d")
     assert counts["recommended"] == counts["home"] == rec_items["total"]
     assert len(home_data["items"]) <= rec_items["total"]
     assert calls == 1
@@ -433,13 +448,13 @@ def test_recommendations_cache_shared_across_counts_items_home_and_invalidates_o
 
     # Board action invalidates counts and recommendations.
     app.post(f"/items/{PROMOTED}/actions/delete", {"reason_code": "timing"})
-    after_delete = app.get("/counts")
+    after_delete = app.get("/counts", window="3d")
     assert after_delete["dismissed"] == counts["dismissed"] + 1
     assert calls == 3
 
     # Advancing the frozen minute invalidates even with no state change.
     clock["now"] += timedelta(minutes=1)
-    app.get("/counts")
+    app.get("/counts", window="3d")
     assert calls == 4
 
 

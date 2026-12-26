@@ -42,7 +42,7 @@ export default function AppliedChanges({ endpoint, version, changes, onChanged }
     setNote(null);
     try {
       const result = await request<UndoResult>("POST", endpoint + "/undo", { changes: ids });
-      const parts = [`Undid ${result.undone.length} change(s).`];
+      const parts = [`Undid ${result.undone.length} ${result.undone.length === 1 ? "change" : "changes"}.`];
       if (result.skipped.length) parts.push(`${result.skipped.length} kept because you edited them since.`);
       if (result.pdf?.status === "rebuilt") parts.push("The attached PDF was rebuilt.");
       setNote(parts.join(" "));
@@ -60,7 +60,7 @@ export default function AppliedChanges({ endpoint, version, changes, onChanged }
       <p>
         <Link to={"/resumes/" + version}>Open working résumé</Link>
         {" · "}
-        {applied.length ? `${applied.length} change(s) applied` : "No changes are applied now"}
+        {applied.length ? `${applied.length} ${applied.length === 1 ? "change" : "changes"} made` : "No changes are applied now"}
         {flagged.length > 0 && <> {" "}<Badge tone="warning">{flagged.length} to check</Badge></>}
       </p>
       <ErrorNote error={error} onClose={() => setError(null)} />

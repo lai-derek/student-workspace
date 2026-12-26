@@ -21,18 +21,20 @@ the opportunity closes, the application shows a note, and your own deadline stay
 
 ## The application page
 
-The page shows the status and deadline, the next action, the posting, the
-resume, drafts and files, agent requests and submissions.
+The page has four tabs, and the status is at the top right:
+
+- **Apply** has what AI prepared, the résumé, the answers and the last check
+  before sending. Finished parts are folded.
+- **Posting** has the posting's text. Replace it here if the app read it wrong.
+- **Files** has the application's files, what you sent and the notes on a
+  document. **Open folder** opens the folder in File Explorer.
+- **Details** has the deadline, your own next step, and archive and delete.
 
 - **Status** can be Not started, In progress, Submitted, Interview (with an
   optional date), Offered, Rejected or Withdrawn, in any order.
-- **Next action** is suggested, such as "Paste the posting" or "Record
-  submission". Your own text and date replace it until you clear them.
-- **Resume** links the application to one version of a resume: new, a copy, or
-  one you already have. Later edits to the resume make new versions and don't
-  change what the application links to.
-- **Drafts and files** previews PDF, text and Markdown files. **Open folder**
-  opens the folder for anything else.
+- **Résumé** links the application to one version of a résumé: the one AI
+  tailored, a copy, or one you already have. Later edits to that version change
+  it for every application that uses it, and the editor says which ones.
 - **Archive** hides an application and can be undone. **Forget Completely**
   deletes the folder, its submissions and the agent requests only it uses after
   you type `FORGET`. It never deletes a resume.
@@ -42,45 +44,44 @@ alone.
 
 ## Prepare and submit with AI
 
-Connect AI in **Assistant** first. Then select **Prepare application** on the
-application's page.
+Connect AI in **Assistant** first. A new application is then prepared on its own
+(turn this off in **Settings**); for another one, select **Prepare application**.
+Each step can also be done alone under **Do a step by hand**.
 
-1. **Scan the form.** **Scan this URL** (and preparation's form step) sends the
+1. **Read the form.** The app sends the
    form scout from the application's saved link. If the link is a job listing, the
    scout reads the listing, finds Apply, follows it to the real form, and maps
    every step: each question, whether it is required, its choices and limits, the
-   uploads it asks for and the consent boxes. The application page shows that
-   form. The scout never answers a question or submits: to reach the next step of
+   uploads it asks for and the consent boxes. The scout never answers a question or submits: to reach the next step of
    a multi-step form it types obviously fake values that are blocked from leaving
    the browser, and it uploads only your starting résumé (also to a site's
    "autofill from résumé"). It never types a password. If the site asks you to
-   sign in, create an account or pass a check, preparation pauses with
-   **Needs you to sign in**: do it in the browser window the app left open, then
+   sign in, create an account or pass a check, the résumé is still tailored and
+   the form waits for you: do it in the browser window the app left open, then
    select **Continue**. A site that saves each step is mapped as far as the scout
    can go without sending anything, and the package says so. You can also
    select **Open to sign in**, sign in in the window that opens, then **Scan the
    open form**. The AI never sees your
    sign-in, your answers or your personal details while scouting.
-2. **Tailor your resume.** Choose a pinned starting point and select **Build
-   résumé proposal**. The AI tailors the whole résumé for the posting—selecting
+2. **Tailor your résumé.** The AI starts from a version you marked as a starting
+   point and tailors the whole résumé for the posting—selecting
    and reordering sections, adapting coursework, skills, and technology lines,
    and proposing grounded bullets or experiences from your workspace—while two
-   separate AI readers critique it. Review key changes, any blocking or advisory
-   checks, open questions, reader findings, and the proposed PDF (even if
-   blocking checks prevent saving). Once blocking checks pass—advisory warnings
-   alone do not block saving—save the proposal as a new version, then finish any
-   pending wording reviews before attaching its PDF.
-3. **Draft the answers.** Select **Draft answers**, then edit any answer. Use
-   **Draft document** for a cover letter or essay; each save is a new revision.
-4. **Confirm.** Add attachments, select **Save package**, then **Confirm this
-   package**. **Attach PDF of** saves the linked or tailored resume version as a
-   PDF in the application folder. **Résumé in this package** shows which
+   separate AI readers critique it. The result is a new version; your original
+   is unchanged, each change can be undone, and claims to check are marked.
+   **Suggested résumé wording** on the page holds what needs your choice.
+3. **Draft the answers.** What **Profile** holds is filled in, the AI drafts the
+   rest, and **Needs your input** lists what only you can answer. Use **Draft with
+   AI** for a cover letter or essay; each save is a new revision.
+4. **Check and send.** Look over the files and answers, then select **Confirm:
+   this is what I want to send**. **Attach PDF of** saves the linked or tailored resume version as a
+   PDF in the application folder. **Which file is the résumé** shows which
    attachment is your resume; the app picks the Studio PDF or the file in the
    form's resume field, and you can change it. Saving checks word limits and
    file sizes. If you change anything after confirming, confirm again.
-5. **Fill the form.** **Open and fill form** fills the form and compares every
+5. **Fill the form.** **Open and fill in the form** fills the form and compares every
    field with what you confirmed. Any difference is listed and blocks
-   submitting. Fix it in the window, then select **Recheck the live form**.
+   submitting. Fix it in the window, then select **Check the form again**.
    A form that took a click on Apply or several steps to reach is filled by
    replaying the scout's route in the window: the app opens the listing,
    presses the same Apply controls, then fills each step, compares it with the
@@ -101,9 +102,9 @@ application's page.
    it stops and you continue yourself: your next click on one of the form's
    buttons takes over, and you confirm receipt in the app once the site accepts
    your application.
-6. **Submit.** On Greenhouse job forms, select **Submit confirmed package**. On
-   other sites, click Submit yourself in the window, then select **Confirm that
-   the site accepted my application**.
+6. **Submit.** On Greenhouse job forms, select **Submit application**. On
+   other sites, click Submit yourself in the window, then select **The site accepted
+   my application**.
 
 You give some answers yourself in the form window: agreement boxes such as a
 code of conduct, T-shirt size, travel, demographic questions and other people's
@@ -112,9 +113,9 @@ reloads and brings back older answers, the app fills them in again and tells
 you which.
 
 When a form asks for a Social Security number or similar, the app doesn't fill
-it. Select **Open copy sheet**, which lists each question with your answer and
-the files to attach. Submit in your own browser, then select **Record manual
-submission**.
+it. A copy sheet lists each question with your answer and
+the files to attach. Submit in your own browser, then tick **I submitted this
+application myself** and record it.
 
 The AI's work waits for your confirmation. In **Assistant** you can let
 low-stakes changes, such as notes and new drafts, save automatically. Each run
@@ -122,8 +123,8 @@ has a review page with **Undo run**.
 
 ## Troubleshoot an application
 
-In **Workspace → Settings**, turn on **Enable local application diagnostics**
-before you start. On the application page or **Prepare application**, select
+In **Settings → Advanced**, turn on **Keep a log of what the app does with my
+applications** before you start. On the application page or **Prepare application**, select
 **Copy debug context**. Paste the timeline into a text editor to review it
 before sharing. Include what you expected and which step went wrong.
 
@@ -136,13 +137,13 @@ under `.student-workspace/diagnostics/`. Review any excerpts you share.
 Recording is off by default. Turning it off stops new entries. Existing logs
 expire after seven days, with cleanup at startup and periodically while the app
 is open. The workspace keeps up to 100 MB of diagnostics and excludes them
-from backups. **Clear diagnostics now** removes them sooner. Copies you paste
+from backups. **Clear log** removes them sooner. Copies you paste
 elsewhere are outside this cleanup.
 
 ## Record a submission
 
 Submitting through the app records the submission for you. For one you sent
-some other way, select **Record submission**. It saves a copy of what you sent
+some other way, open **Files** and select **Record something I sent myself**. It saves a copy of what you sent
 in the application's `submissions/` folder and sets the status to Submitted:
 
 - the resume PDF from the linked version, so you don't need to export it first;
@@ -154,7 +155,7 @@ another. The page warns if a recorded file later changes or goes missing.
 
 ## Interview Prep
 
-On the application page, find the submission under **Submissions** and select
+On the application page, find the submission under **Files → What you sent** and select
 **Practice this résumé**. It opens in **Offline recall** using that submission’s
 saved résumé. Recall the Studio section and entry names or the saved PDF lines,
 then reveal them to check the order. Your attempt stays in the dialog.
@@ -178,13 +179,12 @@ or **Review practice notes** if the archive becomes unavailable.
 
 ## Reviews
 
-### Resume wording
+### Résumé wording
 
-In a resume, **Agent handoff** asks your own AI agent for alternative bullets.
-**Review wording** shows each suggestion beside the original, with the evidence
+**Suggested résumé wording** shows each suggestion beside the original, with the evidence
 the agent cited and whether it would make the resume longer than one page.
-**Use** saves the wording in this version, **Keep** saves it for later, and
-**Reject** discards it. Nothing is saved until you choose.
+**Use** saves the wording in this version, **Save for later** keeps it without
+using it, and **No** leaves the wording as it is. Nothing is saved until you choose.
 
 ### Documents
 

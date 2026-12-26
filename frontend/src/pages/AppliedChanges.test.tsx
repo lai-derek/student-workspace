@@ -28,7 +28,7 @@ it("views changes, undoes one and reports an edit kept since and a stale PDF", a
   expect(proposed.compareDocumentPosition(original) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(original.closest("details")?.open).toBe(false);
   fireEvent.click(screen.getAllByRole("button", { name: "Undo" })[0]);
-  expect(await screen.findByText(/Undid 1 change\(s\)\. 1 kept because you edited them since\./)).toBeTruthy();
+  expect(await screen.findByText(/Undid 1 change\. 1 kept because you edited them since\./)).toBeTruthy();
   expect(screen.getByText("Rebuild it before confirming.")).toBeTruthy();
   expect(bodies).toEqual([{ changes: ["chg_1"] }]);
   expect(changed).toHaveBeenCalled();

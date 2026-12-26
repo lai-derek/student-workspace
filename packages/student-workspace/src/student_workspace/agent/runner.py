@@ -89,6 +89,10 @@ def output_text(items: list[dict[str, Any]]) -> str:
     return "\n".join(chunks)
 
 
+# How many times a draft may ask for more of the workspace before it has to answer.
+READING_TURNS = 24
+
+
 def structured(
     provider: OpenAI,
     run: Run,
@@ -145,13 +149,18 @@ def structured(
                 else "When evidence is unavailable, leave the answer blank or ask the student."
             )
         )
-    for _ in range(6):
+    for turn in range(READING_TURNS + 1):
         run.scratch["_diag_turns"] = int(run.scratch.get("_diag_turns", 0)) + 1
+        if turn == READING_TURNS:
+            # Enough reading: it answers with what it has, so the work so far is never thrown away.
+            payload["tool_choice"] = "none"
         items = _output(provider.respond(run.data["source"], payload))
-        if not tools or not _continue_with_tools(run, history, items, tools, read_focus or {}):
+        if (
+            not tools
+            or turn == READING_TURNS
+            or not _continue_with_tools(run, history, items, tools, read_focus or {})
+        ):
             break
-    else:
-        raise ProviderError("The draft reached its workspace read limit. Try a narrower request.")
     try:
         value = json.loads(output_text(items))
     except ValueError:
@@ -297,6 +306,8 @@ def _call(
         read_public_posting=read_public_posting if run.data["kind"] == "opportunity_refresh" else None,
         import_source=run.import_source if tool.name == "import_inbox_file" else None,
         on_close=on_close,
+        progress=run.progress,
+        on_stop=run.on_stop,
         run_id=str(run.data["id"]),
         scratch=run.scratch,
     )
@@ -324,7 +335,11 @@ def _continue_with_tools(
     tools: dict[tuple[str, str], Tool],
     focus: dict[str, str],
     provider: OpenAI | None = None,
+    before: Callable[[dict[str, Any]], None] | None = None,
+    after: Callable[[dict[str, Any], Any], None] | None = None,
 ) -> bool:
+    """Take the model's tool calls and add their results. False when it made none.
+    `before` and `after` see each call; `before` may raise to stop."""
     calls = [item for item in items if item.get("type") == "function_call"]
     if not calls:
         return False
@@ -338,7 +353,11 @@ def _continue_with_tools(
         if not isinstance(call_id, str):
             raise ProviderError("OpenAI returned an invalid tool call.")
         key = _tool_key(item, tools)
+        if before is not None:
+            before(item)
         result = _call(run, tools.get(key), item.get("arguments"), focus, provider)
+        if after is not None:
+            after(item, result)
         diag_tools = run.scratch.setdefault("_diag_tools", [])
         if isinstance(diag_tools, list) and len(diag_tools) < 40:
             tool_name = f"{key[0]}.{key[1]}" if key[0] else str(item.get("name", "unknown"))
@@ -430,7 +449,7 @@ def chat(
         }
     )
     with run.resources:
-        for _turn in range(32 if task else 12):
+        for _turn in range(32):
             run.scratch["_diag_turns"] = int(run.scratch.get("_diag_turns", 0)) + 1
             response = provider.respond(
                 run.data["source"],

@@ -251,6 +251,13 @@ def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     current = web_search.settings(ctx.root)
     mode: finder.Mode = "combined" if current["configured"] and current["external_search"] else "local"
     request = finder.SearchRequest(text=text, filters=finder.Filters(**filters), mode=mode)
+
+    def watch(state: dict[str, Any]) -> None:
+        if ctx.progress:
+            ctx.progress(state["progress"][-1]["text"])
+        if ctx.on_stop and len(state["progress"]) == 1:
+            ctx.on_stop(lambda: finder.cancel(ctx.root, state["id"]))
+
     run = find_flow.run(
         ctx.root,
         request,
@@ -260,6 +267,8 @@ def _find(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         edited=edited,
         # The Assistant shows what AI receives, this included, before it's used.
         notice_seen=True,
+        read_skills=False,  # the student is waiting for an answer, and it doesn't use them
+        watch=watch,
     )
     if run["status"] == "question":
         # One question instead of a blank search; asked once, never again for the same request.
@@ -650,8 +659,9 @@ def declare() -> Module:
             ),
             Tool(
                 "find_roles_and_companies",
-                "Search collected roles, added postings and saved or surfaced companies in this workspace. "
-                "Nothing is sent outside the workspace and nothing is created.",
+                "Search the collection and, when web search is set up, the web for roles and companies, "
+                "check what was found and review it against the student's profile. Takes a minute or two. "
+                "Nothing is created.",
                 schema(
                     {
                         "request": TEXT,

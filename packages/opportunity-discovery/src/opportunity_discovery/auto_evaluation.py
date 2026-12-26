@@ -16,7 +16,7 @@ from . import outreach, screening_worker
 from .config import COLLECTOR_STATE
 from .home import freshness_window, shortlist
 from .home_settings import settings
-from .screening import SCREENING_VERSION, _hash, candidate_fingerprint
+from .screening import FOCUS_MODES, SCREENING_VERSION, _hash, candidate_fingerprint
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +49,8 @@ class Evaluator(Protocol):
 
 def _profile_facts(profile: dict[str, Any]) -> dict[str, Any]:
     facts = {field: profile[field] for field in _PROFILE_FIELDS if profile.get(field) is not None}
+    if stage := facts.get("opportunity_focus"):
+        facts["opportunity_focus"] = FOCUS_MODES[stage]
     for field in ("majors", "interest_keywords"):
         values = profile.get(field) or []
         if values:
@@ -234,6 +236,8 @@ def _evaluate(
             companies=outreach.load(root).companies,
         )
         candidates = [row["candidate"] for row in rows]
+    missed, judged = 0, False
+    problem: Failure | None = None
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         key = fingerprint(candidate, profile)
@@ -247,7 +251,11 @@ def _evaluate(
                 if any(ticket.get("day") == day for ticket in history.values())
             }
             finds = used_today(root, day, {"attempts": {}})
-        if identifier in used or key in attempts.get(identifier, {}) or key in found.get(identifier, {}):
+        tried = attempts.get(identifier, {}).get(key)
+        # A role whose check failed gets another on a later day; `used` already covers today's.
+        if tried and tried.get("status") == "failed":
+            tried = None
+        if identifier in used or tried or key in found.get(identifier, {}):
             continue
         # Get the current preference under the same lock as Settings writes before reserving usage.
         with workspace_lock(root, "opportunity-home-settings"):
@@ -274,13 +282,18 @@ def _evaluate(
         try:
             result = evaluator.evaluate(_evidence(candidate, profile))
         except Exception as exc:
-            # A provider failure is enough reason to pause the current batch.
-            # On a later successful collection other candidates can still be considered.
             problem = provider_failure(exc) if isinstance(exc, ProviderError) else failure("provider_error")
             ticket.update(status="failed", failure=problem)
+            missed += 1
+            # One bad reply costs only its own role. A second in a row, or a limit or sign-in
+            # problem, would stop the others too, so the batch ends there.
+            if missed < 2 and problem["reason"] == "provider_error" and not problem["retry_after"]:
+                continue
             report("partial", problem)
             return
+        missed, judged = 0, True
         ticket.update(status="completed", result=result.model_dump())
         report("running")
-    # No new candidates is a normal outcome, not a failure to show the student.
-    report("complete", None)
+    # No new candidates is a normal outcome, not a failure to show the student. Neither is one bad
+    # reply among good ones.
+    report("partial" if problem and not judged else "complete", None if judged else problem)

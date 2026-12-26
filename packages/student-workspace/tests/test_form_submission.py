@@ -12,9 +12,17 @@ import typst
 
 import test_ai_foundation as foundation
 from conftest import mock_form
-from student_workspace import applications, drafting, form_browser, greenhouse, greenhouse_transport
+from student_workspace import (
+    applications,
+    drafting,
+    form_browser,
+    form_scan,
+    greenhouse,
+    greenhouse_transport,
+)
 from student_workspace.application_browser import browser_for
 from student_workspace.form_fill import ApplicationForm
+from student_workspace.form_widget import Widget
 from student_workspace.studio.store import Studio
 from test_ai_foundation import MODEL, call, client, connect, message, post
 
@@ -36,7 +44,8 @@ HTML = b"""<!doctype html>
   <label>Available <input type="date" name="available"></label>
   <label>Website <input type="url" name="website"></label>
   <label>Count <input type="number" name="count"></label>
-  <label>City <input role="combobox" aria-controls="cities" name="city" id="city" required></label>
+  <label>City <input role="combobox" aria-controls="cities" name="city" id="city" required
+    aria-describedby="city-prompt"></label><span id="city-prompt">Select...</span>
   <div role="listbox" id="cities" style="width:300px" hidden>
     <div role="option" id="springfield">Springfield</div>
   </div>
@@ -56,6 +65,9 @@ HTML = b"""<!doctype html>
  city.onclick = () => document.querySelector('#cities').hidden = false;
  document.querySelector('#springfield').onclick = () => {
     city.value = 'Springfield';
+    // As React Select does: the prompt goes and the typing box turns transparent.
+    city.style.opacity = 0;
+    document.querySelector('#city-prompt').remove();
     document.querySelector('#cities').hidden = true;
  };
  if (location.pathname === '/unsafe') {
@@ -104,6 +116,8 @@ def browser(request, root, monkeypatch):
             service_workers="block",
             accept_downloads=False,
             viewport={"width": 1160, "height": 900},
+            # The synthetic storage is on this computer; the real one is a public site.
+            args=["--disable-features=LocalNetworkAccessChecks"],
         )
         launched.append(profile)
         return context, chosen
@@ -256,8 +270,12 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
     assert approved["package"]["resume"]["marked"] is False
     assert ("version_id" in approved["package"]["resume"]) is studio
     binding = approved["hash"]
-    image_fallback = system == "checked" and channel == "msedge"
-    wire.output.append(helper_call("click_reference", {"ref": "field"}))
+    # A plain match needs no AI. In Edge the list has none, so the AI picks.
+    helped = channel == "msedge"
+    image_fallback = system == "checked" and helped
+    if helped:
+        monkeypatch.setattr(Widget, "choose", lambda *_args, **_options: False)
+        wire.output.append(helper_call("click_reference", {"ref": "field"}))
     if image_fallback:
         wire.output.extend(
             [
@@ -265,12 +283,12 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
                 helper_call("click_crop", {"crop": "options", "x": 10, "y": 9}),
             ]
         )
-    else:
+    elif helped:
         wire.output.append(helper_call("click_reference", {"ref": "option-1"}))
     ready = post(api, base + "/browser/start", {**MODEL, "binding": binding})
     assert ready["browser"] == channel and profiles[0].parent.name == "Application browser"
     assert profiles[0].exists() and not profiles[0].is_relative_to(root)
-    assert len(wire.calls) == (3 if image_fallback else 2) and all(
+    assert len(wire.calls) == (3 if image_fallback else 2 if helped else 0) and all(
         not any(tool["name"] in {"attach", "submit"} for tool in body["tools"]) for _, body in wire.calls
     )
     if method == "student":
@@ -665,24 +683,16 @@ def test_cookie_banner_is_handed_off_and_optional_cookies_can_be_declined(root, 
       dialog.append(decline);
     }"""
     outcome = post(api, base + "/browser/recheck", {"binding": binding})
-    assert outcome["state"] == "handoff", outcome
-    assert any(row["field"] == "City" for row in outcome["differences"])
+    assert outcome["state"] == "manual_submit", outcome
     assert not forms.posts
 
 
-def test_unchecked_page_cannot_submit_without_a_trusted_browser_click(root, wire, browser, forms):
+def test_unchecked_page_cannot_submit_without_a_trusted_browser_click(root, browser, forms):
     switch, _, _ = browser
     api = client(root)
-    connect(api)
     _, base, package, _ = prepared(root, api, forms)
     binding = package["hash"]
-    wire.output.extend(
-        [
-            helper_call("click_reference", {"ref": "field"}),
-            helper_call("click_reference", {"ref": "option-1"}),
-        ]
-    )
-    outcome = post(api, base + "/browser/start", {**MODEL, "binding": binding})
+    outcome = post(api, base + "/browser/start", {"binding": binding})
     assert outcome["state"] == "manual_submit", outcome
     switch.change = """async () => {
       const form = document.querySelector('form');
@@ -725,6 +735,49 @@ def test_browser_fills_the_reviewed_value_when_two_options_share_a_label(root, w
         assert post(api, base + "/browser/recheck", {"binding": binding})["state"] == "manual_submit"
         assert switch.change is None
         assert site.posts == []
+
+
+@pytest.mark.parametrize("browser", ["chrome"], indirect=True)
+@pytest.mark.parametrize("scroller", ["page", "panel"])
+@pytest.mark.parametrize("late", [True, False])
+def test_a_long_form_whose_list_search_comes_and_goes_is_filled(root, browser, scroller, late):
+    """Filling scrolls the first questions out of view, and a phone list loads its hidden search late."""
+    api = client(root)
+    panel = 'style="height:600px;overflow:auto"' if scroller == "panel" else ""
+    questions = "".join(
+        f'<p style="margin-bottom:700px"><label>Question {n} <input name="q{n}" required></label></p>'
+        for n in range(6)
+    )
+    search = '<input type="search" id="list-search" aria-label="Search" style="display:none">'
+    shown = {"search": not late}
+
+    def page(_path):
+        return 200, (
+            f'<div {panel}><form action="/receipt" method="post">{questions}'
+            f"{search if shown['search'] else ''}"
+            '<button type="submit">Submit application</button></form></div>'
+        ).encode()
+
+    with mock_form(b"", get=page) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scan = post(api, base + "/scan", {"url": url})
+        answers = {row["id"]: "Synthetic" for row in scan["package"]["fields"] if row["name"].startswith("q")}
+        assert len(answers) == 6
+        edited = post(api, base + "/edit", {"binding": scan["hash"], "answers": answers})
+        binding = post(api, base + "/confirm", {"binding": edited["hash"]})["hash"]
+        shown["search"] = late
+        outcome = post(api, base + "/browser/start", {"binding": binding})
+        assert outcome["state"] == "manual_submit", outcome
+        assert site.posts == []
+        # Closing the browser ends form filling, so the app may close without a warning.
+        assert api.get("/api/app/busy").json()["form_filling"] is True
+        assert post(api, base + "/browser/close", {})["state"] == "closed"
+        deadline = time.monotonic() + 5
+        while (busy := api.get("/api/app/busy").json()["form_filling"]) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert busy is False
 
 
 def test_unchecked_scripted_handoff_blocks_a_changed_hidden_field(root, browser, forms):
@@ -771,8 +824,16 @@ field.onchange = async () => {
   form.append('file', document.body.dataset.mode === 'upload' ? new File(['changed'], file.name) : file);
   const uploader = field.closest('.file-upload');
   field.remove();
-  const response = await fetch(config.url, {method:'POST',body:form});
-  if (response.ok) {
+  // As the hosted form does: the file counts as attached once its progress was seen.
+  let sent = 0;
+  const status = await new Promise(done => {
+    const xhr = new XMLHttpRequest();
+    xhr.upload.onprogress = event => { sent = event.loaded / event.total; };
+    xhr.onloadend = () => done(xhr.status);
+    xhr.open('POST', config.url);
+    xhr.send(form);
+  });
+  if (status >= 200 && status < 300 && sent >= 1) {
     attachment = {name:file.name, url:config.url + '/' + key};
     const label = document.createElement('div');
     label.className = 'file-upload__filename';
@@ -795,7 +856,9 @@ document.querySelector('form').onsubmit = async event => {
           0:{question_option_id:document.querySelector('#question_43').value}
         }},
       },
-      demographic_answers:[], data_compliance:{}, attachments:{}, employments:[], mapped_url_token:null,
+      demographic_answers:[], data_compliance:{}, attachments:{}, mapped_url_token:null,
+      employments:[{start_date:{month:null,year:null}, end_date:{month:null,year:null}, current:false}],
+      educations:[{school_name_id:null, degree_id:null, discipline_id:null}],
       appcast_click_id:null, time_zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
   };
@@ -804,6 +867,7 @@ document.querySelector('form').onsubmit = async event => {
   if (altered) body.job_application.answers_attributes[42].text_value = 'changed';
   if (document.body.dataset.mode === 'reference') body.job_application.resume_url += '-other';
   const destination = document.body.dataset.mode === 'destination' ? '/different' : submitPath;
+  body['g-recaptcha-enterprise-token'] = 'synthetic token';
   const send = text => fetch(destination, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:text
   });
@@ -971,9 +1035,224 @@ def test_greenhouse_api_seeds_closed_options(monkeypatch):
         return BytesIO(json.dumps(fixture).encode())
 
     monkeypatch.setattr(greenhouse, "build_opener", lambda *_: SimpleNamespace(open=fetch))
-    rows = [{"name": "question_1", "options": []}, {"name": "different", "options": []}]
+    rows = [
+        {"name": "question_1", "options": []},
+        {"name": "different", "options": []},
+        {"name": "question_1", "options": [], "kind": "checkbox"},
+    ]
     greenhouse.seed("https://job-boards.greenhouse.io/example/jobs/123", rows)
     assert asked == ["https://boards-api.greenhouse.io/v1/boards/example/jobs/123?questions=true"]
     assert rows[0]["options"] == [{"label": "Red", "value": "42", "disabled": False}]
-    assert rows[1]["options"] == []
+    assert rows[1]["options"] == rows[2]["options"] == []
     assert greenhouse.posting("https://job-boards.greenhouse.io.example.invalid/example/jobs/123") is None
+
+
+def test_greenhouse_degrees_are_offered_and_option_numbers_are_kept(monkeypatch):
+    from io import BytesIO
+
+    def fetch(url, *, timeout):
+        items = [{"id": 7980000001, "text": "Bachelor's Degree"}]
+        return BytesIO(json.dumps({"items": items} if "education" in url else {"questions": []}).encode())
+
+    monkeypatch.setattr(greenhouse, "build_opener", lambda *_: SimpleNamespace(open=fetch))
+    rows = [{"name": "degree--0", "options": []}]
+    greenhouse.seed("https://job-boards.greenhouse.io/example/jobs/123", rows)
+    rows.append({"name": "discipline--0", "options": []})
+    greenhouse.seed("https://job-boards.greenhouse.io/example/jobs/123", rows)
+    assert rows.pop()["options"]
+    # Ten digits look like a phone number, and the site's own number must survive.
+    (cleaned,) = drafting._clean_rows(rows)
+    assert cleaned["options"] == [{"label": "Bachelor's Degree", "value": "7980000001", "disabled": False}]
+
+
+def test_a_school_list_is_searched_only_for_a_confirmed_answer():
+    hosted = greenhouse_transport.Hosted.for_page("https://job-boards.greenhouse.io/example/jobs/123")
+    hosted.lookups = {"example state university"}
+    schools = "https://boards.greenhouse.io/v1/boards/example/education/schools"
+    assert hosted._looks_up(schools + "?page=1")
+    assert hosted._looks_up(schools + "?term=Example+State&page=1")
+    for address in (
+        schools + "?term=someone%40example.test&page=1",
+        schools + "?term=Example&page=1&extra=1",
+        schools.replace("/example/", "/other/") + "?page=1",
+        "https://elsewhere.example/v1/boards/example/education/schools?page=1",
+    ):
+        assert not hosted._looks_up(address)
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown", "same"),
+    [
+        ("3105550100", "(310) 555-0100", True),
+        ("3105550100", "+1 310 555 0100", True),
+        ("3105550100", "(310) 555-0101", False),
+        ("0100", "3105550100", False),
+    ],
+)
+def test_a_phone_number_is_the_same_however_the_site_spaces_it(saved, shown, same):
+    assert greenhouse_transport.same_phone(saved, shown) is same
+
+
+def test_schooling_is_sent_with_the_ids_the_boards_lists_gave():
+    hosted = greenhouse_transport.Hosted.for_page("https://job-boards.greenhouse.io/example/jobs/123")
+    hosted.lookups = {"example state university"}
+    reply = SimpleNamespace(
+        status=200,
+        body=lambda: json.dumps({"items": [{"id": 71, "text": "Example State - University"}]}).encode(),
+    )
+    address = "https://boards.greenhouse.io/v1/boards/example/education/schools?term=Example"
+    hosted.read_response(SimpleNamespace(url=address, method="GET"), reply)
+    values = {
+        "school--0": "Example State University",
+        "degree--0": "42",
+        "end-month--0": "June",
+        "end-year--0": "2029",
+    }
+    expected = hosted.expected(values, "UTC")["job_application"]
+    assert expected["educations"] == [
+        {"school_name_id": "71", "degree_id": "42", "end_date": {"month": 6, "year": "2029"}}
+    ]
+    with pytest.raises(greenhouse_transport.WorkspaceStateError, match="could not be verified"):
+        hosted.expected({"discipline--0": "Unlisted"}, "UTC")
+
+
+def _city(region, short, longitude, country="United States", code="US"):
+    return {
+        "geometry": {"coordinates": [longitude, 34.5]},
+        "properties": {
+            "label": f"Springfield, {short}, {code}",
+            "region": region,
+            "region_a": short,
+            "country": country,
+            "country_code": code,
+        },
+    }
+
+
+def test_a_city_is_looked_up_and_sent_as_the_page_lists_it():
+    hosted = greenhouse_transport.Hosted.for_page("https://job-boards.greenhouse.io/example/jobs/123")
+    hosted.lookups = {"springfield, il"}
+    address = greenhouse_transport.PLACES + "?api_key=synthetic&layers=locality&lang=en&text=Springfield"
+    assert hosted._finds_place(address)
+    assert not hosted._finds_place(address.replace("Springfield", "someone%40example.test"))
+    assert not hosted._finds_place(address + "&extra=1")
+    assert not hosted._finds_place(address.replace("greenhouse.io", "elsewhere.example"))
+    features = [
+        _city("Missouri", "MO", -93.5),
+        _city("Illinois", "IL", -89.5),
+        _city("Illinois", "IL", -89.6),
+    ]
+    reply = SimpleNamespace(status=200, body=lambda: json.dumps({"features": features}).encode())
+    hosted.read_response(SimpleNamespace(url=address, method="GET"), reply)
+    assert hosted.place("Springfield") == "Springfield, Missouri, United States"
+    assert hosted.place("Springfield, IL") == "Springfield, Illinois, United States"
+    assert hosted.place("Springfield, Ohio") == ""
+
+    expected = hosted.expected({"candidate-location": "Springfield, IL"}, "UTC")
+
+    def send(**change):
+        spot = {"latitude": "34.5", "longitude": "-89.6", "country_short_name": "US", **change}
+        body = {"job_application": {**expected["job_application"], **spot}}
+        request = SimpleNamespace(
+            url=hosted.destination,
+            headers={"content-type": "application/json"},
+            post_data_buffer=json.dumps(body).encode(),
+        )
+        hosted.check_submission(request, expected)
+
+    send()
+    for change in ({"longitude": "-93.5"}, {"latitude": ""}, {"location": "Springfield, Missouri"}):
+        with pytest.raises(greenhouse_transport.WorkspaceStateError):
+            send(**change)
+
+
+@pytest.mark.parametrize(("visibility", "state"), [("hidden", "manual_submit"), ("visible", "captcha")])
+def test_only_a_challenge_in_sight_is_a_security_check(root, browser, forms, visibility, state):
+    switch, _, _ = browser
+    api = client(root)
+    _, base, package, _ = prepared(root, api, forms)
+    # reCAPTCHA keeps its challenge ready in a hidden frame long before it asks anything.
+    switch.change = f"""() => {{
+      const box = document.createElement('div');
+      box.style.visibility = '{visibility}';
+      box.innerHTML = '<iframe title="recaptcha challenge" width="400" height="150"></iframe>';
+      document.body.append(box);
+    }}"""
+    ready = post(api, base + "/browser/start", {"binding": package["hash"]})
+    assert ready["state"] == state, ready
+
+
+def test_a_dropdown_that_takes_several_answers_gets_each_of_them(root, browser):
+    api = client(root)
+    html = b"""<form action="/receipt" method="post">
+        <label for="terms[]">Which terms can you work?</label>
+        <div class="select__control"><div class="select__value-container select__value-container--is-multi">
+          <span id="chips"></span>
+          <input id="terms[]" role="combobox" aria-expanded="false" aria-controls="terms[]-listbox">
+        </div></div>
+        <div id="terms[]-listbox" role="listbox" hidden>
+          <div role="option">Spring</div><div role="option">Summer</div><div role="option">Fall</div>
+        </div>
+        <button type="submit">Submit application</button>
+        </form><script>
+        const input = document.querySelector('input'), list = document.querySelector('[role=listbox]');
+        const show = open => { list.hidden = !open; input.setAttribute('aria-expanded', open); };
+        input.onkeydown = event => { if (event.key === 'ArrowDown') show(true); };
+        list.onclick = event => {
+          const chip = document.createElement('div');
+          chip.className = 'select__multi-value__label';
+          chip.textContent = event.target.textContent;
+          chips.append(chip);
+          event.target.remove();
+          show(false);
+        };
+        </script>"""
+    with mock_form(html) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scanned = post(api, base + "/scan", {"url": url})
+        (field,) = scanned["package"]["fields"]
+        assert field["multiple"]
+        answers = {field["id"]: "Spring\nFall"}
+        edited = post(api, base + "/edit", {"binding": scanned["hash"], "answers": answers})
+        binding = post(api, base + "/confirm", {"binding": edited["hash"]})["hash"]
+        ready = post(api, base + "/browser/start", {"binding": binding})
+        assert ready["state"] == "manual_submit", ready
+        assert not site.posts
+
+
+def test_a_question_named_anew_at_every_visit_is_still_the_same_question():
+    question = "c0359346-cf36-42bd-b8b6-8020d898e658"
+    visits = ("d85c868e-b296-4fb6-8a56-561bf36d6ff6_", "9d4171cb-6ccc-4776-a362-9768a85b60f0_")
+    assert {form_scan._VISIT.sub("", visit + question) for visit in visits} == {question}
+    assert form_scan._VISIT.sub("", question) == question
+    assert form_scan._VISIT.sub("", visits[0] + "email") == visits[0] + "email"
+
+
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [({}, False), ({"phone": "+13105550199"}, True), ({"educations": [{"degree_id": "9"}]}, True)],
+)
+def test_the_sent_application_may_differ_only_in_form(change, refused):
+    hosted = greenhouse_transport.Hosted.for_page("https://job-boards.greenhouse.io/example/jobs/123")
+    expected = hosted.expected({"first_name": "Sample", "phone": "3105550100"}, "UTC")
+    sent = {
+        "job_application": {
+            **expected["job_application"],
+            "phone": "+13105550100",
+            "employments": [{"start_date": {"month": None, "year": None}, "current": False}],
+            **change,
+        },
+        "g-recaptcha-enterprise-token": "synthetic",
+    }
+    request = SimpleNamespace(
+        url=hosted.destination,
+        headers={"content-type": "application/json"},
+        post_data_buffer=json.dumps(sent).encode(),
+    )
+    if refused:
+        with pytest.raises(greenhouse_transport.WorkspaceStateError, match="JSON differs"):
+            hosted.check_submission(request, expected)
+    else:
+        hosted.check_submission(request, expected)

@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -270,6 +270,7 @@ class OpenAI:
     def __init__(self, root: Path):
         self.store = ConnectionStore(root)
         self.pending = False
+        self._sign_in_url = ""
         self.sign_in_error = ""
         self._sign_in_lock = threading.Lock()
 
@@ -298,7 +299,7 @@ class OpenAI:
     def start_sign_in(self) -> str:
         with self._sign_in_lock:
             if self.pending:
-                raise ProviderError("A ChatGPT sign-in is already in progress.")
+                return self._sign_in_url  # The student closed or lost the page; open the same one.
             with self.store.lock():
                 previous = self.store.read(CHATGPT)
                 if PLAN_SCOPE in previous.get("scopes", []):
@@ -385,7 +386,8 @@ class OpenAI:
             self.pending = True
             self.sign_in_error = ""
             threading.Thread(target=finish, name="chatgpt-sign-in", daemon=True).start()
-            return AUTHORIZE + "?" + urlencode(params)
+            self._sign_in_url = AUTHORIZE + "?" + urlencode(params)
+            return self._sign_in_url
 
     def set_key(self, key: str) -> None:
         if not key or len(key) > 1024 or any(not ch.isascii() or ch.isspace() for ch in key):
@@ -473,17 +475,22 @@ class OpenAI:
     def models(self, source: str) -> list[str]:
         return self._models(self.credential(source), source)
 
-    def respond(self, source: str, body: dict[str, Any]) -> dict[str, Any]:
+    def respond(
+        self, source: str, body: dict[str, Any], on_text: Callable[[str], None] | None = None
+    ) -> dict[str, Any]:
+        """One model response. `on_text` gets the reply as it's written; raising there stops it."""
         key = self.credential(source)
         content = json.dumps({**body, "store": False, "stream": True}).encode()
         try:
-            return self._respond(key, content)
+            return self._respond(key, content, on_text)
         except ProviderError as exc:
             if exc.status != 401 or source != "chatgpt":
                 raise
-            return self._respond(self.credential(source, rejected=key), content)
+            return self._respond(self.credential(source, rejected=key), content, on_text)
 
-    def _respond(self, key: str, content: bytes) -> dict[str, Any]:
+    def _respond(
+        self, key: str, content: bytes, on_text: Callable[[str], None] | None = None
+    ) -> dict[str, Any]:
         try:
             with _open(
                 API + "/responses",
@@ -494,9 +501,17 @@ class OpenAI:
                     "Accept": "text/event-stream",
                 },
             ) as response:
+                done: list[Any] = []
                 for event, item in sse_events(response):
+                    if on_text is not None:
+                        delta = item.get("delta") if event == "response.output_text.delta" else ""
+                        on_text(delta if isinstance(delta, str) else "")
+                    if event == "response.output_item.done":
+                        done.append(item.get("item"))
                     if event == "response.completed":
-                        return _object(item.get("response"))
+                        completed = _object(item.get("response"))
+                        # A ChatGPT sign-in sends the output only as it streams, and an empty list here.
+                        return completed if completed.get("output") else {**completed, "output": done}
                     if event in {"response.failed", "response.incomplete", "error"}:
                         raise _error(item.get("response") or item)
         except (ValueError, OSError) as exc:

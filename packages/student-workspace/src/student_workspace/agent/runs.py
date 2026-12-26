@@ -8,7 +8,7 @@ import hashlib
 import os
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -136,12 +136,26 @@ def _file_apply(root: Path, proposal: dict[str, Any]) -> None:
 
 
 class Run:
-    def __init__(self, root: Path, kind: str, source: str, model: str, *, model_origin: str = "run"):
+    def __init__(
+        self,
+        root: Path,
+        kind: str,
+        source: str,
+        model: str,
+        *,
+        model_origin: str = "run",
+        direct: bool = False,
+    ):
+        """`direct` is the Assistant chat: what the student asks for there is done at once, shown in
+        the conversation and undone from it, instead of waiting for a review."""
         self.root, metadata = require_workspace(root)
         # Saved details that can't be opened can't be kept out of a request, so no run starts.
         self.privacy = Redactor(self.root, fail_closed=True)
         self.resources = ExitStack()
         self.scratch: dict[str, Any] = {}
+        self.direct = direct
+        self.progress: Callable[[str], None] | None = None
+        self.on_stop: Callable[[Callable[[], object]], None] | None = None
         self.autosave = autosave_enabled(metadata, assistant=True)
         self.data: dict[str, Any] = {
             "id": "airun_" + secrets.token_hex(8),
@@ -162,6 +176,11 @@ class Run:
         path = _run_path(self.root, self.data["id"])
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(path, self.data)
+
+    def _waits(self, tier: str, *, inert: bool = False) -> bool:
+        return not self.direct and changes.needs_review(
+            tier, opted_in=self.autosave, untrusted=self.data["untrusted"], inert=inert
+        )
 
     def mark_untrusted(self) -> None:
         self.data["untrusted"] = True
@@ -219,12 +238,7 @@ class Run:
                 content=base64.b64encode(content).decode(),
                 sha256=_hash(content),
             )
-            if not changes.needs_review(
-                tier,
-                opted_in=self.autosave,
-                untrusted=self.data["untrusted"],
-                inert=inert,
-            ):
+            if not self._waits(tier, inert=inert):
                 _apply_file_proposal(self.root, self.data, proposal)
                 proposal["status"] = "applied"
                 self.save()
@@ -240,9 +254,8 @@ class Run:
                 kind,
                 payload,
                 exact_undo=True,
-                force_review=changes.needs_review(
-                    tier, opted_in=self.autosave, untrusted=self.data["untrusted"], inert=inert
-                ),
+                force_review=self._waits(tier, inert=inert),
+                requested=self.direct,
             )
             if result.get("change_id"):
                 self.add(
@@ -261,7 +274,7 @@ class Run:
         digest = _hash(inbox_bytes(self.root, path))
         with workspace_lock(self.root, "agent-review"):
             proposal = self.add("inbox-import", "Import inbox evidence", inbox_path=path, sha256=digest)
-            if self.autosave:
+            if self.autosave or self.direct:
                 _apply_inbox(self.root, self.data, proposal)
                 self.save()
         return {"status": proposal["status"], "id": proposal["id"], "path": proposal.get("output")}
@@ -276,7 +289,7 @@ class Run:
                 output=prepared["relative"],
                 after=prepared["values"],
             )
-            if not changes.needs_review(tier, opted_in=self.autosave, untrusted=self.data["untrusted"]):
+            if not self._waits(tier):
                 _apply_application(self.root, self.data, proposal)
                 self.save()
         with suppress(Exception):
@@ -444,6 +457,14 @@ def undo(root: Path, identifier: str) -> dict[str, Any]:
                     applications.write_agent_details(
                         root, snapshot["relative"], snapshot["after"], snapshot["before"], resume=True
                     )
+                elif proposal["kind"] == "resume":
+                    from ..studio import assistant_chat
+
+                    result = assistant_chat.undo(root, proposal["version_id"], proposal["turn_id"])
+                    if result["skipped"]:
+                        skipped.append(proposal["label"])
+                    if not result["undone"]:
+                        continue
                 elif proposal["kind"] == "file":
                     path = _path(root, proposal["output"])
                     current = _hash(_contents(path))

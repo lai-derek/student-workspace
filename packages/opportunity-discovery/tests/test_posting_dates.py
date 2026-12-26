@@ -20,8 +20,9 @@ def test_a_collected_date_is_trusted_only_from_providers_that_store_the_posting_
         2026, 12, 19
     )
     assert trusted_posted_date({"provider": "smartrecruiters", "posted_date": "2026-12-01"}, TODAY)
-    # Older Greenhouse exports stored the update time in posted_date.
-    assert trusted_posted_date({"provider": "greenhouse", "posted_date": "2026-12-19"}, TODAY) is None
+    assert trusted_posted_date({"provider": "greenhouse", "posted_date": "2026-12-19"}, TODAY)
+    # Lever states when a posting was created, not when it went up.
+    assert trusted_posted_date({"provider": "lever", "posted_date": "2026-12-19"}, TODAY) is None
     assert trusted_posted_date({"provider": "ashby", "posted_date": "2027-01-05"}, TODAY) is None
     assert trusted_posted_date({"provider": "ashby"}, TODAY) is None
 

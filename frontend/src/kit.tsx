@@ -1,5 +1,5 @@
 // The small shared component kit: every section builds from these.
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -108,6 +108,13 @@ export function preparationLabel(status: string) {
   return preparationLabels[status] ?? words(status);
 }
 
+/** What a prepared application still needs from the student. */
+export function preparationNeeds({ questions, files = 0 }: { questions: number; files?: number }) {
+  if (questions) return `Answer ${questions} question${questions === 1 ? "" : "s"}`;
+  if (files) return `Attach ${files} file${files === 1 ? "" : "s"}`;
+  return "Needs your input";
+}
+
 export function StatusBadge({ status, archived }: { status: string; archived?: boolean }) {
   const tone = statusTone[status as keyof typeof statusTone] ?? "neutral";
   return (
@@ -138,12 +145,53 @@ export function ConfirmWord({ word, label, onConfirm }: { word: string; label: s
   );
 }
 
+/** The less common actions of a row or a page, behind one "⋯" button. */
+export function Menu({ label, children }: { label: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <>
+      <button type="button" className="icon-btn" popoverTarget={id} aria-label={label} title="More actions">⋯</button>
+      <div id={id} popover="auto" className="menu" role="group" aria-label={label}
+        onClick={(event) => event.currentTarget.hidePopover?.()}>
+        {children}
+      </div>
+    </>
+  );
+}
+
+/** One short piece of text to change in place, such as a name. */
+export function NameForm({ label, initial, onSave, onCancel }: {
+  label: string;
+  initial: string;
+  onSave: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const clean = name.trim();
+  return (
+    <form className="row" onSubmit={(event) => { event.preventDefault(); if (clean === initial) onCancel(); else if (clean) onSave(clean); }}
+      onKeyDown={(event) => { if (event.key === "Escape") onCancel(); }}>
+      <input type="text" style={{ width: "auto" }} autoFocus maxLength={120} aria-label={label} value={name}
+        onFocus={(event) => event.target.select()} onChange={(event) => setName(event.target.value)} />
+      <Button type="submit" size="small" variant="primary" disabled={!clean}>Save</Button>
+      <Button size="small" variant="ghost" onClick={onCancel}>Cancel</Button>
+    </form>
+  );
+}
+
+/** A version's name for reading: the automatic "resume-2026-12-24-2" becomes "Dec 24, 2026 (2)". */
+export function versionLabel(name: string): string {
+  return name.replace(/\bresume-(\d{4})-(\d{2})-(\d{2})(?:-(\d+))?\b/g, (_all, year, month, day, copy) =>
+    new Date(+year, +month - 1, +day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+    + (copy ? ` (${copy})` : ""));
+}
+
 export function Toolbar({ children }: { children: ReactNode }) {
   return <div className="toolbar">{children}</div>;
 }
 
-/** A 0..1 value with a label; turns to a warning past `warnAbove`. */
-export function Meter({ value, label, warnAbove = 1 }: { value: number; label: string; warnAbove?: number }) {
+/** A 0..1 value with a label; turns to a warning from `warnAbove` on, if given. */
+export function Meter({ value, label, warnAbove = Infinity }: { value: number; label: string; warnAbove?: number }) {
   const percent = Math.round(Math.min(Math.max(value, 0), 1) * 100);
   return (
     <div className={`meter ${value >= warnAbove ? "meter-warn" : ""}`} title={label}>

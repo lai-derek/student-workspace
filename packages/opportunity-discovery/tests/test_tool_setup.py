@@ -12,10 +12,12 @@ from student_workspace.check import check_workspace as check_all
 from student_workspace.tools import load_manifest, register_tool
 from student_workspace.workspace import initialize_workspace
 
-from opportunity_discovery import tool_setup
+from opportunity_discovery import adding, tool_setup, workspace_data
 from opportunity_discovery.cli import main
 from opportunity_discovery.config import collector_dir, load_workspace_config
 from opportunity_discovery.tool_setup import TASK_NAME, check_workspace
+from tests.test_review import make_workspace
+from tests.test_screening import lead
 
 REPO_ROOT = Path(__file__).parent.parent
 
@@ -72,7 +74,7 @@ def test_cli_workspace_option_reads_collector_state_from_any_folder(tmp_path, mo
 def test_check_reports_missing_current_stale_and_broken_state(tmp_path, capsys):
     root = registered(tmp_path)
     code, messages = check_workspace(root)
-    assert code == 0 and "Collect now" in messages[0]
+    assert code == 0 and "Check for new roles" in messages[0]
     manifest = collector_dir(root) / "output" / "export_manifest.json"
     now = datetime(2026, 11, 1, tzinfo=UTC)
     manifest.write_text(json.dumps({"generated_at": (now - timedelta(days=1)).isoformat()}), encoding="utf-8")
@@ -80,7 +82,7 @@ def test_check_reports_missing_current_stale_and_broken_state(tmp_path, capsys):
     manifest.write_text(json.dumps({"generated_at": (now - timedelta(days=5)).isoformat()}), encoding="utf-8")
     code, messages = check_workspace(root, now=now)
     assert code == 2
-    assert "5 days old" in messages[-1]
+    assert "5 days ago" in messages[-1]
     (root / ".student-workspace" / "board.json").write_text("{broken", encoding="utf-8")
     assert check_workspace(root)[0] == 1
     assert main(["check", str(root)]) == 1
@@ -133,6 +135,29 @@ def test_launch_re_registers_the_task_only_when_the_program_moved(tmp_path, monk
     )
     assert tool_setup.repair_task(root) is True
     assert registered_again == [True]
+
+
+def test_launch_corrects_a_saved_roles_squashed_employer_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace_data, "repair_task", lambda _root: False)
+    root = make_workspace(tmp_path)
+    saved = lead(1, provider="greenhouse", organization="Thetradedesk")
+    saved["provenance"] = [{"source_id": "greenhouse-thetradedesk"}]
+    adding._save(root, saved, {"how": "collected"})
+    listed = lead(2, provider="greenhouse", organization="Example Employer")
+    adding._save(root, listed, {"how": "collected"})
+    board = root / ".student-workspace" / "board.json"
+
+    workspace_data.on_launch(root)
+    records = json.loads(board.read_text(encoding="utf-8"))["opportunities"]
+    names = {key: row["collector_snapshot"]["organization"] for key, row in records.items()}
+    assert names == {
+        saved["opportunity_id"]: "The Trade Desk",
+        listed["opportunity_id"]: "Example Employer",
+    }
+    # Nothing left to correct: the board isn't written again.
+    before = board.stat().st_mtime_ns
+    workspace_data.on_launch(root)
+    assert board.stat().st_mtime_ns == before
 
 
 def test_task_arguments_are_read_back():

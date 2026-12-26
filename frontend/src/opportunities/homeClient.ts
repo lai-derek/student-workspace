@@ -6,6 +6,7 @@ export const homeWindows = {
   "24h": "24 hours",
   "3d": "3 days",
   "7d": "7 days",
+  "30d": "30 days",
 } as const;
 export type HomeWindow = keyof typeof homeWindows;
 

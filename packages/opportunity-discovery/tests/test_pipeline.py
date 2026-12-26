@@ -141,6 +141,34 @@ def test_continuation_organization_repairs_on_successful_reobservation(engine_co
     conn.close()
 
 
+def test_a_board_role_has_the_employers_name_from_the_source_list(engine_config, tmp_path):
+    conn = make_db(tmp_path)
+    fetcher = MockFetcher()
+    spec = source(organization="Acme Silicon, Inc.", endpoint_config={"board": "acmesilicon"})
+    fetcher.add(
+        "https://boards-api.greenhouse.io/v1/boards/acmesilicon/jobs?content=true",
+        200,
+        load_fixture("greenhouse_jobs.json"),
+    )
+    sync_sources_to_db(conn, [spec])
+    pipeline, _ = make_pipeline(engine_config, conn)
+    pipeline.process_source(spec, fetcher)
+
+    def rows():
+        return conn.execute(
+            "SELECT opportunity_id, organization, change_type FROM opportunities ORDER BY 1"
+        ).fetchall()
+
+    collected = [tuple(row) for row in rows()]
+    assert collected and {row[1] for row in collected} == {"Acme Silicon, Inc."}
+
+    # A role collected under the address's squashed name is corrected, and isn't reported as changed.
+    conn.execute("UPDATE opportunities SET organization='Acmesilicon'")
+    sync_sources_to_db(conn, [spec])
+    assert [tuple(row) for row in rows()] == collected
+    conn.close()
+
+
 def test_large_greenhouse_board_keeps_id_and_failed_refresh_preserves_state(tmp_path, engine_config):
     conn = make_db(tmp_path)
     fetcher = MockFetcher()

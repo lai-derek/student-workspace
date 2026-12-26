@@ -78,7 +78,7 @@ _DETAILS: dict[Reason, tuple[str, tuple[str, ...]]] = {
         ("choose_model", "retry", "open_workspace"),
     ),
     "call_limit": (
-        "The scout used its AI calls on this application. Select Continue to allow more.",
+        "The app used its AI calls on this application. Select Continue to allow more.",
         ("continue", "fill_myself"),
     ),
 }

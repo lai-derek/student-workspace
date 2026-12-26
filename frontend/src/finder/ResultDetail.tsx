@@ -129,8 +129,8 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
       </dl>
       {fit?.answers && <WhyThisResult answers={fit.answers} />}
       {fit && (
-        <>
-          <h4>How it matches what you've shown</h4>
+        <details className="finder-requirements">
+          <summary>{company ? "How it relates to your interests" : "Compare each requirement with your records"}</summary>
           <ul className="finder-fit plain">
             {fit.items.map((item, index) => (
               <li key={`${item.requirement}-${index}`} className={`fit-${item.status}`}>
@@ -147,7 +147,7 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
               ? "This shows how the company relates to your interests, not whether you'd qualify for a job there."
               : "No evidence yet means your profile and projects don't show it, not that you can't do it."}
           </p>
-        </>
+        </details>
       )}
       {actions && (
         <div className="row">
@@ -175,25 +175,31 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
   );
 }
 
+/** The first few, and how many more there are; the full list is one click away. */
+function brief(items: string[], size = 3) {
+  const more = items.length - size;
+  return items.slice(0, size).map((item) => item.replace(/[.;\s]+$/, "")).join("; ") + (more > 0 ? `; and ${more} more.` : ".");
+}
+
 /** The five questions a student asks about a result, each answered from what was read. */
 export function WhyThisResult({ answers }: { answers: Answers }) {
   const { confirmed, uncertain } = answers.disqualifiers;
   return (
     <dl className="finder-why small" aria-label="About this result">
       <dt>Why it's here</dt>
-      <dd>{answers.why.map((row) => row.reason).join(". ")}.</dd>
+      <dd>{answers.why.slice(0, 3).map((row) => row.reason).join(". ")}.</dd>
       <dt>What matches your records</dt>
       <dd>
         {answers.matches.length === 0
           ? "None of its stated requirements is shown in your profile or approved projects yet."
-          : answers.matches.map((row) => `${row.requirement}${row.from ? ` (from ${row.from.title})` : ""}`).join("; ")}
+          : brief(answers.matches.map((row) => row.requirement))}
       </dd>
       <dt>What could rule you out</dt>
       <dd>
         {confirmed.length === 0 && uncertain.length === 0 && "Nothing found."}
         {confirmed.length > 0 && <span className="block">Confirmed: {confirmed.map((row) => row.requirement).join("; ")}.</span>}
         {uncertain.length > 0 && (
-          <span className="block">Not confirmed: {uncertain.map((row) => `${row.requirement} (${row.why})`).join("; ")}.</span>
+          <span className="block">Not shown in your records: {brief(uncertain.map((row) => row.requirement))}</span>
         )}
       </dd>
       <dt>{answers.verified.reference_only ? "Saved reference" : "Last verified"}</dt>

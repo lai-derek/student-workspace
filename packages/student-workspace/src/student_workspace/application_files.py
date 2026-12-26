@@ -74,6 +74,7 @@ def list_files(
                 rows += [
                     {"path": path.relative_to(root).as_posix(), "source": sub, "request": request["path"]}
                     for path in _walk(base / sub, root, frozenset())
+                    if path.name != "variants.json"  # Suggested bullets for the app, not a document.
                 ]
     for row in rows:
         path = root / row["path"]
@@ -138,7 +139,7 @@ def suggested_next_action(
             return "Ask your agent to fix its response in " + request["path"]
         if state == "drafted" and request["path"] not in reviewed:
             target = request.get("target", {}).get("kind")
-            return "Review agent wording" if target == "studio-section" else "Review the agent's draft"
+            return "Review the suggested wording" if target == "studio-section" else "Review the draft"
     if status in {"not-started", "in-progress"}:
         if not application["posting"]:
             return "Paste the posting"

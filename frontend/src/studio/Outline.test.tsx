@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Version } from "../api";
 import Outline from "./Outline";
@@ -82,10 +82,10 @@ describe("Outline", () => {
 
   it("moves and hides a bullet through the API", () => {
     setup();
-    const row = document.querySelector('[data-bullet="bul_2"]')!;
-    fireEvent.click(row.querySelector('[aria-label="Move up"]')!);
+    const row = document.querySelector<HTMLElement>('[data-bullet="bul_2"]')!;
+    fireEvent.click(within(row).getByRole("button", { name: "Move up" }));
     expect(api.move).toHaveBeenCalledWith("ver_1", "bullet", "bul_2", 0);
-    fireEvent.click(row.querySelector('[aria-label="Hide"]')!);
+    fireEvent.click(within(row).getByRole("button", { name: "Hide" }));
     expect(api.hide).toHaveBeenCalledWith("ver_1", "bullet", "bul_2", true);
   });
 

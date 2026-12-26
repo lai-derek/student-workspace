@@ -86,11 +86,11 @@ def test_starting_an_application_runs_the_scout_from_a_listing_link(root, wire, 
     job = finished(api, root, app_id)
     scanned = step(job, "form_scan")
     assert scanned["status"] == "done", scanned
-    assert scanned["message"].startswith("Scouted the form from the listing: 1 step(s), 4 fields")
+    assert scanned["message"].startswith("Read the form: 1 step, 4 fields")
     package = drafting.read(root, app_id)["package"]
     assert [row["label"] for row in package["fields"]] == ["Full name", "Email", "Resume", "Why this role?"]
     assert package["url"] == employer.url + "/listing-basic"
-    assert any("replaying the scout's route" in warning for warning in package["warnings"])
+    assert any("the way it read it" in warning for warning in package["warnings"])
     # The page text it read replaced the missing posting, and the posting step rests on that copy.
     record = applications.find_application(root, app_id)
     assert record["posting"]["kind"] == "full" and "reliable lab software" in record["posting"]["text"]
@@ -260,7 +260,7 @@ def test_ashby_style_listing_through_preparation_uploads_only_the_pinned_resume(
     job = finished(api, root, app_id)
     scanned = step(job, "form_scan")
     assert scanned["status"] == "done", scanned
-    assert "The site's autofill filled 2 field(s) from your résumé." in scanned["message"]
+    assert "The site's autofill filled 2 fields from your résumé." in scanned["message"]
     # The résumé PDF is the only request that wrote anything, and no placeholder or answer did.
     assert [path for path, _body in employer.posts()] == ["/parse"]
     mapped = api.get(f"/api/applications/{app_id}/drafting/form-map").json()["map"]

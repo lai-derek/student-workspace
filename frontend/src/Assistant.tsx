@@ -1,23 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { request } from "./api";
+import { ConnectCard, useAiSettings } from "./AiConnection";
+import { loadList, newChat, openChat, remove, rename, send, setDraft, useConversation, type Row } from "./conversation";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
-import { ModelChooser, refreshModelChoice, useModelChoice } from "./modelChoice";
+import { effectiveLabel, useModelChoice } from "./modelChoice";
 import ConversationView from "./shell/ConversationView";
-import CurrentSearch from "./finder/CurrentSearch";
 import ChangeView from "./pages/ChangeView";
 
-interface Settings {
-  chatgpt: boolean;
-  chatgpt_signed_in: boolean;
-  api_key: boolean;
-  pending: boolean;
-  autosave: boolean;
-  notice: string;
-  error?: string;
-}
 interface Proposal {
   id: string;
   kind: string;
@@ -40,10 +32,6 @@ interface Run {
   output?: unknown;
   error?: string;
   proposals: Proposal[];
-}
-interface Tools {
-  tasks?: { kind: string; title: string }[];
-  errors: Record<string, string>;
 }
 interface Posting {
   fields: Record<string, string>;
@@ -75,35 +63,139 @@ export function AssistantLink({ previous }: { previous?: string }) {
   return <Link to={assistantHref(previous, pathname + search)} state={previous ? { restored: true } : undefined}>Assistant</Link>;
 }
 
+type TaskKind = "wording" | "comments" | "posting" | "opportunity_profile" | "opportunity_refresh";
+const TASKS: readonly string[] = ["wording", "comments", "posting", "opportunity_profile", "opportunity_refresh"];
+
+/** The Assistant: a chat, or the form of one task that another screen links to. */
 export default function Assistant() {
-  const [settings, setSettings] = useState<Settings>();
+  const [query] = useSearchParams();
+  const task = query.get("task") ?? "";
+  return TASKS.includes(task) ? <AssistantTask kind={task as TaskKind} /> : <AssistantChat />;
+}
+
+const starters: [string, string][] = [
+  ["What should I work on next?", "What's due soon, and what should I work on next?"],
+  ["Find opportunities for me", "Find new internships that fit my résumé and profile."],
+  ["Improve my résumé", "Look at my résumé and tell me what to improve. Then make the changes I agree with."],
+  ["Get an application ready", "Get my next application ready: "],
+];
+
+function ChatRow({ row, current }: { row: Row; current: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(row.title);
+  const save = () => {
+    setEditing(false);
+    if (title.trim() && title.trim() !== row.title) void rename(row.id, title.trim());
+  };
+  if (editing) {
+    return (
+      <li>
+        <input autoFocus type="text" aria-label="Chat name" value={title} maxLength={120}
+          onChange={(event) => setTitle(event.target.value)} onBlur={save}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") save();
+            if (event.key === "Escape") { setTitle(row.title); setEditing(false); }
+          }} />
+      </li>
+    );
+  }
+  return (
+    <li className={current ? "current" : undefined}>
+      <button type="button" className="chat-open" aria-current={current || undefined} title={row.title}
+        onClick={() => void openChat(row.id)}>{row.title}{row.working && <span className="muted"> …</span>}</button>
+      <button type="button" className="icon-btn" aria-label={`Rename ${row.title}`} title="Rename"
+        onClick={() => { setTitle(row.title); setEditing(true); }}>✎</button>
+      <button type="button" className="icon-btn" aria-label={`Delete ${row.title}`} title="Delete"
+        onClick={() => { if (window.confirm(`Delete “${row.title}”? What it changed in your workspace stays.`)) void remove(row.id); }}>×</button>
+    </li>
+  );
+}
+
+function AssistantChat() {
+  const ai = useAiSettings();
+  const { view } = useModelChoice();
+  const { list, selected } = useConversation();
+  const [query, setQuery] = useSearchParams();
+  const { state } = useLocation();
+  const [panel, setPanel] = useState(false);
+  const visible = useSectionVisible();
+  useEffect(() => { void loadList(); }, []);
+  useOnSectionReturn(() => void loadList());
+
+  // Another screen can link to a chat, or bring a request to finish here.
+  const chat = query.get("chat");
+  const ask = query.get("ask");
+  useEffect(() => {
+    if (!visible || (!chat && !ask) || (ask && !ai.settings && !ai.error)) return;
+    if (chat) void openChat(chat);
+    else if (ask) {
+      newChat();
+      // Typed on Home it was already sent; a link only fills in the box.
+      if (state?.send && ai.connected) void send(ask, [], {});
+      else setDraft(ask);
+    }
+    setQuery((now) => { now.delete("chat"); now.delete("ask"); return now; }, { replace: true });
+  }, [visible, chat, ask, ai.settings]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const disconnected = !!ai.settings && !ai.connected;
+  const pick = (text: string) => {
+    setDraft(text);
+    document.querySelector<HTMLTextAreaElement>(".chat-page .chat-composer textarea")?.focus();
+  };
+  return (
+    <div className="chat-page">
+      <nav className="chat-side" aria-label="Chats">
+        <button type="button" className="btn" onClick={() => { newChat(); setPanel(false); }}>New chat</button>
+        <ul onClick={() => setPanel(false)}>
+          {list?.map((row) => <ChatRow key={row.id} row={row} current={row.id === selected && !panel} />)}
+        </ul>
+      </nav>
+      <section className="chat-main" aria-label="Chat">
+        <header className="row">
+          <h1 className="grow">Assistant</h1>
+          {!disconnected && (
+            <button type="button" className="btn btn-small" aria-expanded={panel} onClick={() => setPanel(!panel)}>
+              {panel ? "Back to chat" : effectiveLabel(view) || "AI settings"}
+            </button>
+          )}
+        </header>
+        <ErrorNote error={ai.error} />
+        {panel || disconnected ? (
+          <div className="chat-settings">
+            <ConnectCard {...ai} />
+          </div>
+        ) : (
+          <ConversationView path={query.get("focus") ?? ""} canSend={ai.connected} welcome={
+            <div className="chat-welcome">
+              <h2>What can I help with?</h2>
+              <p className="muted">Ask anything, or ask for something to be done. I know your workspace and can use the whole app for you.</p>
+              <div className="row">
+                {starters.map(([label, text]) => (
+                  <button key={label} type="button" className="btn" onClick={() => pick(text)}>{label}</button>
+                ))}
+              </div>
+            </div>
+          } />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function AssistantTask({ kind }: { kind: TaskKind }) {
+  const { settings, connected, error: settingsError } = useAiSettings();
   const choice = useModelChoice();
-  const [key, setKey] = useState("");
-  const [signInUrl, setSignInUrl] = useState("");
   const [activity, setActivity] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState("");
-  const [tools, setTools] = useState<Tools>();
-  const [history, setHistory] = useState<Run[]>([]);
   const [input, setInput] = useState<"text" | "url" | "image">("text");
   const [employerDomain, setEmployerDomain] = useState("");
   const location = useLocation();
   const visible = useSectionVisible();
-  const [prompt, setPrompt] = useState<string>(location.state?.instruction ?? "");
-  // The page stays mounted, so a later link can bring a new instruction.
-  const [linkKey, setLinkKey] = useState(location.key);
-  if (location.key !== linkKey) {
-    setLinkKey(location.key);
-    if (location.state?.instruction) setPrompt(location.state.instruction);
-  }
+  const [prompt, setPrompt] = useState("");
   const [image, setImage] = useState<File>();
   const [query] = useSearchParams();
   const navigate = useNavigate();
-  const task = query.get("task");
-  const kind = task === "wording" || task === "comments" || task === "posting" || task === "opportunity_profile" || task === "opportunity_refresh" ? task : "chat";
   const focus = Object.fromEntries(query.entries());
-  // Runs use the saved model choice (or Sol when nothing is saved); the chooser is at the top.
-  const connected = !!settings && (settings.chatgpt || settings.api_key);
   const effective = choice.view?.effective;
 
   const currentScreen = `${location.pathname}|${kind}`;
@@ -119,60 +211,11 @@ export default function Assistant() {
     };
   }, []);
 
-  useEffect(() => {
-    get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
-    get<Tools>("/tools").then(setTools, (reason: Error) => setError(reason.message));
-    get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
-  }, []);
-
-  useOnSectionReturn(() => {
-    get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
-    get<Tools>("/tools").then(setTools, (reason: Error) => setError(reason.message));
-    get<Run[]>("/runs").then(setHistory, (reason: Error) => setError(reason.message));
-  });
-
-  useEffect(() => {
-    if (!visible || !settings?.pending) return;
-    const timer = window.setInterval(() => {
-      get<Settings>("/settings").then(setSettings, (reason: Error) => setError(reason.message));
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [settings?.pending, visible]);
-
-  // A connection that appears or goes away can change what the next run uses.
-  useEffect(() => {
-    if (settings) void refreshModelChoice();
-  }, [settings?.chatgpt, settings?.api_key]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  async function perform(label: string, action: () => Promise<void>, originScreen = currentScreenRef.current) {
-    setActivity(label);
-    setError(null);
-    setStatus("");
-    try {
-      await action();
-    } catch (reason) {
-      if (mountedRef.current && currentScreenRef.current === originScreen) {
-        setError(reason instanceof Error ? reason.message : "The action could not be completed.");
-      }
-    } finally {
-      setActivity("");
-    }
-  }
-
-  function disconnectChatGPT() {
-    void perform("Disconnecting…", async () => {
-      const result = await post<{ message: string }>("/disconnect/chatgpt");
-      setSettings(await get<Settings>("/settings"));
-      setSignInUrl("");
-      setStatus(result.message);
-    });
-  }
-
   function runLabel(runKind: string): string {
     if (runKind === "posting") return "Read a posting";
     if (runKind === "wording") return "Suggest bullet wording";
     if (runKind === "comments") return "Review document";
-    return opportunityTasks[runKind] ?? "Assistant";
+    return opportunityTasks[runKind];
   }
 
   function start() {
@@ -182,7 +225,6 @@ export default function Assistant() {
     void (async () => {
       setActivity("Running assistant…");
       setError(null);
-      setStatus("");
       try {
         const body: Record<string, unknown> = { kind: startKind, focus };
         if (startKind === "posting") {
@@ -226,83 +268,11 @@ export default function Assistant() {
   return (
     <>
       <h1>Assistant</h1>
-      {settings && <ModelChooser connected={{ chatgpt: settings.chatgpt, api_key: settings.api_key }} />}
-      {/* The same conversation as the floating Assistant opened from the status bar. */}
-      {connected && (
-        <Card title="Conversation">
-          <div style={{ display: "flex", flexDirection: "column", minHeight: 240 }}><ConversationView /></div>
-        </Card>
-      )}
-      <CurrentSearch />
-      <ErrorNote error={error ?? settings?.error ?? null} />
+      <p><Link to="/assistant">Back to chat</Link></p>
+      <ErrorNote error={error ?? settingsError ?? settings?.error ?? null} />
       {activity && <p role="status">{activity}</p>}
-      {status && <p role="status">{status}</p>}
-      <Card title="Connect AI">
-        <p>{settings?.notice}</p>
-        {settings?.chatgpt ? (
-          <Button disabled={!!activity} onClick={disconnectChatGPT}>Disconnect ChatGPT</Button>
-        ) : settings?.pending ? (
-          <p>Complete sign-in with OpenAI. {signInUrl && <a href={signInUrl} target="_blank" rel="noreferrer">Open sign-in</a>}</p>
-        ) : (
-          <Button disabled={!settings || !!activity} onClick={() => {
-            const tab = window.open("about:blank", "_blank");
-            if (tab) tab.opener = null;
-            void perform("Starting sign-in…", async () => {
-              try {
-                const result = await post<{ url: string }>("/sign-in");
-                setSignInUrl(result.url);
-                if (tab) tab.location.href = result.url;
-                setSettings(await get<Settings>("/settings"));
-              } catch (reason) {
-                tab?.close();
-                throw reason;
-              }
-            });
-          }}>{settings?.chatgpt_signed_in ? "Enable ChatGPT plan usage" : "Sign in with ChatGPT"}</Button>
-        )}
-        {settings?.chatgpt_signed_in && !settings.chatgpt && !settings.pending && (
-          <Button disabled={!!activity} onClick={disconnectChatGPT}>Disconnect ChatGPT</Button>
-        )}
-        {settings?.api_key ? (
-          <Button disabled={!!activity} onClick={() => void perform("Removing key…", async () => {
-            const result = await post<{ message: string }>("/disconnect/api_key");
-            setSettings(await get<Settings>("/settings"));
-            setStatus(result.message);
-          })}>Remove API key</Button>
-        ) : (
-          <div className="row">
-            <Field label="OpenAI API key">
-              <input type="password" value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
-            </Field>
-            <Button disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
-              setSettings(await post<Settings>("/connect-key", { key }));
-              setKey("");
-            })}>Connect key</Button>
-          </div>
-        )}
-        {settings && (
-          <label>
-            <input type="checkbox" checked={settings.autosave} disabled={!!activity}
-              onChange={(event) => { const enabled = event.target.checked;
-                void perform("Saving preference…", async () => setSettings(await post<Settings>("/autosave", { enabled })));
-              }} />
-            Apply low-stakes changes automatically
-          </label>
-        )}
-      </Card>
-      {Object.values(tools?.errors ?? {}).map((message) => <ErrorNote key={message} error={message} />)}
-      <Card title={kind === "posting" ? "Read a posting" : kind === "wording" ? "Suggest bullet wording" : kind === "comments" ? "Review document" : opportunityTasks[kind] ?? "Ask the assistant"}>
-        {kind === "chat" && (
-          <>
-            <div className="row">
-              <Link to="/assistant?task=posting">Read a posting</Link>
-              {tools?.tasks?.map((task) => (
-                <Link key={task.kind} to={"/assistant?task=" + task.kind}>{task.title}</Link>
-              ))}
-            </div>
-            {focus.focus && focus.focus !== "/assistant" && <p>Focus {focus.focus}</p>}
-          </>
-        )}
+      {settings && !connected && <p><Link to="/assistant">Connect AI</Link> to use this.</p>}
+      <Card title={kind === "posting" ? "Read a posting" : kind === "wording" ? "Suggest bullet wording" : kind === "comments" ? "Review document" : opportunityTasks[kind]}>
         {kind === "posting" && (
           <Field label="Posting source">
             <select value={input} onChange={(event) => { setInput(event.target.value as typeof input); setPrompt(""); }}>
@@ -335,13 +305,6 @@ export default function Assistant() {
           {kind === "posting" && input === "url" ? "Fetch and read this URL" : "Start run"}
         </Button>
       </Card>
-      {!!history.length && (
-        <Card title="Recent runs">
-          <ul>{history.map((run) => (
-            <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{opportunityTasks[run.kind] ?? run.kind} · {run.created_at}</Link> · {run.status}</li>
-          ))}</ul>
-        </Card>
-      )}
     </>
   );
 }

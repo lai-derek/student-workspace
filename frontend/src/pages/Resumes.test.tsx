@@ -27,12 +27,12 @@ it("lists pinned versions first without moving them ahead of the latest version 
   render(<MemoryRouter><Resumes /></MemoryRouter>);
 
   expect((await screen.findByRole("link", { name: "example" })).getAttribute("href")).toBe("/resumes/latest");
-  fireEvent.click(screen.getByRole("button", { name: "New resume" }));
+  fireEvent.click(screen.getByRole("button", { name: "New résumé" }));
   const startSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: "Start from" });
   expect(Array.from(startSelect.options).map((option) => option.textContent)).toEqual([
-    "Blank resume",
-    "Copy an existing resume",
-    "Import a LaTeX resume",
+    "Blank résumé",
+    "Copy an existing résumé",
+    "Import a LaTeX résumé",
   ]);
   expect(screen.queryByText(/Jake/)).toBeNull();
   const templateSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: "Template" });
@@ -43,8 +43,8 @@ it("lists pinned versions first without moving them ahead of the latest version 
   ]);
   fireEvent.change(startSelect, { target: { value: "copy" } });
 
-  const groups = screen.getAllByRole("group");
-  expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Pinned starting points", "Other resumes"]);
+  const groups = screen.getAllByRole("group").filter((group) => group.tagName === "OPTGROUP");
+  expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Starting points", "Other résumés"]);
   expect(groups[0].textContent).toBe("example · Earlier");
   expect(groups[1].textContent).toBe("example · Latest");
 });
@@ -157,8 +157,8 @@ it("draws the New resume form and the preview frame from theme colors, leaving o
   const css = fs.readFileSync("src/styles.css", "utf8");
   vi.spyOn(api, "resumes").mockResolvedValue([]);
   render(<MemoryRouter><Resumes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole("button", { name: "New resume" }));
-  const form = screen.getByRole("form", { name: "New resume" });
+  fireEvent.click(await screen.findByRole("button", { name: "New résumé" }));
+  const form = screen.getByRole("form", { name: "New résumé" });
   // No fixed light background: the inset panel takes the theme's surface.
   expect(form.getAttribute("style")).toBeNull();
   expect(form.classList.contains("card-inset")).toBe(true);

@@ -1,59 +1,69 @@
 import { useSyncExternalStore } from "react";
 import { request } from "./api";
 import { notify } from "./notifications";
+import { workspaceChanged } from "./sectionVisibility";
 
 /**
- * The one Assistant conversation controller, shared by the full Assistant tab and the floating
- * Assistant. Conversations are explicit: navigation never creates or switches one. Each send
- * captures its conversation and its target (the page it is about) before waiting, so a late
- * reply lands in the conversation it belongs to, never in the one shown now.
- *
- * Conversation text is kept for this app session only (sessionStorage), because a durable
- * transcript would be a new privacy choice. Only the selected conversation's earlier turns are
- * sent with a follow-up, as plain text; the server bounds and privacy-filters them.
+ * The Assistant's conversations, shared by the Assistant page and the floating Assistant. The app
+ * keeps them in the workspace and works on a reply in the background; this store shows one and
+ * follows the replies being worked on. Moving around the app never starts, stops or switches one.
  */
-export interface Target {
-  path: string;
+export interface Change {
+  id: string;
+  kind: string;
   label: string;
-  application?: string;
+  status: string;
+  review_url?: string | null;
 }
 export interface Message {
   role: "user" | "assistant";
   text: string;
-  runId?: string;
-  error?: boolean;
+  files?: string[] | null;
+  error?: string | null;
+  stopped?: boolean | null;
+  run_id?: string | null;
+  steps?: { label: string; ok: boolean }[];
+  changes?: Change[];
 }
-export interface Conversation {
+export interface Row {
   id: string;
   title: string;
-  target: Target | null;
+  updated_at: string;
+  working?: boolean;
+}
+export interface Chat {
+  id: string;
+  title: string;
+  updated_at: string;
   messages: Message[];
+  live: { text: string; steps: string[] } | null;
+}
+export interface Attachment {
+  name: string;
+  data: string;
 }
 interface State {
-  conversations: Conversation[];
-  selected: string | null;
-  draft: string;
-  pending: { conversation: string; target: Target | null } | null;
+  list: Row[] | null;
+  chats: Record<string, Chat>;
+  selected: string | null; // null is a new chat
+  drafts: Record<string, string>;
+  outgoing: { chat: string | null; text: string; files: string[] } | null;
+  stopping: string | null;
+  error: string | null;
 }
 
-const KEY = "student-workspace.conversation";
-function load(): State {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
-    if (saved && Array.isArray(saved.conversations)) return { ...saved, pending: null };
-  } catch {
-    // unreadable: start empty
-  }
-  return { conversations: [], selected: null, draft: "", pending: null };
-}
-
-let state: State = load();
+const PATH = "/api/ai/conversations";
+const NEW = "new";
+const EMPTY: State = {
+  list: null, chats: {}, selected: null, drafts: {}, outgoing: null, stopping: null, error: null,
+};
+let state: State = EMPTY;
 const listeners = new Set<() => void>();
 function set(next: Partial<State>) {
   state = { ...state, ...next };
-  try { sessionStorage.setItem(KEY, JSON.stringify({ ...state, pending: null })); } catch { /* full or blocked */ }
   listeners.forEach((listener) => listener());
 }
+const reason = (error: unknown) => (error instanceof Error ? error.message : "The Assistant couldn't be reached.");
 
 export function useConversation() {
   return useSyncExternalStore(
@@ -61,55 +71,159 @@ export function useConversation() {
     () => state,
   );
 }
-
 export function conversationState(): State { return state; }
-export function setDraft(draft: string) { set({ draft }); }
-export function selectConversation(id: string) { set({ selected: id }); }
 
-export function newConversation(target: Target | null): string {
-  const id = "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const title = target ? `About ${target.label}` : "General chat";
-  set({ conversations: [{ id, title, target, messages: [] }, ...state.conversations].slice(0, 20), selected: id });
-  return id;
+/** How many replies are being worked on. */
+export function working({ chats, outgoing }: State): number {
+  return Object.values(chats).filter((chat) => chat.live).length + (outgoing ? 1 : 0);
 }
 
-function update(id: string, change: (conversation: Conversation) => Conversation) {
-  set({ conversations: state.conversations.map((item) => (item.id === id ? change(item) : item)) });
+export const draftOf = ({ drafts, selected }: State) => drafts[selected ?? NEW] ?? "";
+export function setDraft(text: string) {
+  set({ drafts: { ...state.drafts, [state.selected ?? NEW]: text } });
 }
 
-/** Send the draft in the selected conversation (made general if none is selected). */
-export async function send(prompt: string, target: Target | null): Promise<void> {
-  const text = prompt.trim();
-  if (!text || state.pending) return;
-  const id = state.selected && state.conversations.some((item) => item.id === state.selected)
-    ? state.selected : newConversation(target);
-  const conversation = state.conversations.find((item) => item.id === id)!;
-  const captured = conversation.target ?? target; // captured now, never read again after waiting
-  const history = conversation.messages.filter((item) => !item.error).map(({ role, text: said }) => ({ role, text: said }));
-  update(id, (item) => ({ ...item, messages: [...item.messages, { role: "user", text }] }));
-  set({ draft: state.draft.trim() === text ? "" : state.draft, pending: { conversation: id, target: captured } });
-  const focus: Record<string, string> = captured ? { focus: captured.path } : {};
-  if (captured?.application) focus.application = captured.application;
+export async function loadList(): Promise<void> {
   try {
-    const run = await request<{ id: string; output?: unknown; error?: string; status: string }>(
-      "POST", "/api/ai/runs", { kind: "chat", prompt: text, focus, history },
-    );
-    const reply = run.error ? run.error : typeof run.output === "string" ? run.output : "The Assistant finished. Open the run to review it.";
-    update(id, (item) => ({ ...item, messages: [...item.messages, { role: "assistant", text: reply, runId: run.id, error: !!run.error }] }));
-    notify(run.error ? "The Assistant couldn't finish." : "The Assistant replied.", {
-      key: "assistant-" + id, tone: run.error ? "error" : "info", href: "/assistant/runs/" + run.id,
-    });
-  } catch (reason) {
-    const message = reason instanceof Error ? reason.message : "The Assistant couldn't be reached.";
-    update(id, (item) => ({ ...item, messages: [...item.messages, { role: "assistant", text: message, error: true }] }));
-    notify(message, { key: "assistant-" + id, tone: "error" });
-  } finally {
-    set({ pending: null });
+    const list = await request<Row[]>("GET", PATH);
+    set({ list: Array.isArray(list) ? list : [] });
+  } catch (error) {
+    set({ list: state.list ?? [], error: reason(error) });
   }
 }
 
+export function newChat() { set({ selected: null, error: null }); }
+
+export async function openChat(id: string): Promise<void> {
+  set({ selected: id, error: null });
+  try {
+    keep(await request<Chat>("GET", `${PATH}/${id}`));
+  } catch (error) {
+    if (state.selected === id) set({ error: reason(error) });
+  }
+}
+
+function keep(chat: Chat) {
+  set({ chats: { ...state.chats, [chat.id]: chat } });
+  if (chat.live) follow(chat.id);
+}
+
+// The screens showing a conversation now: a reply that finishes elsewhere is announced.
+let watching = 0;
+export function watch(): () => void {
+  watching += 1;
+  return () => { watching -= 1; };
+}
+
+const followed = new Set<string>();
+function follow(id: string) {
+  if (followed.has(id)) return;
+  followed.add(id);
+  let misses = 0;
+  const next = async () => {
+    try {
+      const chat = await request<Chat>("GET", `${PATH}/${id}`);
+      misses = 0;
+      set({ chats: { ...state.chats, [id]: chat } });
+      if (!chat.live) {
+        followed.delete(id);
+        finished(chat);
+        return;
+      }
+    } catch (error) {
+      misses += 1;
+      if (misses >= 8) { // the app's server is gone, or the conversation is
+        followed.delete(id);
+        const chat = state.chats[id];
+        set({ error: reason(error), chats: { ...state.chats, [id]: { ...chat, live: null } } });
+        return;
+      }
+    }
+    window.setTimeout(() => void next(), misses ? 1500 : 350);
+  };
+  window.setTimeout(() => void next(), 350);
+}
+
+function finished(chat: Chat) {
+  if (state.stopping === chat.id) set({ stopping: null });
+  const last = chat.messages[chat.messages.length - 1];
+  if (last?.steps?.length) workspaceChanged();
+  if (!watching || state.selected !== chat.id) {
+    notify(last?.error ? `The Assistant couldn't finish “${chat.title}”.` : `The Assistant replied in “${chat.title}”.`, {
+      key: "assistant-" + chat.id, tone: last?.error ? "error" : "info", href: "/assistant?chat=" + chat.id,
+    });
+  }
+  void loadList();
+}
+
+async function submit(body: Record<string, unknown>, text: string, files: Attachment[]): Promise<boolean> {
+  const chat = state.selected;
+  if (state.outgoing || (chat && state.chats[chat]?.live)) return false;
+  set({ outgoing: { chat, text, files: files.map((file) => file.name) }, error: null });
+  try {
+    const sent = await request<Chat>("POST", PATH, { ...body, text, files, conversation: chat });
+    // The student may have opened another chat while this was being sent.
+    set({ outgoing: null, ...(state.selected === chat ? { selected: sent.id } : {}) });
+    keep(sent);
+    void loadList();
+    return true;
+  } catch (error) {
+    set({ outgoing: null, error: reason(error) });
+    return false;
+  }
+}
+
+/** Send a message in the chat shown. `focus` is the page the student is on. False if it wasn't sent. */
+export async function send(text: string, files: Attachment[], focus: Record<string, string>): Promise<boolean> {
+  const from = state.selected ?? NEW;
+  const said = text.trim();
+  if (!said && !files.length) return false;
+  set({ drafts: { ...state.drafts, [from]: "" } });
+  const sent = await submit({ focus }, said, files);
+  // Nothing typed is lost when it couldn't be sent.
+  if (!sent && !state.drafts[from]) set({ drafts: { ...state.drafts, [from]: text } });
+  return sent;
+}
+
+export const retry = () => submit({ retry: true }, "", []);
+
+export async function stop(id: string): Promise<void> {
+  set({ stopping: id });
+  try {
+    keep(await request<Chat>("POST", `${PATH}/${id}/stop`));
+  } catch (error) {
+    set({ stopping: null, error: reason(error) });
+  }
+}
+
+export async function rename(id: string, title: string): Promise<void> {
+  try {
+    keep(await request<Chat>("POST", `${PATH}/${id}/rename`, { title }));
+    await loadList();
+  } catch (error) { set({ error: reason(error) }); }
+}
+
+export async function remove(id: string): Promise<void> {
+  try {
+    const list = await request<Row[]>("POST", `${PATH}/${id}/delete`);
+    const { [id]: _gone, ...chats } = state.chats;
+    set({ list, chats, selected: state.selected === id ? null : state.selected });
+  } catch (error) { set({ error: reason(error) }); }
+}
+
+/** Confirm or dismiss something the Assistant asked about, or undo what a reply changed. */
+export async function settle(chat: string, path: string, body?: unknown): Promise<void> {
+  set({ error: null });
+  try {
+    const result = await request<{ skipped?: string[] }>("POST", "/api/ai/runs/" + path, body);
+    if (result.skipped?.length) set({ error: `Not undone, because it changed since: ${result.skipped.join("; ")}` });
+    workspaceChanged();
+  } catch (error) { set({ error: reason(error) }); }
+  try { keep(await request<Chat>("GET", `${PATH}/${chat}`)); } catch { /* the error above says enough */ }
+}
+
 export function resetConversationForTests() {
-  state = { conversations: [], selected: null, draft: "", pending: null };
-  try { sessionStorage.removeItem(KEY); } catch { /* ignore */ }
-  listeners.forEach((listener) => listener());
+  followed.clear();
+  watching = 0;
+  set(EMPTY);
 }

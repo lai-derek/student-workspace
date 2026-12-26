@@ -1,10 +1,9 @@
 // The application page's files and submissions.
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
-import { api, type AppFile, type FormMap, type FormMapField, type FullApplication, type Submission } from "../api";
-import { updateAppDraft } from "../draftStore";
+import { api, type AppFile, type FullApplication, type Submission } from "../api";
 import { saveFile } from "../download";
-import { Badge, Button, ErrorNote, Field, Section } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, versionLabel } from "../kit";
 import { ResumePractice } from "./ResumePractice";
 
 // Loaded only when a PDF is shown: pdf.js is large.
@@ -84,7 +83,7 @@ export function CopyDebugContextButton({
       if (copied) {
         setStatus(
           report.enabled || report.event_count > 0
-            ? `Copied debug context to clipboard (${report.event_count} event(s)).`
+            ? `Copied debug context to clipboard (${report.event_count} ${report.event_count === 1 ? "event" : "events"}).`
             : "Copied application summary to clipboard (local diagnostics recording is off).",
         );
       } else {
@@ -131,34 +130,23 @@ export function FilesCard({ application }: { application: FullApplication }) {
   const [shown, setShown] = useState<string | null>(null);
   const id = application.application_id;
   const resume = application.resume && !application.resume.deleted ? application.resume : null;
+  // The files the app keeps for itself beside a draft are not documents to read.
+  const files = application.files.filter((file) => file.source === "folder" || REVIEWABLE.has(file.kind));
   return (
-    // Folded on arrival: the files are reference, reached from the Files section link.
-    <Section
-      id="files"
-      title="Drafts and files"
-      note={`${application.files.length} file${application.files.length === 1 ? "" : "s"}`}
-      done
-    >
+    <Card title="Files">
+      <div id="files" tabIndex={-1} />
       {resume && (
         <p className="small">
           <Link
             to={`/applications/${id}/review?document=${encodeURIComponent(`studio:${resume.version_id}`)}`}
-            onClick={() =>
-              updateAppDraft(id, {
-                lastStep: {
-                  label: `Review ${resume.label}`,
-                  to: `/applications/${id}/review?document=${encodeURIComponent(`studio:${resume.version_id}`)}`,
-                },
-              })
-            }
           >
-            Review the resume ({resume.label})
+            Review the résumé ({versionLabel(resume.label)})
           </Link>
         </p>
       )}
-      {application.files.length === 0 && <p className="muted small">No files yet.</p>}
+      {files.length === 0 && <p className="muted small">No files yet.</p>}
       <ul className="small file-list">
-        {application.files.map((file) => (
+        {files.map((file) => (
           <li key={file.path}>
             <div className="row">
               <span className="grow" style={{ overflowWrap: "anywhere" }}>
@@ -174,14 +162,6 @@ export function FilesCard({ application }: { application: FullApplication }) {
                 <Link
                   className="btn btn-ghost btn-small"
                   to={`/applications/${id}/review?document=${encodeURIComponent(file.path)}`}
-                  onClick={() =>
-                    updateAppDraft(id, {
-                      lastStep: {
-                        label: `Review ${name(file.path)}`,
-                        to: `/applications/${id}/review?document=${encodeURIComponent(file.path)}`,
-                      },
-                    })
-                  }
                 >
                   Review
                 </Link>
@@ -191,7 +171,7 @@ export function FilesCard({ application }: { application: FullApplication }) {
           </li>
         ))}
       </ul>
-    </Section>
+    </Card>
   );
 }
 
@@ -291,10 +271,6 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
   const [lines, setLines] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pdfs = application.files.filter((file) => file.kind === "pdf");
-  // Sent but nothing recorded: that asks for action, so the section stays open.
-  const needsCopy =
-    application.submissions.length === 0 && application.status !== "not-started" && application.status !== "in-progress";
-
   function start(correcting: string | null) {
     setCorrects(correcting);
     setOpen(true);
@@ -334,18 +310,9 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
   }
 
   return (
-    // The history is folded behind the Submissions link; recording one opens the section.
-    <Section
-      id="submissions"
-      title="Submissions"
-      note={application.submissions.length ? `${application.submissions.length} recorded` : "None recorded"}
-      done={!open && !needsCopy}
-    >
-      {!open && (
-        <div className="row" style={{ marginBottom: 8 }}>
-          <Button size="small" variant="primary" onClick={() => start(null)}>Record submission</Button>
-        </div>
-      )}
+    <Card title="What you sent" actions={!open &&
+      <Button size="small" onClick={() => start(null)}>Record something I sent myself</Button>}>
+      <div id="submissions" tabIndex={-1} />
       {open && (
         <div className="submission-form">
           <p className="small muted">
@@ -442,103 +409,6 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           ))}
         </ul>
       )}
-    </Section>
-  );
-}
-
-const UPLOAD_KIND: Record<string, string> = {
-  resume: "résumé",
-  cover_letter: "cover letter",
-  transcript: "transcript",
-  portfolio: "portfolio",
-  other: "file",
-};
-
-function fieldNotes(field: FormMapField): string {
-  const notes: string[] = [];
-  if (field.upload) notes.push(`Upload: ${UPLOAD_KIND[field.upload] ?? "file"}`);
-  else if (field.consent) notes.push("Consent");
-  else if (field.type === "checkbox_group") notes.push("Select all that apply");
-  else if (field.type) notes.push(field.type.replace("select-one", "choice").replace("select-multiple", "choices"));
-  if (field.options.length) notes.push(`Options: ${field.options.join(", ")}`);
-  if (field.max_words) notes.push(`up to ${field.max_words} words`);
-  if (field.max_length) notes.push(`up to ${field.max_length} characters`);
-  return notes.join(" · ");
-}
-
-/** The form the scout mapped: its steps, and each field with whether it is required. */
-export function FormMapCard({ application }: { application: FullApplication }) {
-  const id = application.application_id;
-  const [map, setMap] = useState<FormMap | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const stamp = application.preparation?.updated_at ?? "";
-  useEffect(() => {
-    let live = true;
-    api.formMap(id).then(
-      (view) => {
-        if (live) setMap(view.map && Array.isArray(view.map.steps) ? view.map : null);
-      },
-      (e: Error) => {
-        if (live) setError(e.message);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [id, stamp]);
-  if (!map && !error) return null;
-  return (
-    <Section
-      id="form-map"
-      title="Application form"
-      note={map ? `${map.steps.length} step${map.steps.length === 1 ? "" : "s"} read` : undefined}
-      done={Boolean(map && !map.stopped && !error)}
-    >
-      <ErrorNote error={error} />
-      {map && (
-        <>
-          <p className="small muted" style={{ overflowWrap: "anywhere" }}>
-            Read from {map.form_url}
-            {map.steps.length > 1 ? ` · ${map.steps.length} steps` : ""}
-            {map.autofill?.offered
-              ? map.autofill.uploaded
-                ? ` · the site's autofill filled ${map.autofill.fields.length} field(s) from your résumé`
-                : " · the site offers autofill from a résumé"
-              : ""}
-          </p>
-          {map.stopped && <p className="small">{map.stopped.message}</p>}
-          {map.steps.map((step) => (
-            <section key={step.index} aria-label={`Step ${step.index}`}>
-              <h3>
-                {map.steps.length > 1 ? `Step ${step.index}` : "Fields"}
-                {step.title ? `: ${step.title}` : ""}
-              </h3>
-              {step.reached_by && step.index > 1 && (
-                <p className="small muted">Reached with “{step.reached_by.label}”.</p>
-              )}
-              <ul className="prep-steps">
-                {step.fields.map((field, index) => (
-                  <li key={`${field.label}-${index}`} className="prep-step">
-                    <div className="row">
-                      <span className="grow">
-                        <strong>{field.label}</strong>
-                      </span>
-                      <Badge tone={field.required ? "warning" : "neutral"}>
-                        {field.required ? "Required" : "Optional"}
-                      </Badge>
-                    </div>
-                    <div className="small muted">{fieldNotes(field)}</div>
-                    {field.description && <div className="small muted">{field.description}</div>}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
-          {map.final_submit && (
-            <p className="small muted">The last control is “{map.final_submit.label}”. The scout never presses it.</p>
-          )}
-        </>
-      )}
-    </Section>
+    </Card>
   );
 }

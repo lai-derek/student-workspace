@@ -24,7 +24,7 @@ it("shows the saved model, saves a new default and retries a failed save", async
     return Response.json(view(null, 1));
   }));
   render(<ModelChooser connected={{ chatgpt: true, api_key: false }} />);
-  expect(await screen.findByText("New runs use gpt-6.2-sol until you choose.")).toBeTruthy();
+  expect(await screen.findByRole("option", { name: "Recommended (gpt-6.2-sol)" })).toBeTruthy();
   // Astra is listed first, but nothing is chosen until the student picks it.
   const select = await screen.findByRole("combobox", { name: "Model" }) as HTMLSelectElement;
   await waitFor(() => expect(select.options.length).toBe(3));
@@ -32,7 +32,7 @@ it("shows the saved model, saves a new default and retries a failed save", async
   fireEvent.change(select, { target: { value: "gpt-6.2-astra" } });
   expect(await screen.findByText(/Disk is busy/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("New runs use gpt-6.2-astra.")).toBeTruthy();
+  await waitFor(() => expect(select.value).toBe("gpt-6.2-astra"));
   expect(posts).toEqual([
     { source: "chatgpt", model: "gpt-6.2-astra", expect_revision: 1 },
     { source: "chatgpt", model: "gpt-6.2-astra", expect_revision: 1 },

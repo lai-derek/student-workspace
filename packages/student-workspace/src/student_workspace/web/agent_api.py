@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .. import applications, changes, diagnostics
 from ..agent import model_choice, posting, runner, runs
+from ..agent.app_actions import AppActions
 from ..agent.opportunity_evaluation import NOTICE as OPPORTUNITY_NOTICE
 from ..agent.provider import OpenAI
 from ..context import autosave_enabled
@@ -20,7 +21,8 @@ from ..state import WorkspaceStateError, require_workspace, workspace_lock
 NOTICE = (
     "A run may send your request, posting text or image, extracted application questions, a cropped form "
     "control, résumé content, relevant knowledge, drafts, opportunity preferences, and excerpts from "
-    "inbox and source files to OpenAI. Model calls use store=false. "
+    "inbox and source files to OpenAI. An Assistant chat sends the conversation, the files you attach, an "
+    "overview of your workspace and whatever it reads there to answer you. Model calls use store=false. "
     "This disables saved Responses "
     "state. OpenAI’s public "
     "documentation does not establish whether the ChatGPT training preference applies to Sign in with "
@@ -97,7 +99,7 @@ def _run_artifact_refs(run_data: dict[str, Any], *, app_folder: str | None = Non
     return refs
 
 
-def agent_router(root: Path) -> APIRouter:
+def agent_router(root: Path, actions: AppActions) -> APIRouter:
     router = APIRouter(prefix="/api/ai")
     provider = OpenAI(root)
 
@@ -307,6 +309,8 @@ def agent_router(root: Path) -> APIRouter:
     def decide(identifier: str, proposal_id: str, body: Decision) -> dict[str, Any]:
         current = runs.read(root, identifier)
         proposal: dict[str, Any] = next((p for p in current["proposals"] if p["id"] == proposal_id), {})
+        if proposal.get("kind") == "action":
+            return _decide_action(identifier, proposal_id, body.choice)
         if proposal.get("kind") != "link":
             return runs.decide(root, identifier, proposal_id, body.choice)
         with workspace_lock(root, "agent-review"):
@@ -331,6 +335,28 @@ def agent_router(root: Path) -> APIRouter:
             child.finish(
                 error=str(exc) if isinstance(exc, WorkspaceStateError) else "Could not read the posting."
             )
+        return runs.view(root, runs.read(root, identifier))
+
+    def _decide_action(identifier: str, proposal_id: str, choice: str) -> dict[str, Any]:
+        """Take or dismiss an action the Assistant asked about."""
+        with workspace_lock(root, "agent-review"):
+            current = runs.read(root, identifier)
+            proposal = next(p for p in current["proposals"] if p["id"] == proposal_id)
+            if current["status"] == "running" or proposal["status"] != "proposed":
+                raise WorkspaceStateError("That action is not waiting for you.")
+            # Marked before it runs, so a second click or a crash never repeats it.
+            proposal["status"] = "confirmed" if choice == "confirm" else "cancelled"
+            runs.save_review(root, current)
+        if choice == "cancel":
+            return runs.view(root, current)
+        try:
+            actions.call(proposal["method"], proposal["path"], proposal["query"], proposal["body"])
+        except WorkspaceStateError:
+            with workspace_lock(root, "agent-review"):
+                current = runs.read(root, identifier)
+                next(p for p in current["proposals"] if p["id"] == proposal_id)["status"] = "proposed"
+                runs.save_review(root, current)
+            raise
         return runs.view(root, runs.read(root, identifier))
 
     @router.post("/runs/{identifier}/undo")
