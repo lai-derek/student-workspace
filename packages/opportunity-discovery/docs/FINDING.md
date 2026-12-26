@@ -54,15 +54,18 @@ that would carry them isn't sent.
 Find searches what's collected (roles that don't share a word with your request are kept for
 the review too, up to 150) and, when web search is set up, the web. When AI is connected, the
 AI then reviews in two passes, as an advisor would: it skims a short line for each of up to
-300 roles (title, employer, place, how old the posting is, type) and chooses up to 30 to read
-in full, then reads those. With 30 roles or fewer it reads them all. If the skim fails, the
-review reads the top 40 instead, with about 10 places kept for exploration results and roles
+300 roles (title, employer, place, how old the posting is, type) and chooses up to 60 to read
+in full, then reads those. Roles of the kind you asked for come first, the same role listed
+twice is read once, and a senior role never takes an internship's place. With 60 roles or fewer
+it reads them all. If the skim fails, the
+review reads the top 60 instead, with about 10 places kept for exploration results and roles
 that matched no keyword, and the sources taking turns. You get:
 
 - **A verdict**: one or two sentences on how this search went for you, such as "Two strong
   fits, both small teams in LA; most other roles were new-grad."
-- **Matches**: every role it judges you fit for your request, best first, each with why and
-  which of your experience applies. About 10 show, then **Show more**.
+- **Matches**: every role it judges worth your time, usually 8 to 20 when that many are
+  plausible, best first. You don't have to meet every requirement: what's missing is said in why,
+  with which of your experience applies. About 10 show, then **Show more**.
 - **Also worth a look**: up to three picks for another reason, such as higher pay in another
   field or a strong fit in another place, each labeled with the angle and its trade-off.
 - **Companies worth emailing**: up to three companies that list no matching role but fit your
@@ -95,7 +98,7 @@ isn't available right now.
 Under the result, ask about it: "more like the second one", "smaller companies", "why not this
 one?". The AI answers from the results shown and, when it helps, chooses the picks again or
 writes more searches. More searches run within a Find's limits and are checked for private
-details like any other. The new result replaces the one shown, and **Earlier results** opens
+details like any other. The answer you read is written about the new picks. The new result replaces the one shown, and **Earlier results** opens
 every earlier one. Each follow-up counts once toward the daily AI limit. Without AI, a
 follow-up says so and changes nothing. A search takes up to 10 follow-ups.
 
@@ -122,7 +125,7 @@ stops it at once.
 ### Posting dates
 
 Each role card shows when it was posted, such as "Posted 3 days ago", when the date can be
-trusted: the posting's own text states it ("Posted Dec 12", "Posted 5 days ago", a
+trusted: the posting's own text states it ("Posted Dec 12", "Posted 5 days ago", "Posted 19d ago", a
 `datePosted` field), or the board reports it reliably (Ashby and SmartRecruiters). Otherwise
 the card says "Posting date unknown" and when the app first saw it. A posting over a month
 old is marked as such. In the app's own order, used without AI and for All results, a
@@ -180,6 +183,7 @@ page, or apply, location or job-type details beside it. Team and culture heading
 | What you see | Why |
 | --- | --- |
 | Opening on the employer's site | A role is listed with structural evidence. |
+| Listed on a board · via another site | The posting is on somebody else's site, such as an investor's job board, a school's career center or a job search site. |
 | No opening found: the page says so | The careers page says there are no openings, such as "No internship openings". |
 | No opening found: none listed | The careers page was read and lists no role. |
 | No opening found: closed only | The only roles found are marked closed or filled. |
@@ -187,9 +191,16 @@ page, or apply, location or job-type details beside it. Team and culture heading
 | Opening unknown: couldn't be read | The careers page failed or was blocked. |
 | From an earlier read | The latest read failed; the last successful facts and their date are kept, and nothing is upgraded. |
 
+A search often lands on one posting's own page. That page is one role, with the title,
+employer, place, pay, date and qualifications it states, however often its heading repeats. On
+somebody else's site, the site is never the employer or its website, its other pages aren't
+read, and a link to the employer's own hiring board is followed. When the employer's own
+listing of the same role is found too, that one is kept.
+
 Two requisitions that share a title stay two roles when their own links or requisition
 numbers differ. Pay a company states for everyone is never copied onto a role. A verified
-role's own posting is read, within the run's limits, for its qualifications section; a
+role's own posting is read, within the run's limits, for its qualifications, under the
+headings employers use ("Basic Qualifications", "Nice to Have") or its own bullets; a
 company page never supplies a role's requirements. Pay, size and hiring are shown only when
 a page states them.
 
@@ -209,7 +220,8 @@ whether you qualify. There is no match percentage.
 After a search, **Skills in these results** shows up to three skills that recur in the
 roles it found, each as a count with its denominator, such as "Python · 4 of 6 roles".
 **Recent searches** counts across your searches of the last 30 days instead, each role once
-however many searches found it.
+however many searches found it. While an earlier result is open, the counts cover that
+result's roles.
 
 With AI connected, the AI reads which skills each new posting's requirements name, in the
 same Find. The app keeps a skill only when the words the AI quotes are in that posting's

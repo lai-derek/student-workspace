@@ -270,7 +270,8 @@ def in_results(
     }
 
 
-def for_run(root: Path, run_id: str) -> dict[str, Any]:
+def for_run(root: Path, run_id: str, round_index: int | None = None) -> dict[str, Any]:
+    """The skills of a run's results, or of one earlier result of it (`round_index`)."""
     from .fit import _support, approved_projects
     from .skill_names import for_results
 
@@ -278,6 +279,14 @@ def for_run(root: Path, run_id: str) -> dict[str, Any]:
     profile = _profile(root)
     projects = approved_projects(root)
     results = run.get("results") or []
+    if round_index is not None:
+        rounds = run.get("rounds") or []
+        if not 0 <= round_index < len(rounds):
+            raise WorkspaceStateError("That earlier result can't be found.")
+        ids = rounds[round_index].get("result_ids")
+        if ids is not None:
+            by_id = {result["id"]: result for result in results}
+            results = [by_id[identifier] for identifier in ids if identifier in by_id]
     return {
         "run_id": run_id,
         **in_results(

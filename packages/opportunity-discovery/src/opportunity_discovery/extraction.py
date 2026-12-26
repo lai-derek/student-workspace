@@ -41,7 +41,9 @@ _SUFFIX_UNIT = (
     r"\b(?:per\s+(?:hour|hr|week|wk|month|mo|year|yr|annum)|an\s+hour|a\s+(?:week|month|year)|"
     r"hourly|weekly|bi-?weekly|monthly|annually|annual(?:\s+(?:salary|base|pay|rate|stipend))?)\b)"
 )
-_SUFFIX_PAY_RE = re.compile(rf"({_PAY_RANGE}\s*{_SUFFIX_UNIT})", re.I)
+# "$50/hr - $70/hr": each end of the range has its own unit.
+_UNIT_RANGE = rf"{_CURRENCY}\s*{_AMOUNT}\s*{_SUFFIX_UNIT}\s*(?:-|–|—|to)\s*{_PAY_RANGE}\s*{_SUFFIX_UNIT}"
+_SUFFIX_PAY_RE = re.compile(rf"({_UNIT_RANGE}|{_PAY_RANGE}\s*{_SUFFIX_UNIT})", re.I)
 _PREFIX_UNIT_PAY_RE = re.compile(
     rf"\b(hourly|weekly|bi-?weekly|monthly|annual(?:ly)?)\b"
     rf"(?:\s+(?:pay|rate|wage|salary|base|stipend))?(?:\s*(?:is|of|:|-|–))?\s*({_PAY_RANGE})",
@@ -379,22 +381,48 @@ def extract_work_excerpt(
     return None
 
 
+_LISTED_LABELS = "Organization|Role|Program|Amount|Eligibility|Deadline|Type|Location|Date Posted|State|Field"
+
+
+def _listed_entry(text: str) -> str | None:
+    """What a list's entry of labelled fields says the role is; None for any other text.
+
+    The rest of its fields, such as status and organization, have their own place in the app.
+    """
+    if not re.match(r"\s*Status:.*\bOrganization:", text, re.S):
+        return None
+    for name in ("Type", "Eligibility"):
+        field = re.search(rf"\b{name}:\s*(.+?)(?=\s+(?:{_LISTED_LABELS}):|\Z)", text, re.S)
+        if field:
+            return field[1].strip(" —-\n")
+    return ""
+
+
 def work_summary(candidate: dict[str, Any], *, limit: int = 240) -> str | None:
     """Concise summary of the actual work for opportunity cards."""
     explicit = candidate.get("work_summary")
     if isinstance(explicit, str) and explicit.strip():
         return _clean_bound_text(decoded_text(explicit), limit)
     excerpt = candidate.get("description_excerpt")
+    requirements = decoded_text(str(candidate.get("requirements_text") or ""))
+    listed = _listed_entry(
+        decoded_text(excerpt) if isinstance(excerpt, str) and excerpt.strip() else requirements
+    )
+    if listed is not None:
+        return _clean_bound_text(listed, limit)
+    if isinstance(excerpt, str) and excerpt.strip():
+        own = " ".join(decoded_text(excerpt).split()).removesuffix("...").strip()
+        if own and " ".join(requirements.split()).startswith(own):
+            excerpt = None  # Only the start of the requirements, headings and all.
     if isinstance(excerpt, str) and excerpt.strip():
         focused = extract_work_excerpt(excerpt, limit=limit)
         if focused:
             return focused
         stripped = re.sub(rf"^({_WORK_HEADING_RE.pattern})\s*:\s*", "", decoded_text(excerpt), flags=re.I)
         return _clean_bound_text(stripped, limit)
-    requirements = candidate.get("requirements_text")
-    if isinstance(requirements, str) and requirements.strip():
-        return _clean_bound_text(decoded_text(requirements), limit)
-    return None
+    # Each requirement is stored under its section's heading; a line that repeats is one of those.
+    lines = [line.strip() for line in requirements.splitlines() if line.strip()]
+    return _clean_bound_text("\n".join(line for line in lines if lines.count(line) == 1), limit)
 
 
 def _extract_description(content: str | None, *, qualification_sections: str = "") -> DescriptionFacts:

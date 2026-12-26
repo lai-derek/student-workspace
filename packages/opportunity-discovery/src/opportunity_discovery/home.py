@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -44,7 +45,10 @@ from .extraction import reliable_pay, work_summary
 from .home_settings import Window, settings
 from .posting_dates import trusted_posted_date
 
-WINDOW_HOURS = {"visit": 72, "24h": 24, "3d": 72, "7d": 168}
+WINDOW_HOURS = {"visit": 72, "24h": 24, "3d": 72, "7d": 168, "30d": 720}
+# With no period chosen, a quiet few days are filled with the newest earlier roles.
+FEW = 5
+WIDER: tuple[Window, ...] = ("7d", "30d")
 CLOSED = {"closed", "future-cycle", "notification-only", "anticipated"}
 FRESH_CHANGES = {
     CHANGE_APPLICATION_OPENED,
@@ -219,10 +223,8 @@ def shortlist(
         why = "Matches the collection’s student opportunity criteria."
         if profile:
             previous = cached.get(identifier, {})
-            finding = (
-                previous
-                if screening._current(previous, candidate, profile)
-                else screening.screen_candidate(candidate, profile)
+            finding = screening.saved_finding(previous, candidate, profile) or screening.screen_candidate(
+                candidate, profile
             )
             priority = finding["focus"]["priority"]
             if (
@@ -231,15 +233,32 @@ def shortlist(
                 or (priority == 2 and not watched)
             ):
                 continue
-            interest = any(reason.get("code") == "interest-match" for reason in finding["reasons"])
+            interest = next(
+                (r["evidence"] for r in finding["reasons"] if r.get("code") == "interest-match"), ""
+            )
             strong = finding["state"] == "worth-investigating"
             if not (strong or interest or priority == 0 or watched or route == "included"):
                 continue
-            fit_score += 18 * strong + 12 * interest + 8 * (2 - priority)
-            if strong or priority == 0 or interest:
-                why = "Matches your screening preferences."
+            # A college's own scholarship is nearly always for students there, whatever year it names.
+            own_students = "scholarship" in str(candidate.get("title") or "").casefold() and bool(
+                re.search(r"\b(?:university|college)\b", str(candidate.get("organization") or ""), re.I)
+            )
+            fit_score += 8 * strong + 20 * (2 - max(priority, own_students))
+            if interest:
+                # Interests are listed most important first, so a match near the top counts most.
+                keywords = profile["interest_keywords"]
+                rank = screening._interest_rank(candidate, profile)
+                fit_score += 24 * (1 - rank / len(keywords)) if keywords else 0
+            # The student's own field and several shared interests say more than one broad match.
+            fit_score += 10 * any(r.get("code") == "major-mentioned" for r in finding["reasons"])
+            fit_score += 2 * min(5, len(interest.split(", "))) if interest else 0
+            why = f"Matches {', '.join(interest.split(', ')[:3])}." if interest else ""
         if watched:
-            why = "You watch this company in Outreach." if not profile else f"You watch this company. {why}"
+            why = (
+                "You watch this company in Outreach."
+                if not profile
+                else f"You watch this company. {why}".strip()
+            )
         urgency = bool(deadline and deadline["date"] <= (today + timedelta(days=1)).isoformat())
         age = (now - freshness).total_seconds() / 3600
         score = fit_score + 25 * watched + max(0.0, 18 - age / 7)
@@ -291,9 +310,21 @@ def shortlist(
         unique.append(row)
     urgent_limit = urgent_cap if urgent_cap is not None else (min(3, count) if count is not None else 3)
     urgent = [row for row in unique if row["urgent"] and row["assessment_tier"] < 2][:urgent_limit]
-    remaining = [row for row in unique if row not in urgent]
+    remaining = _spread([row for row in unique if row not in urgent], profile.get("employer_cap", 3))
     ordered = urgent + remaining
     return (ordered[:count] if count is not None else ordered), profile
+
+
+def _spread(rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """The same order, with an employer's roles past the cap after the others of their tier."""
+    seen: Counter[str] = Counter()
+    extra = []
+    for row in rows:
+        employer = _name(row["candidate"].get("organization")) or row["candidate"]["opportunity_id"]
+        seen[employer] += 1
+        extra.append(seen[employer] > cap)
+    order = sorted(range(len(rows)), key=lambda i: (rows[i]["assessment_tier"], extra[i], i))
+    return [rows[i] for i in order]
 
 
 def collection_health(root: Path) -> dict[str, Any]:
@@ -593,10 +624,8 @@ def posting_lookup(
     if profile:
         cached = screening._state(root)["records"]
         previous = cached.get(identifier, {})
-        finding = (
-            previous
-            if screening._current(previous, candidate, profile)
-            else screening.screen_candidate(candidate, profile)
+        finding = screening.saved_finding(previous, candidate, profile) or screening.screen_candidate(
+            candidate, profile
         )
     try:
         ledger = with_find(evaluations(root), root)
@@ -605,7 +634,7 @@ def posting_lookup(
     assessment, assessment_state, _ = _assessment_info(candidate, profile, ledger, now)
     fit = load_availability(root).apply(candidate)
     location = "recommended" if identifier in recommended_ids else "explore"
-    location_label = "Recommended" if location == "recommended" else "Explore"
+    location_label = "For you" if location == "recommended" else "All roles"
     enriched = {
         **candidate,
         "compensation_text": reliable_pay(candidate.get("compensation_text")),

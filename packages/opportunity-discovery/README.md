@@ -26,8 +26,8 @@ The app offers updates itself.
 ## Use
 
 Open **Student Workspace** from the Start menu and choose
-**Opportunities**. **Consider first** shows the opportunities your AI has
-reviewed and recommends; **Explore** lets you search every collected lead. Mark
+**Opportunities**. **For you** shows the opportunities your AI has
+reviewed and recommends; **All roles** lets you search every collected lead. Mark
 items done or hide them as you go, and use **Add a posting** for one you found
 yourself.
 

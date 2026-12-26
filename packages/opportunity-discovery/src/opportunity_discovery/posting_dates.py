@@ -3,8 +3,7 @@
 Home and Find read posting dates the same way:
 
 - A collected role's `posted_date` is trusted only from providers whose exports store the
-  posting date there (Ashby and SmartRecruiters). Older exports stored Greenhouse's update time in
-  the same field, so it isn't a posting date. A date in the future is never trusted.
+  posting date there (Greenhouse, Ashby and SmartRecruiters). A date in the future is never trusted.
 - A web role's date is read only when its own posting states it: structured data (`datePosted`)
   or text such as "Posted December 12" or "Posted 3 days ago". A search engine's date for a page
   is not a posting date.
@@ -18,7 +17,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-TRUSTED_PROVIDERS = frozenset({"ashby", "smartrecruiters"})
+TRUSTED_PROVIDERS = frozenset({"greenhouse", "ashby", "smartrecruiters"})
 RECENT_DAYS = 7
 OLD_DAYS = 30
 _MONTHS = {
@@ -48,9 +47,13 @@ _MONTH_TEXT = re.compile(
     r"\b(?:date\s+)?posted(?:\s+on)?\s*:?\s*([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b",
     re.I,
 )
-_RELATIVE = re.compile(
-    r"\bposted\s+(?:(\d{1,3})|an?|one)\s+(day|week|month)s?\s+ago\b|\bposted\s+(today|yesterday)\b", re.I
-)
+# "Posted 3 days ago", and the short forms job sites print: "Posted 19d ago", "Posted 2mo ago".
+_AGO = r"(?:(\d{1,3})\s*|(?:an?|one)\s+)(hour|hr|h|day|d|week|wk|w|month|mo)s?\s+ago\b"
+_RELATIVE = re.compile(rf"\bposted\s*:?\s+{_AGO}|\bposted\s*:?\s+(today|yesterday)\b", re.I)
+_DAYS = {"h": 0, "d": 1, "w": 7, "m": 30}
+# Under a posting's own heading: a "Published: 2026-12-12" fact, or "Torrance · $30/hr · 6d ago".
+_PUBLISHED = re.compile(r"^[-*\s]*(?:date )?published\s*:\**\s*(\d{4}-\d{2}-\d{2})\b", re.I | re.M)
+_BARE_AGO = re.compile(rf"[·•|]\s*{_AGO}\s*$", re.I | re.M)
 
 
 def _day(value: Any) -> date | None:
@@ -90,11 +93,41 @@ def stated_posted_date(text: str | None, today: date) -> date | None:
         if match.group(3):
             found = today - timedelta(days=0 if match.group(3).lower() == "today" else 1)
         else:
-            count = int(match.group(1)) if match.group(1) else 1
-            found = today - timedelta(days=count * {"day": 1, "week": 7, "month": 30}[match.group(2).lower()])
+            found = _ago(match, today)
     if found is None or found > today or found < today - timedelta(days=730):
         return None
     return found
+
+
+def _ago(match: re.Match[str], today: date) -> date:
+    count = int(match.group(1)) if match.group(1) else 1
+    return today - timedelta(days=count * _DAYS[match.group(2)[0].lower()])
+
+
+def listed_posted_date(top: str, today: date) -> date | None:
+    """The date in the heading and facts at the top of a page that holds one posting. Such a page
+    can also give it as a "Published" fact or a bare "6d ago" beside the place and pay."""
+    if found := stated_posted_date(top, today):
+        return found
+    if match := _PUBLISHED.search(top):
+        day = _day(match.group(1))
+    elif match := _BARE_AGO.search(top):
+        day = _ago(match, today)
+    else:
+        return None
+    return None if day is None or day > today or day < today - timedelta(days=730) else day
+
+
+def stated_day(text: str) -> date | None:
+    """A full written date, such as "November 21, 2026" or "2026-11-21"."""
+    if day := _day(text):
+        return day
+    match = re.match(r"([A-Za-z]{3,9})\.? (\d{1,2}),? (\d{4})$", text.strip())
+    month = _MONTHS.get(match.group(1).lower()) if match else None
+    try:
+        return date(int(match.group(3)), month, int(match.group(2))) if match and month else None
+    except ValueError:
+        return None
 
 
 def age_days(posted: Any, today: date) -> int | None:

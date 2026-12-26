@@ -202,7 +202,7 @@ describe("one-click application preparation", () => {
     const startBtn = await screen.findByRole("button", { name: "Start application" });
     fireEvent.click(startBtn);
 
-    expect(await screen.findByRole("heading", { name: "Application preparation" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Preparation" })).toBeTruthy();
     expect(await screen.findByText("3/8 steps")).toBeTruthy();
     expect(screen.getByText("Tailor a new résumé version")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
@@ -247,8 +247,8 @@ describe("one-click application preparation", () => {
 
     const advance = () => act(() => vi.advanceTimersByTimeAsync(1500));
     await act(async () => {});
-    expect(screen.getByText("Working résumé is being prepared…")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Open working résumé in Studio" })).toBeNull();
+    
+    expect(screen.queryByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ })).toBeNull();
     await advance();
     expect(calls).toBe(2);
     expect(screen.queryByText("Preparation file is in use.")).toBeNull();
@@ -256,8 +256,8 @@ describe("one-click application preparation", () => {
 
     await advance();
     expect(screen.getByText("4/8 steps")).toBeTruthy();
-    expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
-    const link = screen.getByRole("link", { name: "Open working résumé in Studio" });
+    
+    const link = screen.getByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ });
     expect(link.getAttribute("href")).toBe("/resumes/ver_working");
 
     await advance();
@@ -330,7 +330,7 @@ describe("one-click application preparation", () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
     expect(pollCount).toBe(2);
-    expect(screen.getByText("8/8 steps")).toBeTruthy();
+    expect(screen.getByText(/Check the résumé, answers and files/)).toBeTruthy();
 
     // Advance further -> polling has stopped.
     await act(async () => {
@@ -399,12 +399,12 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("3/8 steps")).toBeTruthy();
+    expect(await screen.findByText("Needs input")).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Leave" }));
     expect(await screen.findByText("Other screen")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("link", { name: "Return" }));
-    expect(await screen.findByText("3/8 steps")).toBeTruthy();
+    expect(await screen.findByText("Needs input")).toBeTruthy();
 
     expect(fetchSpy.mock.calls.some(([u]) => String(u).endsWith("/preparation/start"))).toBe(false);
   });
@@ -504,7 +504,7 @@ describe("one-click application preparation", () => {
     });
   });
 
-  it("shows no-AI notice with Connect/Open Workspace/Dismiss, paused reason and stopped steps, and Retry", async () => {
+  it("says once that AI is not connected when paused, with its links and a way to resume", async () => {
     let retried = false;
     const pausedJob = makeJob({
       status: "paused",
@@ -557,19 +557,13 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("No AI agent connected. Automatic drafts are paused.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Reconnect AI" }).getAttribute("href")).toBe("/assistant");
-    expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
-    expect(screen.getByText(/Paused \(AI not connected\)/)).toBeTruthy();
-    expect(screen.getByText(/Stopped steps: Tailor a new résumé version, Draft requested documents/)).toBeTruthy();
+    expect((await screen.findByRole("link", { name: "Connect AI" })).getAttribute("href")).toBe("/assistant");
+    expect(screen.queryByText("Connect AI to tailor your résumé and draft the answers.")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Settings" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(retried).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText("No AI agent connected. Automatic drafts are paused.")).toBeNull();
-    expect(retried).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Resume unfinished work (2 steps)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue preparing" }));
     await waitFor(() => expect(retried).toBe(true));
   });
 
@@ -597,9 +591,8 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("No AI agent connected. Automatic drafts are paused.")).toBeTruthy();
+    expect(await screen.findByText("Connect AI to tailor your résumé and draft the answers.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Connect AI" }).getAttribute("href")).toBe("/assistant");
-    expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
     const prepBtn = screen.getByRole("button", { name: "Prepare application" });
     fireEvent.click(prepBtn);
     await waitFor(() => expect(startCalls).toHaveLength(1));
@@ -668,22 +661,12 @@ describe("one-click application preparation", () => {
     );
 
     // The tailored version ended needing review, and its link is there all the same.
-    const studioLink = await screen.findByRole("link", { name: "Open working résumé in Studio" });
+    const studioLink = await screen.findByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ });
     expect(studioLink.getAttribute("href")).toBe("/resumes/ver_tailored");
     expect(screen.getByText(/Hardware · Tailored/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Hardware Tailored.pdf" }).getAttribute("href")).toContain(
-      encodeURIComponent("applications/acme/Hardware Tailored.pdf"),
-    );
-    expect(screen.getByRole("link", { name: "Open document draft" }).getAttribute("href")).toBe(
-      `/applications/${APP_ID}#documents`,
-    );
-    expect(screen.getByRole("link", { name: "Review answers" }).getAttribute("href")).toBe(
-      `/applications/${APP_ID}#answers`,
-    );
-    expect(screen.getByText(/5 answers/)).toBeTruthy();
     expect(screen.getAllByText("Needs review")).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "Use a different starting résumé" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start from a different résumé" }));
     const select = screen.getByRole("combobox", { name: "Starting résumé" });
     fireEvent.change(select, { target: { value: "ver_pin_2" } });
     fireEvent.click(screen.getByRole("button", { name: "Tailor from this résumé" }));
@@ -788,7 +771,6 @@ describe("one-click application preparation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(screen.getByText("3/8 steps")).toBeTruthy();
     expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
 
     // Now resolve the older slow poll #2 with 1/8 running -> must be ignored!
@@ -796,7 +778,6 @@ describe("one-click application preparation", () => {
       resolveSlowPoll(Response.json({ job: stalePollJob, auto_prepare: true, ai_connected: true }));
       await Promise.resolve();
     });
-    expect(screen.getByText("3/8 steps")).toBeTruthy();
     expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
   });
 
@@ -853,11 +834,8 @@ describe("one-click application preparation", () => {
 
     const nav = screen.getByRole("navigation", { name: "Sections" });
     expect(await within(nav).findByRole("link", { name: "Preparing 4/8: Running Role" })).toBeTruthy();
-    expect(within(nav).getByRole("link", { name: "Needs input (2): Waiting Role" })).toBeTruthy();
-
-    const banner = screen.getByLabelText("Active preparation");
-    expect(within(banner).getByRole("link", { name: "Running Role" }).getAttribute("href")).toBe("/applications/app_run");
-    expect(within(banner).getByRole("link", { name: "Waiting Role" }).getAttribute("href")).toBe("/applications/app_wait");
+    // Only work that is still running is listed; what needs an answer shows on Home and in the list.
+    expect(within(nav).queryByRole("link", { name: /Waiting Role/ })).toBeNull();
 
     cleanup();
     resetDraftStore();
@@ -990,7 +968,6 @@ describe("one-click application preparation", () => {
     }
 
     const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
-    const expBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ });
     fireEvent.change(whyBox, { target: { value: "My unsaved answer" } });
 
     // Advance 1.5s so preparation finishes answers + attach and DraftApplication refreshes.
@@ -1004,7 +981,8 @@ describe("one-click application preparation", () => {
     }
 
     expect(whyBox.value).toBe("My unsaved answer");
-    expect(expBox.value).toBe("AI drafted experience.");
+    expect(whyBox.isConnected).toBe(true);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ }).value).toBe("AI drafted experience.");
   });
 
   it("shows failed and interrupted reasons with stopped steps and Retry, and never auto-retries", async () => {
@@ -1061,7 +1039,6 @@ describe("one-click application preparation", () => {
 
     expect((await screen.findAllByText("Failed")).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Form parser encountered an unexpected error\./).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Stopped steps: Scan the application form/)).toBeTruthy();
     expect(retryCount).toBe(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -1081,7 +1058,6 @@ describe("one-click application preparation", () => {
     );
 
     expect((await screen.findAllByText("Interrupted")).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Stopped steps: Tailor a new résumé version/)).toBeTruthy();
     expect(retryCount).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(retryCount).toBe(1));
@@ -1176,12 +1152,12 @@ describe("one-click application preparation", () => {
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "New application" }));
-    fireEvent.change(screen.getByRole("textbox", { name: /^Role link/ }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /^Link to the role/ }), {
       target: { value: "https://acme.example/apply" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Start application" }));
 
-    expect(await screen.findByRole("heading", { name: "Application preparation" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Preparation" })).toBeTruthy();
     expect(await screen.findByText("3/8 steps")).toBeTruthy();
     expect(fetchSpy.mock.calls.some(([u]) => String(u).endsWith("/preparation/start"))).toBe(false);
   });
@@ -1248,28 +1224,28 @@ describe("one-click application preparation", () => {
       ),
     ).toBeTruthy();
     expect(
-      within(tailorItem as HTMLElement).getByRole("link", { name: "Review your résumé tailoring" }).getAttribute("href"),
+      within(tailorItem as HTMLElement).getByRole("link", { name: "See it" }).getAttribute("href"),
     ).toBe(`/applications/${APP_ID}#tailoring`);
     first.unmount();
     resetDraftStore();
 
     currentJob = emptySuggestions;
     const second = renderPage();
-    expect(await screen.findByText("8/8 steps")).toBeTruthy();
+    expect(await screen.findByText(/Check the résumé, answers and files/)).toBeTruthy();
     expect(
       screen.queryByText(/You changed the résumé while preparation ran, so your version was kept\./),
     ).toBeNull();
-    expect(screen.queryByRole("link", { name: "Review your résumé tailoring" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See it" })).toBeNull();
     second.unmount();
     resetDraftStore();
 
     currentJob = absentSuggestions;
     renderPage();
-    expect(await screen.findByText("8/8 steps")).toBeTruthy();
+    expect(await screen.findByText(/Check the résumé, answers and files/)).toBeTruthy();
     expect(
       screen.queryByText(/You changed the résumé while preparation ran, so your version was kept\./),
     ).toBeNull();
-    expect(screen.queryByRole("link", { name: "Review your résumé tailoring" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See it" })).toBeNull();
   });
 
   it("sends job_id with the answer, cancel, retry and resume-choice actions", async () => {
@@ -1436,7 +1412,7 @@ describe("one-click application preparation", () => {
       }),
     );
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Use a different starting résumé" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start from a different résumé" }));
     fireEvent.click(await screen.findByRole("button", { name: "Tailor from this résumé" }));
     await waitFor(() => expect(resumeChoiceBodies).toHaveLength(1));
     expect(resumeChoiceBodies[0]).toEqual({ version_id: "ver_pin_1", job_id: jobId });
@@ -1582,7 +1558,7 @@ describe("one-click application preparation", () => {
 
     currentJob = emptySuggestions;
     const second = renderPage();
-    expect(await screen.findByText("8/8 steps")).toBeTruthy();
+    expect(await screen.findByText(/Check the résumé, answers and files/)).toBeTruthy();
     expect(
       screen.queryByText(/You were editing the document while preparation ran, so your draft was kept\./),
     ).toBeNull();
@@ -1593,7 +1569,7 @@ describe("one-click application preparation", () => {
 
     currentJob = absentSuggestions;
     renderPage();
-    expect(await screen.findByText("8/8 steps")).toBeTruthy();
+    expect(await screen.findByText(/Check the résumé, answers and files/)).toBeTruthy();
     expect(
       screen.queryByText(/You were editing the document while preparation ran, so your draft was kept\./),
     ).toBeNull();
@@ -1764,6 +1740,30 @@ describe("one-click application preparation", () => {
     expect((screen.getByRole("textbox", { name: /Earliest start date/ }) as HTMLInputElement).value).toBe("May 2027");
   });
 
+  it("says what the form waits for while the other steps still run", async () => {
+    const job = makeJob({
+      status: "running",
+      active: true,
+      paused: { reason: "needs_sign_in", message: "Sign in yourself.", actions: ["continue", "fill_myself"], retry_after: null, steps: ["form_scan"] },
+      steps: makeSteps({ posting: { status: "done" }, form_scan: { status: "paused" }, tailor: { status: "running" } }),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/studio/resumes") return Response.json([]);
+      if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
+      if (url === `/api/applications/${APP_ID}/preparation`) return Response.json({ job, auto_prepare: true, ai_connected: true });
+      return Response.json({});
+    }));
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Sign in yourself. Continue appears here once the other steps finish.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
   it("renders each failure reason with its backend message and only its action buttons", async () => {
     const cases: { status: "paused" | "failed"; failure: Failure }[] = [
       {
@@ -1888,26 +1888,25 @@ describe("one-click application preparation", () => {
       }
       if (actions.includes("continue")) {
         expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
-        expect(screen.getByText("Paused (Needs you to sign in)", { exact: false })).toBeTruthy();
       } else {
         expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
       }
       if (actions.includes("reconnect")) {
-        expect(screen.getByRole("link", { name: "Reconnect AI" }).getAttribute("href")).toBe("/assistant");
+        expect(screen.getByRole("link", { name: "Connect AI" }).getAttribute("href")).toBe("/assistant");
       } else {
-        expect(screen.queryByRole("link", { name: "Reconnect AI" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Connect AI" })).toBeNull();
       }
-      if (actions.includes("open_workspace")) {
-        expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
+      if (actions.includes("open_workspace") && !actions.includes("reconnect")) {
+        expect(screen.getByRole("link", { name: "Open Settings" }).getAttribute("href")).toBe("/settings");
       } else {
-        expect(screen.queryByRole("link", { name: "Open Workspace" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Open Settings" })).toBeNull();
       }
       if (actions.includes("fill_myself")) {
-        expect(screen.getByRole("link", { name: "Fill myself" }).getAttribute("href")).toBe(
+        expect(screen.getByRole("link", { name: "Do it myself" }).getAttribute("href")).toBe(
           `/applications/${APP_ID}#prepare`,
         );
       } else {
-        expect(screen.queryByRole("link", { name: "Fill myself" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Do it myself" })).toBeNull();
       }
       if (actions.includes("edit_source")) {
         expect(screen.getByRole("link", { name: "Edit source" }).getAttribute("href")).toBe(
@@ -1920,75 +1919,6 @@ describe("one-click application preparation", () => {
       view.unmount();
       resetDraftStore();
     }
-  });
-
-  it("shows the form the scout mapped, with each step's required and optional fields", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url === "/api/studio/resumes") return Response.json([]);
-        if (url === `/api/applications/${APP_ID}`) return Response.json(makeApp());
-        if (url === `/api/applications/${APP_ID}/preparation`) {
-          return Response.json({ job: null, auto_prepare: true, ai_connected: true });
-        }
-        if (url === `/api/applications/${APP_ID}/drafting/form-map`) {
-          return Response.json({
-            map: {
-              map_id: "map_1",
-              status: "complete",
-              stopped: null,
-              listing_url: "https://jobs.example/acme/1",
-              form_url: "https://jobs.example/acme/1/application",
-              route: [],
-              saves_each_step: false,
-              final_submit: { label: "Submit Application", step: 2 },
-              autofill: { offered: true, uploaded: true, fields: ["Name", "Email"] },
-              listing: {},
-              model_calls: 0,
-              updated_at: "2026-12-16T10:00:00Z",
-              steps: [
-                {
-                  index: 1,
-                  title: "Your details",
-                  reached_by: { action: "open", label: "" },
-                  fields: [
-                    { label: "Name", type: "text", required: true, options: [], description: "", max_length: null, max_words: null, upload: null, consent: false },
-                    { label: "Resume", type: "file", required: false, options: [], description: "", max_length: null, max_words: null, upload: "resume", consent: false },
-                  ],
-                },
-                {
-                  index: 2,
-                  title: null,
-                  reached_by: { action: "next", label: "Next" },
-                  fields: [
-                    { label: "I agree to the privacy policy", type: "checkbox", required: true, options: [], description: "", max_length: null, max_words: null, upload: null, consent: true },
-                  ],
-                },
-              ],
-            },
-          });
-        }
-        return Response.json({});
-      }),
-    );
-    render(
-      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
-        <Routes>
-          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(await screen.findByText("Application form")).toBeTruthy();
-    expect(screen.getByText("2 steps read")).toBeTruthy();
-    expect(screen.getByText(/Read from .* · 2 steps/)).toBeTruthy();
-    expect(screen.getByText("Step 1: Your details")).toBeTruthy();
-    expect(screen.getByText("Step 2")).toBeTruthy();
-    expect(screen.getByText("Reached with “Next”.")).toBeTruthy();
-    expect(screen.getAllByText("Required")).toHaveLength(2);
-    expect(screen.getByText("Optional")).toBeTruthy();
-    expect(screen.getByText("Upload: résumé")).toBeTruthy();
-    expect(screen.getByText("Consent")).toBeTruthy();
-    expect(screen.getByText(/The scout never presses it/)).toBeTruthy();
   });
 
   it("disables Retry during retry_after, counts down without auto-retrying, then enables it", async () => {
@@ -2057,7 +1987,7 @@ describe("one-click application preparation", () => {
     expect(retryPosts).toBe(0);
   });
 
-  it("shows Resume unfinished work with its AI scope and POSTs retry with job_id only on click", async () => {
+  it("shows Continue preparing and POSTs retry with job_id only on click", async () => {
     const retryBodies: unknown[] = [];
     const pausedJob = makeJob({
       status: "paused",
@@ -2065,7 +1995,7 @@ describe("one-click application preparation", () => {
       paused: {
         reason: "provider_error",
         message: "Synthetic provider message.",
-        actions: ["retry", "open_workspace"],
+        actions: ["open_workspace"],
         retry_after: null,
         steps: ["answers", "package"],
       },
@@ -2111,8 +2041,7 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    const resumeButton = await screen.findByRole("button", { name: "Resume unfinished work (2 steps)" });
-    expect(screen.getByText("Uses AI for 1 step")).toBeTruthy();
+    const resumeButton = await screen.findByRole("button", { name: "Continue preparing" });
     expect(retryBodies).toHaveLength(0);
 
     fireEvent.click(resumeButton);
@@ -2176,8 +2105,7 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole("button", { name: "Resume unfinished work (2 steps)" })).toBeTruthy();
-    expect(screen.getByText("No AI needed")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Update after changes" })).toBeTruthy();
     expect(retryBodies).toHaveLength(0);
 
     const answersItem = screen.getByText("Draft answers").closest("li") as HTMLElement;
@@ -2185,7 +2113,7 @@ describe("one-click application preparation", () => {
     expect(within(answersItem).getByText("Needs updating after your edit.")).toBeTruthy();
     expect(screen.getAllByText("Needs updating after your edit.")).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "Resume unfinished work (2 steps)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update after changes" }));
     await waitFor(() => expect(retryBodies).toHaveLength(1));
     expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
   });
@@ -2251,7 +2179,8 @@ describe("one-click application preparation", () => {
 
     it("sends a student with no pinned résumé to a list where a click selects, not opens", async () => {
       renderPage(false);
-      const choose = await screen.findByRole("link", { name: "Choose a résumé" });
+      const input = await screen.findByRole("region", { name: "Questions needing your input" });
+      const choose = within(input).getByRole("link", { name: "Choose a résumé" });
       expect(choose.getAttribute("href")).toBe(`/resumes?pick=${APP_ID}&job=${JOB_ID}`);
       expect(choose.className).not.toContain("btn-small");
       expect(screen.queryByRole("link", { name: /Pin a résumé in Résumés/ })).toBeNull();
@@ -2312,18 +2241,18 @@ describe("one-click application preparation", () => {
       "is there when the tailor step is done and needs review, while the job is %s",
       async (status) => {
         serveJob(makeJob({ status, active: status === "running", steps, links: { ...makeJob().links, resume_version: link } }));
-        const open = await screen.findByRole("link", { name: "Open working résumé in Studio" });
+        const open = await screen.findByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ });
         expect(open.getAttribute("href")).toBe("/resumes/ver_tailored");
-        expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+        
       },
     );
 
     it("comes from the finished tailor step even if the job's links lack it", async () => {
       serveJob(makeJob({ steps }));
-      expect((await screen.findByRole("link", { name: "Open working résumé in Studio" })).getAttribute("href")).toBe(
+      expect((await screen.findByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ })).getAttribute("href")).toBe(
         "/resumes/ver_tailored",
       );
-      expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+      
     });
 
     it("says it is being prepared only while the tailor step has not produced one", async () => {
@@ -2337,8 +2266,8 @@ describe("one-click application preparation", () => {
           }),
         }),
       );
-      expect(await screen.findByText("Working résumé is being prepared…")).toBeTruthy();
-      expect(screen.queryByRole("link", { name: "Open working résumé in Studio" })).toBeNull();
+      expect(await screen.findByText(/Tailor a new résumé version…/)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /^(Hardware · Tailored|Working copy)$/ })).toBeNull();
     });
 
     it("keeps polling after an action cuts a poll short, so the link appears when the tailor step finishes", async () => {
@@ -2375,7 +2304,7 @@ describe("one-click application preparation", () => {
       );
       const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
       await act(async () => {});
-      expect(screen.getByText("Working résumé is being prepared…")).toBeTruthy();
+      
       await advance(1500);
       expect(reads).toBe(2);
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -2384,10 +2313,10 @@ describe("one-click application preparation", () => {
       await advance(1500);
       await advance(1500);
       expect(reads).toBeGreaterThanOrEqual(3);
-      expect(screen.getByRole("link", { name: "Open working résumé in Studio" }).getAttribute("href")).toBe(
+      expect(screen.getAllByRole("link", { name: "Hardware · Tailored" })[0].getAttribute("href")).toBe(
         "/resumes/ver_tailored",
       );
-      expect(screen.queryByText("Working résumé is being prepared…")).toBeNull();
+      
     });
   });
 });

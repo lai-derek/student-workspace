@@ -16,7 +16,8 @@ it("groups records and commands, opens a record by keyboard, closes on Escape an
   const searched: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.startsWith("/api/applications")) {
-      return Response.json({ applications: [{ application_id: "app_1", title: "Analog Intern", status: "in-progress" }] });
+      return Response.json({ applications: [{ application_id: "app_1", title: "Analog Intern", status: "in-progress",
+        opportunity: { id: "opp_1", title: "Analog Intern", organization: "Example Chips", link: null } }] });
     }
     if (url.startsWith("/api/studio/resumes")) return Response.json([]);
     if (url.startsWith("/api/search")) { searched.push(url); return Response.json({ records: [], files: [{ path: "notes/analog.md" }] }); }
@@ -33,6 +34,7 @@ it("groups records and commands, opens a record by keyboard, closes on Escape an
   expect(await screen.findByText("Analog Intern")).toBeTruthy();
   expect(await screen.findByText("analog.md")).toBeTruthy();
   expect(screen.getByText("Records")).toBeTruthy();
+  expect(screen.getByText("Application · Example Chips · in progress")).toBeTruthy();
   expect(searched).toHaveLength(1); // one request after typing paused, not one per keystroke
   fireEvent.keyDown(box, { key: "Enter" });
   await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/applications/app_1"));

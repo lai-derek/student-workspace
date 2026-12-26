@@ -20,8 +20,9 @@ def test_a_collected_date_is_trusted_only_from_providers_that_store_the_posting_
         2026, 12, 19
     )
     assert trusted_posted_date({"provider": "smartrecruiters", "posted_date": "2026-12-01"}, TODAY)
-    # Older Greenhouse exports stored the update time in posted_date.
-    assert trusted_posted_date({"provider": "greenhouse", "posted_date": "2026-12-19"}, TODAY) is None
+    assert trusted_posted_date({"provider": "greenhouse", "posted_date": "2026-12-19"}, TODAY)
+    # Lever states when a posting was created, not when it went up.
+    assert trusted_posted_date({"provider": "lever", "posted_date": "2026-12-19"}, TODAY) is None
     assert trusted_posted_date({"provider": "ashby", "posted_date": "2027-01-05"}, TODAY) is None
     assert trusted_posted_date({"provider": "ashby"}, TODAY) is None
 
@@ -35,6 +36,12 @@ def test_a_collected_date_is_trusted_only_from_providers_that_store_the_posting_
         ("Date posted: 2026-11-30", date(2026, 11, 30)),
         ("Posted 3 days ago", TODAY - timedelta(days=3)),
         ("Posted a week ago", TODAY - timedelta(days=7)),
+        ("Torrance, CA Posted 19d ago", TODAY - timedelta(days=19)),
+        ("2mo ago Posted 78 days ago. It may already be filled.", TODAY - timedelta(days=78)),
+        ("Posted 3w ago", TODAY - timedelta(days=21)),
+        ("Posted 5 hours ago", TODAY),
+        ("Posted 30+ days ago", None),
+        ("Founded 6d ago", None),
         ("Posted today", TODAY),
         ("Posted yesterday", TODAY - timedelta(days=1)),
         ("Apply by December 30", None),

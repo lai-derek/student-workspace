@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import OpportunityTable from "../opportunities/OpportunityTable";
 import { Link, useSearchParams } from "react-router";
-import { Button, ErrorNote, Field, words } from "../kit";
+import { Button, ErrorNote, Field, Menu, words } from "../kit";
 import { normalizeFailure, type Failure } from "../api";
 import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { FailureNotice } from "./PreparationCard";
@@ -11,6 +11,7 @@ import FindPanel from "../finder/FindPanel";
 import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
 import Outreach from "../opportunities/Outreach";
+import StageSlider from "../opportunities/StageSlider";
 import RecommendedDetail from "../opportunities/RecommendedDetail";
 import { homeWindows, type HomeWindow } from "../opportunities/homeClient";
 import {
@@ -29,14 +30,17 @@ import {
 } from "../opportunities/client";
 
 const VIEWS = [
-  ["recommended", "Recommended"],
+  ["find", "Find"],
+  ["recommended", "For you"],
   ["active", "Saved"],
+  ["explore", "All roles"],
+  ["outreach", "Outreach"],
   ["waiting", "Waiting"],
   ["dismissed", "Dismissed"],
-  ["history", "History"],
-  ["explore", "Explore"],
-  ["outreach", "Outreach"],
+  ["history", "Done"],
 ] as const;
+// Shown only while they hold something, or when a link opens one.
+const OCCASIONAL = new Set(["waiting", "dismissed", "history"]);
 
 function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<string, number> }) {
   const [, setParams] = useSearchParams();
@@ -44,6 +48,7 @@ function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<
     <div className="tabs" role="tablist" aria-label="Opportunity views">
       {VIEWS.map(([key, label]) => {
         const count = counts[key] ?? (key === "recommended" ? counts.home : undefined);
+        if (OCCASIONAL.has(key) && !count && view !== key) return null;
         return (
           <button
             key={key}
@@ -53,7 +58,7 @@ function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<
             onClick={() => setParams({ view: key })}
           >
             {label}
-            {count != null ? ` (${count})` : ""}
+            {count ? ` (${count.toLocaleString("en-US")})` : ""}
           </button>
         );
       })}
@@ -63,12 +68,15 @@ function OpportunityTabs({ view, counts = {} }: { view: string; counts?: Record<
 
 const FILTERS: Record<string, string[]> = {
   board: ["search", "availability", "application_status", "board_state"],
-  explore: ["search", "route", "engagement_type", "review_status", "screening_state", "lane", "uncapped", "personalized"],
+  explore: ["search", "engagement_type", "screening_state", "lane", "uncapped", "personalized"],
 };
 
 export default function Opportunities() {
   const [params] = useSearchParams();
-  if (params.get("view") === "outreach") {
+  const view = params.get("view");
+  // A link to a posting, or to a list, opens it. Otherwise the page starts with Find.
+  if (view === "find" || params.get("find") === "1" || (!view && !params.has("item") && !params.has("add") && !params.has("window"))) return <FindView />;
+  if (view === "outreach") {
     return (
       <>
         <h1>Opportunities</h1>
@@ -78,6 +86,21 @@ export default function Opportunities() {
     );
   }
   return <OpportunityBoard />;
+}
+
+function FindView() {
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const load = useCallback(() => void discovery.counts().then(setCounts, () => undefined), []);
+  useEffect(load, [load]);
+  useOnSectionReturn(load);
+  return (
+    <>
+      <h1>Opportunities</h1>
+      <OpportunityTabs view="find" counts={counts} />
+      <StageSlider onChanged={load} />
+      <FindPanel />
+    </>
+  );
 }
 
 function OpportunityBoard() {
@@ -92,7 +115,6 @@ function OpportunityBoard() {
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(params.get("add") === "1");
-  const [finding, setFinding] = useState(params.get("find") === "1");
   const [progress, setProgress] = useState<CollectionProgress>();
   const [startingCollection, setStartingCollection] = useState(false);
   const [generation, setGeneration] = useState(0);
@@ -276,38 +298,38 @@ function OpportunityBoard() {
         <h1 className="grow" style={{ margin: 0 }}>
           Opportunities
         </h1>
-        <Link to="/assistant?task=opportunity_refresh">Refresh recommendations</Link>
         <Button disabled={startingCollection || isCollecting(progress)} onClick={() => void collect()}>
-          {progress?.status === "paused" ? "Resume collection" : "Collect now"}
+          {progress?.status === "paused" ? "Continue checking" : "Check for new roles"}
         </Button>
         {isCollecting(progress) && (
           <Button disabled={progress?.status === "pausing"} onClick={() => void pause()}>
             {progress?.status === "pausing" ? "Pausing…" : "Pause"}
           </Button>
         )}
-        <Button variant="primary" aria-expanded={finding} onClick={() => setFinding(!finding)}>
-          {finding ? "Close Find" : "Find"}
-        </Button>
         <Button onClick={() => setAdding(!adding)}>
           {adding ? "Close" : "Add a posting"}
         </Button>
+        <Menu label="More ways to update opportunities">
+          <Link to="/assistant?task=opportunity_refresh">Pick again with AI</Link>
+          <Link to="/assistant?task=opportunity_profile">Change what I'm looking for</Link>
+        </Menu>
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {progress && progress.status !== "idle" && (
         <div className="small" role="status">
-          <p>{progress.status === "running" ? "Collecting opportunities…" :
+          <p>{progress.status === "running" ? "Checking job sites…" :
             progress.status === "pausing" ? "Pausing…" :
             progress.status === "paused" ? "Paused ·" :
-            progress.status === "completed" ? "Collection complete." :
+            progress.status === "completed" ? "Up to date." :
             progress.message && !collectionFailures.some((failure) => failure.message === progress.message)
               ? progress.message
-              : "Collection finished with errors."}
+              : "Finished, with some problems."}
             {progress.total !== undefined && ` ${progress.checked ?? 0} of ${progress.total} sources checked.`}
-            {!!progress.failed && ` ${progress.failed} failed.`}
+            {!!progress.failed && ` ${progress.failed} couldn't be read.`}
           </p>
           {!!Object.keys(progress.failures ?? {}).length && (
             <details>
-              <summary>Source failures</summary>
+              <summary>Which ones</summary>
               <ul>{Object.entries(progress.failures ?? {}).map(([name, reason]) => <li key={name}>{name}: {words(reason)}</li>)}</ul>
             </details>
           )}
@@ -321,10 +343,9 @@ function OpportunityBoard() {
           retryDisabled={startingCollection || isCollecting(progress)}
           countdownKey={`collection|${failure.reason}|${failure.message}|${failure.retry_after ?? ""}`}
           fillMyselfHref="/opportunities?view=explore"
-          editSourceHref="/workspace#settings"
+          editSourceHref="/settings"
         />
       ))}
-      {finding && <FindPanel />}
       {adding && (
         <AddPosting
           options={options}
@@ -335,14 +356,25 @@ function OpportunityBoard() {
           }}
         />
       )}
-      <OpportunityTabs view={view} counts={counts} />
+      {/* A link to one role opens it among everything saved, whatever its state. */}
+      <OpportunityTabs view={view === "all" ? "active" : view} counts={counts} />
+      {(view === "recommended" || view === "explore") && (
+        <StageSlider
+          onChanged={() => {
+            // The old order is out of date at once, so it doesn't stay up while the new one loads.
+            setPageState(null);
+            go({ item: null, offset: null });
+            reload();
+          }}
+        />
+      )}
       <Notes page={current} summary={collection} view={view} />
       <div className="opps-layout">
         <div className="studio-left card">
           {view === "recommended" && (
             <div className="row home-actions" style={{ marginBottom: 10 }}>
               <label className="small">
-                Freshness{" "}
+                Found{" "}
                 <select
                   value={activeWindow}
                   style={{ width: "auto" }}
@@ -350,7 +382,7 @@ function OpportunityBoard() {
                 >
                   {Object.entries(homeWindows).map(([key, label]) => (
                     <option key={key} value={key}>
-                      {label}
+                      {key === "visit" ? "since my last visit" : `in the last ${label}`}
                     </option>
                   ))}
                 </select>
@@ -366,7 +398,7 @@ function OpportunityBoard() {
             <OpportunityTable items={current.items} selected={open} total={current.total}
               onSelect={(id) => go({ item: id })} />
           )}
-          {current && (
+          {current && current.total > current.items.length && (
             <div className="row small">
               <span className="grow muted">
                 Showing {current.items.length} of {current.total}
@@ -397,7 +429,7 @@ function OpportunityBoard() {
             </>
           )}
         </div>
-        <div className="card">
+        {(selected || !current || current.items.length > 0) && <div className="card">
           {offPageOrMoved && selected ? (
             <DeepLinkDetail
               key={`${selected}:${view}:${activeWindow}`}
@@ -420,12 +452,12 @@ function OpportunityBoard() {
                 key={listedItem.opportunity_id}
                 item={listedItem}
                 onBoard={(id) => {
-                  setParams({ view: "all", item: id });
+                  setParams({ view: "active", item: id });
                   reload();
                 }}
               />
             ) : (
-              <p className="muted">Select a lead. Public source text appears here.</p>
+              <p className="muted">Choose a role to see its details.</p>
             )
           ) : view === "recommended" && listedItem && isRecommended(listedItem) ? (
             listedItem.on_board && options ? (
@@ -465,9 +497,9 @@ function OpportunityBoard() {
               }}
             />
           ) : (
-            <p className="muted">Select an opportunity. Full source text and actions appear here.</p>
+            <p className="muted">Choose a role to see its details.</p>
           )}
-        </div>
+        </div>}
       </div>
     </>
   );
@@ -535,7 +567,7 @@ function DeepLinkDetail({
   const movedNote =
     lookup.location !== view
       ? lookup.location === "explore"
-        ? "Outside this freshness window — available in Explore."
+        ? "Found earlier, so it's in All roles."
         : `Currently in ${lookup.location_label}.`
       : undefined;
   return (
@@ -556,34 +588,13 @@ function DeepLinkDetail({
 
 function Notes({ page, summary, view }: { page: Page | null; summary: CollectionSummary | null; view: string }) {
   const notes: string[] = [];
-  if (view === "explore" && summary) {
-    if (summary.error) notes.push(summary.not_collected ? summary.error : `Explore unavailable: ${summary.error}`);
-    else if (summary.coverage) {
-      const c = summary.coverage;
-      notes.push(
-        `Collection: ${summary.collection_count}; screened: ${c.screened}; plausible: ${c.plausible}; ` +
-          `officially checked (reported): ${c.officially_checked}; awaiting investigation: ${c.awaiting_investigation}. ` +
-          `Unsaved or outdated screening: ${c.unsaved_screening}. Selected for review: ${c.selected_for_review} ` +
-          `(${c.selected_needing_clarification} need clarification). ` +
-          `Opportunity focus: ${summary.opportunity_focus ?? "No stage preference"}. ` +
-          `${summary.cap_exempt_programs ?? 0} preferred early programs retained outside the employer cap. ` +
-          `${summary.hidden_by_cap ?? 0} matching leads hidden by the employer cap; use the filter to show them.`,
-      );
-    } else {
-      notes.push(
-        `Current queue: ${summary.queue_count}; reviews imported: ${summary.reviewed_count}; ` +
-          `no review imported: ${summary.unreviewed_count}. An imported review may predate newer source changes.`,
-      );
-    }
-  }
-  if (view === "recommended" && page && !page.not_collected) {
-    notes.push(
-      "Ranked from collected leads using local fit and any completed AI evaluations. Imported reviews are shown as optional evidence when present.",
-    );
+  if (view === "explore" && summary?.error && !summary.not_collected) notes.push(summary.error);
+  if (view === "explore" && summary?.hidden_by_cap) {
+    notes.push(`${summary.hidden_by_cap.toLocaleString("en-US")} more from companies with many roles; show them under Filters.`);
   }
   if (page?.excluded_by_rules) {
-    const hint = page.personalized ? "; choose All under Personal screening to see them." : ".";
-    notes.push(`${page.excluded_by_rules} left out by rules you confirmed${hint}`);
+    const hint = page.personalized ? "; choose All under Fit to see them." : ".";
+    notes.push(`${page.excluded_by_rules} left out by rules you set${hint}`);
   }
   notes.push(...(page?.availability_notes ?? []));
   return (
@@ -598,15 +609,15 @@ function Notes({ page, summary, view }: { page: Page | null; summary: Collection
 }
 
 function EmptyList({ view, page }: { view: string; page: Page }) {
-  let message = "Try another board view or clear your filters.";
+  let message = "Nothing here.";
   if (view === "recommended") {
     message = page.not_collected
-      ? "No leads collected yet. Use Collect now to gather opportunities."
-      : "No recommended roles in this freshness window. Try a wider window or check Explore.";
+      ? "No roles yet. Press Check for new roles to gather some."
+      : "Nothing new that fits you in this period. Try a longer one, or look in All roles.";
   } else if (view === "explore") {
-    if (page.summary?.not_collected) message = "Explore fills in after the first collection.";
-    else if (page.summary?.error) message = "Explore is unavailable until a valid current export is selected.";
-    else message = "No leads match these filters in the current queue.";
+    if (page.summary?.not_collected) message = "No roles yet. Press Check for new roles; the first check takes about 10 minutes.";
+    else if (page.summary?.error) message = "The list couldn't be read. Check for new roles to rebuild it.";
+    else message = "No roles match.";
   }
   return <p className="empty">{message}</p>;
 }
@@ -629,11 +640,9 @@ function Filters({
   const choices: Record<string, [string, string, string[]]> = {
     availability: ["Availability", "All", options.availability],
     application_status: ["Application status", "All", options.statuses],
-    board_state: ["Board state", "All", options.board_states],
-    route: ["Collector route", "All", options.routes],
+    board_state: ["State", "All", options.board_states],
     engagement_type: ["Type", "All", options.engagement_types],
-    review_status: ["AI review", "All", ["reviewed", "unreviewed"]],
-    screening_state: ["Personal screening", "Suggested", ["all", ...options.screening_states]],
+    screening_state: ["Fit", "Could fit me", ["all", ...options.screening_states]],
     lane: ["Category", "All", options.lanes],
   };
   // A link can change the applied filters while this form stays mounted.
@@ -643,6 +652,8 @@ function Filters({
     setShownApplied(applied);
     setValues(Object.fromEntries(names.map((name) => [name, params.get(name) ?? ""])));
   }
+  const empty = JSON.stringify(names.map(() => ""));
+  const active = names.filter((name) => name !== "search" && params.get(name)).length;
   const set = (name: string, value: string) => setValues({ ...values, [name]: value });
   const given = (next: Record<string, string>) => Object.fromEntries(Object.entries(next).filter(([, value]) => value));
 
@@ -652,15 +663,31 @@ function Filters({
   }
 
   return (
-    <form onSubmit={submit}>
-      <Field label="Search opportunities">
+    <form onSubmit={submit} className="list-filters">
+      <div className="row">
         <input
           type="search"
+          className="grow"
+          aria-label="Search opportunities"
           value={values.search}
-          placeholder={view === "explore" ? "Title, organization, location or keyword" : "Title or organization"}
+          placeholder={view === "explore" ? "Search title, company, place or keyword" : "Search title or company"}
           onChange={(e) => set("search", e.target.value)}
         />
-      </Field>
+        <Button type="submit">Search</Button>
+        {applied !== empty && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setValues(Object.fromEntries(names.map((name) => [name, ""])));
+              onApply({});
+            }}
+          >
+            Clear
+          </Button>
+        )}
+      </div>
+      <details className="small" open={active > 0 || undefined}>
+        <summary>Filters{active > 0 ? ` (${active})` : ""}</summary>
       <div className="filters">
         {names
           .filter((name) => choices[name])
@@ -684,7 +711,7 @@ function Filters({
                 checked={values.uncapped === "true"}
                 onChange={(e) => set("uncapped", e.target.checked ? "true" : "")}
               />{" "}
-              Show beyond employer cap
+              Show every role from each company
             </label>
             <label className="small">
               <input
@@ -692,26 +719,13 @@ function Filters({
                 checked={values.personalized !== "false"}
                 onChange={(e) => set("personalized", e.target.checked ? "" : "false")}
               />{" "}
-              Personalized view
+              Use my preferences
             </label>
           </>
         )}
       </div>
-      <div className="row" style={{ marginBottom: 10 }}>
-        <Button type="submit" size="small">
-          Apply filters
-        </Button>
-        <Button
-          size="small"
-          variant="ghost"
-          onClick={() => {
-            setValues(Object.fromEntries(names.map((name) => [name, ""])));
-            onApply({});
-          }}
-        >
-          Clear
-        </Button>
-      </div>
+      <Button type="submit" size="small">Apply filters</Button>
+      </details>
     </form>
   );
 }

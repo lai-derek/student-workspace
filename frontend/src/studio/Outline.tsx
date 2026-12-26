@@ -1,7 +1,7 @@
 // The editable outline: sections, entries and bullets of one version, in page order.
 import { useState } from "react";
 import { api, type Bullet, type Entry, type Evidence, type ResumeSection, type Version } from "../api";
-import { Badge, Button, Field } from "../kit";
+import { Badge, Button, Field, Menu } from "../kit";
 import { formatted } from "../markup";
 import MarkupEditor from "./MarkupEditor";
 import ProjectEvidence from "./ProjectEvidence";
@@ -24,26 +24,29 @@ function Controls({
   onDown,
   hidden,
   onToggle,
+  name,
   extra,
+  children,
 }: {
   onUp?: () => void;
   onDown?: () => void;
   hidden: boolean;
   onToggle: () => void;
+  name: string;
+  /** Less-used actions, last in the menu. */
   extra?: React.ReactNode;
+  /** The row's main action. */
+  children?: React.ReactNode;
 }) {
   return (
     <span className="controls" onClick={(e) => e.stopPropagation()}>
-      <Button size="small" variant="ghost" onClick={onUp} disabled={!onUp} aria-label="Move up">
-        ↑
-      </Button>
-      <Button size="small" variant="ghost" onClick={onDown} disabled={!onDown} aria-label="Move down">
-        ↓
-      </Button>
-      <Button size="small" variant="ghost" onClick={onToggle} aria-label={hidden ? "Show" : "Hide"}>
-        {hidden ? "Show" : "Hide"}
-      </Button>
-      {extra}
+      {children}
+      <Menu label={`More for ${name}`}>
+        <button type="button" onClick={onUp} disabled={!onUp}>Move up</button>
+        <button type="button" onClick={onDown} disabled={!onDown}>Move down</button>
+        <button type="button" onClick={onToggle}>{hidden ? "Show" : "Hide"}</button>
+        {extra}
+      </Menu>
     </span>
   );
 }
@@ -115,12 +118,12 @@ function SectionBlock(props: Props & { section: ResumeSection; onUp?: () => void
           onDown={props.onDown}
           hidden={section.hidden}
           onToggle={() => run(() => api.hide(version.id, "section", section.id, !section.hidden))}
-          extra={
-            <Button size="small" variant="ghost" onClick={() => setAdding(!adding)}>
-              + Entry
-            </Button>
-          }
-        />
+          name={section.title}
+        >
+          <Button size="small" variant="ghost" onClick={() => setAdding(!adding)}>
+            + Entry
+          </Button>
+        </Controls>
       </div>
       {adding && (
         <EntryForm
@@ -227,27 +230,25 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
           onDown={props.onDown}
           hidden={entry.hidden}
           onToggle={() => run(() => api.hide(version.id, "entry", entry.id, !entry.hidden))}
+          name={entry.title}
           extra={
             <>
-              <Button size="small" variant="ghost" onClick={() => setEditingEntry(entry.id)}>
-                Edit
-              </Button>
-              <Button size="small" variant="ghost" onClick={() => setAdding(true)}>
-                + Bullet
-              </Button>
+              <button type="button" onClick={() => setAdding(true)}>Add a bullet</button>
               {entry.kind === "project" && (
-                <Button size="small" variant="ghost" aria-expanded={evidence} onClick={() => setEvidence(!evidence)}>
-                  GitHub evidence
-                </Button>
+                <button type="button" aria-expanded={evidence} onClick={() => setEvidence(!evidence)}>GitHub evidence</button>
               )}
             </>
           }
-        />
+        >
+          <Button size="small" variant="ghost" onClick={() => setEditingEntry(entry.id)}>
+            Edit
+          </Button>
+        </Controls>
       </div>
       {evidence && <ProjectEvidence projectId={entry.id} />}
       {editingEntry === entry.id && (
         <EntryForm
-          title="Edit entry (changes every resume that uses it)"
+          title="Edit entry (changes every résumé that uses it)"
           entry={entry}
           onCancel={() => setEditingEntry(null)}
           onSave={(fields) => run(() => api.updateEntry(version.id, entry.id, fields)).then(() => setEditingEntry(null))}
@@ -300,7 +301,7 @@ function BulletRow(props: Props & { bullet: Bullet; onUp?: () => void; onDown?: 
           <span className="bullet-text" onDoubleClick={() => setEditing(true)}>
             {bullet.raw_typst ? <code>{bullet.raw_typst}</code> : formatted(bullet.text)}{" "}
             {bullet.override_text && <span className="edited-mark">edited here</span>}
-            {bullet.variants.length > 0 && <Badge tone="neutral">{bullet.variants.length} variants</Badge>}
+            {bullet.variants.length > 0 && <Badge tone="neutral">{bullet.variants.length} {bullet.variants.length === 1 ? "other wording" : "other wordings"}</Badge>}
           </span>
         )}
         {!editing && (
@@ -309,12 +310,13 @@ function BulletRow(props: Props & { bullet: Bullet; onUp?: () => void; onDown?: 
             onDown={props.onDown}
             hidden={bullet.hidden}
             onToggle={() => run(() => api.hide(version.id, "bullet", bullet.id, !bullet.hidden))}
-            extra={
-              <Button size="small" variant="ghost" onClick={() => setEditing(true)}>
-                Edit
-              </Button>
-            }
-          />
+            name="this bullet"
+            extra={<button type="button" className="danger" onClick={() => run(() => api.removeBullet(version.id, bullet.id))}>Remove</button>}
+          >
+            <Button size="small" variant="ghost" onClick={() => setEditing(true)}>
+              Edit
+            </Button>
+          </Controls>
         )}
       </div>
       {isSelected && !editing && <BulletDetails version={version} bullet={bullet} run={run} />}
@@ -338,7 +340,7 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
     <div className="details" onClick={(e) => e.stopPropagation()}>
       {bullet.override_text && (
         <div className="row small" style={{ marginBottom: 8 }}>
-          <span className="grow muted">Edited for this version only. Other resumes keep the library wording.</span>
+          <span className="grow muted">Edited for this version only. Other résumés keep the original wording.</span>
           <Button size="small" onClick={() => run(() => api.saveToLibrary(version.id, bullet.id))}>
             Use everywhere
           </Button>
@@ -347,8 +349,9 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
           </Button>
         </div>
       )}
-      <h3>Variants</h3>
-      {bullet.variants.length === 0 && <p className="muted small">No alternative wordings yet.</p>}
+      <details open={bullet.variants.length > 0 || Boolean(bullet.raw_typst)}>
+      <summary className="small muted">Other wordings and evidence</summary>
+      <h3>Other wordings</h3>
       {bullet.variants.map((variant) => (
         <div className="variant" key={variant.id}>
           <span className="grow">
@@ -382,7 +385,7 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
       </div>
 
       <h3 style={{ marginTop: 12 }}>Evidence</h3>
-      {bullet.evidence.length === 0 && <p className="muted small">No evidence linked.</p>}
+      {bullet.evidence.length === 0 && null}
       {bullet.evidence.map((note) => (
         <div key={note.id} className="small" style={{ marginBottom: 6 }}>
           <strong>{note.title}</strong>{" "}
@@ -415,10 +418,6 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
         <Button size="small" variant="ghost" onClick={() => setShowRaw(!showRaw)}>
           {showRaw ? "Hide advanced" : "Advanced: raw Typst"}
         </Button>
-        <span className="grow" />
-        <Button size="small" variant="danger" onClick={() => run(() => api.removeBullet(version.id, bullet.id))}>
-          Remove from this version
-        </Button>
       </div>
       {showRaw && (
         <div>
@@ -430,6 +429,7 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
           </Button>
         </div>
       )}
+      </details>
     </div>
   );
 }

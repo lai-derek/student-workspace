@@ -259,6 +259,8 @@ export interface ChatChange {
    */
   before: string | boolean | null;
   after: string | boolean | number | null;
+  /** What an edit other than wording changed, in words. */
+  detail?: string | null;
   why: string;
   sources: string[];
   status: "applied" | "undone" | "changed" | "not_applied";
@@ -409,7 +411,7 @@ const FAILURE_DEFAULTS: Record<string, { message: string; actions: FailureAction
     actions: ["continue", "fill_myself"],
   },
   call_limit: {
-    message: "The scout used its AI calls on this application. Select Continue to allow more.",
+    message: "The app used its AI calls on this application. Select Continue to allow more.",
     actions: ["continue", "fill_myself"],
   },
 };
@@ -453,7 +455,7 @@ export function normalizeFailure(raw: unknown): Failure | null {
   };
 }
 
-/** What the scout mapped of an application's form: its steps and fields in plain terms. */
+/** What the app read of an application's form: its steps and fields in plain terms. */
 export interface FormMapField {
   label: string;
   /** "checkbox_group" for a "select all that apply" question, with the form's own options. */
@@ -587,6 +589,7 @@ export interface PreparationJob {
   steps: PreparationStep[];
   blockers: PreparationBlocker[];
   questions: PreparationBlocker[];
+  missing_files?: string[];
   suggestions?: PreparationSuggestion[];
   links: PreparationLinks;
 }
@@ -602,6 +605,8 @@ export interface PreparationSummary {
   status: PreparationStatus;
   progress: { done: number; total: number };
   questions: number;
+  /** Required uploads that still have no file. */
+  files?: number;
   updated_at: string;
 }
 
@@ -616,6 +621,8 @@ export interface DraftingFieldOption {
 }
 
 export interface DraftingFormField {
+  /** The upload the résumé goes to. */
+  resume_upload?: boolean;
   id: string;
   identity?: string;
   descriptor?: string;
@@ -686,6 +693,8 @@ export interface DraftingRecoveryItem {
   label: string;
   kind: string;
   value: string;
+  /** The words of a chosen option, when the value is the site's own ID. */
+  shown?: string;
   reason: string;
   target_field_id: string | null;
   target_identity?: string | null;
@@ -704,7 +713,13 @@ export interface DraftingView {
   resume_versions?: { version_id: string; label: string }[];
   recovery?: DraftingRecoveryItem[];
   /** Questions that ask for a reusable profile fact (field id → fact key). */
+  /** Answers Profile holds for questions nobody has answered or cleared. */
+  known_answers?: Record<string, string>;
   reusable_keys?: Record<string, string>;
+  /** What each saved detail puts in its field (field id → text). */
+  private_values?: Record<string, string>;
+  /** Fields asking for a detail that isn't saved in Profile. */
+  unsaved_details?: string[];
 }
 
 /** The one readiness result the page's counts, links and final check share (F4). */
@@ -1125,6 +1140,7 @@ export const api = {
   setHeader: (id: string, header: { name: string; contact: Contact[] }) => request<Version>("POST", v(id, "/header"), header),
   setSkills: (id: string, skills: SkillLine[]) => request<Version>("POST", v(id, "/skills"), skills),
   setPosting: (id: string, text: string) => request<Version>("POST", v(id, "/posting"), { text }),
+  renameVersion: (id: string, text: string) => request<Version>("POST", v(id, "/rename"), { text }),
   setPinned: (id: string, pinned: boolean) => request<Version>("POST", v(id, "/pin"), { pinned }),
   newVersion: (id: string) => request<Version>("POST", v(id, "/new-version")),
   deleteVersion: (id: string, confirmed: boolean) => request<Version>("POST", v(id, "/delete"), { confirmed }),

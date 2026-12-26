@@ -154,3 +154,196 @@ def test_model_text_keeps_record_ids_whose_digits_look_like_a_phone_number():
     ids = "sec_1135237978b3 bul_ab4567890123 ent_4567890123ab"
     assert clean_text(ids) == ids
     assert clean_text("Call 4567890123 or +1 456.789.0123.") == "Call {{phone}} or {{phone}}."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Citizenship: SECRET",
+        "- Citizenship: SECRET",
+        "* Date of birth: SECRET",
+        "1. Home address: SECRET",
+        "> Phone: SECRET",
+        "## Visa status: SECRET",
+        "- [x] Work authorization: SECRET",
+        "**Citizenship:** SECRET",
+        "- **Student ID**: SECRET",
+        "- `GPA` (unweighted): SECRET",
+        "| Citizenship | SECRET |",
+        "| **Disability** | SECRET |",
+    ],
+)
+def test_a_labeled_private_value_is_hidden_however_the_notes_are_written(line):
+    cleaned = clean_text(f"Before\n{line}\nAfter")
+    assert "SECRET" not in cleaned and "{{private_value}}" in cleaned
+    assert cleaned.startswith("Before\n") and cleaned.endswith("\nAfter")
+    assert clean_text(cleaned) == cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GPA of 3.72",
+        "GPA is 3.72",
+        "a **GPA** 3.72",
+        "a **GPA** (major): 3.72",
+        "3.72/4.0 GPA",
+        "3.72 cumulative GPA",
+    ],
+)
+def test_a_gpa_in_a_sentence_is_hidden(text):
+    cleaned = clean_text(f"Graduated with {text}.")
+    assert "3.72" not in cleaned and "{{gpa}}" in cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Built a health app: 3 releases",
+        "- Healthy habits: walking",
+        "Phone screens are 30 minutes",
+        "| GPA | Citizenship |".replace("GPA | Citizenship", "Term | Course"),
+        "Addressed 4 bugs: all fixed",
+        "- Medical devices team, 12 people",
+        "| Citizenship |",
+    ],
+)
+def test_ordinary_text_is_left_alone(text):
+    assert clean_text(text) == text
+
+
+def test_no_ai_run_starts_while_the_saved_details_cannot_be_opened(tmp_path):
+    from student_workspace.agent import runs
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+
+    personal_details.save(root, "citizenship", {"revision": None, "value": "Freedonia", "may_include": False})
+    personal_details._path(root).write_bytes(b"sealed on another computer")
+    before = set(runs.ACTIVE)
+    with pytest.raises(WorkspaceStateError, match="Re-enter"):
+        runs.Run(root, "assistant", "api_key", "model")
+    assert before == runs.ACTIVE
+    personal_details._path(root).unlink()
+    runs.Run(root, "assistant", "api_key", "model").finish()
+
+
+def test_a_damaged_ai_run_is_listed_and_does_not_hide_the_others(tmp_path):
+    from student_workspace.agent import runs
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+
+    good = runs.Run(root, "assistant", "api_key", "model")
+    good.finish()
+    for number, content in enumerate(("{", "{}", '{"id": "x"}')):
+        runs._run_path(root, f"airun_{number:016x}").write_text(content, encoding="utf-8")
+    listed = {row["id"]: row["status"] for row in runs.recent(root)}
+    assert listed.pop(good.data["id"]) == "completed"
+    assert set(listed.values()) == {"unreadable"} and len(listed) == 3
+
+
+# ---------- saved details answer forms without being asked for again ----------
+
+
+def _question(label, options=(), role=""):
+    return {
+        "label": label,
+        "question": label,
+        "kind": "text",
+        "role": role,
+        "options": [{"label": text, "value": text, "disabled": False} for text in options],
+        "multiple": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "key, value, label, options, expected",
+    [
+        (
+            "work_authorization",
+            "ANY_EMPLOYER",
+            "Are you authorized to work in the U.S.?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        ("work_authorization", "NOT_AUTHORIZED", "Are you legally authorized to work?", ("Yes", "No"), "No"),
+        (
+            "sponsorship",
+            "NEVER_SPONSORED",
+            "Will you now or in the future require sponsorship?",
+            ("Yes", "No"),
+            "No",
+        ),
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you now or in the future require sponsorship?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        # A program named as an example changes nothing about needing a sponsor.
+        (
+            "sponsorship",
+            "NEVER_SPONSORED",
+            "Will you require sponsorship for employment now or in the future (e.g, H1B visa)?",
+            ("Yes", "No"),
+            "No",
+        ),
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you now or in the future require sponsorship for employment visa status (e.g. H-1B)?",
+            ("Yes", "No"),
+            "Yes",
+        ),
+        # Not certain, so the student answers.
+        (
+            "sponsorship",
+            "SPONSORED_LATER",
+            "Will you require sponsorship in the future, including OPT or CPT?",
+            ("Yes", "No"),
+            None,
+        ),
+        ("sponsorship", "NEVER_SPONSORED", "Are you on an H-1B visa?", ("Yes", "No"), None),
+        ("sponsorship", "SPONSORED_LATER", "Do you require sponsorship?", ("Yes", "No"), None),
+        ("sponsorship", "NEVER_SPONSORED", "Can you work without sponsorship?", ("Yes", "No"), None),
+        (
+            "work_authorization",
+            "WITH_VISA",
+            "Work authorization under CPT is limited. Are you authorized?",
+            ("Yes", "No"),
+            None,
+        ),
+        ("work_authorization", "ANY_EMPLOYER", "Work authorization", ("Citizen", "Visa"), None),
+    ],
+)
+def test_a_saved_work_status_answers_only_plain_questions(key, value, label, options, expected):
+    from student_workspace import drafting
+
+    field = _question(label, options)
+    assert drafting.private_answer(field, key, getattr(personal_details, value)) == expected
+
+
+def test_a_saved_detail_in_the_students_words_goes_in_a_text_field():
+    from student_workspace import drafting
+
+    assert drafting.private_answer(_question("Phone"), "phone", "310 555 0100") == "310 555 0100"
+    assert drafting.expand("{{phone}}", {"phone": "310 555 0100"}, _question("Phone")) == "310 555 0100"
+
+
+@pytest.mark.parametrize(
+    "label, options, expected",
+    [
+        ("GPA (Undergraduate)*", ("4.00", "3.90", "3.85"), "3.90"),
+        ("GPA (Undergraduate)*", ("3.5 or above", "Below 3.5"), None),
+        ("GPA (Graduate)*", ("4.00", "3.90"), None),
+        ("GPA (Doctorate)", (), None),
+        ("High school GPA", (), None),
+        ("Cumulative GPA", (), "3.9"),
+    ],
+)
+def test_the_saved_gpa_answers_only_its_own_program(label, options, expected):
+    from student_workspace import drafting
+
+    assert drafting.private_answer(_question(label, options), "gpa", "3.9") == expected

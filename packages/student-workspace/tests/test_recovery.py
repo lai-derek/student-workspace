@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 import zipfile
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -910,3 +910,69 @@ def test_restore_keeps_only_the_newest_pre_restore_copies_in_the_backups_folder(
     for _round in range(KEEP_PRE_RESTORE + 1):
         restore_workspace_backup(root, outside)
     assert len(list(elsewhere.glob("pre-restore-*.zip"))) == KEEP_PRE_RESTORE + 1  # not the app's folder
+
+
+@contextmanager
+def locked(path: Path):
+    """Hold a file the way a Windows program that shares nothing does."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    handle = kernel.CreateFileW(str(path), 0xC0000000, 0, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def test_a_damaged_database_is_backed_up_as_it_is(tmp_path):
+    root = make_workspace(tmp_path)
+    damaged = recovery.SQLITE_HEADER + b"\x00" * 50
+    (root / "inbox").mkdir(exist_ok=True)
+    (root / "inbox" / "old.db").write_bytes(damaged)
+    archive = tmp_path / "backup.zip"
+    assert backup_workspace(root, archive, kind="full").skipped_unreadable == ()
+    (root / "inbox" / "old.db").unlink()
+    restore_workspace_backup(root, archive)
+    assert (root / "inbox" / "old.db").read_bytes() == damaged
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file locks")
+def test_a_locked_file_is_named_left_out_and_never_removed_or_replaced(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(recovery, "LOCKED_FILE_TRIES", 2)
+    root = make_workspace(tmp_path)
+    (root / "inbox").mkdir(exist_ok=True)
+    held, other = root / "inbox" / "notes.docx", root / "inbox" / "other.md"
+    held.write_text("mine", encoding="utf-8")
+    other.write_text("before", encoding="utf-8")
+    whole = tmp_path / "whole.zip"
+    backup_workspace(root, whole, kind="full")
+    partial = tmp_path / "partial.zip"
+    with locked(held):
+        assert main(["backup", str(root), str(partial), "--kind", "full"]) == 0
+        assert "inbox/notes.docx" in capsys.readouterr().err
+        # Restoring would replace a file that couldn't be saved first, so nothing is restored.
+        other.write_text("after", encoding="utf-8")
+        with pytest.raises(WorkspaceStateError, match="inbox/notes.docx.*Nothing was restored"):
+            restore_workspace_backup(root, whole)
+        assert other.read_text(encoding="utf-8") == "after"
+    # The rollback step removes what is new since the backup, not what the backup had to leave out.
+    (root / "inbox" / "new.md").write_text("new", encoding="utf-8")
+    assert recovery.remove_files_not_in_backup(root, partial) == ["inbox/new.md"]
+    assert held.read_text(encoding="utf-8") == "mine"
+    restore_workspace_backup(root, whole)
+    assert other.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file locks")
+def test_a_locked_app_record_stops_the_backup_and_is_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(recovery, "LOCKED_FILE_TRIES", 2)
+    root = make_workspace(tmp_path)
+    record = root / ".student-workspace" / "board.json"
+    record.write_text("{}", encoding="utf-8")
+    with locked(record), pytest.raises(WorkspaceStateError, match="board.json is in use"):
+        backup_workspace(root, tmp_path / "backup.zip", kind="full")
+    assert not (tmp_path / "backup.zip").exists()

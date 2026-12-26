@@ -112,13 +112,18 @@ def _text(value: Any, label: str, *, limit: int = 300, multiline: bool = False) 
     return value
 
 
+_OLD_GREENHOUSE = re.compile(r"^https?://boards\.greenhouse\.io/(?=[\w-]+/jobs/\d+)", re.I)
+
+
 def _link(value: Any) -> str | None:
     if value in (None, ""):
         return None
     value = _text(value, "link", limit=2000)
     if not valid_url(value):
         raise ApplicationError("link must start with http:// or https://")
-    return value
+    # Greenhouse moved its postings here and redirects the old address, which the form reader and
+    # sender (they follow no redirects) can't open.
+    return _OLD_GREENHOUSE.sub("https://job-boards.greenhouse.io/", value)
 
 
 def _day(value: Any, label: str) -> str:
@@ -309,6 +314,37 @@ def _title_from_link(link: str) -> str:
         if label:
             return f"{label} ({host})"[:300]
     return host[:300]
+
+
+def _name_from_posting(record: dict[str, Any]) -> None:
+    """Replace a title made from the link with the role's own, once its posting is known."""
+    link = record["link"]
+    if not link or not record["posting"]:
+        return
+    heading = record["posting"]["text"].strip().splitlines()[0].strip()
+    if not 5 <= len(heading) <= 150 or len(heading.split()) < 2:
+        return  # Not a role's name: a menu word, or the whole description on one line.
+    made = _title_from_link(link)
+    place = made.rsplit(" (", 1)[0]
+    if record["title"] not in (made, f"{heading} ({place})"):
+        return  # The student's own title, or one already named.
+    # The link squashes the employer's name; the posting usually writes it out ("Acme Robotics").
+    letters = re.findall(r"[a-z0-9]", place.casefold())
+    if len(letters) >= 4:
+        spelled = re.findall(rf"\b{r'[ .&-]*'.join(letters)}\b", record["posting"]["text"], re.I)
+        place = next((name for name in spelled if name != name.lower()), place)
+    record["title"] = heading if place.casefold() in heading.casefold() else f"{heading} ({place})"
+
+
+def name_from_postings(root: Path) -> None:
+    """Name the applications whose title still has something made from their link."""
+    for row in list_applications(root)["applications"]:
+        if not row["posting"] or not row["link"]:
+            continue
+        record = read_record(root, root / row["path"])
+        _name_from_posting(record)
+        if record["title"] != row["title"]:
+            _update(root, row["application_id"], _name_from_posting)
 
 
 def _numbered(root: Path, folder: str) -> str:
@@ -792,6 +828,7 @@ def set_posting(
             return
         previous = record["posting"] or {}
         record["posting"] = _posting(text, kind, source_sha256=previous.get("source_sha256"))
+        _name_from_posting(record)
 
     saved = _update(root, application_id, change, guard=guard)
     posting_obj = saved.get("posting") or {}
@@ -833,6 +870,7 @@ def set_scouted(
             record["posting"] = _posting(
                 posting[:MAX_POSTING], "full", source_sha256=(current or {}).get("source_sha256")
             )
+            _name_from_posting(record)
             saved["posting"] = True
         if deadline and record.get("deadline") is None:
             record["deadline"] = validate_deadline({**deadline, "source": "stated"})
@@ -997,10 +1035,12 @@ def forget_preview(root: Path, application_id: str) -> dict[str, Any]:
         for path in folder.rglob("*")
         if path.is_file() or path.is_symlink()
     )
+    # Found by its record file, so a damaged application is as safe here as a readable one.
     nested = [
-        item["path"]
-        for item in list_applications(root)["applications"]
-        if item["path"].startswith(application["path"] + "/")
+        relative
+        for inner, error in _record_paths(root)
+        if error is None
+        and (relative := inner.relative_to(root).as_posix()).startswith(application["path"] + "/")
     ]
     if nested:
         raise ApplicationError(

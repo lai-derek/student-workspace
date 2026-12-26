@@ -93,7 +93,7 @@ it("shows matches with why and experience, then also worth a look, with everythi
   const matches = await showRun(aiReview);
   expect(within(matches).getByText("Hardware Engineering Intern")).toBeTruthy();
   expect(within(matches).getByText("Hands-on analog circuits work in El Segundo.")).toBeTruthy();
-  expect(within(matches).getByText("Uses: Bench Synth")).toBeTruthy();
+  expect(within(matches).getByText("Fits Bench Synth")).toBeTruthy();
   expect(within(matches).queryByText("GTM Engineer, New Grad")).toBeNull();
   const also = screen.getByRole("list", { name: "Also worth a look" });
   expect(within(also).getByText("Outside LA, but strong hardware fit")).toBeTruthy();

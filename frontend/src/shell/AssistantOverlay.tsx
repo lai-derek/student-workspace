@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
+import { newChat } from "../conversation";
 import ConversationView from "./ConversationView";
 import { setPreferences, usePreferences } from "./prefs";
 
@@ -61,7 +63,7 @@ export default function AssistantOverlay({ onClose }: { onClose: () => void }) {
         height: minimized ? "auto" : box.height, resize: minimized ? "none" : "both", minHeight: minimized ? 0 : undefined }}>
       <header
         onPointerDown={(event) => {
-          if ((event.target as HTMLElement).closest("button")) return;
+          if ((event.target as HTMLElement).closest("button, a")) return;
           drag.current = { dx: event.clientX - box.x, dy: event.clientY - box.y };
           (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
         }}
@@ -72,11 +74,13 @@ export default function AssistantOverlay({ onClose }: { onClose: () => void }) {
         onPointerUp={() => { if (drag.current) { drag.current = null; save(box); } }}
       >
         <h2>Assistant</h2>
+        <button type="button" className="chat-tool" onClick={newChat}>New chat</button>
+        <Link className="small" to="/assistant">Open</Link>
         <button type="button" className="icon-btn" aria-label={minimized ? "Expand Assistant" : "Minimize Assistant"}
           onClick={() => { setMinimized(!minimized); save(box, !minimized); }}>{minimized ? "▢" : "–"}</button>
         <button type="button" className="icon-btn" aria-label="Close Assistant" onClick={onClose}>×</button>
       </header>
-      {!minimized && <ConversationView compact />}
+      {!minimized && <ConversationView />}
     </div>
   );
 }

@@ -16,6 +16,7 @@ from .. import (
     application_files,
     diagnostics,
     document_review,
+    drafting,
     guided_practice,
     interview_prep,
     practice_notes,
@@ -292,6 +293,8 @@ def applications_router(root: Path) -> APIRouter:
     def resume(application_id: str, body: ResumeBody) -> dict[str, Any]:
         with Studio(root) as studio:
             usage.use_version(studio, application_id, body.version_id)
+        if body.version_id:
+            drafting.follow_resume(root, application_id, body.version_id)
         return full(application_id)
 
     @router.post("/{application_id}/archive")
@@ -372,6 +375,7 @@ def applications_router(root: Path) -> APIRouter:
     async def guided_step(
         application_id: str, submission_id: str, request: Request
     ) -> guided_practice.PracticeQuestion | guided_practice.PracticeDebrief:
+        """Take the next guided practice turn. This is done on the interview preparation page."""
         error = "This practice turn is invalid or too long."
         body = await _practice_body(request, guided_practice.MAX_REQUEST_BYTES, error)
         try:
@@ -388,6 +392,7 @@ def applications_router(root: Path) -> APIRouter:
 
     @router.post("/{application_id}/interview-prep/{submission_id}/notes")
     async def save_note(application_id: str, submission_id: str, request: Request) -> dict[str, bool]:
+        """Save, edit or delete a practice note. This is done on the interview preparation page."""
         error = "Use a short practice note about your work and leave out sensitive details."
         body = await _practice_body(request, practice_notes.MAX_REQUEST_BYTES, error)
         try:

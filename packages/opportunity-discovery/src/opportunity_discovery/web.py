@@ -41,7 +41,7 @@ from .extraction import reliable_pay, work_summary
 from .handoff import opportunity_item, request_for_opportunity, requests_for_opportunity
 from .home import dashboard, mark_visit
 from .home_settings import HomeSettings, Window, save_settings, settings
-from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists
+from .screening import LANES, STATES, load_profile, screen_candidate, screening_profile_exists, set_stage
 from .tool_setup import daily_collection_status, set_daily_collection
 
 INTERFACE_VERSION = 1
@@ -65,6 +65,10 @@ class RequestBody(BaseModel):
 
 class VisitBody(BaseModel):
     as_of: str
+
+
+class StageBody(BaseModel):
+    stage: str | None
 
 
 class DailyBody(BaseModel):
@@ -167,7 +171,6 @@ def _explore_state_stamp(root: Path, manifest_path: Path) -> tuple[Any, ...]:
         _file_stamp(manifest_path.parent / "candidates.jsonl"),
         _file_stamp(manifest_path.parent / "review_queue.jsonl"),
         _file_stamp(state_dir / "screening-profile.json"),
-        _file_stamp(state_dir / "screening.json"),
         _file_stamp(state_dir / "board.json"),
         rules_stamp,
         tools_stamp,
@@ -317,8 +320,16 @@ def router(root: Path) -> APIRouter:
         )
 
     def cached_recommendations(window: Window | None) -> dict[str, Any]:
+        page = recommendations_for(_effective_window(root, window))
+        if window is None:
+            for wider in home_module.WIDER:
+                if page["total"] >= home_module.FEW or page["not_collected"] or page["errors"]:
+                    break
+                page = recommendations_for(wider)
+        return page
+
+    def recommendations_for(resolved: Window | None) -> dict[str, Any]:
         manifest_path = default_manifest_path(root)
-        resolved = _effective_window(root, window)
         stamp = _recommendations_state_stamp(root, manifest_path)
         key = (resolved, stamp)
         return _cached_call(
@@ -350,6 +361,15 @@ def router(root: Path) -> APIRouter:
         item.update(load_availability(root).apply(snapshot or {}))
         item["added_text"] = adding.added_text(root, item)
         return item
+
+    @api.get("/stage")
+    def stage() -> dict[str, Any]:
+        profile = load_profile(root) if screening_profile_exists(root) else {}
+        return {"stage": profile.get("opportunity_focus")}
+
+    @api.post("/stage")
+    def change_stage(body: StageBody) -> dict[str, Any]:
+        return set_stage(root, body.stage)
 
     @api.get("/options")
     def options() -> dict[str, Any]:

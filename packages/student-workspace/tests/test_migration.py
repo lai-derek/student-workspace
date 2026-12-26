@@ -259,7 +259,6 @@ def test_an_upgrade_from_0_9_2_unregisters_courses_and_keeps_its_records(tmp_pat
         "applications",
         "resumes",
         "opportunities",
-        "workspace",
     ]
     assert client.get(f"/api/tools/{COURSES}/ping").status_code == 404
 

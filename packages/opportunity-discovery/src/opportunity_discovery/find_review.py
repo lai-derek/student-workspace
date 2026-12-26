@@ -21,8 +21,10 @@ Which roles reach the AI, in two passes: the AI first skims short entries (title
 place, age, type) for up to `SKIM` roles and chooses up to `READ` to read in full; the review
 then reads those. Ids it didn't see are ignored, and unused places go to the top of the order.
 A reviewer without the skim step, or a skim that fails, falls back to one pass over the top of
-the order (fit and recency), with about ten places kept for exploration results and roles
-without a keyword match, and a mix of sources.
+the order, with about ten places kept for exploration results and roles without a keyword match,
+and a mix of sources. The order puts roles that agree with the request first and roles of another
+type (a senior role for an internship request) last, and the same role listed twice is read once.
+Unused places never go to a role of another type.
 
 Companies worth emailing: companies that list no matching role reach the review apart from the
 roles, and it may name up to three that fit the request, each with why. They're never openings.
@@ -38,16 +40,19 @@ look". When the AI recommends nothing, those matches are shown under a line that
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from .find_facts import TYPE_LABELS, WANTED_TYPES, disagreements, nearby
 from .finder import Filters
 
-POOL = 40
+POOL = 60
 # Two-pass review: short entries the AI skims, and how many full postings it then reads.
 SKIM = 300
-READ = 30
+READ = 60
 COMPANIES = 10
 EMAIL_PICKS = 3
 # Places in the pool kept for exploration results and roles without a keyword match.
@@ -63,11 +68,11 @@ UNAVAILABLE_LINE = (
 )
 STATUS_LINES = {
     "disconnected": NO_AI_LINE,
-    "off": "AI review is off in Workspace → Settings, so these are the results that agree with every "
+    "off": "AI review is off in Settings, so these are the results that agree with every "
     "part of your description.",
     "limit": "AI isn't available right now because today's AI limit is used up, so AI features won't work: "
     "there's no AI review and no “Also worth a look”. These matches agree with every part of your "
-    "description. The limit is in Workspace → Settings.",
+    "description. The limit is in Settings.",
     "failed": UNAVAILABLE_LINE,
 }
 
@@ -199,21 +204,54 @@ def skim_entries(roles: list[dict[str, Any]]) -> list[list[Any]]:
     ]
 
 
+def reading_order(roles: list[dict[str, Any]], filters: Filters | None) -> list[dict[str, Any]]:
+    """The roles in the order they should reach the AI, each listed once.
+
+    Fit and recency alone let hundreds of senior roles that share a keyword crowd out internships,
+    so roles that agree with more of the request go first and roles of another type go last.
+    """
+    if filters is not None:
+        roles = sorted(
+            roles,
+            key=lambda result: (_type_conflict(result, filters), len(result.get("disagrees") or [])),
+        )
+    kept: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for result in roles:
+        title = " ".join(re.findall(r"[a-z0-9]+", str(result.get("title") or "").lower()))
+        # "Apex Technology, Inc." and "Apex Technology Inc" are one employer.
+        employer = re.sub(
+            r"\b(?:inc|llc|ltd|corp|co)\b|[^a-z0-9]", "", str(result.get("employer") or "").lower()
+        )
+        place = str((result.get("facts") or {}).get("metro") or (result.get("facts") or {}).get("location"))
+        key = (f"{title}|{place}", employer or result["id"])
+        if key not in seen:
+            seen.add(key)
+            kept.append(result)
+    return kept
+
+
 def chosen_to_read(
-    answer: dict[str, Any], listed: list[dict[str, Any]], size: int = READ
+    answer: dict[str, Any],
+    listed: list[dict[str, Any]],
+    size: int = READ,
+    *,
+    filters: Filters | None = None,
+    first: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The roles the skim chose, in its order, only from what it was shown; unused places go to
-    the top of the order."""
+    the top of the order, never to a role of another type. `first` names roles read whatever the
+    skim chose, such as those a follow-up's answer named."""
     by_id = {result["id"]: result for result in listed}
     picked: list[dict[str, Any]] = []
-    for identifier in answer.get("read") or []:
+    for identifier in [*(first or []), *(answer.get("read") or [])]:
         result = by_id.pop(str(identifier), None)
         if result is not None and len(picked) < size:
             picked.append(result)
     for result in listed:
         if len(picked) >= size:
             break
-        if result["id"] in by_id:
+        if result["id"] in by_id and not (filters is not None and _type_conflict(result, filters)):
             picked.append(result)
             by_id.pop(result["id"])
     return picked
@@ -380,14 +418,16 @@ def without_ai(candidates: list[dict[str, Any]], filters: Filters, status: str) 
     }
 
 
-def select_pool(candidates: list[dict[str, Any]], size: int = POOL) -> list[dict[str, Any]]:
+def select_pool(
+    candidates: list[dict[str, Any]], size: int = POOL, filters: Filters | None = None
+) -> list[dict[str, Any]]:
     """The roles the AI reads: the top of the order, with places kept for the rest.
 
     About `RESERVED` places go to exploration results and roles without a keyword match, when
     there are any, so they can reach the AI; the others take turns by source (collected, added,
     web), each in order, so one source can't fill the pool. Unused reserved places go back.
     """
-    roles = [result for result in candidates if result.get("kind") == "role"]
+    roles = reading_order([result for result in candidates if result.get("kind") == "role"], filters)
     if len(roles) <= size:
         return roles
     other = [
@@ -426,11 +466,14 @@ def review(
     *,
     follow_ups: list[str] | None = None,
     recent_choices: str | None = None,
+    first: list[str] | None = None,
+    check: Callable[[list[dict[str, Any]]], object] | None = None,
 ) -> dict[str, Any]:
     """The AI review: a skim of short entries, then one full read checked against the four rules.
 
     A second full read is made only when the answer is unreadable or nothing valid is left of a
-    non-empty answer. If that call fails, the first answer's valid picks stay.
+    non-empty answer. If that call fails, the first answer's valid picks stay. `check` completes
+    the facts of the roles about to be read, such as when they were posted.
     """
     calls = 0
     tokens = {"input": 0, "output": 0}
@@ -439,7 +482,9 @@ def review(
     skimmer = getattr(reviewer, "skim", None)
     pool: list[dict[str, Any]] | None = None
     if callable(skimmer) and len(roles) > READ:
-        listed = select_pool(candidates, SKIM)
+        listed = select_pool(candidates, SKIM, filters)
+        shown = {result["id"] for result in listed}
+        listed += [result for result in roles if result["id"] in set(first or []) - shown]
         calls += 1
         try:
             answer, called = skimmer(
@@ -456,7 +501,7 @@ def review(
         else:
             tokens["input"] += called.get("input_tokens") or 0
             tokens["output"] += called.get("output_tokens") or 0
-            pool = chosen_to_read(answer, listed)
+            pool = chosen_to_read(answer, listed, filters=filters, first=first)
             passes.append(
                 {
                     "pass": "skim",
@@ -468,7 +513,10 @@ def review(
                 }
             )
     if pool is None:
-        pool = select_pool(candidates)
+        pool = select_pool(candidates, filters=filters)
+    if check is not None:
+        with suppress(Exception):  # what isn't known stays unknown
+            check(pool)
     companies = email_candidates(candidates)
     payload = evidence(
         pool,

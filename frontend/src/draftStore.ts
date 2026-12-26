@@ -17,7 +17,6 @@ export interface AppPageDraft {
   manageOpportunity?: string;
   statusNote?: string;
   saveError?: string | null;
-  lastStep?: { label: string; to: string };
 }
 
 export interface DraftEditMeta {

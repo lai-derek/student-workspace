@@ -34,8 +34,8 @@ const NOTE_LABELS: Record<string, string> = {
 export function BulletEvidenceList({ rows }: { rows: BulletEvidence[] }) {
   if (rows.length === 0) return null;
   return (
-    <section aria-label="Evidence behind the bullets">
-      <p><strong>Evidence behind the bullets</strong></p>
+    <details className="small">
+      <summary>Evidence behind the bullets</summary>
       <p className="muted small">
         Cited means the draft named the claim; inferred means the bullet shares a figure with it but didn't name it. Your
         private notes appear here only, on this device.
@@ -80,7 +80,7 @@ export function BulletEvidenceList({ rows }: { rows: BulletEvidence[] }) {
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   );
 }
 
@@ -139,32 +139,31 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
   const canSave = Boolean(proposal?.preview && view?.binding && errors.length === 0);
 
   return (
-    <Section id="tailoring" title="Tailor résumé" note={proposal?.saved ? "Saved as a new version" : undefined} done={!proposal || Boolean(proposal.saved)}>
+    <Section id="tailoring" title="Tailor a résumé" note={proposal && !proposal.saved ? "A proposal is waiting" : undefined} done={!proposal || Boolean(proposal.saved)}>
       <ErrorNote error={error} />
       {view?.starting_points?.length ? (
         <>
-          <Field label="Pinned starting point">
+          <Field label="Start from">
             <select value={starter} onChange={(event) => setStarter(event.target.value)}>
-              <option value="">Suggest a starting point</option>
+              <option value="">Let AI choose</option>
               {view.starting_points.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </Field>
           <Button disabled={!model || busy} onClick={() => void perform(async () => {
             setPreview(false);
             return request<TailoringView>("POST", endpoint, { starting_point: starter || null });
-          })}>{busy ? "Working…" : "Build résumé proposal"}</Button>
+          })}>{busy ? "Working…" : "Tailor with AI"}</Button>
         </>
       ) : (
         <p>
-          Choose a pinned starting point in{" "}
-          <Link to={applicationId ? resumePickerHref(applicationId) : "/resumes"}>Resumes</Link>.
+          <Link to={applicationId ? resumePickerHref(applicationId) : "/resumes"}>Choose a résumé</Link> to start from.
         </p>
       )}
       {proposal && (
         <>
-          <p>Starting point {view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? proposal.starting_point}</p>
-          <p>{proposal.stop}. Reader rounds {proposal.reader_rounds}.</p>
-          <p>Pages {proposal.checks.pages}. Posting terms covered {proposal.checks.coverage.covered}. Missing {proposal.checks.coverage.missing}.</p>
+          <p className="small muted">Started from {view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? "a pinned résumé"}
+            {" · "}{proposal.checks.pages} {proposal.checks.pages === 1 ? "page" : "pages"}
+            {" · "}{proposal.checks.coverage.covered} of {proposal.checks.coverage.covered + proposal.checks.coverage.missing} posting terms</p>
           {highlights.length > 0 && (
             <section aria-label="Key changes">
               <p><strong>Key changes</strong></p>
@@ -177,19 +176,6 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
               <ul>{errors.map((item, index) => <li key={index}>{item}</li>)}</ul>
             </section>
           )}
-          {warnings.length > 0 && (
-            <section aria-label="Advisory warnings">
-              <p>
-                <Badge tone="warning">Advisory</Badge>{" "}
-                <strong>{errors.length > 0 ? "Warnings" : "Warnings (save still allowed)"}</strong>
-              </p>
-              <ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>
-            </section>
-          )}
-          {findings.map((finding, index) => (
-            <section key={finding.id || index}><p><strong>{finding.reader} reader</strong></p>
-              <blockquote>{finding.quote}</blockquote><p>{finding.comment}</p></section>
-          ))}
           <BulletEvidenceList rows={view?.bullet_evidence ?? []} />
           {questions.length > 0 && (
             <section aria-label="Open questions">
@@ -209,7 +195,20 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
                 onSaved?.();
                 return request<TailoringView>("GET", endpoint);
               });
-            }}>Save structure as a new version</Button>
+            }}>Save as a new version</Button>
+          )}
+          {/* None of this blocks saving, so it stays folded. */}
+          {warnings.length + findings.length > 0 && (
+            <details className="small">
+              <summary>Review comments ({warnings.length + findings.length})</summary>
+              {warnings.length > 0 && <ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+              {findings.map((finding, index) => (
+                <section key={finding.id || index}>
+                  <p><strong>{finding.reader === "audience" ? "As a recruiter" : "As a specialist"}</strong></p>
+                  <blockquote>{finding.quote}</blockquote><p>{finding.comment}</p>
+                </section>
+              ))}
+            </details>
           )}
           {proposal.saved?.applied && (
             <AppliedChanges endpoint={endpoint} version={proposal.saved.version} changes={proposal.saved.applied}
@@ -232,7 +231,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
                   ))}
                 </ul>
               </section>
-            ) : <p className="muted small">No wording reviews were created.</p>}
+            ) : null}
           </div>}
         </>
       )}

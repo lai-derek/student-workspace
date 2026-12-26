@@ -52,7 +52,7 @@ function stub(handlers: Record<string, (body: unknown) => unknown>) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : undefined;
     calls.push({ url, method: options?.method ?? "GET", body });
-    const key = Object.keys(handlers).sort((a, b) => b.length - a.length).find((suffix) => url.split("?")[0].endsWith(suffix));
+    const key = Object.keys(handlers).sort((a, b) => b.length - a.length).find((suffix) => url.endsWith(suffix) || url.split("?")[0].endsWith(suffix));
     if (!key) return Response.json({ detail: "not stubbed" }, { status: 404 });
     return Response.json(handlers[key](body));
   }));
@@ -157,6 +157,20 @@ it("saves a search, turns on its weekly run with its own limit, and shows only n
   expect(within(matches).getByText("Analog Bench Intern")).toBeTruthy();
 });
 
+it("offers only Remove for a saved search that can't be read, and says when a weekly run failed", async () => {
+  await open({
+    "/finder/runs": () => run(),
+    "/finder/saved-searches": () => [
+      search({ last_run: "2026-12-29T09:00:00Z", last_status: "failed", weekly: true }),
+      search({ id: "saved_0000000000000000", name: "A saved search that can't be read", damaged: true }),
+    ],
+  });
+  expect(await screen.findByText(/Last run 2026-12-29 \(it failed\)/)).toBeTruthy();
+  const damaged = screen.getByText("A saved search that can't be read").closest("li")!;
+  expect(within(damaged).queryByRole("checkbox")).toBeNull();
+  expect(within(damaged).getByRole("button", { name: "Remove" })).toBeTruthy();
+});
+
 it("shows what Find learned from choices, and lets the student correct and clear it", async () => {
   let summary = { text: "Dismissed as too senior (2): Staff Engineer at Synthetic Labs.", edited: false, choices: 3, enough: true, cleared_at: null, window_days: 90, min_choices: 3 };
   await open({
@@ -252,8 +266,14 @@ it("shows each earlier result with its own count and list, a legacy one without 
     ],
     follow_ups: [],
   });
-  await open({ "/finder/runs": () => current });
+  const skills = (roles: number) => () => ({ roles, usable: roles, excluded: {}, skills: [], more: 0, note: null, scope: "" });
+  await open({
+    "/finder/runs": () => current,
+    "/finder/runs/find_0123456789abcdef/skills": skills(4),
+    "/finder/runs/find_0123456789abcdef/skills?round=1": skills(2),
+  });
   expect(await screen.findByText("Latest pick.")).toBeTruthy();
+  expect(await screen.findByText(/4 of 4 roles state their requirements/)).toBeTruthy();
   const progress = () => document.querySelector(".finder-progress p")!.textContent!;
   const allSummary = () => document.querySelector(".finder-all summary")!.textContent!;
   const listed = () => [...document.querySelectorAll(".finder-all .finder-results > li strong")].map((node) => node.textContent);
@@ -266,6 +286,8 @@ it("shows each earlier result with its own count and list, a legacy one without 
   expect(progress()).toMatch(/2 found for this earlier result\./);
   expect(allSummary()).toBe("All 2 results of this earlier result");
   expect(listed()).toEqual(["Analog Bench Intern", "Hardware Test Intern"]);
+  // Its skills are counted in its own roles, not the latest result's.
+  expect(await screen.findByText(/2 of 2 roles state their requirements/)).toBeTruthy();
 
   fireEvent.click(within(earlier).getByRole("button", { name: "“smaller companies”" }));
   expect(await screen.findByText("Re-review pick.")).toBeTruthy();

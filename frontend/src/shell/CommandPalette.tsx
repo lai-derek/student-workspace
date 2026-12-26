@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, request } from "../api";
+import { words } from "../kit";
 import { setPreferences, usePreferences } from "./prefs";
 
 /**
@@ -20,7 +21,7 @@ let lastQuery = "";
 
 const PAGES: [string, string][] = [
   ["Home", "/home"], ["Opportunities", "/opportunities"], ["Applications", "/applications"],
-  ["Résumés", "/resumes"], ["Assistant", "/assistant"], ["Workspace", "/workspace"],
+  ["Résumés", "/resumes"], ["Assistant", "/assistant"],
   ["Profile", "/profile"], ["Settings", "/settings"],
 ];
 
@@ -33,7 +34,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
-  const opened = useRef<{ apps: { id: string; title: string; status: string }[]; resumes: { id: string; name: string }[] } | null>(null);
+  const opened = useRef<{ apps: { id: string; title: string; company: string; status: string }[]; resumes: { id: string; name: string }[] } | null>(null);
 
   const go = (to: string) => () => { onClose(); navigate(to); };
 
@@ -45,7 +46,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
       if (!active) return;
       opened.current = {
         apps: apps.status === "fulfilled" && Array.isArray(apps.value?.applications)
-          ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, status: app.status }))
+          ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, company: app.opportunity?.organization ?? "", status: app.status }))
           : [],
         resumes: resumes.status === "fulfilled" && Array.isArray(resumes.value)
           ? resumes.value.flatMap((resume) => (resume.versions ?? []).map((version) => ({
@@ -59,13 +60,13 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function filterLocal(text: string) {
-    const words = text.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const matches = (value: string) => words.every((word) => value.toLocaleLowerCase().includes(word));
+    const typed = text.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (value: string) => typed.every((word) => value.toLocaleLowerCase().includes(word));
     const lists = opened.current;
-    if (!lists || !words.length) { setRecords([]); return; }
+    if (!lists || !typed.length) { setRecords([]); return; }
     setRecords([
-      ...lists.apps.filter((app) => matches(app.title)).slice(0, 6).map((app): Item => ({
-        id: "app:" + app.id, group: "Records", label: app.title, detail: `Application · ${app.status}`,
+      ...lists.apps.filter((app) => matches(`${app.company} ${app.title}`)).slice(0, 6).map((app): Item => ({
+        id: "app:" + app.id, group: "Records", label: app.title, detail: ["Application", app.company, words(app.status)].filter(Boolean).join(" · "),
         run: go("/applications/" + encodeURIComponent(app.id)),
       })),
       ...lists.resumes.filter((resume) => matches(resume.name)).slice(0, 4).map((resume): Item => ({
@@ -89,7 +90,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         if (current !== seq.current) return;
         setFiles((found.files ?? []).map((file): Item => ({
           id: "file:" + file.path, group: "Files", label: file.path.split("/").pop() ?? file.path, detail: file.path,
-          run: go("/workspace?" + new URLSearchParams({ file: file.path })),
+          run: go("/assistant?" + new URLSearchParams({ ask: `What does ${file.path} say?` })),
         })));
       }, () => { if (current === seq.current) setFiles([]); });
     }, 250);
@@ -97,7 +98,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const commands = useMemo((): Item[] => {
-    const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const typed = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const all: Item[] = [
       ...PAGES.map(([label, to]): Item => ({ id: "go:" + to, group: "Commands", label: `Go to ${label}`, run: go(to) })),
       {
@@ -105,7 +106,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         run: () => { onClose(); void setPreferences({ theme: prefs.theme === "dark" ? "light" : "dark" }); },
       },
     ];
-    return all.filter((item) => words.every((word) => item.label.toLocaleLowerCase().includes(word))).slice(0, 8);
+    return all.filter((item) => typed.every((word) => item.label.toLocaleLowerCase().includes(word))).slice(0, 8);
   }, [query, prefs.theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const items = [...records, ...files, ...commands];

@@ -33,7 +33,7 @@ def model(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[A
         assert source == "api_key"
         return "synthetic-test-credential"
 
-    def respond(_provider: OpenAI, key: str, encoded: bytes) -> dict[str, Any]:
+    def respond(_provider: OpenAI, key: str, encoded: bytes, _on_text: object = None) -> dict[str, Any]:
         assert key == "synthetic-test-credential"
         calls.append(json.loads(encoded))
         result = results.pop(0)

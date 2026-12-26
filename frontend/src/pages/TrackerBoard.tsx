@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { api, type Application, type Status } from "../api";
-import { Badge, Button, ErrorNote, preparationLabel } from "../kit";
+import { Badge, Button, ErrorNote, Menu, preparationLabel } from "../kit";
 import { setPreferences, usePreferences } from "../shell/prefs";
 
 /**
@@ -11,12 +11,19 @@ import { setPreferences, usePreferences } from "../shell/prefs";
  * the student last opened them. Background updates never reorder the board.
  */
 export const COLUMNS: { key: string; label: string; statuses: Status[]; move?: Status }[] = [
-  { key: "todo", label: "To start", statuses: ["not-started"], move: "not-started" },
+  { key: "todo", label: "Not started", statuses: ["not-started"], move: "not-started" },
   { key: "active", label: "In progress", statuses: ["in-progress"], move: "in-progress" },
-  { key: "applied", label: "Applied", statuses: ["submitted"], move: "submitted" },
+  { key: "applied", label: "Submitted", statuses: ["submitted"], move: "submitted" },
   { key: "interview", label: "Interview", statuses: ["interview"], move: "interview" },
-  { key: "offer", label: "Offer", statuses: ["offered"], move: "offered" },
+  { key: "offer", label: "Offered", statuses: ["offered"], move: "offered" },
   { key: "closed", label: "Closed", statuses: ["rejected", "withdrawn"] },
+];
+
+/** Where a card's menu can move it: every column, and the two ways an application closes. */
+const MOVES: { status: Status; label: string }[] = [
+  ...COLUMNS.flatMap((column) => (column.move ? [{ status: column.move, label: column.label }] : [])),
+  { status: "rejected", label: "Rejected" },
+  { status: "withdrawn", label: "Withdrawn" },
 ];
 
 export function columnOf(a: Application): string {
@@ -66,7 +73,7 @@ export default function TrackerBoard({ items, onChanged, badge }: {
   const columnFor = (a: Application) => moved[a.application_id] ?? columnOf(a);
 
   async function move(a: Application, status: Status, extra: { interview_on?: string } = {}) {
-    const target = COLUMNS.find((column) => column.move === status)!.key;
+    const target = COLUMNS.find((column) => column.statuses.includes(status))!.key;
     setError(null);
     setMoved((now) => ({ ...now, [a.application_id]: target }));
     try {
@@ -103,7 +110,8 @@ export default function TrackerBoard({ items, onChanged, badge }: {
   return (
     <>
       <ErrorNote error={error} onClose={() => setError(null)} />
-      <div className="board" role="list" aria-label="Applications board">
+      <div className="board" role="list" aria-label="Applications board"
+        style={{ gridTemplateColumns: COLUMNS.map((column) => (items.some((a) => columnFor(a) === column.key) ? "minmax(210px, 2fr)" : "minmax(90px, 1fr)")).join(" ") }}>
         {COLUMNS.map((column) => {
           const list = ordered(items.filter((a) => columnFor(a) === column.key), column.key, prefs);
           return (
@@ -121,7 +129,7 @@ export default function TrackerBoard({ items, onChanged, badge }: {
                   <button type="button" className="link small" onClick={() => {
                     const { [column.key]: _reset, ...rest } = prefs.tracker_order;
                     void setPreferences({ tracker_order: rest });
-                  }}>Reset to recent</button>
+                  }}>Sort by recent</button>
                 )}
               </header>
               <ol className="board-cards">
@@ -139,37 +147,27 @@ export default function TrackerBoard({ items, onChanged, badge }: {
                         setDragging(null);
                         reorder(column.key, list, source.application_id, position - list.indexOf(source));
                       }}>
-                      <div className="row">
-                        <Link className="grow" to={`/applications/${a.application_id}`}>{a.title}</Link>
-                        <button type="button" className="icon-btn" aria-pressed={pinned}
-                          aria-label={pinned ? `Unpin ${a.title}` : `Pin ${a.title}`} onClick={() => togglePin(a.application_id)}>
-                          {pinned ? "★" : "☆"}
-                        </button>
+                      <div className="board-card-head">
+                        <Link className="grow" to={`/applications/${a.application_id}`}>{pinned && <span title="Pinned">★ </span>}{a.title}</Link>
+                        <Menu label={`Actions for ${a.title}`}>
+                          {MOVES.filter((target) => target.status !== a.status || a.archived).map((target) => (
+                            <button key={target.status} type="button" onClick={() => request(a, target.status)}>Move to {target.label}</button>
+                          ))}
+                          <hr />
+                          <button type="button" onClick={() => togglePin(a.application_id)}>{pinned ? "Unpin" : "Pin to the top"}</button>
+                          {!pinned && position > 0 && (
+                            <button type="button" onClick={() => reorder(column.key, list, a.application_id, -1)}>Move up</button>
+                          )}
+                          {!pinned && position < list.length - 1 && (
+                            <button type="button" onClick={() => reorder(column.key, list, a.application_id, 1)}>Move down</button>
+                          )}
+                        </Menu>
                       </div>
                       {a.opportunity?.organization && <div className="small muted">{a.opportunity.organization}</div>}
                       {a.preparation && (() => {
                         const shown = badge?.(a) ?? { text: preparationLabel(a.preparation.status), tone: "neutral" as const };
                         return <Badge tone={shown.tone}>{shown.text}</Badge>;
                       })()}
-                      <div className="row small board-card-actions">
-                        <label className="sr-only" htmlFor={`move-${a.application_id}`}>Move {a.title} to</label>
-                        <select id={`move-${a.application_id}`} value="" onChange={(event) => {
-                          if (event.target.value) request(a, event.target.value as Status);
-                        }}>
-                          <option value="">Move to…</option>
-                          {COLUMNS.filter((target) => target.move && target.key !== columnFor(a)).map((target) => (
-                            <option key={target.key} value={target.move}>{target.label}</option>
-                          ))}
-                        </select>
-                        {!pinned && (
-                          <>
-                            <button type="button" className="icon-btn" aria-label={`Move ${a.title} up`} disabled={position === 0}
-                              onClick={() => reorder(column.key, list, a.application_id, -1)}>↑</button>
-                            <button type="button" className="icon-btn" aria-label={`Move ${a.title} down`} disabled={position === list.length - 1}
-                              onClick={() => reorder(column.key, list, a.application_id, 1)}>↓</button>
-                          </>
-                        )}
-                      </div>
                       {asking?.id === a.application_id && (
                         <form className="row small" onSubmit={(event) => {
                           event.preventDefault();

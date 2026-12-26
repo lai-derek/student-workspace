@@ -8,14 +8,16 @@ import { resetModelChoiceForTests } from "../modelChoice";
 import DraftApplication from "./DraftApplication";
 
 // The drafting part sits on the application page; these tests mount it alone on a route.
-function Draft({ job = null, scanRequest = 0 }: { job?: PreparationJob | null; scanRequest?: number }) {
+function Draft({ job = null }: { job?: PreparationJob | null }) {
   const { applicationId = "" } = useParams();
-  return <DraftApplication applicationId={applicationId} job={job} scanRequest={scanRequest} />;
+  return <DraftApplication applicationId={applicationId} job={job} />;
 }
 
 vi.mock("../PdfView", () => ({
   default: ({ url }: { url: string }) => <div data-testid="pdf-view">{url}</div>,
 }));
+
+const shownPackage = () => document.querySelector("[data-package]")?.getAttribute("data-package");
 
 afterEach(() => {
   cleanup();
@@ -67,28 +69,27 @@ it("shows the destination, file hash and verbatim attestation, then confirms the
   );
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   expect(screen.getByText(attestation)).toBeTruthy();
   expect(screen.getByText("Destination " + url)).toBeTruthy();
   expect(screen.getByText("Form action " + action)).toBeTruthy();
-  expect(screen.getByText(file.sha256)).toBeTruthy();
   expect(screen.getByText("Résumé: resume.pdf")).toBeTruthy();
   expect(screen.getByText("Limit 22 characters")).toBeTruthy();
   expect(answer.maxLength).toBe(22);
   fireEvent.change(answer, { target: { value: "Built and tested it." } });
   expect(confirm.disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(confirm.disabled).toBe(false));
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/edit"))![1].body as string)).toEqual({
     binding: initialHash, answers: { project: "Built and tested it." }, files: [file.path],
   });
   fireEvent.click(confirm);
-  await screen.findByRole("button", { name: "Open copy sheet" });
+  await screen.findByRole("button", { name: "I’ll fill it in myself" });
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/confirm"))![1].body as string)).toEqual({
     binding: savedHash,
   });
-  fireEvent.click(screen.getByRole("button", { name: "Open and fill form" }));
-  const submit = await screen.findByRole("button", { name: "Submit confirmed package" });
+  fireEvent.click(screen.getByRole("button", { name: "Open and fill in the form" }));
+  const submit = await screen.findByRole("button", { name: "Submit application" });
   expect(screen.getByText("Step 2 of 3")).toBeTruthy();
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/browser/submit"))).toBe(false);
   fireEvent.click(submit);
@@ -133,14 +134,14 @@ it("attaches the linked Studio résumé and saves the student's résumé mark", 
   );
 
   expect(await screen.findByText("Résumé: none")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Attach PDF of Lab · Version 1" }));
-  const mark = await screen.findByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
+  fireEvent.click(screen.getByRole("button", { name: "Attach Lab · Version 1" }));
+  const mark = await screen.findByRole<HTMLSelectElement>("combobox", { name: /Which file is the résumé/ });
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/resume-pdf"))![1].body as string)).toEqual({
     version_id: "ver_1",
   });
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: frozen }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: frozen.split("/").pop()! }).checked).toBe(true);
   fireEvent.change(mark, { target: { value: frozen } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByText("Résumé: Lab Version 1.pdf (Studio version Lab · Version 1)");
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/edit"))![1].body as string)).toEqual({
     binding: "1".repeat(64), answers: {}, files: [frozen], resume: frozen,
@@ -192,10 +193,10 @@ it("replaces a stale Studio PDF in its saved upload and prompts for review again
     </MemoryRouter>,
   );
 
-  const replace = await screen.findByRole("button", { name: "Attach current PDF" });
+  const replace = await screen.findByRole("button", { name: "Attach the current résumé" });
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
   fireEvent.click(replace);
-  await screen.findByText(saved.hash);
+  await waitFor(() => expect(shownPackage()).toBe(saved.hash.slice(0, 12)));
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST").map(([path, init]) => [
     path.split("/").pop(), JSON.parse(String(init.body)),
   ])).toEqual([
@@ -206,9 +207,9 @@ it("replaces a stale Studio PDF in its saved upload and prompts for review again
     }],
   ]);
   expect(screen.getByText("Résumé: resume-2.pdf")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Attach current PDF" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Open copy sheet" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: "Attach the current résumé" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "I’ll fill it in myself" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / }).disabled).toBe(false);
 });
 
 it("opens the form for the student to sign in, then scans that page", async () => {
@@ -252,7 +253,7 @@ it("opens the form for the student to sign in, then scans that page", async () =
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/scan"))![1].body as string)).toEqual({
     url, browser: true,
   });
-  expect(screen.getAllByText("Page 3")).toHaveLength(2);
+  expect(screen.getAllByText("Page 3")).toHaveLength(1);
   expect(screen.getByText("Limit 200 words")).toBeTruthy();
   expect(screen.getByText(/Check this yourself in the application browser/)).toBeTruthy();
 });
@@ -349,33 +350,35 @@ it("builds and saves a tailored résumé, offers the new version for manual PDF 
   );
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
-  const oldResumeBox = screen.getByRole<HTMLInputElement>("checkbox", { name: oldResume });
-  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const oldResumeBox = screen.getByRole<HTMLInputElement>("checkbox", { name: oldResume.split("/").pop()! });
+  // With one file ticked there is nothing to choose between.
+  expect(screen.queryByRole("combobox", { name: /Which file is the résumé/ })).toBeNull();
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
 
   fireEvent.change(answer, { target: { value: "Unsaved edited answer." } });
   fireEvent.click(oldResumeBox);
-  const oldUploadSelect = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Upload field for " + oldResume });
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Which file is the résumé/ });
+  const oldUploadSelect = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send " + oldResume.split("/").pop()! + " as" });
   fireEvent.change(oldUploadSelect, { target: { value: "resume_file" } });
   fireEvent.change(markSelect, { target: { value: oldResume } });
   expect(confirm.disabled).toBe(true);
 
   await waitFor(() => expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Build résumé proposal" }).disabled,
+    screen.getByRole<HTMLButtonElement>("button", { name: "Tailor with AI" }).disabled,
   ).toBe(false));
   const documentGetsBefore = fetch.mock.calls.filter(([path]) => path.endsWith("/document")).length;
   const aiCallsBefore = fetch.mock.calls.filter(([path]) => path.includes("/ai/")).length;
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Pinned starting point" }), { target: { value: "ver_1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Build résumé proposal" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Start from" }), { target: { value: "ver_1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Tailor with AI" }));
 
-  const saveVersion = await screen.findByRole("button", { name: "Save structure as a new version" });
+  const saveVersion = await screen.findByRole("button", { name: "Save as a new version" });
   expect(screen.getByText("Highlighted systems lab project.")).toBeTruthy();
   fireEvent.click(saveVersion);
 
-  const attachNew = await screen.findByRole("button", { name: "Attach PDF of Application · Version 2" });
+  const attachNew = await screen.findByRole("button", { name: "Attach Application · Version 2" });
   expect(attachNew).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: frozen })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: frozen.split("/").pop()! })).toBeNull();
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/resume-pdf"))).toBe(false);
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/edit"))).toBe(false);
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/confirm"))).toBe(false);
@@ -384,20 +387,20 @@ it("builds and saves a tailored résumé, offers the new version for manual PDF 
   expect(fetch.mock.calls.filter(([path]) => path.includes("/ai/")).length).toBe(aiCallsBefore);
 
   expect(answer.value).toBe("Unsaved edited answer.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter.split("/").pop()! }).checked).toBe(true);
   expect(oldResumeBox.checked).toBe(true);
   expect(oldUploadSelect.value).toBe("resume_file");
   expect(markSelect.value).toBe(oldResume);
   expect(confirm.disabled).toBe(true);
 
   fireEvent.click(attachNew);
-  const frozenBox = await screen.findByRole<HTMLInputElement>("checkbox", { name: frozen });
+  const frozenBox = await screen.findByRole<HTMLInputElement>("checkbox", { name: frozen.split("/").pop()! });
   expect(frozenBox.checked).toBe(true);
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith("/resume-pdf"))![1]!.body as string)).toEqual({
     version_id: "ver_2",
   });
   expect(answer.value).toBe("Unsaved edited answer.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: letter.split("/").pop()! }).checked).toBe(true);
   expect(oldResumeBox.checked).toBe(true);
   expect(oldUploadSelect.value).toBe("resume_file");
   expect(markSelect.value).toBe(oldResume);
@@ -477,15 +480,17 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
   );
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
-  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
-  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes.split("/").pop()! });
+  // With one file ticked there is nothing to choose between.
+  expect(screen.queryByRole("combobox", { name: /Which file is the résumé/ })).toBeNull();
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
 
   fireEvent.change(answer, { target: { value: "Unsaved answer before failures." } });
   fireEvent.click(notesBox);
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Which file is the résumé/ });
   fireEvent.change(markSelect, { target: { value: notes } });
 
-  const saveVersion = await screen.findByRole("button", { name: "Save structure as a new version" });
+  const saveVersion = await screen.findByRole("button", { name: "Save as a new version" });
   fireEvent.click(saveVersion);
   expect((await screen.findByText("Proposal expired.")).textContent).toBe("Proposal expired.");
   expect(draftGetCount).toBe(1);
@@ -502,7 +507,7 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
   expect(markSelect.value).toBe(notes);
   expect(confirm.disabled).toBe(true);
 
-  fireEvent.click(screen.getByRole("button", { name: "Attach PDF of General · Pinned" }));
+  fireEvent.click(screen.getByRole("button", { name: "Attach General · Pinned" }));
   expect((await screen.findByText("PDF export failed.")).textContent).toBe("PDF export failed.");
   expect(answer.value).toBe("Unsaved answer before failures.");
   expect(notesBox.checked).toBe(true);
@@ -581,13 +586,13 @@ it("acknowledges only exact submitted values when a second edit and file choice 
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
   fireEvent.change(answer, { target: { value: "First edit" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   // While Save package is outstanding, type a second edit and change file choices.
   fireEvent.change(answer, { target: { value: "Second edit" } });
-  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
+  const notesBox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes.split("/").pop()! });
   fireEvent.click(notesBox);
-  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Résumé in this package/ });
+  const markSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Which file is the résumé/ });
   fireEvent.change(markSelect, { target: { value: notes } });
 
   await act(async () => {
@@ -600,11 +605,11 @@ it("acknowledges only exact submitted values when a second edit and file choice 
     );
   });
 
-  await waitFor(() => expect(screen.getByText(savedHash)).toBeTruthy());
+  await waitFor(() => expect(shownPackage()).toBe(savedHash.slice(0, 12)));
   expect(answer.value).toBe("Second edit");
   expect(notesBox.checked).toBe(true);
   expect(markSelect.value).toBe(notes);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / }).disabled).toBe(true);
 });
 
 it("preserves allowed drafts scoped by application across remounts without persisting attestation/private fields, and protects against older replies", async () => {
@@ -663,13 +668,13 @@ it("preserves allowed drafts scoped by application across remounts without persi
   const projectBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
   const attestSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /I certify/ });
   const privateSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: /Tax ID/ });
-  const notesCheckbox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes });
+  const notesCheckbox = screen.getByRole<HTMLInputElement>("checkbox", { name: notes.split("/").pop()! });
 
   fireEvent.change(projectBox, { target: { value: "Saved draft" } });
   fireEvent.change(attestSelect, { target: { value: "Check" } });
   fireEvent.change(privateSelect, { target: { value: "{{tax_id}}" } });
   fireEvent.click(notesCheckbox);
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   // Leave app_1 while Save package is outstanding.
   fireEvent.click(screen.getByRole("link", { name: "Go to app 2" }));
@@ -680,7 +685,7 @@ it("preserves allowed drafts scoped by application across remounts without persi
   fireEvent.click(screen.getByRole("link", { name: "Go to app 1" }));
   const returnedProject = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
   expect(returnedProject.value).toBe("Saved draft");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes.split("/").pop()! }).checked).toBe(true);
   // Attestation and private inputs must not be persisted across route changes.
   expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /I certify/ }).value).toBe("");
   expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /Tax ID/ }).value).toBe("");
@@ -692,8 +697,8 @@ it("preserves allowed drafts scoped by application across remounts without persi
   });
 
   expect(returnedProject.value).toBe("Newer draft after remount");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes }).checked).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: notes.split("/").pop()! }).checked).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / }).disabled).toBe(true);
 });
 
 it("surfaces rejected stale saves with a visible retry path that refreshes the binding and preserves text", async () => {
@@ -743,16 +748,16 @@ it("surfaces rejected stale saves with a visible retry path that refreshes the b
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
   fireEvent.change(answer, { target: { value: "Draft to retry" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   expect(await screen.findByText("Package binding is stale.")).toBeTruthy();
   expect(answer.value).toBe("Draft to retry");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / }).disabled).toBe(true);
 
   const retryButton = screen.getByRole("button", { name: "Retry save" });
   fireEvent.click(retryButton);
 
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / }).disabled).toBe(false));
   const editCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/edit"));
   expect(JSON.parse(editCalls[1][1]!.body as string)).toEqual({
     binding: "3".repeat(64),
@@ -821,7 +826,7 @@ it("presents saved recovery for intentional copy or reuse without automatically 
   );
 
   const whyBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Why this team\?/ });
-  expect(screen.getByRole("heading", { name: "Saved recovery" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Answers from an earlier version of the form" })).toBeTruthy();
   expect(screen.getByText("Earlier motivation paragraph.")).toBeTruthy();
   expect(screen.getByText("Removed answer text.")).toBeTruthy();
   // Never automatically inserted into the changed question.
@@ -899,7 +904,7 @@ it("remaps unsaved edits by stable identity and keeps removed answers available 
   fireEvent.change(extraBox, { target: { value: "Should not move to inserted" } });
 
   fireEvent.click(screen.getByRole("link", { name: "Go to app 2" }));
-  await screen.findByRole("button", { name: "Save package" });
+  await screen.findByRole("heading", { name: "Check and send" });
 
   fireEvent.click(screen.getByRole("link", { name: "Go to app 1" }));
   const insertedBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /New inserted question/ });
@@ -964,7 +969,7 @@ it("aborts a delayed stale-save refresh before writing when navigating to a diff
 
   const box1 = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /App 1 project/ });
   fireEvent.change(box1, { target: { value: "App 1 dirty" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
 
   // Navigate to app_2 while app_1's retry GET is still pending, and type into app_2.
@@ -1028,7 +1033,7 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
 
   const answer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Describe the project/ });
   fireEvent.change(answer, { target: { value: "My local text" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
 
   // Conflict detected: must NOT blindly POST /edit; must show both values and preserve original text.
@@ -1041,7 +1046,7 @@ it("presents an explicit conflict choice instead of blindly retrying when anothe
 
   fireEvent.click(screen.getByRole("button", { name: "Keep my text" }));
   expect(screen.queryByRole("heading", { name: "Save conflict" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
   await waitFor(() => expect(editCount).toBe(2));
   const editCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/edit"));
@@ -1193,12 +1198,14 @@ it("reads the draft again when the preparation job above it moves on, without lo
   // Preparation finished the answers and the attachment: the draft is read again.
   advanced = true;
   view.rerender(host(jobDone));
-  await waitFor(() => expect(expBox.value).toBe("AI drafted experience."));
+  // The answer the app wrote leaves Needs your input; the one being typed stays where it is.
+  await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ }).value).toBe("AI drafted experience."));
   expect(whyBox.value).toBe("My unsaved answer");
+  expect(whyBox.isConnected).toBe(true);
   expect(fetch.mock.calls.some(([path]) => String(path).includes("/preparation"))).toBe(false);
 });
 
-const RESUME_CHOICE_NOTE = "You chose the résumé attachment yourself, so preparation leaves it alone.";
+const RESUME_CHOICE_NOTE = "You chose this résumé yourself, so preparing again keeps it.";
 
 function resumeChoiceView(hash: string, confirmed: boolean, student: boolean | undefined) {
   const url = "https://company.example/apply";
@@ -1237,7 +1244,7 @@ function renderResumeChoiceDrafting(view: ReturnType<typeof resumeChoiceView>, o
 it("shows the résumé handback note only when the student owns the choice and the package is unconfirmed, without calling reset automatically", async () => {
   const owned = renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), false, true));
   expect(await screen.findByText(RESUME_CHOICE_NOTE)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Let preparation manage the résumé" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use the tailored one instead" })).toBeTruthy();
   expect(owned.mock.calls.some(([path]) => path.endsWith("/resume-choice/reset"))).toBe(false);
   cleanup();
   resetDraftStore();
@@ -1245,14 +1252,14 @@ it("shows the résumé handback note only when the student owns the choice and t
   renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), false, false));
   expect(await screen.findByText("Résumé: resume.pdf")).toBeTruthy();
   expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Let preparation manage the résumé" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Use the tailored one instead" })).toBeNull();
   cleanup();
   resetDraftStore();
 
   renderResumeChoiceDrafting(resumeChoiceView("1".repeat(64), true, true));
   expect(await screen.findByText("Résumé: resume.pdf")).toBeTruthy();
   expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Let preparation manage the résumé" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Use the tailored one instead" })).toBeNull();
 });
 
 it("posts the current drafting hash to reset the résumé choice and refreshes the view", async () => {
@@ -1262,9 +1269,9 @@ it("posts the current drafting hash to reset the résumé choice and refreshes t
     () => Response.json(released),
   );
 
-  fireEvent.click(await screen.findByRole("button", { name: "Let preparation manage the résumé" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use the tailored one instead" }));
   await waitFor(() => expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull());
-  expect(await screen.findByText("2".repeat(64))).toBeTruthy();
+  await waitFor(() => expect(shownPackage()).toBe("2".repeat(12)));
 
   const resetCalls = fetch.mock.calls.filter(([path]) => path.endsWith("/resume-choice/reset"));
   expect(resetCalls).toHaveLength(1);
@@ -1294,9 +1301,9 @@ it("shows a stale reset refusal, reloads the drafting view, and does not retry t
     </MemoryRouter>,
   );
 
-  fireEvent.click(await screen.findByRole("button", { name: "Let preparation manage the résumé" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use the tailored one instead" }));
   expect(await screen.findByText("The package changed. Reload it before continuing.")).toBeTruthy();
-  await waitFor(() => expect(screen.getByText("3".repeat(64))).toBeTruthy());
+  await waitFor(() => expect(shownPackage()).toBe("3".repeat(12)));
   expect(screen.queryByText(RESUME_CHOICE_NOTE)).toBeNull();
   expect(draftGets).toBe(2);
   expect(fetch.mock.calls.filter(([path]) => path.endsWith("/resume-choice/reset"))).toHaveLength(1);
@@ -1361,7 +1368,7 @@ it("selects the matching option when a drafted answer is stored as its label, wi
   expect(Array.from(valueSelect.options).map((option) => option.textContent)).toEqual(["Leave empty", "Yes", "No"]);
 
   // Displaying the mapped option must not change the stored answer by itself.
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   expect(confirm.disabled).toBe(false);
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/edit"))).toBe(false);
 
@@ -1441,7 +1448,7 @@ it("shows the employer, the exact attached résumé preview, and blocks confirmi
   expect(await screen.findByText("Example Lab — Sensor Role")).toBeTruthy();
   expect(screen.getByText(/no longer matches the working Studio version/)).toBeTruthy();
   // The package's details are folded; the attached résumé PDF loads once they are opened.
-  const details = screen.getByText("Package details").closest("details") as HTMLDetailsElement;
+  const details = screen.getByText("What will be sent, and where").closest("details") as HTMLDetailsElement;
   expect(details.open).toBe(false);
   expect(screen.queryByTestId("pdf-view")).toBeNull();
   details.open = true;
@@ -1449,23 +1456,23 @@ it("shows the employer, the exact attached résumé preview, and blocks confirmi
   expect((await screen.findByTestId("pdf-view")).textContent).toContain(
     "/api/applications/example/preview?path=" + encodeURIComponent("applications/example/Lab Version 1.pdf"),
   );
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   expect(confirm.disabled).toBe(true);
 });
 
 it("blocks confirmation until a required answer is filled, then the confirm button takes keyboard focus", async () => {
   renderReview(reviewView({ resume_stale: false }, { project: "" }));
 
-  expect(await screen.findByText(/Answer "Describe the project"/)).toBeTruthy();
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  expect(await screen.findByText(/above needs your answer first/)).toBeTruthy();
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   expect(confirm.disabled).toBe(true);
   fireEvent.change(await screen.findByRole("textbox", { name: /Describe the project/ }), {
     target: { value: "Built it." },
   });
-  await waitFor(() => expect(screen.queryByText(/Answer "Describe the project"/)).toBeNull());
+  await waitFor(() => expect(screen.queryByText(/above needs your answer first/)).toBeNull());
   // Filling an edit still needs a save before confirming, so the blocker clears first.
   expect(confirm.disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(confirm.disabled).toBe(false));
   confirm.focus();
   expect(document.activeElement).toBe(confirm);
@@ -1480,50 +1487,8 @@ it("does not block confirmation on a required agreement the student checks in th
 
   expect(await screen.findByText(/I agree to the terms · Check this yourself/)).toBeTruthy();
   expect(screen.queryByText(/Answer "I agree to the terms"/)).toBeNull();
-  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   await waitFor(() => expect(confirm.disabled).toBe(false));
-});
-
-it("scans the saved link once when Prepare or Continue sends the student here, and never on a reload", async () => {
-  const url = "https://jobs.example/acme/role-1";
-  const empty = { saved_url: url, hash: null, confirmed: false, package: null, selectable_files: [] };
-  const scanned = {
-    ...empty, hash: "4".repeat(64), valid: true,
-    package: {
-      url, files: [], warnings: [], answers: {},
-      fields: [{
-        kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
-        offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
-        max_length: null, id: "name", label: "Full name",
-      }],
-    },
-  };
-  const fetch = vi.fn(async (path: string, _init: RequestInit) => {
-    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
-    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
-    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
-    if (path.endsWith("/scan")) return Response.json(scanned);
-    return Response.json(empty);
-  });
-  vi.stubGlobal("fetch", fetch);
-  const scans = () => fetch.mock.calls.filter(([path]) => path.endsWith("/scan"));
-  const view = render(
-    <MemoryRouter initialEntries={["/applications/example"]}>
-      <Routes><Route path="/applications/:applicationId" element={<Draft scanRequest={1} />} /></Routes>
-    </MemoryRouter>,
-  );
-  await screen.findByText("Full name", { selector: ".field-label" });
-  expect(scans()).toHaveLength(1);
-  expect(JSON.parse(scans()[0][1].body as string)).toEqual({ url });
-  view.unmount();
-  fetch.mockClear();
-  render(
-    <MemoryRouter initialEntries={["/applications/example"]}>
-      <Routes><Route path="/applications/:applicationId" element={<Draft />} /></Routes>
-    </MemoryRouter>,
-  );
-  await screen.findByRole("button", { name: "Scan this URL" });
-  expect(scans()).toHaveLength(0);
 });
 
 it("lists each missing answer once with a fitting editor, folds completed answers and autosaves", async () => {
@@ -1570,7 +1535,7 @@ it("lists each missing answer once with a fitting editor, folds completed answer
   const short = within(needs).getByRole("textbox", { name: /Short question 0/ }) as HTMLInputElement;
   expect(short.tagName).toBe("INPUT");
   expect(screen.getByText("1 completed answer")).toBeTruthy();
-  expect(screen.getByRole("link", { name: /items need your input/ }).getAttribute("href")).toBe("#needs-input");
+  expect(screen.getByRole("link", { name: "10 questions" }).getAttribute("href")).toBe("#needs-input");
   fireEvent.change(short, { target: { value: "Typed" } });
   // The field stays where it is while the answer is saved in the background.
   await waitFor(() => expect(edits).toHaveLength(1), { timeout: 4000 });
@@ -1656,4 +1621,141 @@ it("shows a select-all-that-apply question as the form's own checkboxes and save
   await waitFor(() => expect(within(screen.getByRole("region", { name: "Needs your input" })).getByText("Done")).toBeTruthy());
   expect((within(screen.getByRole("group", { name: TEAMS })).getAllByRole("checkbox") as HTMLInputElement[]).map((item) => item.checked))
     .toEqual([false, true, false, false]);
+});
+
+it("shows a saved detail as filled in, never as a choice to make, and lets the student change it", async () => {
+  const url = "https://company.example/apply";
+  const base = {
+    kind: "text", multiple: false, required: true, options: [], disabled: false, hidden: false,
+    offscreen: false, voluntary: false, never_held: false, private: null, action: url, attestation: false,
+    max_length: 255,
+  };
+  const fields = [
+    { ...base, id: "email", identity: "id_email", label: "Email", private: "email" },
+    { ...base, id: "why", identity: "id_why", label: "Favorite tool" },
+  ];
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    return Response.json({
+      saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+      private_values: { email: "casey@example.test" },
+      package: { url, files: [], warnings: [], answers: { email: "{{email}}" }, resume: null, fields },
+    });
+  }));
+  render(
+    <MemoryRouter initialEntries={["/applications/saved-detail/drafting"]}>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  const needs = await screen.findByRole("region", { name: "Needs your input" });
+  expect(within(needs).queryByText(/Email/)).toBeNull();
+  expect(within(needs).getByText("1")).toBeTruthy();
+  expect(screen.getByText("casey@example.test")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Change Email" }));
+  expect((screen.getByLabelText(/^Email/) as HTMLSelectElement).value).toBe("{{email}}");
+  expect(screen.getByRole("option", { name: "Fill this in myself" })).toBeTruthy();
+});
+
+it.each([false, true])("says which question keeps the app from filling the form, and can read it again (confirmed: %s)", async (confirmed) => {
+  const url = "https://company.example/apply";
+  const view = {
+    saved_url: url, hash: "1".repeat(64), confirmed, valid: true, selectable_files: [],
+    package: { url, files: [], warnings: [], answers: {}, resume: null, fields: [{
+      id: "id", label: "Passport number", kind: "text", multiple: false, required: true, options: [], disabled: false,
+      hidden: false, offscreen: false, voluntary: false, never_held: true, private: null, action: url,
+      attestation: false, max_length: null,
+    }] },
+  };
+  const fetch = vi.fn(async (path: string, _init?: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json(view);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText(/never handles: Passport number\./)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open and fill in the form" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Read the form again" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path]) => path.endsWith("/scan"))).toBe(true));
+});
+
+it("does not offer to send an application that was already sent", async () => {
+  const url = "https://company.example/apply";
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json({
+      saved_url: url, hash: "1".repeat(64), confirmed: true, valid: true, selectable_files: [],
+      package: { url, files: [], warnings: [], answers: {}, resume: null, fields: [] },
+    });
+  }));
+  render(<MemoryRouter><DraftApplication applicationId="example" job={null} submitted /></MemoryRouter>);
+  expect(await screen.findByText(/You sent this application/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open and fill in the form" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "I’ll fill it in myself" })).toBeNull();
+});
+
+it.each(["", "[fill this in yourself]"])("offers a saved detail only when there is one, and says where to save it (answer: %j)", async (answer) => {
+  const url = "https://company.example/apply";
+  const view = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+    private_values: {}, unsaved_details: ["visa"],
+    package: { url, files: [], warnings: [], answers: { visa: answer }, resume: null, fields: [{
+      id: "visa", label: "Will you require sponsorship?", kind: "text", role: "combobox", multiple: false, required: true,
+      options: [], disabled: false, hidden: false, offscreen: false, voluntary: false, never_held: false,
+      private: "sponsorship", action: url, attestation: true, max_length: null,
+    }] },
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json(view);
+  }));
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect((await screen.findByRole("link", { name: "Save this in Profile" })).getAttribute("href")).toBe("/profile");
+  expect(screen.queryByRole("option", { name: /Use my saved/ })).toBeNull();
+  expect(screen.queryByText(/statement about you/)).toBeNull();
+});
+
+it("says where to add a required file that is still missing", async () => {
+  const url = "https://company.example/apply";
+  const field = { kind: "file", required: true, options: [], action: url };
+  const view = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true, selectable_files: [],
+    package: {
+      url, warnings: [], answers: {}, resume: null, files: [], uploads: {},
+      fields: [
+        { ...field, id: "transcript", label: "Unofficial transcript *" },
+        { ...field, id: "sample", label: "Work sample *" },
+      ],
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json(view);
+  }));
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect((await screen.findByRole("link", { name: "Add your transcript in Profile" })).getAttribute("href")).toBe("/profile");
+  expect(screen.getByText("Work sample")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "this application's folder" })).toHaveLength(1);
 });

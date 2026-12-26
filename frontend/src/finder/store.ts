@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { ApiError } from "../api";
 import { notify } from "../notifications";
 import { finder, type FieldName, type Filters, type Mode, type Run } from "./client";
 
@@ -25,7 +26,7 @@ const KEY = "student-workspace.finder";
 function load(): State {
   const empty: State = { runId: null, run: null, text: "", filters: null, edited: [], mode: "local", open: null, starting: false, error: null };
   try {
-    const saved = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
     if (saved && typeof saved === "object") return { ...empty, ...saved, run: null, starting: false, error: null };
   } catch {
     // unreadable: start empty
@@ -43,7 +44,7 @@ function set(next: Partial<State>) {
   state = { ...state, ...next };
   const { runId, text, filters, edited, mode, open } = state;
   try {
-    sessionStorage.setItem(KEY, JSON.stringify({ runId, text, filters, edited, mode, open }));
+    localStorage.setItem(KEY, JSON.stringify({ runId, text, filters, edited, mode, open }));
   } catch {
     // storage full or blocked: the run is still shown for this page
   }
@@ -79,7 +80,9 @@ export async function refresh() {
       );
     }
   } catch (e) {
-    if (mine === seq) set({ error: (e as Error).message });
+    // The last search shown belongs to another workspace, or is gone: start clean.
+    if (mine === seq && !state.run && e instanceof ApiError && e.status === 400) set({ runId: null, open: null });
+    else if (mine === seq) set({ error: (e as Error).message });
   }
   schedule();
 }
@@ -167,7 +170,7 @@ export function resetFinderForTests(delay = 1000) {
   window.clearTimeout(timer);
   pollDelay = delay;
   seq = 0;
-  sessionStorage.removeItem(KEY);
+  localStorage.removeItem(KEY);
   state = load();
   listeners.forEach((listener) => listener());
 }

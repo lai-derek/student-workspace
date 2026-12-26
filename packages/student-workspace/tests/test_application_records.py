@@ -807,3 +807,60 @@ def test_a_read_waits_briefly_for_a_file_being_replaced(
         refusals = iter([True] * 20)
         with pytest.raises(state.WorkspaceStateError, match="Permission denied"):
             state.read_json(path, {})
+
+
+def test_forgetting_refuses_while_a_damaged_application_is_inside(root: Path) -> None:
+    outer = records.start_application(root, title="Outer role")
+    inner = records.start_application(root, title="Inner role", folder=outer["path"] + "/inner")
+    (root / inner["path"] / "essay.md").write_text("the only draft", encoding="utf-8")
+    (root / inner["path"] / "application.json").write_text("{", encoding="utf-8")
+    for action in (records.forget_preview, records.forget_application):
+        with pytest.raises(records.ApplicationError, match="contains another application"):
+            action(root, outer["application_id"])
+    assert (root / inner["path"] / "essay.md").is_file()
+    # Moved out, as the message says, the outer one can go and the inner one stays.
+    (root / inner["path"]).rename(root / "applications" / "inner")
+    records.forget_application(root, outer["application_id"])
+    assert (root / "applications" / "inner" / "essay.md").is_file()
+
+
+def test_a_title_made_from_the_link_becomes_the_postings_own(tmp_path):
+    from student_workspace.workspace import initialize_workspace
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    linked = records.start_application(root, link="https://jobs.example.invalid/roles/123")
+    named = records.set_posting(root, linked["application_id"], "Firmware Intern\n\nBuild sensor drivers.")
+    assert named["title"].startswith("Firmware Intern (")
+    # The employer is spelled as the posting spells it, not as the link squashes it.
+    board = records.start_application(root, link="https://jobs.example.invalid/acmerobotics/125")
+    text = "Firmware Intern\n\nacmerobotics\nAcme Robotics builds sensors."
+    renamed = records.set_posting(root, board["application_id"], text)
+    assert renamed["title"] == "Firmware Intern (Acme Robotics)"
+    # One named before that was so is corrected at launch.
+    old = "Firmware Intern (acmerobotics)"
+    records._update(root, board["application_id"], lambda row: row.update(title=old))
+    records.name_from_postings(root)
+    assert records.find_application(root, board["application_id"])["title"] == renamed["title"]
+    records.forget_application(root, board["application_id"])
+    # A title the student gave is theirs.
+    own = records.start_application(root, title="My pick", link="https://jobs.example.invalid/roles/124")
+    assert records.set_posting(root, own["application_id"], "Firmware Intern\n\nBuild.")["title"] == "My pick"
+
+    # An application from before that is named at the next launch, once.
+    records._update(root, linked["application_id"], lambda row: row.update(title=linked["title"]))
+    records.name_from_postings(root)
+    titles = {row["application_id"]: row["title"] for row in records.list_applications(root)["applications"]}
+    assert titles == {linked["application_id"]: named["title"], own["application_id"]: "My pick"}
+
+
+def test_an_old_greenhouse_address_is_saved_as_the_one_it_moved_to(tmp_path):
+    from student_workspace.workspace import initialize_workspace
+
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    old = "https://boards.greenhouse.io/acmerobotics/jobs/123?gh_jid=123"
+    moved = "https://job-boards.greenhouse.io/acmerobotics/jobs/123?gh_jid=123"
+    assert records.start_application(root, title="Firmware Intern", link=old)["link"] == moved
+    other = "https://boards.greenhouse.io/embed/job_app?token=1"
+    assert records.start_application(root, title="Other", link=other)["link"] == other

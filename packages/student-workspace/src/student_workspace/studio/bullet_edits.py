@@ -22,6 +22,7 @@ from ..agent.runner import schema, structured
 from ..agent.runs import Run
 from ..state import WorkspaceStateError, utc_now
 from .store import MAX_TEXT, Studio, StudioError, _text
+from .tailoring import _studio_skill
 from .usage import posting_text
 
 Action = Literal["improve", "shorten", "role", "ask"]
@@ -362,7 +363,7 @@ def _ask(
         provider,
         run,
         name="bullet_edit",
-        instructions=INSTRUCTIONS,
+        instructions=INSTRUCTIONS + "\n" + _studio_skill("build-targeted-resume", "bullets"),
         output_schema=OUTPUT,
         content=[{"type": "input_text", "text": json.dumps(run.privacy.data(material), ensure_ascii=False)}],
     )

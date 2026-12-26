@@ -306,13 +306,32 @@ def _first(*values: Any) -> Any:
     return next((value for value in values if value not in (None, "", [])), None)
 
 
+# An amount that is pay: a range, or one figure with its unit. "$500M in funding" is neither.
+_FIGURE = r"\$?\s?\d[\d,.]*[kK]?\b(?:\s*USD)?"
+_PER = r"\s*(?:(?:/|per|an)\s*(?:hour|hr|year|yr|month|week)\b|hourly|annually|yearly)"
+_AMOUNT = re.compile(
+    rf"(?:\$\s?\d[\d,.]*[kK]?|\b\d[\d,.]*[kK]?(?=\s*USD))\b(?:\s*USD)?"
+    rf"(?:\s*(?:-|–|—|to)\s*{_FIGURE}(?:{_PER})?|{_PER})",
+    re.I,
+)
+
+
 def _pay(text: Any) -> dict[str, Any] | None:
     """Pay only as the source states it, with its unit; nothing is estimated."""
     if not isinstance(text, str) or not text.strip():
         return None
     match = re.search(r"\b(?:per|an|/)\s*(hour|hr|year|yr|month|week)\b", text, re.I)
     unit = {"hr": "hour", "yr": "year"}.get(match.group(1).lower(), match.group(1).lower()) if match else None
-    return {"text": text.strip()[:200], "unit": unit}
+    stated = text.strip()
+    if len(stated) > 60:
+        amount = _AMOUNT.search(stated)
+        if amount is None:
+            return None
+        # A posting's whole pay paragraph: the amount it states, with its unit, is what a card shows.
+        stated = amount.group(0).strip()
+        if unit and not re.search(rf"\b(?:{unit}|{unit[0]}r)\b", stated, re.I):
+            stated += f" per {unit}"
+    return {"text": stated[:200], "unit": unit}
 
 
 def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
@@ -433,7 +452,13 @@ def workspace_corpus(root: Path) -> Corpus:
         }
         for company in outreach.load(root).companies
     ]
-    companies += [{**item, "origin": "web"} for item in public_facts(root)["companies"].values()]
+    from .posting_page import remembered_as_company
+
+    companies += [
+        {**item, "origin": "web"}
+        for item in public_facts(root)["companies"].values()
+        if remembered_as_company(item)
+    ]
     return Corpus(roles=roles, companies=companies)
 
 
@@ -745,13 +770,18 @@ _CANCELLED: set[str] = set()
 _CANCEL_LOCK = threading.Lock()
 
 
+# A run is saved by its own thread and by Cancel; neither may overwrite what the other just wrote.
+_SAVE_LOCK = threading.Lock()
+
+
 def cancel(root: Path, run_id: str) -> dict[str, Any]:
-    with _CANCEL_LOCK:
-        _CANCELLED.add(run_id)
-    run = read_run(root, run_id)
-    if run["status"] == "running":
-        run["cancel_requested"] = True
-        atomic_json(_run_path(root, run_id), run)
+    with _SAVE_LOCK:
+        run = read_run(root, run_id)
+        if run["status"] == "running":
+            with _CANCEL_LOCK:
+                _CANCELLED.add(run_id)
+            run["cancel_requested"] = True
+            atomic_json(_run_path(root, run_id), run)
     return run
 
 
@@ -787,7 +817,8 @@ def new_run(
 
 
 def write_run(root: Path, run: dict[str, Any]) -> None:
-    atomic_json(_run_path(root, run["id"]), run)
+    with _SAVE_LOCK:
+        atomic_json(_run_path(root, run["id"]), run)
 
 
 def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[str, Any]]:

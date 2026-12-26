@@ -241,7 +241,7 @@ def test_a_saving_form_with_a_fresh_token_runs_to_the_students_own_submit(root, 
     package = post(api, base + "/confirm", {"binding": edited["hash"]})
     saving.log.clear()
     outcome = start(api, base, package)
-    assert outcome["state"] == "handoff" and "mapped the form only this far" in outcome["message"]
+    assert outcome["state"] == "handoff" and "read the form only this far" in outcome["message"]
     assert [path for path, _body in saving.posts()] == ["/step1"]
     post(api, base + "/browser/record", {"binding": package["hash"]}, status=400)
     switch.click = "button"

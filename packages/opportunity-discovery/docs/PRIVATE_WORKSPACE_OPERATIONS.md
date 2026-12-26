@@ -23,12 +23,12 @@ applications and agent requests belong to Student Workspace; see its
 
 Open **Student Workspace** from the Start menu and choose **Opportunities**.
 
-- **Consider first** shows imported review decisions that still need attention, with reasons and a next action.
+- **For you** shows imported review decisions that still need attention, with reasons and a next action.
 - **Saved** is your active list: promoted items first, then those that still need research.
 - **Waiting**, **Dismissed**, and **History** show your other board items. An item whose application is submitted or at interview is under Waiting; one whose application was rejected, withdrawn or archived is in History. An offer stays in view until you decide.
-- **Explore** uses personal screening across the full collection when configured, with separate research labels. It otherwise searches the public review queue. **Add to your board** keeps a lead.
+- **All roles** uses personal screening across the full collection when configured, with separate research labels. It otherwise searches the public review queue. **Add to your board** keeps a lead.
 
-Consider first can be empty before your first review. If Explore says its export is unavailable, run the collector and check `output/source_health.json`.
+For you can be empty before your first review. If All roles says its export is unavailable, run the collector and check `output/source_health.json`.
 
 Select an item to use **Done**, **Delete**, or **Restore**. Done means no further action is needed; Delete hides an unwanted item. You can add a reason to help your agent understand your preferences. Neither action removes the public lead from the collector, and neither changes an application: the application only shows a note.
 
@@ -97,13 +97,15 @@ Use `source_refs` for the supporting private material. `term_time_work` is null
 until availability for school-term placements is known; true/false records the
 answer. Citizenship alone never establishes security-clearance eligibility.
 
-Set `opportunity_focus` to the user's chosen emphasis:
+Set `opportunity_focus` to the user's chosen emphasis. In the app it's the
+Underclassmen, Upperclassmen and Grads slider on Opportunities; it orders For you
+and All roles, and Find follows it when a request doesn't say otherwise:
 
 | Setting | First emphasis | Secondary leads |
 | --- | --- | --- |
 | `early-opportunities` | Exploratory programs and dedicated freshman/sophomore roles | Other programs, internships, and student research |
-| `standard-internships` | Undergraduate internships, including junior-year roles | Dedicated early-year roles, programs, and research |
-| `new-grad` | Entry-level full-time jobs; explicit job cues with unknown employment type remain questions | Broader jobs and programs |
+| `standard-internships` | Internships, co-ops and entry-level full-time jobs | Dedicated early-year roles, programs, and research |
+| `new-grad` | Early-career and new-graduate jobs, and internships for graduate-degree students; explicit job cues with unknown employment type remain questions | Broader jobs and programs |
 
 Null preserves a feed without a stage preference. The AI asks the user rather
 than inferring this choice from their graduation date. Preferred leads appear
@@ -196,7 +198,7 @@ leads, opportunities outside the chosen stage, and weaker clarification backlog.
 Source titles targeting experienced/program staff or graduate-only candidates
 are deferred when they conflict with the profile. Inclusive BS/MS/PhD openings
 remain candidates. These are recoverable review deferrals, not new eligibility
-failures. Explore retains its broader feed. Use
+failures. All roles keeps its broader feed. Use
 `--include-deferred` to read that feed from the CLI, or
 `--state all --uncapped` to recover every collected lead. Selection changes
 research order, not eligibility or stored screening status. Coverage reports
@@ -241,7 +243,7 @@ Preferred exploratory and early-year programs in early mode are exempt and do
 not consume ordinary-role slots, so distinct programs from one employer remain
 visible. Ordinary internships and jobs still use the cap.
 The cap and research staleness window are configurable in the private profile.
-Explore previews unsaved/outdated screening with an explicit label; a dashboard
+All roles previews unsaved/outdated screening with an explicit label; a dashboard
 read does not silently persist screening.
 Suggested results also respect existing dismissed, completed, and waiting board
 decisions. Use `--state all --uncapped` to recover every matching collected lead.

@@ -164,7 +164,11 @@ def cmd_backup(args: argparse.Namespace) -> int:
         result.to_dict(),
         [f"created {result.kind} backup with {result.file_count} files -> {result.path}"],
     )
-    _warnings([result.warning])
+    locked = [
+        f"not in this backup, because another program was using it: {name}"
+        for name in result.skipped_unreadable
+    ]
+    _warnings([*locked, result.warning])
     return 0
 
 

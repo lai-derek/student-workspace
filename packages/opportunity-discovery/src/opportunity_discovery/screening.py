@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from collections import Counter, deque
@@ -47,8 +48,13 @@ from .source_constraints import (
     travel_funding,
 )
 
-SCREENING_VERSION = "11"
-FOCUS_MODES = ("early-opportunities", "standard-internships", "new-grad")
+SCREENING_VERSION = "12"
+# The stage the student chose, with what it means for them and for the AI.
+FOCUS_MODES = {
+    "early-opportunities": "underclassman: discovery programs and beginner internships and co-ops",
+    "standard-internships": "upperclassman: internships, co-ops and entry-level full-time roles",
+    "new-grad": "graduate: early-career, new-graduate and graduate-degree roles",
+}
 LOCATION_POLICIES = ("prefer-local", "local-only", "local-jobs-funded-programs")
 STATES = ("worth-investigating", "needs-clarification", "low-relevance")
 REVIEW_ACTIONS = (
@@ -334,11 +340,20 @@ def screening_profile_path(root: Path) -> Path:
     return _path(root, "screening-profile.json")
 
 
+def set_stage(root: Path, stage: str | None) -> dict[str, Any]:
+    """Save the stage alone, keeping every other preference."""
+    with workspace_lock(root, "screening-profile"):
+        path = screening_profile_path(root)
+        prior = validate_profile(read_json(path, {})) if path.exists() else {"schema_version": "1.0"}
+        atomic_json(path, validate_profile({**prior, "opportunity_focus": stage}))
+    return {"stage": stage}
+
+
 def load_profile(root: Path) -> dict[str, Any]:
     path = _path(root, "screening-profile.json")
     if not path.exists():
         raise WorkspaceStateError(
-            "Ask your AI to configure a private screening profile for personalized Explore."
+            "Ask your AI to configure a private screening profile to rank these roles for you."
         )
     return validate_profile(read_json(path, {}))
 
@@ -380,8 +395,14 @@ _EXPLORATORY = re.compile(
     re.I,
 )
 _NEW_GRAD = re.compile(
-    r"\bnew[ -]grad(?:uate)?s?\b|\bentry[ -]level\b|\bgraduate (?:program|scheme|trainee)\b", re.I
+    r"\bnew[ -]grad(?:uate)?s?\b|\bentry[ -]level\b|\bgraduate (?:program|scheme|trainee)\b|"
+    r"\bearly[ -]career\b|\b(?:recent|university|college) grad(?:uate)?s?\b",
+    re.I,
 )
+
+# A job running campus hiring is not a job for new graduates.
+_RECRUITING = re.compile(r"\brecruit(?:ment|ing)\b|\bcampus recruiter\b", re.I)
+_GRADUATE_DEGREE = re.compile(r"\b(?:Ph\.?D|doctoral|MBA|master['’]?s|graduate student)\b", re.I)
 
 
 def _early_student_cue(text: str, *, title: bool = False) -> bool:
@@ -465,6 +486,15 @@ def _focus_match(candidate: dict[str, Any], mode: str | None) -> dict[str, Any]:
         or re.search(r"undergrad|currently enrolled", str(candidate.get("class_year_language") or ""), re.I)
     )
     exploratory = program and bool(_EXPLORATORY.search(title))
+    entry_job = (
+        not internship
+        and engagement in {None, "unknown", "full-time"}
+        and (
+            bool(_NEW_GRAD.search(title))
+            or candidate.get("career_stage") in {"new-grad", "entry-level"}
+            and not _RECRUITING.search(title)
+        )
+    )
     match, message, field = "other", "Outside the selected stage's main emphasis.", "title"
     if mode is None:
         match, message = "unspecified", "No opportunity-stage preference configured."
@@ -472,7 +502,7 @@ def _focus_match(candidate: dict[str, Any], mode: str | None) -> dict[str, Any]:
         if dedicated_early:
             match, message, field = (
                 "preferred",
-                "Source mentions freshman, sophomore, or first/second-year opportunities.",
+                "Mentions first- or second-year students.",
                 early_field or "title",
             )
         elif exploratory:
@@ -486,19 +516,19 @@ def _focus_match(candidate: dict[str, Any], mode: str | None) -> dict[str, Any]:
         if internship:
             match = "related" if dedicated_early else "preferred"
             message = "Standard undergraduate internship focus; class-year eligibility still needs checking."
-        elif program or student_research:
+        elif entry_job:
+            match, message = "preferred", "Entry-level or new-graduate job for a student finishing a degree."
+        elif (program and not dedicated_early) or student_research:
             match, message = "related", "Supporting program or research opportunity."
     elif mode == "new-grad":
-        if (
-            not internship
-            and engagement in {None, "unknown", "full-time"}
-            and (candidate.get("career_stage") in {"new-grad", "entry-level"} or _NEW_GRAD.search(title))
-        ):
+        if internship and _GRADUATE_DEGREE.search(title):
+            match, message = "preferred", "Internship for graduate-degree students."
+        elif entry_job:
             match, message = (
                 "preferred",
                 "Entry-level or new-graduate job cue; employment type still needs checking if unknown.",
             )
-        elif engagement in {"full-time", "contract"} or program:
+        elif engagement in {"full-time", "contract"} or (program and not dedicated_early):
             match, message = "related", "Broader job or program; new-graduate suitability is unresolved."
     evidence = str(candidate.get(field) or "")
     if dedicated_early and (cue := _EARLY_YEAR.search(evidence)):
@@ -888,7 +918,14 @@ def _interest_pattern(value: str) -> re.Pattern[str]:
 
 def _matched_interests(text: str, keywords: list[str]) -> list[str]:
     """Configured interests found in the text, in the profile's own order."""
-    return [value for value in keywords if _interest_pattern(value).search(text)]
+    # A plain search rules most of them out: the whole-word one is far slower, and this runs for
+    # every interest on every posting.
+    folded = text.lower()
+    return [
+        value
+        for value in keywords
+        if (not value.isascii() or value.lower() in folded) and _interest_pattern(value).search(text)
+    ]
 
 
 def _interest_rank(candidate: dict[str, Any], profile: dict[str, Any]) -> int:
@@ -923,8 +960,7 @@ def screen_candidate(
     text = _screening_text(candidate)
     requirements = str(candidate.get("requirements_text") or "")
     focus = _focus_match(candidate, profile["opportunity_focus"])
-    if focus["match"] == "preferred":
-        reason("opportunity-focus-match", focus["field"], focus["evidence"], focus["message"])
+    reasons.extend(_focus_reason(focus))
     if candidate.get("active") is False or candidate.get("application_state") == "closed":
         reason(
             "source-closed",
@@ -1009,7 +1045,7 @@ def screen_candidate(
             "student-language",
             "class_year_language",
             student,
-            "Source mentions enrolled or undergraduate students.",
+            "Mentions enrolled or undergraduate students.",
         )
     standing = _academic_standing_language(student)
     if re.search(
@@ -1039,7 +1075,7 @@ def screen_candidate(
                 "major-mentioned",
                 "major_language",
                 major,
-                "Source mentions a configured major; verify the complete rule.",
+                "Mentions your major; check the full rule.",
             )
         else:
             questions.append("Check whether your major satisfies the source's rule: " + major)
@@ -1156,9 +1192,7 @@ def screen_candidate(
             )
     interests = _matched_interests(text, profile["interest_keywords"])
     if interests:
-        reason(
-            "interest-match", "title/requirements_text", ", ".join(interests), "Matches configured interests."
-        )
+        reason("interest-match", "title/requirements_text", ", ".join(interests), "Matches your interests.")
     elif profile["interest_keywords"]:
         questions.append("Personal relevance is unclear from the captured title and requirements.")
     else:
@@ -1186,7 +1220,7 @@ def screen_candidate(
         "reasons": reasons,
         "questions": list(dict.fromkeys(q if len(q) <= 1000 else q[:997] + "..." for q in questions)),
         "candidate_hash": candidate_hash if candidate_hash is not None else candidate_fingerprint(candidate),
-        "profile_hash": profile_hash if profile_hash is not None else _hash(profile),
+        "profile_hash": profile_hash if profile_hash is not None else _profile_key(profile),
         "screening_version": SCREENING_VERSION,
         "focus": focus,
     }
@@ -1238,6 +1272,60 @@ def _state(root: Path) -> dict[str, Any]:
     return state
 
 
+def _profile_key(profile: dict[str, Any]) -> str:
+    """What a saved screening depends on. The stage isn't part of it: `saved_finding` applies it."""
+    return _hash({**profile, "opportunity_focus": None})
+
+
+def _focus_reason(focus: dict[str, Any]) -> list[dict[str, str]]:
+    if focus["match"] != "preferred":
+        return []
+    shown = {key: focus[key] for key in ("field", "evidence", "message")}
+    return [{"code": "opportunity-focus-match", **shown}]
+
+
+def saved_finding(
+    record: dict[str, Any],
+    candidate: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    candidate_hash: str | None = None,
+    profile_hash: str | None = None,
+) -> dict[str, Any] | None:
+    """A saved screening that still holds, for the stage chosen now, so changing it is quick."""
+    if not _current(record, candidate, profile, candidate_hash=candidate_hash, profile_hash=profile_hash):
+        return None
+    if record["focus"]["mode"] == profile["opportunity_focus"]:
+        return record
+    focus = _focus_match(candidate, profile["opportunity_focus"])
+    others = [reason for reason in record["reasons"] if reason.get("code") != "opportunity-focus-match"]
+    return {**record, "focus": focus, "reasons": [*_focus_reason(focus), *others]}
+
+
+_unsaved: tuple[str, dict[str, dict[str, Any]]] = ("", {})
+
+
+def _screen_once(
+    candidate: dict[str, Any], profile: dict[str, Any], candidate_hash: str, profile_hash: str
+) -> dict[str, Any]:
+    """Screen a posting no saved screening covers, once: the next page or stage reuses it."""
+    global _unsaved
+    if _unsaved[0] != profile_hash:
+        _unsaved = (profile_hash, {})
+    found = _unsaved[1]
+    kept = saved_finding(
+        found.get(candidate_hash, {}),
+        candidate,
+        profile,
+        candidate_hash=candidate_hash,
+        profile_hash=profile_hash,
+    )
+    if kept is None:
+        kept = screen_candidate(candidate, profile, profile_hash=profile_hash, candidate_hash=candidate_hash)
+        found[candidate_hash] = kept
+    return kept
+
+
 def _current(
     record: dict[str, Any],
     candidate: dict[str, Any],
@@ -1249,17 +1337,35 @@ def _current(
     return (
         record.get("candidate_hash")
         == (candidate_hash if candidate_hash is not None else candidate_fingerprint(candidate))
-        and record.get("profile_hash") == (profile_hash if profile_hash is not None else _hash(profile))
+        and record.get("profile_hash")
+        == (profile_hash if profile_hash is not None else _profile_key(profile))
         and record.get("screening_version") == SCREENING_VERSION
     )
 
 
 def _candidates(root: Path, manifest_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The collection and the postings the student added, which are screened the same way."""
-    from .adding import with_added
+    from .adding import _board_path, with_added
 
-    manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
-    return manifest, with_added(root, candidates)
+    global _read
+    # Reading thousands of postings is most of the wait for a search or the next page. The last
+    # reading is kept until a file behind it changes; callers only read it.
+    files = (manifest_path, manifest_path.parent / "candidates.jsonl", _board_path(root))
+    stamp = tuple((str(path), s.st_mtime_ns, s.st_size) for path in files if (s := _stat(path)))
+    if _read is None or _read[0] != stamp:
+        manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
+        _read = (stamp, (manifest, with_added(root, candidates)))
+    return _read[1]
+
+
+_read: tuple[tuple[tuple[str, int, int], ...], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None
+
+
+def _stat(path: Path) -> os.stat_result | None:
+    try:
+        return path.stat()
+    except OSError:
+        return None
 
 
 def _file_digest(path: Path) -> str | None:
@@ -1331,12 +1437,16 @@ def _screen_all(root: Path, manifest_path: Path) -> dict[str, Any]:
     now = datetime.now(UTC).isoformat()
     updated = carried = 0
     # The profile is hashed once per screening and each posting once, not again inside every check.
-    profile_hash = _hash(profile)
+    profile_hash = _profile_key(profile)
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         previous = records.get(identifier, {})
         candidate_hash = candidate_fingerprint(candidate)
-        if _current(previous, candidate, profile, candidate_hash=candidate_hash, profile_hash=profile_hash):
+        kept = saved_finding(
+            previous, candidate, profile, candidate_hash=candidate_hash, profile_hash=profile_hash
+        )
+        if kept is not None:
+            records[identifier] = kept
             carried += 1
             continue
         finding = screen_candidate(
@@ -1371,7 +1481,9 @@ def apply_screening_response(root: Path, document: Any, manifest_path: Path) -> 
         raise WorkspaceStateError("invalid screening response fields")
     profile = load_profile(root)
     manifest, candidates = _candidates(root, manifest_path)
-    if response["generation_id"] != manifest["generation_id"] or response["profile_hash"] != _hash(profile):
+    if response["generation_id"] != manifest["generation_id"] or response["profile_hash"] != _profile_key(
+        profile
+    ):
         raise WorkspaceStateError("screening response does not match current generation and profile")
     decisions = response["decisions"]
     if not isinstance(decisions, list) or not 1 <= len(decisions) <= 100:
@@ -1710,7 +1822,7 @@ def list_personal_feed(
     if review_action not in (None, *REVIEW_ACTIONS):
         raise WorkspaceStateError("invalid review action filter")
     profile = load_profile(root)
-    profile_hash = _hash(profile)
+    profile_hash = _profile_key(profile)
     manifest, candidates = _candidates(root, manifest_path)
     availability = load_availability(root)
     applications = applications_of(root)
@@ -1735,16 +1847,9 @@ def list_personal_feed(
         identifier = candidate["opportunity_id"]
         saved = cached.get(identifier, {})
         cand_hash = candidate_fingerprint(candidate)
-        current = (
-            saved.get("candidate_hash") == cand_hash
-            and saved.get("profile_hash") == profile_hash
-            and saved.get("screening_version") == SCREENING_VERSION
-        )
-        finding = (
-            saved
-            if current
-            else screen_candidate(candidate, profile, profile_hash=profile_hash, candidate_hash=cand_hash)
-        )
+        kept = saved_finding(saved, candidate, profile, candidate_hash=cand_hash, profile_hash=profile_hash)
+        current = kept is not None
+        finding = kept or _screen_once(candidate, profile, cand_hash, profile_hash)
         screened += current
         plausible += current and finding["state"] == "worth-investigating"
         evaluated_plausible += finding["state"] == "worth-investigating"

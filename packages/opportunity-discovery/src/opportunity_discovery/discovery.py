@@ -110,10 +110,7 @@ def list_curated_home(root: Path, *, offset: int = 0, limit: int = 25) -> dict[s
     }
 
 
-NO_COLLECTION = (
-    "No leads collected yet. Use **Collect now** in Opportunities; "
-    "the first collection takes about 10 minutes."
-)
+NO_COLLECTION = "No leads collected yet. Press Check for new roles; the first check takes about 10 minutes."
 
 
 def default_manifest_path(root: Path) -> Path:

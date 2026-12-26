@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, type ResumeImport, type ResumeSummary } from "../api";
 import { saveFile } from "../download";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field } from "../kit";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, NameForm, versionLabel } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
 import ImportResume from "./ImportResume";
 
@@ -38,6 +38,7 @@ export default function Resumes() {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
   const [showArchived, setShowArchived] = useState(false);
+  const [renaming, setRenaming] = useState("");
 
   // The page stays mounted, so a later link can ask for another resume. A
   // sidebar return leaves the form as it was.
@@ -75,7 +76,7 @@ export default function Resumes() {
     resumes?.flatMap((resume) =>
       resume.versions.map((version) => ({
         id: version.id,
-        label: `${resume.name} · ${version.name}`,
+        label: `${resume.name} · ${versionLabel(version.name)}`,
         pinned: version.pinned,
       })),
     ) ?? [];
@@ -185,49 +186,37 @@ export default function Resumes() {
     }
   }
 
-  function rename(resume: ResumeSummary) {
-    const next = window.prompt("Resume name", resume.name);
-    if (next && next.trim() !== resume.name) void change(() => api.renameResume(resume.id, next.trim()));
-  }
-
   return (
     <>
-      <h1>{pickFor ? "Choose a résumé" : "Resumes"}</h1>
+      <div className="row page-head">
+        <h1 className="grow">{pickFor ? "Choose a résumé" : "Résumés"}</h1>
+        <Button disabled={saving} onClick={() => setImporting(true)}>Import</Button>
+        <Button
+          variant={creating ? "secondary" : "primary"}
+          disabled={saving}
+          onClick={() => {
+            setTex("");
+            setError(null);
+            setCreating(!creating);
+          }}
+        >
+          {creating ? "Cancel" : "New résumé"}
+        </Button>
+      </div>
       {pickFor && (
         <p className="small" role="status">
-          Choose the résumé to start from. Choosing one pins it as a starting point and takes you back to your
-          application. <Link to={`/applications/${encodeURIComponent(pickFor)}`}>Back to the application</Link>
+          Your application will start from the one you choose. <Link to={`/applications/${encodeURIComponent(pickFor)}`}>Back to the application</Link>
         </p>
       )}
       <ErrorNote error={error} onClose={() => setError(null)} />
-      <Card
-        title={showArchived ? "Archived resumes" : "Resumes"}
-        actions={
-          <>
-            <Button disabled={saving} onClick={() => setImporting(true)}>
-              Import
-            </Button>
-            <Button
-              variant="primary"
-              disabled={saving}
-              onClick={() => {
-                setTex("");
-                setError(null);
-                setCreating(!creating);
-              }}
-            >
-              {creating ? "Cancel" : "New resume"}
-            </Button>
-          </>
-        }
-      >
+      <Card>
         {importing && (
           <ImportResume defaultName={title} onImported={imported} onClose={() => setImporting(false)} />
         )}
         {creating && (
-          <form onSubmit={submit} className="card card-inset" aria-label="New resume">
+          <form onSubmit={submit} className="card card-inset" aria-label="New résumé">
             <Field
-              label="Resume name"
+              label="Résumé name"
               hint={forApplication ? "It will be linked to the application you came from." : "For example, Research or Hardware"}
             >
               <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} required />
@@ -241,11 +230,11 @@ export default function Resumes() {
                     setStart(e.target.value as Start);
                   }}
                 >
-                  <option value="empty">Blank resume</option>
+                  <option value="empty">Blank résumé</option>
                   <option value="copy" disabled={!resumes?.length}>
-                    Copy an existing resume
+                    Copy an existing résumé
                   </option>
-                  <option value="tex">Import a LaTeX resume</option>
+                  <option value="tex">Import a LaTeX résumé</option>
                 </select>
               </Field>
               {start !== "copy" && (
@@ -268,14 +257,14 @@ export default function Resumes() {
             )}
             {start === "copy" && (
               <Field
-                label="Resume to copy"
-                hint="Copies the selected version's content, template and layout into a separate resume."
+                label="Résumé to copy"
+                hint="Copies the selected version's content, template and layout into a separate résumé."
               >
                 <select value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} required>
                   <option value="">Choose…</option>
                   {[
-                    { label: "Pinned starting points", sources: copySources.filter((source) => source.pinned) },
-                    { label: "Other resumes", sources: copySources.filter((source) => !source.pinned) },
+                    { label: "Starting points", sources: copySources.filter((source) => source.pinned) },
+                    { label: "Other résumés", sources: copySources.filter((source) => !source.pinned) },
                   ]
                     .filter(({ sources }) => sources.length > 0)
                     .map(({ label, sources }) => (
@@ -296,24 +285,24 @@ export default function Resumes() {
               </Field>
             )}
             <Button variant="primary" type="submit" disabled={saving || !title.trim() || (start === "tex" && !tex)}>
-              {saving ? "Creating…" : "Create resume"}
+              {saving ? "Creating…" : "Create résumé"}
             </Button>
           </form>
         )}
         {loadError && <ErrorNote error={`Could not load resumes. ${loadError}`} />}
         {resumes === null ? (
-          !loadError && <p className="muted">Loading resumes…</p>
+          !loadError && <p className="muted">Loading résumés…</p>
         ) : resumes.length === 0 ? (
           creating ? null : (
-            <EmptyState title="No resumes yet" />
+            <EmptyState title="No résumés yet"><p>Import the one you have, or start a new one.</p></EmptyState>
           )
         ) : (
           <>
             <div className="row" style={{ marginBottom: 8 }}>
               <input
                 type="search"
-                aria-label="Search resumes"
-                placeholder="Search by name or application"
+                aria-label="Search résumés"
+                placeholder="Search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -322,43 +311,40 @@ export default function Resumes() {
                 <option value="name">Name</option>
                 <option value="used">Most used</option>
               </select>
-              <label className="small">
-                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Archived
+              <label className="check small">
+                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived
               </label>
             </div>
             {shown.length === 0 ? (
-              <p className="muted">{showArchived ? "No archived resumes." : "No resumes match."}</p>
+              <p className="muted">{showArchived ? "No archived résumés." : "No résumés match."}</p>
             ) : (
               <table className="terms">
                 <thead>
                   <tr>
-                    <th>Resume</th>
-                    <th>Latest version</th>
+                    <th>Name</th>
+                    <th>Last edited</th>
                     <th>Used by</th>
-                    <th />
+                    <th><span className="sr-only">Actions</span></th>
                   </tr>
                 </thead>
                 <tbody>
                   {shown.map((r) => (
                     <tr key={r.id}>
                       <td>
-                        {pickFor ? <strong>{r.name}</strong> : <Link to={`/resumes/${r.versions[0].id}`}>{r.name}</Link>}{" "}
-                        {r.versions.some((v) => v.pinned) && <Badge tone="neutral">pinned</Badge>}
+                        {renaming === r.id ? (
+                          <NameForm label="Résumé name" initial={r.name} onCancel={() => setRenaming("")}
+                            onSave={(next) => { setRenaming(""); void change(() => api.renameResume(r.id, next)); }} />
+                        ) : pickFor ? <strong>{r.name}</strong> : <Link to={`/resumes/${r.versions[0].id}`}>{r.name}</Link>}{" "}
+                        {r.versions.some((v) => v.pinned) && <Badge tone="neutral">Starting point</Badge>}
+                        {r.versions.length > 1 && <div className="muted small">{r.versions.length} versions</div>}
                       </td>
                       <td>
-                        {r.versions[0].name}
-                        {r.versions.length > 1 && <span className="muted small"> · {r.versions.length} versions</span>}
+                        {new Date(lastEdited(r)).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
                       </td>
                       <td className="small">
-                        {r.versions.flatMap((v) =>
-                          v.used_by.map((use) => (
-                            <div key={v.id + use.path}>
-                              <Link to={`/applications/${use.application_id}`}>{use.title}</Link>{" "}
-                              <span className="muted">{v.name}</span>
-                            </div>
-                          )),
-                        )}
-                        {uses(r).length === 0 && <span className="muted">nothing yet</span>}
+                        {uses(r).map((use) => (
+                          <div key={use.path}><Link to={`/applications/${use.application_id}`}>{use.title}</Link></div>
+                        ))}
                       </td>
                       <td>
                         {pickFor && (
@@ -372,7 +358,7 @@ export default function Resumes() {
                               >
                                 {r.versions.map((v) => (
                                   <option key={v.id} value={v.id}>
-                                    {v.name}
+                                    {versionLabel(v.name)}
                                   </option>
                                 ))}
                               </select>
@@ -390,36 +376,21 @@ export default function Resumes() {
                             </Link>
                           </div>
                         )}
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() =>
-                            void saveFile(api.downloadUrl(r.versions[0].id, "pdf"), `${r.name} ${r.versions[0].name}.pdf`).catch(
-                              (e: Error) => setError(e.message),
-                            )
-                          }
-                        >
-                          Download PDF
-                        </Button>
-                        {r.source_name && (
-                          <Button
-                            size="small"
-                            variant="ghost"
-                            onClick={() =>
-                              void saveFile(api.originalFileUrl(r.id), r.source_name!).catch((e: Error) =>
-                                setError(e.message),
-                              )
-                            }
-                          >
-                            Original file
-                          </Button>
-                        )}
-                        <Button size="small" variant="ghost" onClick={() => rename(r)}>
-                          Rename
-                        </Button>
-                        <Button size="small" variant="ghost" onClick={() => change(() => api.archiveResume(r.id, !r.archived))}>
-                          {r.archived ? "Unarchive" : "Archive"}
-                        </Button>
+                        <Menu label={`Actions for ${r.name}`}>
+                          <button type="button" onClick={() =>
+                            void saveFile(api.downloadUrl(r.versions[0].id, "pdf"), `${r.name} ${r.versions[0].name}.pdf`)
+                              .catch((e: Error) => setError(e.message))}>Download PDF</button>
+                          {r.source_name && (
+                            <button type="button" onClick={() =>
+                              void saveFile(api.originalFileUrl(r.id), r.source_name!).catch((e: Error) => setError(e.message))}>
+                              Download the original file
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setRenaming(r.id)}>Rename</button>
+                          <button type="button" onClick={() => void change(() => api.archiveResume(r.id, !r.archived))}>
+                            {r.archived ? "Unarchive" : "Archive"}
+                          </button>
+                        </Menu>
                       </td>
                     </tr>
                   ))}

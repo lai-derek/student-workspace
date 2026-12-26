@@ -67,7 +67,7 @@ def prepare_launch(root: Path) -> None:
     It migrates older data (backing up first), registers packages this version added, and repairs
     the references outside the program that name where it runs. It never creates agent files.
     """
-    from .. import diagnostics
+    from .. import applications, diagnostics, drafting
     from ..tools import data_module, refresh_workspace, register_app_packages, registered_tools
 
     with suppress(Exception):
@@ -78,6 +78,10 @@ def prepare_launch(root: Path) -> None:
 
     def repair() -> None:
         # Slow (it asks Task Scheduler), so it runs beside the server.
+        with suppress(Exception):
+            applications.name_from_postings(root)
+        with suppress(Exception):
+            drafting.apply_profile(root)
         for record, *_rest in registered_tools(root):
             module = data_module(str(record.get("name")))
             hook = getattr(module, "on_launch", None)

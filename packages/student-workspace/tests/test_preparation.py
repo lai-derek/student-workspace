@@ -340,6 +340,25 @@ def test_required_unknowns_are_asked_together_and_answering_resumes(root, setup)
     assert model.count["application_answers"] == 1
 
 
+def test_answering_the_last_question_on_the_page_makes_it_ready(root, setup):
+    api, model, site, _version_id, _original = setup
+    connect(api)
+    del model.answers["Which lab instrument"]
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    assert job["status"] == "waiting_for_student"
+    base = f"/api/applications/{app_id}/drafting"
+    current = api.get(base).json()
+    answers = {job["questions"][0]["field_id"]: "A bench multimeter."}
+    files = [row["path"] for row in current["package"]["files"]]
+    post(api, base + "/edit", {"binding": current["hash"], "answers": answers, "files": files})
+    job = api.get(route(app_id)).json()["job"]
+    assert job["status"] == "ready_for_review" and job["resume"]["steps"] == ["package"]
+    record = applications.find_application(root, app_id)
+    assert preparation.summary(root, record)["status"] == "ready_for_review"
+
+
 def test_student_edit_during_drafting_is_kept_and_the_draft_is_recoverable(root, setup):
     api, model, site, _version_id, _original = setup
     connect(api)
@@ -361,7 +380,7 @@ def test_student_edit_during_drafting_is_kept_and_the_draft_is_recoverable(root,
     recovered = [row for row in after["recovery"] if row["reason"] == "edited_during_preparation"]
     assert [(row["target_field_id"], row["value"]) for row in recovered] == [(why, WHY)]
     assert answers_step["produced"]["suggestions"] == len(recovered)
-    assert "1 drafted answer(s)" in answers_step["message"]
+    assert "1 drafted answer was kept" in answers_step["message"]
     fields = {row["name"]: row["id"] for row in after["package"]["fields"]}
     assert after["package"]["answers"][fields["instrument"]] == model.answers["Which lab instrument"]
     assert after["package"]["answers"][fields["project"]] == model.answers["Which project"]
@@ -568,6 +587,55 @@ def test_unreadable_posting_reports_source_action_and_keeps_form_work(root, setu
     assert job["error"]["actions"] == ["edit_source", "fill_myself", "retry"]
     assert step(job, "form_scan")["status"] == "done"
     assert drafting.read(root, app_id)["package"]
+
+
+def test_the_resume_the_student_chooses_is_the_one_that_is_sent(root, setup):
+    api, model, site, version_id, _original = setup
+    connect(api)
+    with Studio(root) as studio:
+        other = studio.new_version(version_id)
+
+    def sent():
+        package = drafting.read(root, app_id)["package"]
+        (path,) = [item["path"] for item in package["files"]]
+        assert [path] in package["uploads"].values()
+        return package["resume"]["version_id"]
+
+    # Chosen while the app still tailors: the tailored version is only offered.
+    app_id = create(api, site)["application_id"]
+    held, release = model.held("resume_author")
+    post(api, route(app_id, "start"))
+    assert held.wait(60)
+    post(api, f"/api/applications/{app_id}/resume", {"version_id": other})
+    release.set()
+    job = finished(api, root, app_id)
+    tailored = step(job, "tailor")["produced"]["version_id"]
+    assert tailored != other and sent() == other
+    assert step(job, "attach")["message"] == "Attached the résumé you chose to the package."
+
+    # Chosen afterwards: the attached PDF follows at once.
+    post(api, f"/api/applications/{app_id}/resume", {"version_id": tailored})
+    assert sent() == tailored
+
+
+def test_retry_goes_on_once_a_starting_resume_exists(root, setup):
+    api, _model, site, version_id, _original = setup
+    connect(api)
+    with Studio(root) as studio:
+        studio.set_pinned(version_id, False)
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    assert job["status"] == "waiting_for_student" and step(job, "resume_choice")["status"] == "blocked"
+    # A résumé to choose is no question of the form's, so Home never calls it one.
+    record = applications.find_application(root, app_id)
+    assert preparation.summary(root, record)["questions"] == 0
+
+    with Studio(root) as studio:
+        studio.set_pinned(version_id, True)
+    post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
+    job = finished(api, root, app_id)
+    assert step(job, "resume_choice")["status"] == step(job, "tailor")["status"] == "done"
 
 
 def test_a_model_answer_for_a_replaced_posting_is_not_saved(root, setup):
@@ -814,7 +882,7 @@ OLD_READ_FIELDS = (
         "references.map(id => root.getElementById(id)?.textContent).join(' ')",
     )
     .replace(
-        "Array.from(el.labels || [], ownText).join(' ')",
+        "Array.from(el.labels || [], part => labelWords(el, part)).join(' ')",
         "Array.from(el.labels || [], part => part.textContent).join(' ')",
     )
     .replace("        question: label,\n", "")
@@ -1844,3 +1912,29 @@ def test_cancel_from_another_server_never_waits_for_the_drafting_lock(root, setu
     assert job["status"] == "cancelled"
     package = drafting.read(root, app_id)["package"]
     assert not package["answers"].get(next(row["id"] for row in package["fields"] if row["name"] == "why"))
+
+
+def test_a_required_upload_without_a_file_is_not_ready_for_review(monkeypatch, tmp_path):
+    def field(name, **extra):
+        return {"id": name, "label": f"{name} *", "kind": "file", "required": True, **extra}
+
+    fields = [field("Résumé", resume_upload=True), field("Transcript"), field("Old", hidden=True)]
+    package = {"fields": [*fields, field("Letter", required=False)], "uploads": {}}
+    monkeypatch.setattr(drafting, "read", lambda *_args: {"package": package})
+    job = {"application_id": "app_1", "status": "ready_for_review"}
+    assert preparation._missing_files(tmp_path, job) == ["Transcript"]
+    assert preparation._missing_files(tmp_path, {**job, "status": "running"}) == []
+    package["uploads"]["Transcript"] = ["applications/a/transcript.pdf"]
+    assert preparation._missing_files(tmp_path, job) == []
+
+
+def test_an_application_whose_form_could_not_be_read_is_not_ready_for_review(monkeypatch, tmp_path):
+    saved = {"package": None}
+    monkeypatch.setattr(drafting, "read", lambda *_args: saved)
+    scan = {"id": "form_scan", "failure": {"reason": "bad_source"}}
+    job = {"application_id": "app_1", "status": "ready_for_review", "steps": [scan]}
+    assert preparation._form_unread(tmp_path, job)
+    saved["package"] = {"fields": []}  # Read since, from the application page.
+    assert not preparation._form_unread(tmp_path, job)
+    saved["package"] = None
+    assert not preparation._form_unread(tmp_path, {**job, "steps": [{**scan, "failure": None}]})

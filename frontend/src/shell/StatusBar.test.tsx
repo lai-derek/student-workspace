@@ -47,7 +47,7 @@ function launch() {
 it("shows the connected model on a cold launch into Opportunities", async () => {
   choice = () => Response.json(connected);
   const footer = launch();
-  expect(await screen.findByText("AI gpt-5-mini · default", undefined, { container: footer } as never)).toBeTruthy();
+  expect(await screen.findByText("AI: gpt-5-mini", undefined, { container: footer } as never)).toBeTruthy();
   expect(footer.textContent).not.toMatch(/not connected/);
 });
 
@@ -57,7 +57,7 @@ it("says checking while the status loads, never not connected", async () => {
   const footer = launch();
   expect(footer.textContent).toMatch(/AI: checking…/);
   await act(async () => answer(Response.json(connected)));
-  expect(footer.textContent).toMatch(/AI gpt-5-mini · default/);
+  expect(footer.textContent).toMatch(/AI: gpt-5-mini/);
 });
 
 it("tells a provider that needs a model from a real disconnection, and an unreadable status from both", async () => {
@@ -83,7 +83,7 @@ it("follows a connection change and reads the status again when the window regai
   // Connecting in the Assistant refreshes the shared state the footer reads.
   choice = () => Response.json(connected);
   await act(async () => refreshModelChoice());
-  expect(footer.textContent).toMatch(/AI gpt-5-mini · default/);
+  expect(footer.textContent).toMatch(/AI: gpt-5-mini/);
   // A change made elsewhere shows when the window comes back into focus.
   choice = () => Response.json(disconnected);
   const before = asked;

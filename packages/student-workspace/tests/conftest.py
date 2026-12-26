@@ -14,6 +14,14 @@ def synthetic_packages(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_connections(tmp_path_factory, monkeypatch):
+    """A test never reads or changes this computer's saved AI connection or web search key, so none
+    makes a real model call or search."""
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("local-app-data")))
+
+
+@pytest.fixture(autouse=True)
 def headless_scout_browser(monkeypatch):
     """The scout's browser window is hidden in tests; it is otherwise the app's own (headed) profile."""
     from student_workspace import form_browser

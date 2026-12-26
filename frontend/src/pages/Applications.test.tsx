@@ -92,10 +92,10 @@ it("shows tracker columns, search, open/history filter, and follow-up view", asy
   expect(within(table).getByText("Acme Robotics")).toBeTruthy();
   expect(within(table).getByRole("link", { name: "Hardware Intern" })).toBeTruthy();
   expect(within(table).getByText("Prepare application")).toBeTruthy();
-  expect(within(table).getByText("Due 2027-01-20")).toBeTruthy();
+  expect(within(table).getByText("Due Jan 20, 2027")).toBeTruthy();
   expect(within(table).getByText("Beta Labs")).toBeTruthy();
   expect(within(table).getByText("Send follow-up email")).toBeTruthy();
-  expect(within(table).getByText("By 2027-01-12")).toBeTruthy();
+  expect(within(table).getByText("By Jan 12, 2027")).toBeTruthy();
   expect(within(table).queryByText("Gamma Corp")).toBeNull();
 
   // Search narrows rows across company, role, and next action.
@@ -138,7 +138,7 @@ it("puts New application in one place, links to Opportunities, and starts from a
 
   // New application opens a link-only form without title or folder inputs.
   fireEvent.click(screen.getByRole("button", { name: "New application" }));
-  const linkInput = screen.getByRole("textbox", { name: /^Role link/ });
+  const linkInput = screen.getByRole("textbox", { name: /^Link to the role/ });
   // The form follows the theme: no fixed light background (5.2).
   const form = linkInput.closest("form")!;
   expect(form.className).toContain("card-inset");
@@ -165,15 +165,11 @@ it("routes Choose from Opportunities to the Opportunities page and keeps folder 
   renderPage();
   await screen.findByRole("table");
 
-  const moreSummary = screen.getByText("More");
-  const moreDetails = moreSummary.closest("details") as HTMLDetailsElement;
-  expect(moreDetails.open).toBe(false);
+  const more = screen.getByRole("group", { name: "More ways to add an application" });
+  expect(within(more).getByRole("button", { name: "Record one I already applied to" })).toBeTruthy();
+  expect(within(more).getByRole("button", { name: "Add an existing folder" })).toBeTruthy();
 
-  fireEvent.click(moreSummary);
-  expect(moreDetails.open).toBe(true);
-  expect(within(moreDetails).getByRole("button", { name: "Manual record" })).toBeTruthy();
-  expect(within(moreDetails).getByRole("button", { name: "Add existing folder" })).toBeTruthy();
-
-  fireEvent.click(screen.getAllByRole("link", { name: "Choose from Opportunities" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "New application" }));
+  fireEvent.click(screen.getByRole("link", { name: "Choose from Opportunities instead" }));
   expect(await screen.findByText("Opportunities Board")).toBeTruthy();
 });

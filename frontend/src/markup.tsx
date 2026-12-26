@@ -34,15 +34,17 @@ const TOKEN = /\*\*(.+?)\*\*|\*(\S(?:.*?\S)?)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
 /** Show markup formatted (for reading in lists); editing still uses the raw text. */
 export function formatted(text: string): ReactNode[] {
   const out: ReactNode[] = [];
+  // A backslash makes the next character literal, as on the PDF.
+  const plain = (value: string) => value.replace(/\\(.)/g, "$1");
   let last = 0;
   for (const match of text.matchAll(TOKEN)) {
     const index = match.index ?? 0;
-    if (index > last) out.push(text.slice(last, index));
-    if (match[1] !== undefined) out.push(<strong key={index}>{match[1]}</strong>);
-    else if (match[2] !== undefined) out.push(<em key={index}>{match[2]}</em>);
-    else out.push(<u key={index}>{match[3]}</u>);
+    if (index > last) out.push(plain(text.slice(last, index)));
+    if (match[1] !== undefined) out.push(<strong key={index}>{plain(match[1])}</strong>);
+    else if (match[2] !== undefined) out.push(<em key={index}>{plain(match[2])}</em>);
+    else out.push(<u key={index}>{plain(match[3])}</u>);
     last = index + match[0].length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(plain(text.slice(last)));
   return out;
 }

@@ -14,6 +14,7 @@ Rules:
   destinations are never read as the current location.
 - Every change keeps the previous value in ``history`` with its source, so Undo can restore it.
   Undo only restores while the fact still holds the value that save wrote, so later edits stay.
+- School, degree and major are the student's current ones, in the words forms accepted before.
 - Role-specific answers (dates, referrals, relocation, attestations) never become facts.
   Only the application keeps them.
 
@@ -53,6 +54,9 @@ FACTS: dict[str, str] = {
     "linkedin": "LinkedIn",
     "github": "GitHub",
     "portfolio": "Portfolio",
+    "school": "School",
+    "degree": "Degree",
+    "major": "Major",
 }
 URL_FACTS = {"linkedin", "github", "portfolio"}
 _RANK: dict[str, int] = {"profile_links": 0, "import": 1, "student": 2}
@@ -69,7 +73,12 @@ _EXCLUDE = re.compile(
 _LABELS: list[tuple[str, re.Pattern[str]]] = [
     ("given_name", re.compile(r"^(?:legal\s+)?(?:first|given|fore)\s*name$", re.I)),
     ("family_name", re.compile(r"^(?:legal\s+)?(?:last|family|sur)\s*name$|^surname$", re.I)),
-    ("current_city", re.compile(r"^(?:current\s+)?city(?:\s+of\s+residence)?$|^(?:current\s+)?town$", re.I)),
+    (
+        "current_city",
+        re.compile(
+            r"^(?:(?:current\s+)?(?:location\s+)?city(?:\s+of\s+residence)?|(?:current\s+)?town)$", re.I
+        ),
+    ),
     (
         "current_country",
         re.compile(r"^(?:current\s+)?country(?:\s+of\s+residence)?$|^country\s*/\s*region$", re.I),
@@ -79,6 +88,30 @@ _LABELS: list[tuple[str, re.Pattern[str]]] = [
     (
         "portfolio",
         re.compile(r"^(?:portfolio|personal\s+(?:website|site)|website)(?:\s+(?:url|link))?$", re.I),
+    ),
+]
+# These name a school or company word on purpose, so they're matched before `_EXCLUDE`.
+_EDUCATION: list[tuple[str, re.Pattern[str]]] = [
+    ("school", re.compile(r"^(?:current\s+)?(?:school|university|college)(?:\s+name)?$", re.I)),
+    ("degree", re.compile(r"^degree(?:\s+type)?$", re.I)),
+    ("major", re.compile(r"^(?:discipline|major|field\s+of\s+study)$", re.I)),
+]
+# Questions answered from more than one fact. They are filled, never saved as facts themselves.
+_COMBINED: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "full_name",
+        re.compile(
+            r"^(?:your\s+)?(?:full\s+|legal\s+|full\s+legal\s+|legal\s+full\s+|first\s+(?:and|&)\s+last\s+)?name$",
+            re.I,
+        ),
+    ),
+    (
+        "portfolio_or_github",
+        re.compile(
+            r"^(?:portfolio|website)\s*(?:/|or|,)\s*git\s*hub(?:\s+(?:link|url|profile))?$"
+            r"|^git\s*hub\s*(?:/|or|,)\s*(?:portfolio|website)(?:\s+(?:link|url))?$",
+            re.I,
+        ),
     ),
 ]
 _NOISE = re.compile(r"[*:?()\[\]]|\brequired\b|\boptional\b", re.I)
@@ -103,11 +136,14 @@ def normalize_label(label: str) -> str:
 def match_label(label: str, kind: str = "text") -> str | None:
     """The reusable fact a question asks for, or None. Only plain, unambiguous labels match."""
     text = normalize_label(label)
-    if not text or len(text) > 60 or _EXCLUDE.search(text):
+    if not text or len(text) > 60 or kind in {"file", "checkbox", "date", "textarea_long"}:
         return None
-    if kind in {"file", "checkbox", "date", "textarea_long"}:
+    for key, pattern in _EDUCATION:
+        if pattern.fullmatch(text):
+            return key
+    if _EXCLUDE.search(text):
         return None
-    for key, pattern in _LABELS:
+    for key, pattern in [*_LABELS, *_COMBINED]:
         if pattern.fullmatch(text):
             return key
     return None
@@ -174,7 +210,16 @@ def view(root: Path) -> dict[str, Any]:
 
 def lookup(root: Path) -> dict[str, str]:
     """Fact values for filling answers: the saved facts, then the profile's public links."""
-    return {row["key"]: row["value"] for row in view(root)["facts"] if row["value"]}
+    facts = {row["key"]: row["value"] for row in view(root)["facts"] if row["value"]}
+    if facts.get("given_name") and facts.get("family_name"):
+        given, family = facts["given_name"], facts["family_name"]
+        # Some people keep their whole name in the first field.
+        if given.casefold().endswith(" " + family.casefold()):
+            given = facts["given_name"] = given[: -len(family)].strip()
+        facts["full_name"] = f"{given} {family}"
+    if link := facts.get("portfolio") or facts.get("github"):
+        facts["portfolio_or_github"] = link
+    return facts
 
 
 def _set(
@@ -208,9 +253,11 @@ def _set(
 
 
 def correct(root: Path, key: str, value: str) -> dict[str, Any]:
-    """The student's explicit edit or correction in Profile. It outranks every import."""
+    """The student's explicit edit or correction in Profile, empty to clear it. It outranks imports."""
     root, _ = require_workspace(root)
-    value = _clean(key, value)
+    if key not in FACTS:
+        raise WorkspaceStateError("Choose a supported detail.")
+    value = _clean(key, value) if value.strip() else ""
     with workspace_lock(root, LOCK):
         result = _set(root, key, value, "student")
     return {**view(root), "result": result}
@@ -239,7 +286,7 @@ def remember(
     with workspace_lock(root, LOCK):
         current = _read(root)["facts"].get(key) or {}
         saved = current.get("value") if isinstance(current, dict) else None
-        if saved is None:
+        if not saved:
             saved = _profile_links(root).get(key)
         if saved and saved != value and not replace:
             return {"status": "conflict", "key": key, "profile_value": saved, "application_value": value}
@@ -313,7 +360,12 @@ def prefill(package: dict[str, Any], facts: dict[str, str]) -> list[str]:
         ):
             continue
         key = match_label(str(field.get("label", "")), str(field.get("kind", "text")))
-        if key is None or key not in facts or (answers.get(field["id"]) or "").strip():
+        if key is None or key not in facts:
+            continue
+        current = (answers.get(field["id"]) or "").strip()
+        # Earlier versions put a whole name saved as the given name into First name; correct that.
+        whole = key == "given_name" and current.casefold() == facts.get("full_name", "").casefold()
+        if current and not whole:
             continue
         value = facts[key]
         if field.get("options"):

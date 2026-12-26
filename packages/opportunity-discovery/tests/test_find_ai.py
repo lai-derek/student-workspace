@@ -226,15 +226,15 @@ def _role(index, title, *, via="description", keyword=True, origin="collected"):
 
 
 def test_exploration_results_and_roles_without_a_keyword_reach_the_ai():
-    ordinary = [_role(index, "Hardware Intern") for index in range(60)]
+    ordinary = [_role(index, "Hardware Intern") for index in range(80)]
     explored = [_role(100 + index, "Explored Intern", via="explore-area") for index in range(10)]
     pool = find_review.select_pool([*ordinary, *explored])
     assert len(pool) == find_review.POOL
     assert sum(result["via"] != "description" for result in pool) == 10
     # Unused reserved places go back to the others.
-    assert len(find_review.select_pool([_role(index, "Intern") for index in range(60)])) == 40
+    assert len(find_review.select_pool([_role(index, "Intern") for index in range(90)])) == find_review.POOL
     # Sources take turns, so one source can't fill the pool.
-    mixed = [_role(index, "Intern") for index in range(50)] + [
+    mixed = [_role(index, "Intern") for index in range(80)] + [
         _role(200 + index, "Web Intern", origin="web") for index in range(5)
     ]
     assert sum(result["origin"] == "web" for result in find_review.select_pool(mixed)) == 5
@@ -332,7 +332,7 @@ def test_without_the_notice_the_request_isnt_sent_to_ai(root):
     assert web_search.settings(root)["ai_notice_seen"] is False
     web_search.notice_seen(root)
     assert web_search.settings(root)["ai_notice_seen"] is True
-    assert "Find also sends your request" in web_search.settings(root)["ai_notice"]
+    assert "Find sends your request" in web_search.settings(root)["ai_notice"]
 
 
 def test_cancel_stops_waiting_for_the_ai_and_keeps_what_was_found(root):

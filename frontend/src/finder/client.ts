@@ -249,6 +249,8 @@ export interface SavedSearch {
   last_run: string | null;
   last_run_id: string | null;
   last_status: string | null;
+  /** Its stored record can't be read: it can only be removed. */
+  damaged?: boolean;
   new: string[];
   next_run: string | null;
 }
@@ -427,7 +429,8 @@ export const finder = {
       reason === undefined ? { id, dismissed } : { id, dismissed, reason },
     ),
   companyUrl: (url: string, filters: Filters) => request<Run>("POST", `${base}/company-url`, { url, filters }),
-  runSkills: (id: string, signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/runs/${id}/skills`, undefined, signal),
+  runSkills: (id: string, round: number | null, signal?: AbortSignal) =>
+    request<SkillsSummary>("GET", `${base}/runs/${id}/skills${round === null ? "" : `?round=${round}`}`, undefined, signal),
   recentSkills: (signal?: AbortSignal) => request<SkillsSummary>("GET", `${base}/skills/recent`, undefined, signal),
   followUp: (id: string, text: string) => request<Run>("POST", `${base}/runs/${id}/follow-up`, { text }),
   savedSearches: (signal?: AbortSignal) => request<SavedSearch[]>("GET", `${base}/saved-searches`, undefined, signal),

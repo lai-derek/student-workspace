@@ -29,6 +29,23 @@ def posting(url: str) -> tuple[str, str] | None:
     return (matched[1], matched[2]) if matched else None
 
 
+def _education(url: str, board: str, kind: str) -> list[dict[str, Any]]:
+    """The board's own list of degrees or disciplines, so an answer is one the form offers."""
+    if urlsplit(url).hostname == "job-boards.eu.greenhouse.io":
+        return []
+    try:
+        with build_opener(NoRedirect()).open(
+            f"https://boards.greenhouse.io/v1/boards/{board}/education/{kind}s?page=1", timeout=8
+        ) as response:
+            found = json.loads(response.read(1_000_000))
+        items = found["items"]
+        if found.get("meta", {}).get("total_count", 0) > len(items):
+            return []  # The form searches the rest.
+        return [{"label": item["text"], "value": item["id"]} for item in items]
+    except OSError, ValueError, TypeError, KeyError:
+        return []
+
+
 def seed(url: str, rows: list[dict[str, Any]]) -> None:
     match = posting(url)
     if match is None:
@@ -53,16 +70,20 @@ def seed(url: str, rows: list[dict[str, Any]]) -> None:
         }
     except OSError, ValueError, TypeError, AttributeError:
         return
+    for kind in {row["name"].partition("--")[0] for row in rows} & {"degree", "discipline"}:
+        entries[kind + "--"] = {"type": "education", "values": _education(url, board, kind)}
     for row in rows:
-        field = entries.get(row["name"])
+        kind, mark, _index = row["name"].partition("--")
+        field = entries.get(kind + mark)
         if not field:
             continue
         row["greenhouse_type"] = field.get("type")
         values = field.get("values") or []
-        if not row["options"] and isinstance(values, list):
+        # Each box of a checkbox question is its own control, answered as checked or not.
+        if row.get("kind") != "checkbox" and not row["options"] and isinstance(values, list):
             row["options"] = [
                 {"label": item["label"][:1000], "value": str(item["value"])[:1000], "disabled": False}
-                for item in values[:250]
+                for item in values[:5000]
                 if isinstance(item, dict)
                 and isinstance(item.get("label"), str)
                 and isinstance(item.get("value"), (str, int))

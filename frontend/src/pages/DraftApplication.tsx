@@ -21,7 +21,7 @@ import {
   setLatestDraftingSeq,
   updateDraftingDraft,
 } from "../draftStore";
-import { Badge, Button, Card, ErrorNote, Field, Section, words } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, Section, versionLabel, words } from "../kit";
 import DraftDocument from "./DraftDocument";
 import TailoredResume from "./TailoredResume";
 import { useModelChoice } from "../modelChoice";
@@ -69,6 +69,7 @@ interface BrowserRun {
   draft?: DraftView;
 }
 const manual = "[fill this in yourself]";
+const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 // The answers the application browser reads as a checked box.
 const CHECKED = new Set(["check", "true", "yes", "on", "1"]);
 
@@ -180,6 +181,11 @@ function resolveHydratedEdits(value: DraftView, draft: DraftingDraft): {
     if (meta?.baseValue !== undefined && meta.baseValue !== latest && val !== latest) stale = true;
     editMeta[matched.id] = meta ?? buildFieldMeta(matched, latest);
   }
+  // What Profile learned after the form was read fills in like typing, and saves the same way.
+  for (const field of value.confirmed ? [] : fields) {
+    const known = value.known_answers?.[field.id];
+    if (known && !(field.id in edits)) edits[field.id] = known;
+  }
   return { edits, editMeta, unmatched, stale, changed };
 }
 
@@ -201,11 +207,11 @@ function serverUploadsMap(value: DraftView): Record<string, string> {
  * Where the package goes and what it holds, folded under the Confirm button's section. The résumé
  * PDF loads only once it is opened, so a folded package costs no PDF rendering.
  */
-function PackageDetails({ preview, children }: { preview: ReactNode; children: ReactNode }) {
+function PackageDetails({ hash, preview, children }: { hash?: string; preview: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
-    <details className="package-details" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Package details</summary>
+    <details className="package-details" data-package={hash} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>What will be sent, and where</summary>
       {children}
       {open && preview}
     </details>
@@ -274,27 +280,32 @@ function unavailable(field: FormField) {
 /**
  * The application's drafted answers, attachments and confirmation, on the application page.
  * `job` is the preparation job the page shows (null when there is none); it is read, never polled
- * here. `scanRequest` goes up each time the student asks for the form to be read. `revision`
+ * here. `revision`
  * changes when another part of the page changed what the package rests on (the link, the résumé).
  */
 export default function DraftApplication({
   applicationId,
   job: prepJob,
-  scanRequest = 0,
   revision = "",
+  submitted = false,
   onPackageChange,
+  onSent,
 }: {
   applicationId: string;
   job: PreparationJob | null;
-  scanRequest?: number;
   revision?: string;
   /** Called after the package was changed here, so the preparation card reads its questions again. */
   onPackageChange?: () => void;
+  /** Whether a submission is already recorded. */
+  submitted?: boolean;
+  /** Called once a submission is recorded here, so the page shows the new status. */
+  onSent?: () => void;
 }) {
   const base = "/api/applications/" + encodeURIComponent(applicationId) + "/drafting";
   const [view, setView] = useState<DraftView>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState<string | null>(() => getDraftingDraft(applicationId).saveError ?? null);
+  const [letterDrafted, setLetterDrafted] = useState(false);
   const [staleSave, setStaleSave] = useState(() => !!getDraftingDraft(applicationId).staleSave);
   const [notice, setNotice] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -309,14 +320,17 @@ export default function DraftApplication({
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
   const [saved, setSaved] = useState<Record<string, ProfileNoteState>>({});
+  // Saved details the student chose to answer differently in this form.
+  const [changing, setChanging] = useState<Set<string>>(new Set());
   const stickyNeeds = useRef<{ app: string; ids: Set<string> }>({ app: "", ids: new Set() });
+  // Questions the student answered on this page, whose edits are gone once they're saved.
+  const answeredHere = useRef<Set<string>>(new Set());
   // AI actions use the one saved model choice from Assistant; the server resolves it.
   const choice = useModelChoice({ load: false });
   const model = choice.view?.effective?.model ?? "";
   // The server resolves the model; it refuses with the choices when none can be used.
   const aiLabel = model || "your saved model";
 
-  const scoutedRef = useRef(0);
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -462,19 +476,6 @@ export default function DraftApplication({
       }
     }
   }
-
-  // Prepare or Continue on the application page asks here to read the form: the scout follows
-  // the saved link (a listing, if that is what it is) to the real form. Once per request, and never
-  // on a reload.
-  useEffect(() => {
-    if (!scanRequest || scoutedRef.current === scanRequest || !view) return;
-    scoutedRef.current = scanRequest;
-    if (!view.saved_url || view.package || pending) return;
-    const scanUrl = view.saved_url;
-    void perform("Scanning form…", async (targetId, targetBase) => {
-      show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
-    });
-  }, [view, scanRequest]);
 
   async function letPreparationManageResume() {
     const binding = view?.hash;
@@ -839,17 +840,42 @@ export default function DraftApplication({
     const id = fileFields[path];
     if (id) (uploads[id] ??= []).push(path);
   }
+  const unfilled = uploadFields.filter((field) => field.required && !field.voluntary && !field.resume_upload &&
+    !(uploads[field.id]?.length ?? current?.uploads?.[field.id]?.length));
+  const letterField = uploadFields.find((field) => /cover letter/i.test(field.label));
+  const letterMissing = letterDrafted && !!letterField && !view?.confirmed && !uploads[letterField.id]?.length;
+  /** The finished cover letter takes the place of an earlier one in the form's field. */
+  const attachLetter = (path: string) => {
+    if (!letterField) return;
+    const nextFiles = [...filesRef.current.filter((item) => fileFieldsRef.current[item] !== letterField.id && item !== path), path];
+    const nextFileFields = { ...fileFieldsRef.current, [path]: letterField.id };
+    setFiles(nextFiles);
+    setFileFields(nextFileFields);
+    updateDraftingDraft(applicationId, (draft) => ({ ...draft, files: nextFiles, fileFields: nextFileFields }));
+    setSheet(undefined);
+  };
+  // A site that saves answers before Submit is said beside Confirm, not folded with the other notes.
+  const sentEarly = current?.warnings.filter((warning) => warning.startsWith("This site saves each")) ?? [];
+  const notes = current?.warnings.filter((warning) => !sentEarly.includes(warning)) ?? [];
   const formActions = [...new Set(current?.fields.map((field) => field.action) ?? [])]
     .filter((action) => action && action !== current?.url);
   const showResumeChoiceReset = current?.student_resume_choice === true && !view?.confirmed;
   const savedResume = current?.resume?.path ?? "";
   const shownResume = resumeMark ?? (files.includes(savedResume) ? savedResume : "");
+  const ownFiles = files.filter((path) => path !== "{{transcript}}");
   const staleResumeVersion = view?.resume_stale ? current?.resume?.version_id : undefined;
   const dirty = !!Object.keys(edits).length || JSON.stringify(files) !== JSON.stringify(current?.files.map((item) => item.path) ?? []) ||
     JSON.stringify(uploads) !== JSON.stringify(current?.uploads ?? {}) ||
     (resumeMark !== undefined && resumeMark !== savedResume);
   const busy = !!pending;
   const approved = !!view?.confirmed && !dirty && conflicts.length === 0 && view.valid !== false;
+  const withheld = current?.fields.filter((field) => field.never_held) ?? [];
+  const readForm = () => {
+    const scanUrl = view!.saved_url;
+    void perform("Scanning form…", async (targetId, targetBase) => {
+      show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
+    });
+  };
 
   // Autosave permitted edits shortly after typing stops. A confirmed package, a conflict or a
   // failed save waits for the student (Save package / Retry save stay visible).
@@ -956,6 +982,11 @@ export default function DraftApplication({
     return () => window.clearInterval(timer);
   }, [applicationId, base, browser?.state]);
 
+  const justSent = browser?.state === "submitted";
+  useEffect(() => {
+    if (justSent) onSent?.();
+  }, [justSent]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function browserAction(action: string, targetId: string, targetBase: string) {
     const result = await request<BrowserRun>("POST", targetBase + "/browser/" + action, {
       binding: view?.hash,
@@ -1030,27 +1061,15 @@ export default function DraftApplication({
   }
 
   // What each folded part says about itself, and whether it still needs the student.
-  const answerBlocked = uniqueBlockers.some((item) => item.startsWith("Answer"));
+  const questionsLeft = uniqueBlockers.filter((item) => item.startsWith("Answer"));
+  const otherBlockers = uniqueBlockers.filter((item) => !item.startsWith("Answer"));
+  const answerBlocked = questionsLeft.length > 0;
   const attachBlocked = uniqueBlockers.some(
     (item) => item.startsWith("Attach") || item.startsWith("The attached résumé"),
   );
 
   return (
     <div id="prepare" className="drafting">
-      <h2 className="drafting-title" tabIndex={-1}>Review and confirm</h2>
-      {uniqueBlockers.length > 0 && (
-        <section aria-label="Blockers" className="prep-issue">
-          {/* One linked count; the details stay at the fields they belong to. */}
-          <details>
-            <summary>
-              <Badge tone="error">Blocked</Badge>{" "}
-              <a href="#needs-input">{uniqueBlockers.length} {uniqueBlockers.length === 1 ? "item needs" : "items need"} your input</a>
-              {" "}before confirming
-            </summary>
-            <ul>{uniqueBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
-          </details>
-        </section>
-      )}
       <ErrorNote
         error={error}
         onClose={() => {
@@ -1117,52 +1136,20 @@ export default function DraftApplication({
           ))}
         </Card>
       )}
-      <Section key={current ? "read" : "unread"} id="form" title="Form link" note={current ? "Scanned" : "Not scanned yet"} done={!!current}>
-        {view?.saved_url ? <p style={{ overflowWrap: "anywhere" }}>{view.saved_url}</p>
-          : <p>Save the application’s form URL in Details first.</p>}
-        {current ? (
-          <details className="inline-disclosure">
-            <summary className="btn btn-small">Edit</summary>
-            <div className="disclosure-panel row" style={{ flexWrap: "wrap" }}>
-              <Button disabled={!view?.saved_url || busy} onClick={() => {
-                const scanUrl = view!.saved_url;
-                void perform("Scanning form…", async (targetId, targetBase) => {
-                  show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
-                });
-              }}>Scan this URL</Button>
-              <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
-                const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
-                if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
-              })}>Open to sign in</Button>
-            </div>
-          </details>
-        ) : (
-          <div className="row" style={{ flexWrap: "wrap" }}>
-            <Button disabled={!view?.saved_url || busy} onClick={() => {
-              const scanUrl = view!.saved_url;
-              void perform("Scanning form…", async (targetId, targetBase) => {
-                show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl }), targetId);
-              });
-            }}>Scan this URL</Button>
-            <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
-              const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
-              if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
-            })}>Open to sign in</Button>
-          </div>
-        )}
-        {browser?.state === "sign_in" && <>
-          <p role="status">{browser.message ?? "Sign in yourself in the application browser if the site asks."}</p>
-          <Button disabled={busy} onClick={() => {
-            const scanUrl = view!.saved_url;
-            void perform("Scanning the open form…", async (targetId, targetBase) => {
-              show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl, browser: true }), targetId);
-            });
-          }}>Scan the open form</Button>
-        </>}
-      </Section>
+      <DraftDocument endpoint={base + "/document"} model={connected ? aiLabel : ""} onDraft={setLetterDrafted}
+        onAttach={letterField && !view?.confirmed ? attachLetter : undefined} onFilesChanged={() => {
+        const targetId = applicationId;
+        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) {
+            setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
+          }
+        }, (reason: Error) => {
+          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
+        });
+      }} />
       {!!view?.recovery?.length && (
-        <Card title="Saved recovery">
-          <p className="small muted">Saved answers from an earlier scan that were not automatically placed into changed or removed questions.</p>
+        <Card title="Answers from an earlier version of the form">
+          <p className="small muted">These questions changed or were removed. Copy anything you still need.</p>
           {view.recovery.map((item, index) => {
             const reuseTarget = canReuseRecovery(item, current?.fields ?? []);
             return (
@@ -1171,9 +1158,9 @@ export default function DraftApplication({
                   <strong>{item.label}</strong>
                   <Badge tone="neutral">{words(item.reason)}</Badge>
                 </div>
-                <blockquote>{item.value}</blockquote>
+                <blockquote>{item.shown ?? item.value}</blockquote>
                 <div className="row">
-                  <Button size="small" onClick={() => copyText(item.value, item.label)}>
+                  <Button size="small" onClick={() => copyText(item.shown ?? item.value, item.label)}>
                     Copy
                   </Button>
                   {reuseTarget && (
@@ -1205,27 +1192,40 @@ export default function DraftApplication({
         <>
           <Section
             id="answers"
-            title="Review answers"
-            note={answerBlocked ? "Needs your input" : view?.valid === false ? "Needs another look" : "Complete"}
+            title="Answers"
+            note={answerBlocked ? "Needs your input" : view?.valid === false ? "Out of date" : "Ready"}
             done={!answerBlocked && view?.valid !== false}
           >
-            {current.warnings.map((warning) => <p key={warning} role="status">{warning}</p>)}
-            {view?.valid === false && <p role="status">The saved link or personal details changed. Scan the current form or save the updated package before confirming.</p>}
-            <div className="row">
-              {connected ? (
-                <Button disabled={!view?.hash || dirty || busy} onClick={() => {
-                  const draftBinding = view!.hash;
-                  void perform("Drafting answers…", async (targetId, targetBase) => {
-                    show(await request<DraftView>("POST", targetBase + "/draft", { binding: draftBinding }), targetId);
-                  });
-                }}>Draft answers</Button>
-              ) : <Link to="/assistant">Connect AI to draft answers</Link>}
-            </div>
+                        {view?.valid === false && (
+              <div className="row" role="status">
+                <span>The form’s link or your details changed since these were filled in.</span>
+                <Button size="small" variant="primary" disabled={busy || !view.hash} onClick={() => void savePackage(true)}>Update the answers</Button>
+              </div>
+            )}
             {(() => {
             const renderField = (field: FormField) => {
               const value = edits[field.id] ?? current.answers[field.id] ?? "";
               const blocked = unavailable(field);
               const update = (text: string) => updateFieldEdit(field, text);
+              const fromSaved = view?.private_values?.[field.id];
+              // A saved detail is already filled in: show what will be sent, with a way to change it.
+              if (!blocked && field.private && !field.multiple && fromSaved !== undefined &&
+                value === "{{" + field.private + "}}" && !changing.has(field.id)) {
+                return (
+                  <section key={field.id} className="comment saved-detail">
+                    <p>
+                      <span className="muted">{field.label}</span>{" "}
+                      <strong>{fromSaved}</strong>{" "}
+                      <span className="small muted">from Personal details</span>{" "}
+                      <button type="button" className="link small" aria-label={`Change ${field.label}`}
+                        onClick={() => setChanging((current) => new Set(current).add(field.id))}>Change</button>
+                    </p>
+                    {field.attestation && (
+                      <p className="small" role="note">This is a statement about you. Check that the answer is true before confirming.</p>
+                    )}
+                  </section>
+                );
+              }
               const options = field.options.filter((item) => !item.disabled);
               const visibleOptions = options.filter((item) => item.value);
               // Drafted choice answers may be stored as labels; map them to the matching
@@ -1242,22 +1242,21 @@ export default function DraftApplication({
               return (
                 <section key={field.id} className="comment">
                   <div className="row">
-                    {field.attestation && <Badge tone="warning">Attestation</Badge>}
-                    {field.required && <Badge tone="neutral">Required</Badge>}
                     {field.labelled_by_ai && <Badge tone="neutral">Label suggested by AI</Badge>}
                     {!!field.step && <Badge tone="neutral">{"Page " + field.step}</Badge>}
                     {field.student_only && <Badge tone="warning">You answer this</Badge>}
                   </div>
                   {blocked ? <p>{field.label} · {blocked}</p> : (
-                    <Field label={field.label} hint={field.max_words ? "Limit " + field.max_words + " words"
-                      : field.max_length == null ? words(field.kind) : "Limit " + field.max_length + " characters"}>
+                    <Field label={field.required ? field.label : `${field.label} (optional)`} hint={field.max_words ? "Limit " + field.max_words + " words"
+                      : field.max_length == null || field.max_length >= 200 ? undefined : "Limit " + field.max_length + " characters"}>
                       {field.private ? (
                         <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
                           onChange={(event) => update(field.multiple
                             ? Array.from(event.target.selectedOptions, (option) => option.value).join("\n")
                             : event.target.value)}>
                           {!field.multiple && <option value="">Leave empty</option>}
-                          <option value={"{{" + field.private + "}}"}>Use authorized {words(field.private)}</option>
+                          {(fromSaved !== undefined || value.includes("{{" + field.private + "}}")) &&
+                            <option value={"{{" + field.private + "}}"}>{fromSaved ? `${fromSaved} (saved)` : `Use my saved ${words(field.private)}`}</option>}
                           <option value={manual}>Fill this in myself</option>
                         </select>
                       ) : options.length ? (
@@ -1289,8 +1288,11 @@ export default function DraftApplication({
                       )}
                     </Field>
                   )}
-                  {field.attestation && (
+                  {field.attestation && value && value !== manual && (
                     <p className="small" role="note">This is a statement about you. Check that the answer is true before confirming.</p>
+                  )}
+                  {!blocked && (!value || value === manual) && view?.unsaved_details?.includes(field.id) && (
+                    <p className="small muted"><Link to="/profile">Save this in Profile</Link> to have it filled in for you.</p>
                   )}
                   {saved[field.id] && <ProfileNote note={saved[field.id]} onDone={() => setSaved(({ [field.id]: _gone, ...rest }) => rest)} />}
                 </section>
@@ -1334,7 +1336,6 @@ export default function DraftApplication({
               return (
                 <section key={group.key} className="comment">
                   <div className="row">
-                    {unitRequired(lead) && <Badge tone="neutral">Required</Badge>}
                     {!!lead.step && <Badge tone="neutral">{"Page " + lead.step}</Badge>}
                   </div>
                   <fieldset className="checkbox-group">
@@ -1356,10 +1357,18 @@ export default function DraftApplication({
               );
             };
             const renderUnit = (field: FormField) => (field.group ? renderGroup(field) : renderField(field));
-            // A question listed under Needs your input stays there while this page is open, so
-            // answering it never moves or remounts the field mid-keystroke.
-            if (stickyNeeds.current.app !== applicationId) stickyNeeds.current = { app: applicationId, ids: new Set() };
+            // A question the student is answering stays under Needs your input while this page is
+            // open, so answering it never moves the field mid-keystroke. One the app filled in leaves.
+            if (stickyNeeds.current.app !== applicationId) {
+              stickyNeeds.current = { app: applicationId, ids: new Set() };
+              answeredHere.current = new Set();
+            }
+            for (const id of Object.keys(edits)) answeredHere.current.add(id);
+            const byStudent = (field: FormField) =>
+              (field.group ? groupMembers(current.fields, field.group.key) : [field]).some((item) =>
+                edits[item.id] !== undefined || answeredHere.current.has(item.id));
             for (const field of units) {
+              if (savedAnswered(field) && !byStudent(field)) stickyNeeds.current.ids.delete(field.id);
               if (unitRequired(field) && !unavailable(field) && field.kind !== "file" && !field.student_only &&
                 !savedAnswered(field)) stickyNeeds.current.ids.add(field.id);
             }
@@ -1368,7 +1377,10 @@ export default function DraftApplication({
             const essays = units.filter((field) => !needs.includes(field) && isEssay(field) && !unavailable(field));
             const completed = units.filter((field) => !needs.includes(field) && !essays.includes(field) &&
               unitAnswered(field) && !field.attestation);
-            const rest = units.filter((field) => !needs.includes(field) && !essays.includes(field) && !completed.includes(field));
+            const others = units.filter((field) => !needs.includes(field) && !essays.includes(field) && !completed.includes(field));
+            // Files have their own part below, and what the app can't fill is only listed.
+            const onSite = others.filter((field) => !field.group && unavailable(field) && field.kind !== "file");
+            const rest = others.filter((field) => !onSite.includes(field) && field.kind !== "file");
             return (
               <>
                 {needs.length > 0 && (
@@ -1385,14 +1397,36 @@ export default function DraftApplication({
                     {completed.map(renderUnit)}
                   </details>
                 )}
+                {onSite.length > 0 && (
+                  <details className="completed-answers">
+                    <summary>{onSite.length} left for you on the site</summary>
+                    <ul className="small">{onSite.map((field) => <li key={field.id}>{field.label} · {unavailable(field)}</li>)}</ul>
+                  </details>
+                )}
+                {notes.length > 0 && (
+                  <details className="completed-answers">
+                    <summary>{notes.length} {notes.length === 1 ? "note" : "notes"} about this form</summary>
+                    <ul className="small">{notes.map((warning) => <li key={warning}>{warning.replace(/^AI flag: /, "")}</li>)}</ul>
+                  </details>
+                )}
               </>
             );
             })()}
+            <div className="row">
+              {connected ? (
+                <Button disabled={!view?.hash || dirty || busy} onClick={() => {
+                  const draftBinding = view!.hash;
+                  void perform("Drafting answers…", async (targetId, targetBase) => {
+                    show(await request<DraftView>("POST", targetBase + "/draft", { binding: draftBinding }), targetId);
+                  });
+                }}>{Object.keys(current.answers).length ? "Draft the answers again" : "Draft the answers"}</Button>
+              ) : <Link to="/assistant">Connect AI to draft answers</Link>}
+            </div>
           </Section>
           <Section
             id="attachments"
-            title="Attachments"
-            note={attachBlocked ? "Needs your input" : `${files.length} attached`}
+            title="Files to send"
+            note={attachBlocked ? "Needs your input" : files.length === 1 ? "1 file" : `${files.length} files`}
             done={!attachBlocked && (files.length > 0 || uploadFields.length === 0)}
           >
             {view?.selectable_files.map(({ path }) => (
@@ -1402,9 +1436,9 @@ export default function DraftApplication({
                   setFiles(nextFiles);
                   updateDraftingDraft(applicationId, (draft) => ({ ...draft, files: nextFiles }));
                   setSheet(undefined);
-                }} /> {path === "{{transcript}}" ? "Authorized transcript" : path}</label>
+                }} /> {path === "{{transcript}}" ? "Transcript" : basename(path)}</label>
                 {files.includes(path) && uploadFields.length > 0 && (
-                  <Field label={"Upload field for " + (path === "{{transcript}}" ? "transcript" : path)}>
+                  <Field label={"Send " + (path === "{{transcript}}" ? "the transcript" : basename(path)) + " as"}>
                     <select value={fileFields[path] ?? ""} onChange={(event) => {
                       const nextFileFields = { ...fileFields, [path]: event.target.value };
                       setFileFields(nextFileFields);
@@ -1416,13 +1450,27 @@ export default function DraftApplication({
                     </select>
                   </Field>
                 )}
-                {current.files.find((item) => item.path === path)?.sha256 && (
-                  <div className="small"><code>{current.files.find((item) => item.path === path)?.sha256}</code></div>
-                )}
               </div>
             ))}
-            {view?.selectable_files.length === 0 && <p>No application files available to attach.</p>}
-            {view?.resume_versions?.map((version) => (
+            {view?.selectable_files.length === 0 && <p>No files to attach yet.</p>}
+            {unfilled.map((field) => (
+              <p key={field.id}>
+                <strong>{field.label.replace(/[\s*]+$/, "")}</strong>{" "}
+                {/transcript/i.test(field.label) ? (
+                  view?.selectable_files.some(({ path }) => path === "{{transcript}}")
+                    ? "Tick Transcript above and choose this field."
+                    : <><Link to="/profile">Add your transcript in Profile</Link>, then tick it here.</>
+                ) : (
+                  <>Put the file in <Button size="small" onClick={() => {
+                    // Coming back from the folder shows what was added.
+                    window.addEventListener("focus", () => refreshDraftForPrep(applicationId), { once: true });
+                    api.openFolder(applicationId).catch((e: Error) => setError(e.message));
+                  }}>this application's folder</Button>, then tick it here.</>
+                )}
+              </p>
+            ))}
+            {view?.resume_versions?.filter((version) => view.resume_stale
+              || version.version_id !== current.resume?.version_id || !files.includes(savedResume)).map((version) => (
               <Button key={version.version_id} disabled={busy}
                 onClick={() => void perform("Saving the résumé PDF…", async (targetId, targetBase) => {
                   const result = await request<DraftView & { attached: string }>("POST", targetBase + "/resume-pdf", {
@@ -1441,10 +1489,10 @@ export default function DraftApplication({
                     setFiles(nextFiles);
                   }
                   setSheet(undefined);
-                })}>Attach PDF of {version.label}</Button>
+                })}>Attach {versionLabel(version.label)}</Button>
             ))}
-            {files.some((path) => path !== "{{transcript}}") && (
-              <Field label="Résumé in this package"
+            {(ownFiles.length > 1 || (ownFiles.length === 1 && shownResume !== ownFiles[0])) && (
+              <Field label="Which file is the résumé"
                 hint={current.resume && !current.resume.marked && resumeMark === undefined ? "Chosen by the app" : undefined}>
                 <select value={shownResume} onChange={(event) => {
                   const value = event.target.value;
@@ -1453,8 +1501,8 @@ export default function DraftApplication({
                   setSheet(undefined);
                 }}>
                   <option value="">No résumé</option>
-                  {files.filter((path) => path !== "{{transcript}}").map((path) => (
-                    <option key={path} value={path}>{path}</option>
+                  {ownFiles.map((path) => (
+                    <option key={path} value={path}>{basename(path)}</option>
                   ))}
                 </select>
               </Field>
@@ -1462,33 +1510,56 @@ export default function DraftApplication({
             {showResumeChoiceReset && (
               <div style={{ marginTop: 12 }}>
                 <p className="small muted" style={{ margin: "0 0 8px" }} role="status">
-                  You chose the résumé attachment yourself, so preparation leaves it alone.
+                  You chose this résumé yourself, so preparing again keeps it.
                 </p>
                 <Button size="small" disabled={busy || !view?.hash} onClick={() => void letPreparationManageResume()}>
-                  Let preparation manage the résumé
+                  Use the tailored one instead
                 </Button>
               </div>
             )}
           </Section>
           <Section
             id="confirm"
-            title="Confirm package"
+            title="Check and send"
             note={view?.confirmed ? "Confirmed" : undefined}
           >
             {view?.resume_stale && (
               <div>
-                <p role="status">The working Studio version has changed since this PDF was attached.</p>
+                <p role="status">Your résumé changed after its PDF was attached.</p>
                 {staleResumeVersion && savedResume && (
                   <Button variant="primary"
                     disabled={busy || !view.hash || conflicts.length > 0 || shownResume !== savedResume}
                     onClick={() => void savePackage(staleSave, { path: savedResume, versionId: staleResumeVersion })}>
-                    Attach current PDF
+                    Attach the current résumé
                   </Button>
                 )}
               </div>
             )}
+            {letterMissing && (
+              <p role="status">
+                Your cover letter draft isn't attached. <a href="#documents">Read it</a>, then choose Attach to the form.
+              </p>
+            )}
+            {uniqueBlockers.length > 0 && (
+              <div aria-label="Before you can confirm" role="group">
+                {questionsLeft.length > 0 && (
+                  <p><a href="#needs-input">{questionsLeft.length === 1 ? "1 question" : `${questionsLeft.length} questions`}</a> above {questionsLeft.length === 1 ? "needs" : "need"} your answer first.</p>
+                )}
+                {otherBlockers.length > 0 && <ul>{otherBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>}
+              </div>
+            )}
+            {withheld.length > 0 && (
+              <div>
+                <p>
+                  You’ll need to fill in this form yourself, because it asks for something the app never handles:{" "}
+                  {withheld.map((field) => field.label).join(", ")}. If that looks wrong, read the form again.
+                </p>
+                <Button disabled={!view?.saved_url || busy} onClick={readForm}>Read the form again</Button>
+              </div>
+            )}
             {/* What the package holds and where it goes: folded, one click away. */}
             <PackageDetails
+              hash={view?.hash?.slice(0, 12)}
               preview={current.resume?.path && current.resume.path !== "{{transcript}}" && /\.pdf$/i.test(current.resume.path) && (
                 <Suspense fallback={<p className="muted">Loading résumé preview…</p>}>
                   <PdfView url={api.previewUrl(applicationId, current.resume.path)} />
@@ -1503,63 +1574,64 @@ export default function DraftApplication({
               )}
               <p>{"Résumé: " + (current.resume?.name ?? "none") +
                 (current.resume?.label ? " (Studio version " + current.resume.label + ")" : "")}</p>
-              {view?.hash && <p className="small">SHA-256 <code>{view.hash}</code></p>}
             </PackageDetails>
+            {!view?.confirmed && sentEarly.map((warning) => <p key={warning} className="small">{warning}</p>)}
             <div className="row">
-            <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save package</Button>
-            <Button disabled={busy || dirty || conflicts.length > 0 || uniqueBlockers.length > 0 || !view?.hash || view.valid === false || view.confirmed}
+            {dirty && <Button disabled={busy || !view?.hash || conflicts.length > 0} onClick={() => void savePackage(staleSave)}>Save changes</Button>}
+            {!view?.confirmed && <Button variant="primary" disabled={busy || dirty || conflicts.length > 0 || uniqueBlockers.length > 0 || !view?.hash || view.valid === false}
               onClick={() => {
                 const confirmBinding = view!.hash;
                 void perform("Confirming package…", async (targetId, targetBase) => {
                   show(await request<DraftView>("POST", targetBase + "/confirm", { binding: confirmBinding }), targetId);
                 });
-              }}>Confirm this package</Button>
-            {view?.confirmed && <Button disabled={busy || dirty || conflicts.length > 0 || view.valid === false}
+              }}>Confirm: this is what I want to send</Button>}
+            {view?.confirmed && !submitted && <Button disabled={busy || dirty || conflicts.length > 0 || view.valid === false}
               onClick={() => void perform("Opening copy sheet…", async (targetId, targetBase) => {
                 const nextSheet = await request<CopySheet>("GET", targetBase + "/copy-sheet");
                 if (mountedRef.current && activeAppIdRef.current === targetId) setSheet(nextSheet);
-              })}>Open copy sheet</Button>}
+              })}>I’ll fill it in myself</Button>}
             </div>
           </Section>
-          {(approved || browser?.message) && <Card title="Application browser">
+          {submitted && !browser?.message && <p role="status">You sent this application. What you sent is under Files.</p>}
+          {((approved && !withheld.length && !submitted) || browser?.message) && <Card title="Fill in and submit">
             {browser?.step && <p>{"Step " + browser.step.current + " of " + browser.step.count}</p>}
             {browser?.message && <p role="status">{browser.message}</p>}
             {browser?.notes?.map((note) => <p key={note}>{note}</p>)}
             {!!browser?.differences?.length && <ul>{browser.differences.map((item, index) => (
               <li key={index}><strong>{item.field}</strong> {item.detail}</li>
             ))}</ul>}
-            {approved && !current.fields.some((field) => field.never_held) && (
-              <Button disabled={busy || browser?.state === "submitted"}
+            {approved && !withheld.length && !submitted && (
+              <Button variant={["ready", "submitted"].includes(browser?.state ?? "") ? "secondary" : "primary"} disabled={busy || browser?.state === "submitted"}
                 onClick={() => void perform("Opening the application browser…", (targetId, targetBase) => browserAction("start", targetId, targetBase))}>
-                Open and fill form
+                Open and fill in the form
               </Button>
             )}
             {approved && browser?.binding === view.hash &&
               ["blocked", "handoff", "cookies", "captcha"].includes(browser.state) && (
                 <Button disabled={busy} onClick={() => void perform("Comparing the form…", (targetId, targetBase) => browserAction("recheck", targetId, targetBase))}>
-                  Recheck the live form
+                  Check the form again
                 </Button>
               )}
             {approved && browser?.binding === view.hash && browser.state === "ready" && (
               <Button disabled={busy} variant="primary"
                 onClick={() => void perform("Submitting the confirmed package…", (targetId, targetBase) => browserAction("submit", targetId, targetBase))}>
-                Submit confirmed package
+                Submit application
               </Button>
             )}
             {browser?.binding === view.hash && browser.state === "student_control" && (
               <Button disabled={busy} onClick={() => void perform("Recording receipt…", (targetId, targetBase) => browserAction("record", targetId, targetBase))}>
-                Confirm that the site accepted my application
+                The site accepted my application
               </Button>
             )}
             {browser && browser.state !== "closed" && <Button disabled={busy}
               onClick={() => void perform("Closing the application browser…", (targetId, targetBase) => browserAction("close", targetId, targetBase))}>
-              Close application browser
+              Close the browser
             </Button>}
           </Card>}
         </>
       )}
       {sheet && (
-        <Card title="Copy sheet">
+        <Card title="Your answers to copy">
           <a href={sheet.url} target="_blank" rel="noreferrer">Open the application form</a>
           <dl>{sheet.answers.map((item) => (
             <Fragment key={item.id}><dt>{item.label}</dt><dd style={{ whiteSpace: "pre-wrap" }}>{item.answer || "Leave blank"}</dd></Fragment>
@@ -1577,12 +1649,15 @@ export default function DraftApplication({
               await request("POST", targetBase + "/record", { binding: sheetHash, sent: sheetSent });
               if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
               setNotice("Manual submission recorded.");
+              onSent?.();
               setSheet(undefined);
               setSent(false);
             });
-          }}>Record manual submission</Button>
+          }}>Save what I sent</Button>
         </Card>
       )}
+      <details className="more-tools">
+        <summary>Do a step by hand</summary>
       <TailoredResume applicationId={applicationId} endpoint={base + "/tailoring"} model={connected ? aiLabel : ""} onSaved={() => {
         const targetId = applicationId;
         request<DraftView>("GET", base + "?refresh=1").then((updated) => {
@@ -1593,22 +1668,27 @@ export default function DraftApplication({
           if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
         });
       }} />
-      <DraftDocument endpoint={base + "/document"} model={connected ? aiLabel : ""} onFilesChanged={() => {
-        const targetId = applicationId;
-        request<DraftView>("GET", base + "?refresh=1").then((updated) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) {
-            setView((previous) => previous && ({ ...previous, selectable_files: updated.selectable_files }));
-          }
-        }, (reason: Error) => {
-          if (mountedRef.current && activeAppIdRef.current === targetId) setError(reason.message);
-        });
-      }} />
-      {connected && (
-        <p className="muted" id="drafting-ai">
-          {model ? `AI uses ${model}. ` : choice.view?.problem?.message ?? ""}
-          <Link to="/assistant">Change the model in Assistant</Link>
-        </p>
-      )}
+      <Section key={current ? "read" : "unread"} id="form" title="Application form" note={current ? "Read" : "Not read yet"} done>
+        {view?.saved_url ? <p style={{ overflowWrap: "anywhere" }}>{view.saved_url}</p>
+          : <p>Add the form’s link under Details first.</p>}
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <Button disabled={!view?.saved_url || busy} onClick={readForm}>{current ? "Read it again" : "Read the form"}</Button>
+          <Button disabled={!view?.saved_url || busy} onClick={() => void perform("Opening the application browser…", async (targetId, targetBase) => {
+            const result = await request<BrowserRun>("POST", targetBase + "/browser/open");
+            if (mountedRef.current && activeAppIdRef.current === targetId) setBrowser(result);
+          })}>Open to sign in</Button>
+        </div>
+        {browser?.state === "sign_in" && <>
+          <p role="status">{browser.message ?? "Sign in yourself in the application browser if the site asks."}</p>
+          <Button disabled={busy} onClick={() => {
+            const scanUrl = view!.saved_url;
+            void perform("Scanning the open form…", async (targetId, targetBase) => {
+              show(await request<DraftView>("POST", targetBase + "/scan", { url: scanUrl, browser: true }), targetId);
+            });
+          }}>Scan the open form</Button>
+        </>}
+      </Section>
+      </details>
     </div>
   );
 }

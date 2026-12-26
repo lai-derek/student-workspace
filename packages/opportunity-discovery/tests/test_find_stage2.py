@@ -1,13 +1,17 @@
 """Find, Stage 2: two-pass review and companies worth emailing. A fake AI and synthetic roles."""
 
 import pytest
+from student_workspace.agent import runs
 
 from opportunity_discovery import find_review
 from tests.test_find_flow import FILTERS, _candidate
 
 
 def _roles(count, start=0):
-    return [_candidate(f"opp_{start + index:016x}", opening="listed") for index in range(count)]
+    return [
+        _candidate(f"opp_{start + index:016x}", opening="listed") | {"title": f"Analog Intern {index}"}
+        for index in range(count)
+    ]
 
 
 def _company(identifier, *, opening, nearby=True):
@@ -68,7 +72,7 @@ def test_the_ai_skims_short_entries_then_reads_the_ones_it_chose():
     # The skim sees short entries only: no posting text, requirements or experience.
     assert skimmed["columns"] == list(find_review.SKIM_COLUMNS)
     assert all(len(row) == len(find_review.SKIM_COLUMNS) for row in skimmed["entries"])
-    assert skimmed["entries"][0][:3] == [roles[0]["id"], "Analog Intern", "Synthetic"]
+    assert skimmed["entries"][0][:3] == [roles[0]["id"], "Analog Intern 0", "Synthetic"]
     (read,) = ai.reviewed
     sent = [row["result_id"] for row in read["candidates"]]
     # The chosen roles come first, in the skim's order; an id it wasn't shown and a repeat are
@@ -222,6 +226,8 @@ def test_a_follow_up_can_choose_again_and_the_earlier_result_stays_reachable(roo
     run = test_find_ai.find(root, ai)
     first = run["review"]
     run = find_follow_up.follow_up(root, run["id"], "smaller companies", reviewer=ai, transport=Web())
+    # What the student reads was written about the new picks, not promised before them.
+    assert run["follow_ups"][-1]["reply"] == run["review"]["verdict"]
     assert ai.review_sent[-1]["follow_ups"] == ["smaller companies"]
     assert run["rounds"][0]["review"]["matches"] == first["matches"]
     assert find_follow_up.show_round(root, run["id"], 0)["label"] == run["request_text"]
@@ -266,6 +272,7 @@ def test_one_follow_up_at_a_time(root):  # noqa: F811
     with pytest.raises(Exception, match="still being answered"):
         find_follow_up.start(root, run["id"], "and remote ones")
     assert finder.read_run(root, run["id"])["status"] == "running"
+    runs.ACTIVE.discard(find_follow_up.key(run["id"]))
 
 
 # ---------- 5.6 learning from choices ----------
@@ -477,3 +484,74 @@ def test_each_earlier_result_keeps_its_own_count_and_list_after_a_reload(root): 
     assert second["count"] == len(searched) and second["result_ids"] == searched
     assert isinstance(first["left_out"], dict) and first["duplicates"] >= 0
     assert find_follow_up.show_round(root, run["id"], 0)["count"] == len(original)
+
+
+# ---------- which roles reach the AI ----------
+
+
+def _typed(index, title, kind, disagrees=(), employer="Synthetic"):
+    row = _candidate(f"opp_{index:016x}", opening="listed")
+    row["facts"] = {**row["facts"], "role_type": kind}
+    return {**row, "title": title, "employer": employer, "disagrees": list(disagrees)}
+
+
+def test_senior_roles_never_crowd_internships_out_of_the_review():
+    # The order the search gives: hundreds of senior roles that share a keyword come first.
+    senior = [
+        _typed(index, f"Senior Engineer {index}", "experienced", ["another role type"])
+        for index in range(find_review.SKIM + 50)
+    ]
+    interns = [_typed(1000 + index, f"AI Intern {index}", "intern") for index in range(70)]
+    ai = TwoPass(read=[interns[5]["id"]])
+    find_review.review([*senior, *interns], FILTERS, ai, {})
+    skimmed = [row[0] for row in ai.skimmed[0]["entries"]]
+    assert {row["id"] for row in interns} <= set(skimmed)
+    read = [row["result_id"] for row in ai.reviewed[0]["candidates"]]
+    # Places the skim leaves unused go to internships, never to a senior role.
+    assert read[0] == interns[5]["id"] and len(read) == find_review.READ
+    assert set(read) <= {row["id"] for row in interns}
+
+
+def test_the_same_role_listed_twice_is_read_once():
+    listed = [
+        _typed(1, "Flight Software Internship (Summer 2027)", "intern", employer="Apex Technology, Inc."),
+        _typed(2, "Flight Software Internship - Summer 2027", "intern", employer="Apex Technology Inc"),
+        _typed(3, "Flight Software Internship (Summer 2027)", "intern", employer="Other Labs"),
+    ]
+    kept = find_review.reading_order(listed, FILTERS)
+    assert [row["id"] for row in kept] == [listed[0]["id"], listed[2]["id"]]
+
+
+def test_roles_a_follow_up_names_are_read_whatever_the_skim_chose():
+    roles = [_typed(index, f"AI Intern {index}", "intern") for index in range(400)]
+    ai = TwoPass(read=[roles[1]["id"]])
+    find_review.review(roles, FILTERS, ai, {}, first=[roles[399]["id"]])
+    assert ai.reviewed[0]["candidates"][0]["result_id"] == roles[399]["id"]
+
+
+def test_a_failed_second_choice_keeps_the_picks_on_screen(root):  # noqa: F811
+    ai = Conversing([{"reply": "Two more are Apex and Simbe.", "action": "review", "queries": []}])
+    run = test_find_ai.find(root, ai)
+    first = run["review"]
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("timed out")
+
+    ai.review = fail
+    run = find_follow_up.follow_up(root, run["id"], "more software ones", reviewer=ai, transport=Web())
+    assert run["review"] == first and not run["rounds"]
+    assert "haven't changed" in run["follow_ups"][-1]["reply"]
+
+
+def test_a_heading_is_never_listed_as_a_requirement():
+    from opportunity_discovery.fit import requirements
+
+    text = (
+        "MINIMUM JOB QUALIFICATIONS:\nBachelor's degree\nMINIMUM JOB QUALIFICATIONS:\n3 years of support\n"
+        "PREFERRED JOB QUALIFICATIONS:\nNetwork+ certification"
+    )
+    assert requirements(text) == [
+        {"text": "Bachelor's degree", "mandatory": True},
+        {"text": "3 years of support", "mandatory": True},
+        {"text": "Network+ certification", "mandatory": False},
+    ]
