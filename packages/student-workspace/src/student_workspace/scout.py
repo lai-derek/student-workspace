@@ -97,7 +97,9 @@ _NEWSLETTER = re.compile(r"newsletter|subscribe|job alerts?|e-?mail alerts?|sear
 _PERSONAL = re.compile(r"\b(?:name|e-?mail|phone|r[eé]sum[eé]|cv|linkedin|github|portfolio|website)\b", re.I)
 _RESUME_LABEL = re.compile(r"\br[eé]sum[eé]s?\b|\bcv\b|curriculum vitae", re.I)
 _LOGIN_HEADING = re.compile(
-    r"^\s*(?:sign in|log in|login|sign up|create (?:an |your )?account|register|welcome back)\b", re.I
+    r"^\s*(?:sign in|log in|login|sign up|create (?:an |your )?account|register|welcome back|"
+    r"authentication)\b",
+    re.I,
 )
 _STEP_OF = re.compile(r"\bstep\s+(\d+)\s*(?:of|/)\s*(\d+)\b", re.I)
 _PAY = re.compile(
@@ -426,7 +428,7 @@ def starting_resume(root: Path, version_id: str | None) -> Resume | None:
     try:
         with Studio(root) as studio, studio.transaction(write=False):
             data = export.build(studio, version_id, "pdf")
-            name = export.file_name(studio, version_id, "pdf")
+            name = export.sent_name(studio, version_id)
     except WorkspaceStateError, OSError:
         return None
     return Resume(name, data, hashlib.sha256(data).hexdigest())
@@ -605,7 +607,7 @@ def scan_application(root: Path, application_id: str, url: str, job: ScoutJob) -
                 handle.close()
                 raise
             if not handle.alive() and handle.events.empty():
-                raise WorkspaceStateError("The scout stopped unexpectedly.") from None
+                raise WorkspaceStateError("Reading the form stopped unexpectedly.") from None
             continue
         if kind == "paused":
             handle.waiting = True
@@ -618,7 +620,7 @@ def scan_application(root: Path, application_id: str, url: str, job: ScoutJob) -
         if kind == "unavailable":
             return _classic(url)
         if kind == "stopped":
-            raise ScoutStopped("The scout was stopped.")
+            raise ScoutStopped("Reading the form was stopped.")
         raise payload
 
 
@@ -714,7 +716,7 @@ class Scout:
             raise _Cancelled
         self.job.check()
         if time.monotonic() - self.started > RUN_SECONDS:
-            raise WorkspaceStateError(f"The scout ran out of time on this form. {PASTE}")
+            raise WorkspaceStateError(f"Reading this form took too long. {PASTE}")
 
     def say(self, text: str) -> None:
         with suppress(WorkspaceStateError, OSError):
@@ -743,6 +745,16 @@ class Scout:
             self.page.wait_for_load_state("load", timeout=3000)
         with suppress(Error):
             self.page.wait_for_timeout(250)
+
+    def ready(self) -> None:
+        """Wait for a page its own scripts draw late, until it shows a form, a way to apply or a sign-in."""
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            self.check()
+            if _useful(self.read()) or self.candidates(self.controls()) or self.wall():
+                return
+            with suppress(Error):
+                self.page.wait_for_timeout(250)
 
     def signature(self) -> str:
         return signature_of(self.page)
@@ -885,6 +897,7 @@ class Scout:
     def run(self) -> Result:
         self.say("Reading the listing")
         self.open(self.handle.url)
+        self.ready()
         self.dismiss_banners()
         self.walls()
         self.scroll_through()
@@ -905,6 +918,10 @@ class Scout:
             response = self.page.goto(url, wait_until="domcontentloaded", timeout=20_000)
         except Error:
             raise WorkspaceStateError(f"The saved link didn't open in Chrome or Edge. {PASTE}") from None
+        if response is not None and response.status in form_scan.GONE:
+            raise WorkspaceStateError(f"{form_scan.REMOVED} {PASTE}")
+        if response is not None and response.status in form_scan.REFUSED:
+            raise WorkspaceStateError(form_scan.TURNED_AWAY)
         if response is None or response.status >= 400:
             raise WorkspaceStateError(f"The saved link did not load a readable page. {PASTE}")
         self.settle()
@@ -957,11 +974,12 @@ class Scout:
             if hop == MAX_HOPS or not self.click_apply(ask=not _useful(rows)):
                 break
             self.say("Opening the application")
+            self.ready()
             self.walls()
             rows = self.read()
-        if _scoped(rows):
+        if _useful(_scoped(rows)):
             return  # A small form with no Apply to follow: read it where it stands, as a scan always did.
-        raise WorkspaceStateError(f"The scout couldn't find the application form on this page. {PASTE}")
+        raise WorkspaceStateError(f"The app couldn't find the application form on this page. {PASTE}")
 
     def candidates(self, controls: list[_Control]) -> list[_Control]:
         scored: list[tuple[int, _Control]] = []
@@ -1102,10 +1120,10 @@ class Scout:
         else:
             self.map["stopped"] = {
                 "reason": "too_many_steps",
-                "message": "The form has more steps than the scout maps.",
+                "message": "The form has more steps than the app reads.",
             }
         if self.map["stopped"] is None and not steps:
-            raise WorkspaceStateError("There were no application fields at the page the scout reached.")
+            raise WorkspaceStateError("There were no application fields at the page the app reached.")
 
     def split_staged(self, steps: list[dict[str, Any]], nav: dict[str, Any]) -> None:
         first = steps.pop()
@@ -1359,8 +1377,8 @@ class Scout:
                 self.map["saves_each_step"] = True
                 self.map["stopped"] = {
                     "reason": "saves_each_step",
-                    "message": "This site saves each step, which the scout never does. The rest of the form "
-                    "is read after you confirm your package.",
+                    "message": "This site saves each step, which the app never does while reading. "
+                    "The rest of the form is read after you confirm your package.",
                 }
                 return False
             # A validation message may name a control the first pass left alone: fill again once.
@@ -1369,12 +1387,12 @@ class Scout:
         self.map["stopped"] = (
             {
                 "reason": "could_not_advance",
-                "message": "The scout couldn't move past this step, so the rest of the form isn't mapped.",
+                "message": "The app couldn't move past this step, so the rest of the form isn't read.",
             }
             if complete
             else {
                 "reason": "upload_required",
-                "message": "This step needs something the scout can't supply, such as a document other "
+                "message": "This step needs something the app can't supply, such as a document other "
                 "than your résumé, so the rest of the form isn't mapped.",
             }
         )

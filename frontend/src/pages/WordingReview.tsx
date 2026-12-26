@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, type WordingReview as Review, type WordingRow } from "../api";
-import { Badge, Button, Card, ErrorNote } from "../kit";
+import { Badge, Button, Card, ErrorNote, versionLabel } from "../kit";
 import { formatted } from "../markup";
 import ChangeView, { Diff } from "./ChangeView";
 
@@ -11,8 +11,8 @@ export { Diff };
 
 const CHOICES = [
   { choice: "use", label: "Use", hint: "Save it and use it in this version" },
-  { choice: "keep", label: "Keep", hint: "Save it for later without using it" },
-  { choice: "reject", label: "Reject", hint: "Add nothing" },
+  { choice: "keep", label: "Save for later", hint: "Keep it without using it here" },
+  { choice: "reject", label: "No", hint: "Leave the wording as it is" },
 ] as const;
 
 export function ChoiceButtons({ chosen, onChoose, disabled }: { chosen?: string; onChoose: (choice: string) => void; disabled?: boolean }) {
@@ -71,6 +71,25 @@ export function WordingReviewPanel({
   }, [requestPath, versionId]);
   useEffect(load, [load]);
 
+  const waiting = (review?.rows ?? []).filter((row) => !row.problem && !row.decision && row.in_version && !row.conflict);
+  /** Use every suggestion still waiting that fits this version, one after another. */
+  async function useAll() {
+    setBusy(true);
+    setError(null);
+    try {
+      let latest = review;
+      for (const row of waiting) {
+        latest = await api.chooseWording({ request_path: requestPath, key: row.key, choice: "use", version_id: versionId });
+        setReview(latest);
+      }
+      onChosen?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function choose(row: WordingRow, choice: string) {
     setBusy(true);
     setError(null);
@@ -87,7 +106,7 @@ export function WordingReviewPanel({
   if (!review) {
     return (
       <>
-        {!embedded && <h1>Review agent wording</h1>}
+        {!embedded && <h1>Suggested wording</h1>}
         <ErrorNote error={error} />
         {!error && <p className="muted">Loading suggestions…</p>}
       </>
@@ -99,26 +118,28 @@ export function WordingReviewPanel({
       {embedded ? (
         <p>
           <Link to={`/resumes/${review.version_id}`}>
-            {review.resume_name} · {review.version}
+            {review.resume_name} · {versionLabel(review.version)}
           </Link>
         </p>
       ) : (
         <h1>
           <Link to={`/resumes/${review.version_id}`}>
-            {review.resume_name} · {review.version}
+            {review.resume_name} · {versionLabel(review.version)}
           </Link>{" "}
-          / Review agent wording
+          / Suggested wording
         </h1>
       )}
-      <p className="small muted">
-        {review.section && <>Section: {review.section}. </>}
-        {review.pages_now === 1 ? "The resume is one page now." : `The resume is ${review.pages_now} pages now.`} Use saves
-        the wording and selects it in this version; Keep saves it for later; Reject adds nothing. You can change a choice.
-        Whether the evidence supports a claim is your call.
-      </p>
-      <p className="small" role="status">
-        {reviewed} of {review.rows.length} reviewed{busy && " · Saving…"}
-      </p>
+      <div className="row">
+        <p className="small muted grow" role="status" style={{ margin: 0 }}>
+          {review.section && `${review.section} · `}
+          {reviewed} of {review.rows.length} reviewed
+          {review.pages_now > 1 && ` · the résumé is ${review.pages_now} pages now`}
+          {busy && " · Saving…"}
+        </p>
+        {waiting.length > 1 && (
+          <Button size="small" variant="primary" disabled={busy} onClick={() => void useAll()}>Use all {waiting.length}</Button>
+        )}
+      </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {review.rows.map((row) =>
         row.problem ? (
@@ -143,20 +164,19 @@ export function WordingReviewPanel({
                   </p>
                 )
               }
-              proposedLabel="Proposed wording"
+              proposedLabel="Suggested"
               proposed={formatted(row.proposed)}
               changes={<Diff parts={row.diff} />}
-              why={
+              why={(row.evidence.length > 0 || row.unknown_evidence.length > 0) &&
                 <div className="small">
                   <b>Evidence:</b>{" "}
                   {row.evidence.length > 0 &&
                     row.evidence.map((note) => (
                       <div key={note.id}>
-                        <Badge tone="ok">cited by agent</Badge> {note.title}
+                        <Badge tone="ok">cited</Badge> {note.title}
                         {note.body && <span className="muted"> · {note.body}</span>}
                       </div>
                     ))}
-                  {row.no_evidence && <Badge tone="warning">no evidence cited</Badge>}
                   {row.unknown_evidence.length > 0 && (
                     <div>
                       <Badge tone="error">not given to the agent</Badge> {row.unknown_evidence.join(", ")}
@@ -169,14 +189,14 @@ export function WordingReviewPanel({
             />
             {row.pages_if_used !== null && row.pages_if_used > 1 && (
               <p className="warning-text" role="alert">
-                Using this makes the resume {row.pages_if_used} pages.
+                Using this makes the résumé {row.pages_if_used} pages.
               </p>
             )}
             <ChoiceButtons chosen={row.decision?.choice} disabled={busy} onChoose={(choice) => choose(row, choice)} />
           </Card>
         ),
       )}
-      {review.rows.length === 0 && <p className="muted">The agent made no suggestions.</p>}
+      {review.rows.length === 0 && <p className="muted">No suggestions.</p>}
     </>
   );
 }

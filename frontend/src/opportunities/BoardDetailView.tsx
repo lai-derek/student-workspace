@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
-import { Badge, Button, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { Button, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
 import { discovery, type BoardDetail, type Options, type PurgePlan } from "./client";
 import { useOnSectionReturn } from "../sectionVisibility";
 import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
 import { useFolderChoice } from "../pages/Applications";
-import { Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
+import { reliablePay } from "./cardFormat";
+import { day, deadlineText, Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
 
 const ORIGINS: Record<string, string> = {
   "google-jobs": "Google job search",
@@ -17,12 +18,12 @@ const ORIGINS: Record<string, string> = {
 };
 
 const VIEW_LABELS: Record<string, string> = {
-  recommended: "Recommended",
+  recommended: "For you",
   active: "Saved",
   waiting: "Waiting",
   dismissed: "Dismissed",
-  history: "History",
-  explore: "Explore",
+  history: "Done",
+  explore: "All roles",
 };
 
 export default function BoardDetailView({
@@ -108,7 +109,7 @@ export default function BoardDetailView({
       {movedElsewhere && (
         <div className="row small" role="status" style={{ marginBottom: 8 }}>
           <span>
-            {item.lane === "active" ? "Saved on your board (Saved)." : `Moved to ${locationLabel}.`}
+            {item.lane === "active" ? "This is in Saved." : `Moved to ${locationLabel}.`}
           </span>
           {onOpenLocation && (
             <Button size="small" onClick={() => onOpenLocation(item.lane, item.opportunity_id)}>
@@ -117,16 +118,11 @@ export default function BoardDetailView({
           )}
         </div>
       )}
-      <div className="row">
-        <h2 className="grow">{item.title ?? "Untitled opportunity"}</h2>
-        {aiRun && <Link to={`/assistant/runs/${aiRun}`}>
-          {item.board_state === "active" ? "AI pick" : "AI deferral"} · View run
-        </Link>}
-        {item.added && <Badge tone="neutral">added by you</Badge>}
-        <Badge tone="neutral">{item.lane}</Badge>
-      </div>
-      <p>{item.organization ?? <span className="muted">Unknown</span>}</p>
-      <p className="muted small">{item.opportunity_id}</p>
+      <h2>{item.title ?? "Untitled opportunity"}</h2>
+      <p>
+        {item.organization ?? <span className="muted">Employer unknown</span>}
+        {aiRun && <span className="small"> · <Link to={`/assistant/runs/${aiRun}`}>{item.board_state === "active" ? "Picked by AI" : "Set aside by AI"}</Link></span>}
+      </p>
       <ErrorNote error={error ?? startError} onClose={() => (setError(null), setStartError(null))} />
       {message && (
         <p className="small" role="status">
@@ -135,7 +131,6 @@ export default function BoardDetailView({
       )}
       <FitNotes item={item} />
 
-      <h3>Application</h3>
       {item.application_error && <ErrorNote error={item.application_error} />}
       {dialog}
       {open ? (
@@ -150,59 +145,24 @@ export default function BoardDetailView({
         </p>
       ))}
 
-      <h3>Official page</h3>
-      <p>
-        {item.official_url ? (
-          <SafeLink href={item.official_url}>Open official application / program page</SafeLink>
-        ) : (
-          <span className="muted">No verified official link recorded</span>
-        )}
-        <span className="muted small"> Destination reported by the reviewer. Check the page again before acting.</span>
-      </p>
-      <h3>Review-reported facts</h3>
       <Facts
         rows={[
-          ["Reported availability", words(item.availability)],
-          ["Exact deadline", item.exact_deadline],
-          [
-            "Source-stated deadline",
-            item.deadline?.source === "stated" ? `${item.deadline.date} (unverified)` : item.snapshot?.stated_deadline,
-          ],
-          ["Reported eligibility", item.eligibility.conclusion],
-          ["Board state", item.board_state && words(item.board_state)],
-          ["Application status", words(item.application_status)],
-          ["Last updated", item.updated_at],
+          ["Location", item.snapshot?.location_text],
+          ["Pay", reliablePay(item.snapshot?.compensation_text)],
+          ["Deadline", item.exact_deadline ? day(item.exact_deadline) : deadlineText(item.deadline, item.snapshot?.stated_deadline)],
+          ["Availability", words(item.availability)],
+          ["Eligibility", item.eligibility.conclusion && words(item.eligibility.conclusion)],
+          ["Waiting until", item.waiting.active ? day(item.waiting.until) : null],
+          ["Waiting for", item.waiting.active ? item.waiting.reason : null],
         ]}
       />
-      <h3>Evidence & provenance</h3>
-      <Facts
-        rows={[
-          ["Reported official source type", item.review.verification?.source_kind],
-          ["Official page checked (reported)", item.verified_facts.checked_at],
-          ["Reviewer disposition", item.review.disposition],
-          ["Collector route", item.routing_state],
-          ["Review completed", item.review.reviewed_at],
-          ["Eligibility basis", (item.eligibility.basis_codes ?? []).join(", ")],
-          ["Official evidence note", evidence.notes_excerpt],
-          ["Review reasons", (item.review.reason_codes ?? []).join(", ")],
-        ]}
-      />
-      <p>
-        <SafeLink href={item.canonical_url}>Open collected lead</SafeLink>
-      </p>
-      <h3>Collected from</h3>
-      <Sources rows={item.provenance} />
       {item.snapshot && !item.added_text && (
-        <details style={{ marginTop: 8 }}>
-          <summary>View posting</summary>
-          <SourceSays candidate={item.snapshot} />
-        </details>
+        <SourceSays candidate={item.snapshot} />
       )}
       {item.added && (
         <>
-          <h3>Added by you</h3>
-          <p className="small">
-            {item.added.at.slice(0, 10)}, by {item.added.method === "collected" ? "choosing it in Explore" : item.added.method}.{" "}
+          <p className="small muted">
+            Saved {day(item.added.at)}.{" "}
             {item.added.original && (
               <a href={discovery.originalUrl(item.opportunity_id)} target="_blank" rel="noopener noreferrer">
                 Open what you saved
@@ -239,56 +199,62 @@ export default function BoardDetailView({
         </>
       )}
 
-      <h3>Your board</h3>
-      <Facts
-        rows={[
-          ["Your status", item.user_status],
-          ["Waiting reason", item.waiting.active ? item.waiting.reason : null],
-          ["Waiting until", item.waiting.active ? item.waiting.until : null],
-          ["Duplicate of", item.duplicate_of],
-        ]}
-      />
       <BoardActions item={item} options={options} run={run} />
-      <Requests
-        item={item}
-        options={options}
-        run={run}
-        onMessage={setMessage}
-      />
-      <Forget item={item} onForgotten={onForgotten} />
+      <details className="detail-more">
+        <summary>More</summary>
+        <Facts
+          rows={[
+            ["Official page checked", day(item.verified_facts.checked_at)],
+            ["Evidence note", evidence.notes_excerpt],
+            ["Duplicate of", item.duplicate_of],
+            ["Updated", day(item.updated_at)],
+          ]}
+        />
+        <Sources rows={item.provenance} />
+        <Requests
+          item={item}
+          options={options}
+          run={run}
+          onMessage={setMessage}
+        />
+        <Forget item={item} onForgotten={onForgotten} />
+      </details>
     </section>
   );
 }
 
 function StartRow({ item, start }: { item: BoardDetail; start: ReturnType<typeof useFolderChoice>["start"] }) {
+  const [applied, setApplied] = useState(false);
   const [on, setOn] = useState(() => new Date().toLocaleDateString("en-CA"));
   const blocked = Boolean(item.application_error);
   return (
-    <div className="row" style={{ flexWrap: "wrap" }}>
-      {item.application && <StatusBadge status={item.application.status} archived={item.application.archived} />}
-      {item.application && <Link to={`/applications/${item.application.application_id}`}>{item.application.title}</Link>}
-      <Button
-        variant="primary"
-        size="small"
-        disabled={blocked}
-        onClick={() => start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder }))}
-      >
-        Start application
-      </Button>
-      <Button
-        size="small"
-        disabled={blocked}
-        onClick={() =>
-          start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder, applied_on: on }))
-        }
-      >
-        I already applied
-      </Button>
-      <label className="small">
-        on <input type="date" value={on} onChange={(e) => setOn(e.target.value)} />
-      </label>
-    </div>
+    <>
+      <div className="row detail-actions">
+        <Button
+          variant="primary"
+          disabled={blocked}
+          onClick={() => start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder }))}
+        >
+          Start application
+        </Button>
+        <Button disabled={blocked} aria-expanded={applied} onClick={() => setApplied(!applied)}>I already applied</Button>
+        <PostingLink item={item} />
+      </div>
+      {applied && (
+        <form className="row" onSubmit={(event) => {
+          event.preventDefault();
+          void start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder, applied_on: on }));
+        }}>
+          <label>Applied on <input type="date" value={on} required onChange={(e) => setOn(e.target.value)} /></label>
+          <Button type="submit" size="small" variant="primary">Record it</Button>
+        </form>
+      )}
+    </>
   );
+}
+
+function PostingLink({ item }: { item: BoardDetail }) {
+  return <SafeLink href={item.official_url ?? item.canonical_url}>Open the posting</SafeLink>;
 }
 
 function ApplicationRow({
@@ -306,8 +272,8 @@ function ApplicationRow({
 }) {
   const id = item.application!.application_id;
   return (
-    <div className="row">
-      <Link className="btn btn-primary btn-small" to={`/applications/${id}`}>
+    <div className="row detail-actions">
+      <Link className="btn btn-primary" to={`/applications/${id}`}>
         Open application
       </Link>
       <label className="small">
@@ -324,6 +290,7 @@ function ApplicationRow({
           ))}
         </select>
       </label>
+      <PostingLink item={item} />
     </div>
   );
 }
@@ -339,67 +306,51 @@ function BoardActions({ item, options, run }: { item: BoardDetail; options: Opti
   const hidden = item.user_status === "done" || item.user_status === "delete";
   const mark = (action: string) =>
     run(() => discovery.act(id, action, { reason_code: code || undefined, reason_text: text.trim() || undefined }));
+  if (hidden || item.waiting.active) {
+    return (
+      <div className="row detail-actions">
+        {hidden && <Button onClick={() => run(() => discovery.act(id, "restore"))}>Move back to Saved</Button>}
+        {item.waiting.active && <Button onClick={() => run(() => discovery.act(id, "resume"))}>Stop waiting</Button>}
+      </div>
+    );
+  }
   return (
-    <>
-      {hidden ? (
-        <Button size="small" onClick={() => run(() => discovery.act(id, "restore"))}>
-          Restore to board
+    <details className="detail-more">
+      <summary>Dismiss, finish or wait</summary>
+      <div className="row field-row">
+        <Field label="Why (optional)">
+          <select value={code} onChange={(e) => setCode(e.target.value)}>
+            <option value="">No reason</option>
+            {options.reason_codes.map((value) => (
+              <option key={value} value={value}>
+                {words(value)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Note (optional)">
+          <input type="text" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} />
+        </Field>
+      </div>
+      <div className="row">
+        <Button size="small" onClick={() => mark("delete")}>Dismiss</Button>
+        <Button size="small" onClick={() => mark("done")}>Mark done</Button>
+      </div>
+      <div className="row field-row">
+        <Field label="Or wait for">
+          <input type="text" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="Next application cycle" />
+        </Field>
+        <Field label="Until (optional)">
+          <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+        </Field>
+        <Button
+          disabled={!reason.trim()}
+          onClick={() => run(() => discovery.act(id, "wait", { wait_reason: reason, wait_until: until || undefined }))}
+        >
+          Wait
         </Button>
-      ) : (
-        <>
-          <div className="row">
-            <Field label="Reason (optional)">
-              <select value={code} onChange={(e) => setCode(e.target.value)}>
-                <option value="">Choose a reason</option>
-                {options.reason_codes.map((value) => (
-                  <option key={value} value={value}>
-                    {words(value)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Additional context (optional)">
-              <input type="text" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} placeholder="What informed your decision?" />
-            </Field>
-          </div>
-          <div className="row">
-            <Button size="small" onClick={() => mark("done")}>
-              Done
-            </Button>
-            <Button size="small" onClick={() => mark("delete")}>
-              Delete
-            </Button>
-          </div>
-          <p className="small muted">
-            Done removes this from active work. Delete dismisses it while retaining a rediscovery record. Neither changes
-            an application.
-          </p>
-        </>
-      )}
-      {item.waiting.active ? (
-        <Button size="small" onClick={() => run(() => discovery.act(id, "resume"))}>
-          Resume
-        </Button>
-      ) : (
-        <>
-          <div className="row">
-            <Field label="Wait reason">
-              <input type="text" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Next application cycle" />
-            </Field>
-            <Field label="Until (optional)">
-              <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-            </Field>
-          </div>
-          <Button
-            size="small"
-            disabled={!reason.trim()}
-            onClick={() => run(() => discovery.act(id, "wait", { wait_reason: reason, wait_until: until || undefined }))}
-          >
-            Set waiting
-          </Button>
-        </>
-      )}
-    </>
+      </div>
+    </details>
   );
 }
 
@@ -419,12 +370,11 @@ function Requests({
   const [references, setReferences] = useState("");
   return (
     <>
-      <h3 style={{ marginTop: 16 }}>Application preparation</h3>
+      <h3 style={{ marginTop: 16 }}>Hand to an outside AI agent</h3>
       <p className="small muted">
-        Create a request for your chosen agent. This creates a private request folder; it does not write a draft or
-        submit anything.
+        Writes a request folder for an agent such as Claude Code or Codex. Nothing is drafted or sent.
       </p>
-      <Field label="Artifact">
+      <Field label="Document">
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           {options.artifact_types.map((value) => (
             <option key={value} value={value}>
@@ -433,15 +383,14 @@ function Requests({
           ))}
         </select>
       </Field>
-      <Field label="What should the agent prepare?">
+      <Field label="What should it prepare?">
         <textarea
           value={text}
           maxLength={5000}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Describe the artifact, target audience, and any constraints."
-        />
+          />
       </Field>
-      <Field label="Private source or knowledge paths (optional; one per line)">
+      <Field label="Files to use (optional, one per line)">
         <textarea value={references} onChange={(e) => setReferences(e.target.value)} placeholder="sources/example.md" />
       </Field>
       <Button
@@ -465,9 +414,7 @@ function Requests({
       >
         Create request
       </Button>
-      <h3 style={{ marginTop: 12 }}>Recent requests</h3>
       <ul className="small">
-        {item.requests.length === 0 && <li>No requests yet.</li>}
         {item.requests.map((row) => (
           <li key={row.request_id}>
             <b>{words(row.artifact_type)}</b> · {row.created_at?.slice(0, 16).replace("T", " ")} <code>{row.path}</code>{" "}
@@ -493,13 +440,13 @@ function Forget({ item, onForgotten }: { item: BoardDetail; onForgotten: () => v
         if (e.currentTarget.open) discovery.forgetPreview(id).then(setPlan, (x: Error) => setError(x.message));
       }}
     >
-      <summary>Forget Completely</summary>
+      <summary>Forget completely</summary>
       <ErrorNote error={error} />
       {plan && (
         <>
           <p className="small">
-            This permanently removes the board record and its board history. It may be rediscovered later. Backups and
-            older reports remain. It also removes:
+            This permanently removes the role and its history here. It can be found again later, and backups keep a copy.
+            It also removes:
           </p>
           {plan.applications.map((application) => (
             <ForgetDetails key={application.folder} plan={application} />
@@ -514,7 +461,7 @@ function Forget({ item, onForgotten }: { item: BoardDetail; onForgotten: () => v
           </ul>
           <ConfirmWord
             word="FORGET"
-            label="Forget Completely"
+            label="Forget completely"
             onConfirm={() => discovery.forget(id, "FORGET").then(onForgotten, (x: Error) => setError(x.message))}
           />
         </>

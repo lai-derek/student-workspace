@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
-from .. import personal_details, sensitive_patterns
+from .. import drafting, personal_details, sensitive_patterns
 from ..state import WorkspaceStateError
 
 
@@ -44,9 +45,13 @@ def personal_details_router(root: Path) -> APIRouter:
 
     @router.post("/{field}")
     async def change(field: str, request: Request) -> dict[str, Any]:
+        """Save one personal detail. The body is JSON: `value` (text, or null to remove it),
+        `may_include` (whether applications may use it) and `revision` from the current details."""
         limit = 4 * ((personal_details.MAX_TRANSCRIPT_BYTES + 2) // 3) + 4096
         payload = await _body(request, limit if field == "transcript" else 12_000)
         updated = await run_in_threadpool(personal_details.save, root, field, payload)
+        with suppress(WorkspaceStateError, OSError):  # It is saved; each application's page fills it in too.
+            await run_in_threadpool(drafting.apply_profile, root)
         return personal_details.view(updated)
 
     return router

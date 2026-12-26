@@ -1,3 +1,4 @@
+import { preparationNeeds } from "../kit";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -42,9 +43,9 @@ it("reports a resume load failure without showing the empty state", async () => 
   vi.mocked(api.recentResumes).mockRejectedValue(new Error("Workspace unavailable"));
   render(<MemoryRouter><Home /></MemoryRouter>);
 
-  expect(screen.getByText("Loading resumes…")).toBeTruthy();
+  expect(screen.getByText("Loading…")).toBeTruthy();
   expect((await screen.findByRole("alert")).textContent).toContain("Workspace unavailable");
-  expect(screen.queryByText("No resumes yet")).toBeNull();
+  expect(screen.queryByText("No résumés yet")).toBeNull();
 });
 
 it("keeps Home read-only on entry and saves through the existing board flow", async () => {
@@ -56,7 +57,7 @@ it("keeps Home read-only on entry and saves through the existing board flow", as
   });
   render(<MemoryRouter><Home /></MemoryRouter>);
   const row = (await screen.findByRole("heading", { name: pick.title })).closest("article")!;
-  expect(row.textContent).toContain("First found");
+  expect(row.textContent).toContain("Found ");
   expect(row.textContent).not.toContain("Posted");
   expect(mark).not.toHaveBeenCalled();
   expect(collect).not.toHaveBeenCalled();
@@ -83,13 +84,13 @@ it("shows urgent deadlines first, then later dated tasks in chronological order"
   await screen.findByRole("heading", { name: "Due by tomorrow" });
   expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
     // Urgent work first, then current work (left column) and recommended roles (right column).
-    "Due by tomorrow", "Needs attention", "Continue working", "New opportunities",
+    "Due by tomorrow", "Needs you", "Continue working", "New opportunities",
   ]);
-  const later = screen.getByRole("heading", { name: "Needs attention" }).closest("section")!;
+  const later = screen.getByRole("heading", { name: "Needs you" }).closest("section")!;
   expect(within(later).getAllByRole("listitem").map((item) => item.querySelector("time")?.dateTime)).toEqual([
     "2100-06-22", "2100-07-01", "2100-07-12",
   ]);
-  expect(later.textContent).toContain("source-stated, unverified");
+  expect(later.textContent).toContain("(from the posting)");
 });
 
 it("carries window and selected role ID in View all and View posting, and keeps cards clean for long text and missing fields", async () => {
@@ -131,7 +132,7 @@ it("carries window and selected role ID in View all and View posting, and keeps 
   const cleanRow = screen.getByRole("heading", { name: cleanPick.title }).closest("article")!;
   expect(cleanRow.textContent).toContain("Orbit Labs · Seattle, WA · $34/hr");
   expect(cleanRow.textContent).not.toContain("Series A");
-  expect(cleanRow.textContent).toContain("Deadline 2035-09-01");
+  expect(cleanRow.textContent).toContain("Deadline Sep 1, 2035 (from the posting)");
 
   const viewAll = screen.getByRole("link", { name: "View all" });
   expect(viewAll.getAttribute("href")).toBe("/opportunities?view=recommended&window=7d&item=opp_dirty");
@@ -156,7 +157,7 @@ it("shows an evaluation failure notice while keeping the local picks listed", as
 
   expect(await screen.findByRole("heading", { name: pick.title })).toBeTruthy();
   expect(screen.getByText("Synthetic evaluation provider failed.")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Open Workspace" }).getAttribute("href")).toBe("/workspace");
+  expect(screen.getByRole("link", { name: "Open Settings" }).getAttribute("href")).toBe("/settings");
   expect(collect).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -204,11 +205,11 @@ it("pauses a refresh from its progress line and offers to resume it", async () =
   expect(pause).toHaveBeenCalledTimes(1);
   expect((await screen.findByRole("button", { name: "Pausing…" })).hasAttribute("disabled")).toBe(true);
   vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "paused", checked: 12, total: 30 });
-  expect(await screen.findByText(/Paused · 12 of 30 sources checked\./, {}, { timeout: 4000 })).toBeTruthy();
+  expect(await screen.findByText(/Paused · 12 of 30 sources checked/, {}, { timeout: 4000 })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Pause|Pausing/ })).toBeNull();
 
   vi.mocked(discovery.collectionProgress).mockResolvedValue({ status: "running", checked: 12, total: 30 });
-  fireEvent.click(screen.getByRole("button", { name: "Resume collection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue checking" }));
   expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
   expect(resume).toHaveBeenCalledTimes(1);
 });
@@ -218,8 +219,14 @@ it("shows a saved paused refresh on entry without starting it", async () => {
   const resume = vi.spyOn(discovery, "collect");
   render(<MemoryRouter><Home /></MemoryRouter>);
 
-  expect(await screen.findByText(/Paused · 12 of 30 sources checked\./)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Resume collection" })).toBeTruthy();
+  expect(await screen.findByText(/Paused · 12 of 30 sources checked/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Continue checking" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   expect(resume).not.toHaveBeenCalled();
+});
+
+it("names what a prepared application still needs", () => {
+  expect(preparationNeeds({ questions: 2, files: 1 })).toBe("Answer 2 questions");
+  expect(preparationNeeds({ questions: 0, files: 1 })).toBe("Attach 1 file");
+  expect(preparationNeeds({ questions: 0 })).toBe("Needs your input");
 });

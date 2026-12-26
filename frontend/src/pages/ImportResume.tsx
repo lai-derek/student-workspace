@@ -58,7 +58,7 @@ export default function ImportResume({
     if (busy) return;
     const { files } = event.dataTransfer;
     if (files.length !== 1) {
-      setError("Drop one resume file.");
+      setError("Drop one résumé file.");
       return;
     }
     setMode("file");

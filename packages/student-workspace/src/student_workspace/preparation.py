@@ -181,6 +181,7 @@ from .state import (
     STATE_DIR,
     WorkspaceStateError,
     atomic_json,
+    counted,
     read_json,
     require_object,
     require_workspace,
@@ -330,8 +331,54 @@ def _read_job(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
     return job
 
 
+def _missing_files(root: Path, job: dict[str, Any]) -> list[str]:
+    """Required uploads other than the résumé that still have no file, once the rest is ready."""
+    if job["status"] != "ready_for_review":
+        return []
+    try:
+        package = drafting.read(root, job["application_id"])["package"] or {}
+    except WorkspaceStateError:
+        return []
+    uploads = package.get("uploads", {})
+    return [
+        field["label"].strip(" *\n")
+        for field in package.get("fields", [])
+        if field["kind"] == "file"
+        and field.get("required")
+        and not field.get("resume_upload")
+        and not any(field.get(key) for key in ("hidden", "offscreen", "disabled", "voluntary", "never_held"))
+        and not uploads.get(field["id"])
+    ]
+
+
+def _form_unread(root: Path, job: dict[str, Any]) -> bool:
+    """Whether the form couldn't be read, so there is no package to review yet."""
+    if job["status"] != "ready_for_review" or not _step(job, "form_scan").get("failure"):
+        return False
+    try:
+        return drafting.read(root, job["application_id"])["package"] is None
+    except WorkspaceStateError:
+        return False
+
+
+def _settled(root: Path, job: dict[str, Any]) -> dict[str, Any]:
+    """The job as it stands once the student has answered everything on the page itself.
+
+    Only the check for open questions was left, so there is nothing to run and nothing to ask."""
+    _resolve_blockers(root, job)
+    unfinished = [step for step in job["steps"] if step["status"] not in FINISHED]
+    if (
+        job["status"] != "waiting_for_student"
+        or [step["id"] for step in unfinished] != ["package"]
+        or not all(row["resolved"] for row in job["blockers"])
+    ):
+        return job
+    package = {**unfinished[0], "status": "done", "message": "Saved one editable package for your review."}
+    return {**job, "status": "ready_for_review", "steps": [*job["steps"][:-1], package]}
+
+
 def summary(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
-    """The compact job status for lists: one small file read, nothing else."""
+    """The compact job status for lists. Questions answered since are looked up in the form."""
     try:
         path = root.joinpath(*application["path"].split("/"), ".drafting", JOB_FILE)
         if not path.is_file():
@@ -341,11 +388,16 @@ def summary(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if job is None:
         return None
+    job = _settled(root, job)
+    files = _missing_files(root, job)
     return {
         "job_id": job["job_id"],
-        "status": job["status"],
+        "status": "waiting_for_student" if files or _form_unread(root, job) else job["status"],
+        "files": len(files),
         "progress": _progress(job),
-        "questions": sum(1 for row in job.get("blockers", []) if not row.get("resolved")),
+        "questions": sum(
+            1 for row in job.get("blockers", []) if row["kind"] == "question" and not row.get("resolved")
+        ),
         "updated_at": job["updated_at"],
     }
 
@@ -663,8 +715,15 @@ def _resume_plan(
         again.update(("tailor", "documents", "answers"))
     again = _with_dependents(again)
     steps = [identifier for identifier, _title, _ai in STEPS if identifier in again]
-    resolved = not any(not row["resolved"] for row in job["blockers"])
-    waiting_for_answer = job["status"] == "waiting_for_student" and not resolved and not stale
+    # Only the student can move these on. A form or posting that couldn't be read can be read again,
+    # and a starting résumé may have been saved since.
+    pinned = bool(_pinned(inputs.root))
+    waiting_for_answer = (
+        job["status"] == "waiting_for_student"
+        and not stale
+        and not source_failures
+        and any(not row["resolved"] and not (row["kind"] == "resume" and pinned) for row in job["blockers"])
+    )
     confirmed = bool(inputs.drafting["confirmed"])
     choice = job.get("resume_choice") or {}
     answer_step = _step(job, "answers")
@@ -677,7 +736,7 @@ def _resume_plan(
         "tailor": (
             "tailor" in again
             and not choice.get("do_myself")
-            and bool(_pinned(inputs.root))
+            and pinned
             and not _preserve_proposal(inputs)
             and not _can_reuse_proposal(inputs, choose_new_starter="resume_choice" in stale)
         ),
@@ -710,6 +769,8 @@ def view(root: Path, job: dict[str, Any], *, active: bool) -> dict[str, Any]:
         "student_attachment",
         "last_pause_reason",
     }
+    if not active:
+        job = _settled(root, {**job, "blockers": [dict(row) for row in job["blockers"]]})
     shown = {key: value for key, value in job.items() if key not in hidden}
     shown["blockers"] = [dict(row) for row in job["blockers"]]
     _resolve_blockers(root, shown, include_options=True)
@@ -748,6 +809,9 @@ def view(root: Path, job: dict[str, Any], *, active: bool) -> dict[str, Any]:
     shown["active"] = active
     shown["cancel_requested"] = bool(job.get("cancel_requested")) and active
     shown["links"] = _links(job)
+    shown["missing_files"] = _missing_files(root, job)
+    if shown["missing_files"] or _form_unread(root, job):
+        shown["status"] = "waiting_for_student"
     return shown
 
 
@@ -1168,7 +1232,7 @@ class Preparations:
         with self._lock:
             application = applications.find_application(self.root, application_id)
             if version_id not in {row["id"] for row in _pinned(self.root)}:
-                raise WorkspaceStateError("Choose one of your pinned résumé versions.")
+                raise WorkspaceStateError("Choose one of your starting résumés.")
             existing = _read_job(self.root, application)
             _same_job(existing, job_id)
             if self.active(application_id):
@@ -1486,10 +1550,11 @@ class _Worker:
                 job["blockers"] = [row for row in job["blockers"] if row["kind"] != kind] + [
                     earlier.get(row["id"], row) for row in outcome.blockers
                 ]
-            if outcome.status == "paused" and self.paused is not None:
+            problem = self.paused or outcome.failure or job.get("paused")
+            if outcome.status == "paused" and problem:
                 steps = (job.get("paused") or {}).get("steps", [])
-                job["paused"] = {**self.paused, "steps": list(dict.fromkeys([*steps, identifier]))}
-                job["last_pause_reason"] = self.paused["reason"]
+                job["paused"] = {**problem, "steps": list(dict.fromkeys([*steps, identifier]))}
+                job["last_pause_reason"] = problem["reason"]
             if outcome.failure is not None and outcome.status != "paused":
                 job["error"] = {**outcome.failure, "step": identifier}
                 job["last_pause_reason"] = outcome.failure["reason"]
@@ -1713,8 +1778,9 @@ class _Worker:
                 needs_review=True,
             )
         except scout.ScoutPaused as exc:
-            self._pause(failure(cast(Reason, exc.reason)))
-            raise _Paused from None
+            # Only the form waits for the student. The résumé and drafts don't need it.
+            waiting = failure(cast(Reason, exc.reason))
+            return Outcome("paused", waiting["message"], failure=waiting)
         except Exception as exc:  # Any failure to read the form leaves it unscanned.
             if "model" in holder:
                 holder["model"].finish(error="The form scout stopped.")
@@ -1724,20 +1790,26 @@ class _Worker:
                 f"Unscanned: the form couldn't be read automatically ({reason[:300]}). "
                 "Preparation continued; you can scan it from the application page.",
                 {"unscanned": True},
-                failure=failure("bad_source"),
+                failure={
+                    **failure("bad_source"),
+                    "message": "The application form couldn't be read. Check that the link opens the form, "
+                    "or fill it in yourself.",
+                },
             )
         if "model" in holder:
             holder["model"].finish()
         fields = scanned["package"]["fields"]
         produced: dict[str, Any] = {"package_hash": scanned["hash"], "field_count": len(fields)}
         if len(mapped.get("steps", ())) <= 1 and len(mapped.get("route", ())) <= 1:
-            return Outcome("done", f"Scanned the form: {len(fields)} fields.", produced)
+            return Outcome("done", f"Read the form: {counted(len(fields), 'field')}.", produced)
         steps = len(mapped["steps"])
         produced.update(steps=steps, saves_each_step=mapped["saves_each_step"], map_id=mapped["map_id"])
-        message = f"Scouted the form from the listing: {steps} step(s), {len(fields)} fields."
+        message = f"Read the form: {counted(steps, 'step')}, {counted(len(fields), 'field')}."
         autofill = mapped.get("autofill") or {}
         if autofill.get("uploaded"):
-            message += f" The site's autofill filled {len(autofill['fields'])} field(s) from your résumé."
+            message += (
+                f" The site's autofill filled {counted(len(autofill['fields']), 'field')} from your résumé."
+            )
         elif autofill.get("offered"):
             message += " The site offers autofill from a résumé."
         if mapped["stopped"]:
@@ -1815,7 +1887,7 @@ class _Worker:
             (
                 pinned[0]["id"] if len(pinned) == 1 else None,
                 "only_pinned",
-                "Starting from your pinned résumé.",
+                "Starting from your résumé.",
             ),
         ):
             if version_id and version_id in labels:
@@ -1828,7 +1900,7 @@ class _Worker:
         if pinned:
             return Outcome(
                 "done",
-                f"The AI will start from the closest of your {len(pinned)} pinned résumés.",
+                f"The AI will start from the closest of your {len(pinned)} starting résumés.",
                 {"version_id": None, "how": "ai", "candidates": len(pinned)},
                 blockers=[],
             )
@@ -1837,13 +1909,11 @@ class _Worker:
             "kind": "resume",
             "field_id": None,
             "label": "Choose a starting résumé",
-            "message": (
-                "Pin a résumé version in Résumés, then choose it here, or prepare the résumé yourself."
-            ),
+            "message": ("The app tailors the one you choose. Or prepare the résumé yourself."),
             "resolved": False,
             "resolution": None,
         }
-        return Outcome("blocked", "No pinned résumé to start from.", blockers=[blocker])
+        return Outcome("blocked", "No résumé to start from.", blockers=[blocker])
 
     def _tailor(self, job: dict[str, Any]) -> Outcome:
         chosen = _step(job, "resume_choice")
@@ -1931,13 +2001,13 @@ class _Worker:
         message = "Saved a new working résumé. Your original is unchanged."
         if applied:
             message = (
-                f"Applied {len(applied)} change(s) to a new working résumé. Your original is unchanged. "
-                "View changes to undo any of them."
+                f"Made {counted(len(applied), 'change')} in a new working résumé. Your original is "
+                "unchanged, and you can undo any of them."
             )
         if flagged:
-            message += f" {len(flagged)} change(s) mention a claim to check."
+            message += f" Check the claims in {len(flagged)} of them."
         if reviews:
-            message += f" {len(reviews)} wording change(s) are waiting for your review."
+            message += f" {counted(len(reviews), 'wording suggestion')} to look at."
         return Outcome(
             "done",
             message,
@@ -2069,8 +2139,8 @@ class _Worker:
             count = kept.get("suggestions", 0)
             produced["suggestions"] = count
             message = (
-                f"The package changed during drafting. Added {count} drafted answer(s) "
-                "to the recoverable suggestions. "
+                f"You edited the answers meanwhile, so {counted(count, 'drafted answer')} "
+                f"{'was' if count == 1 else 'were'} kept as suggestions. "
             )
         answered = sum(1 for value in package["answers"].values() if value)
         blockers = [
@@ -2087,9 +2157,9 @@ class _Worker:
             if row.get("required") and drafting._draftable(row) and not package["answers"].get(row["id"])
         ]
         produced.update(answered=answered, questions=len(blockers))
-        message += f"{answered} answer(s) in the package."
+        message += f"{counted(answered, 'answer')} filled in."
         if blockers:
-            message += f" {len(blockers)} required question(s) need your input."
+            message += f" {counted(len(blockers), 'required question')} left for you."
         return Outcome(
             "done", message, produced, needs_review=needs_review or bool(blockers), blockers=blockers
         )
@@ -2101,6 +2171,15 @@ class _Worker:
             if tailored["status"] == "done":
                 return Outcome("skipped", "Save the tailored résumé after reviewing it, then attach its PDF.")
             return _after(tailored, "tailored résumé")
+        # The résumé the application shows is the one it sends: a version the student linked instead
+        # of the tailored one (see `_link_tailored`) is attached, and the tailored one stays on offer.
+        linked = (self._application().get("resume") or {}).get("version_id")
+        chosen = linked if linked and linked != version_id else None
+        with suppress(WorkspaceStateError):
+            if chosen in {
+                row["version_id"] for row in drafting.resume_versions(self.root, self._application())
+            }:
+                version_id = chosen
         attached = drafting.attach_resume(self.root, self.application_id, version_id, guard=self.guarded)
         pdf = attached["attached"]
         produced = {"path": pdf, "version_id": version_id}
@@ -2124,6 +2203,8 @@ class _Worker:
             )
         if kept:
             return Outcome("done", KEPT_ATTACHMENT, produced, needs_review=True)
+        if version_id == chosen:
+            return Outcome("done", "Attached the résumé you chose to the package.", produced)
         return Outcome("done", "Attached the tailored résumé PDF to the package.", produced)
 
     def _add_to_package(self, pdf: str, earlier: dict[str, Any] | None) -> bool:
@@ -2228,7 +2309,7 @@ class _Worker:
         if waiting:
             return Outcome(
                 "blocked",
-                f"{len(waiting)} required question(s) need your answer before the package is complete.",
+                f"{counted(len(waiting), 'required question')} left for you to answer.",
             )
         package = current["package"]
         return Outcome(

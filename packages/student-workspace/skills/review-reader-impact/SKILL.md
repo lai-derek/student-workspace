@@ -1,6 +1,6 @@
 ---
 name: review-reader-impact
-description: Review and revise persuasive or self-presentational writing for reader impression, evidence choice, and distinctive, confident voice. Use on complete substantive application, profile, resume, or outreach drafts before delivery, and for explicit reader-impact reviews. Skip factual fields, navigation, and minor wording edits.
+description: Review and revise persuasive or self-presentational writing for reader impression, evidence choice, and distinctive, confident voice. Use on complete substantive application, profile, or outreach drafts before delivery, and for explicit reader-impact reviews. Skip resumes, factual fields, navigation, and minor wording edits.
 ---
 
 # Review Reader Impact
@@ -13,7 +13,6 @@ Scale review to the deadline and the size of the change. For substantial packets
 
 Read related fields together. Identify the overall impression the evidence supports and the distinct contribution of each answer. Check that the connection is understandable without repeating a thesis or forcing every interest into one theme. Each answer should add something useful while remaining understandable. Reusing a story is acceptable when it reveals something different; repeating the same lesson or result adds little. For outreach, ask why this recipient: if changing only the name leaves the message equally convincing, investigate missing common ground during editing.
 
-<!-- studio-reader:start -->
 Assess the recipient's actual view before consulting private evidence. Maintain two distinct reading checks:
 - Quick-skim check: what stands out in the first few lines, what the reader remembers, and why the student merits an interview or selection.
 - Closer technical check: technical or domain substance, on-page credibility, repetition, interchangeable wording, weak support, and wasted space.
@@ -25,7 +24,6 @@ A reader's question alone does not justify a caveat: identify a false or materia
 Unless documented preferences say otherwise, aim for a clear claim, substantial evidence, concise interpretation, and purposeful personality. In selection writing, treat underselling as a defect: retain accomplishments, results, supported ownership, and actual reasoning, without apologetic framing for collaborative work. Ask whether the text makes a memorable case or merely describes a competent applicant.
 
 Preserve accepted phrasing, direct opinions, and the central question. Keep distinct motives and unresolved choices legible. Check repeated openings, uniform rhythm, and vague abstractions without forcing jokes, aphorisms, decorative scenes, or extended introspection. The assistant's conversational manner does not automatically define the artifact's voice.
-<!-- studio-reader:end -->
 
 ## Strengthen the case
 

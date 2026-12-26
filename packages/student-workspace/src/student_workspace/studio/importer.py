@@ -98,6 +98,7 @@ def to_markup(latex: str) -> str:
         (r"\#", "#"),
         (r"\_", "_"),
         (r"\\", " "),
+        ("\\ ", " "),  # a control space, as in "vs.\\ 5"
         (r"\newline", " "),
         (r"\hfill", " "),
         ("``", '"'),

@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router";
 import { request } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
-import ReusableFacts from "./ReusableFacts";
+import { profileFacts, type Fact } from "../profileFacts";
+import { useOnWorkspaceChange } from "../sectionVisibility";
 
 interface Detail {
   id: string;
@@ -11,6 +11,9 @@ interface Detail {
   value: string;
   present: boolean;
   may_include: boolean;
+  /** Answers a form can use; another answer can still be typed. */
+  choices?: string[];
+  hint?: string;
 }
 
 interface Details {
@@ -19,13 +22,8 @@ interface Details {
   fields: Detail[];
 }
 
-interface Finding {
-  kind: string;
-  label: string;
-  count: number;
-}
-
 const endpoint = "/api/personal-details";
+const OTHER = "something-else";
 
 function encodePdf(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -36,128 +34,176 @@ function encodePdf(file: File): Promise<string> {
   });
 }
 
-function DetailEditor({ detail, busy, canReplace, save }: {
-  detail: Detail;
-  busy: boolean;
-  canReplace: boolean;
-  save: (id: string, mayInclude: boolean, value?: string | null) => Promise<void>;
-}) {
-  const [value, setValue] = useState(detail.value);
-  const [mayInclude, setMayInclude] = useState(detail.may_include);
-  const [file, setFile] = useState<File>();
-  const [error, setError] = useState<string | null>(null);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    try {
-      if (file && file.size > 8_000_000) throw new Error("Choose a transcript PDF under 8 MB.");
-      const next = detail.kind === "pdf" ? (file ? await encodePdf(file) : undefined) : value;
-      await save(detail.id, mayInclude, next);
-      setFile(undefined);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "The personal detail could not be saved.");
-    }
-  }
-
-  return (
-    <form onSubmit={submit}>
-      <Field label={detail.label}>
-        {detail.kind === "pdf" ? (
-          <input type="file" accept="application/pdf,.pdf" onChange={(event) => setFile(event.target.files?.[0])} />
-        ) : detail.kind === "multiline" ? (
-          <textarea value={value} onChange={(event) => setValue(event.target.value)} rows={2} maxLength={1000} />
-        ) : (
-          <input type={detail.kind} value={value} onChange={(event) => setValue(event.target.value)} maxLength={1000} />
-        )}
+function DetailInput({ detail, value, onChange }: { detail: Detail; value: string; onChange: (value: string) => void }) {
+  const choices = detail.choices ?? [];
+  const [other, setOther] = useState(Boolean(detail.value) && !choices.includes(detail.value));
+  if (!choices.length) {
+    return (
+      <Field label={detail.label} hint={detail.hint || undefined}>
+        {detail.kind === "multiline"
+          ? <textarea value={value} onChange={(event) => onChange(event.target.value)} rows={2} maxLength={1000} />
+          : <input type={detail.kind} value={value} onChange={(event) => onChange(event.target.value)} maxLength={1000} />}
       </Field>
-      {detail.kind === "pdf" && detail.present && <p className="small">Encrypted transcript saved.</p>}
-      <label>
-        <input type="checkbox" checked={mayInclude} onChange={(event) => setMayInclude(event.target.checked)} />
-        May be included in applications
-      </label>
-      <div className="row">
-        <Button type="submit" disabled={busy || !canReplace || (detail.kind === "pdf" ? !file && !detail.present : !value.trim())}>
-          Save {detail.label.toLowerCase()}
-        </Button>
-        {detail.present && (
-          <Button disabled={busy} onClick={() => {
-            setError(null);
-            void save(detail.id, false, null).then(() => {
-              setValue("");
-              setMayInclude(false);
-              setFile(undefined);
-            }, (reason: Error) => setError(reason.message));
-          }}>Remove</Button>
-        )}
-      </div>
-      <ErrorNote error={error} />
-    </form>
+    );
+  }
+  return (
+    <div>
+      <Field label={detail.label} hint={detail.hint || undefined}>
+        <select value={other ? OTHER : value} onChange={(event) => {
+          setOther(event.target.value === OTHER);
+          onChange(event.target.value === OTHER ? "" : event.target.value);
+        }}>
+          <option value="">Choose…</option>
+          {choices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+          <option value={OTHER}>Something else…</option>
+        </select>
+      </Field>
+      {other && (
+        <Field label={`${detail.label} in your words`} hint="Where a form gives choices, you'll pick one yourself.">
+          <input type="text" value={value} onChange={(event) => onChange(event.target.value)} maxLength={1000} />
+        </Field>
+      )}
+    </div>
   );
 }
 
+/** Everything applications fill in for the student, on one form with one Save. */
 export default function PersonalDetails() {
+  const [facts, setFacts] = useState<Fact[]>();
   const [details, setDetails] = useState<Details>();
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [transcript, setTranscript] = useState<File>();
+  const [replace, setReplace] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [pasted, setPasted] = useState("");
-  const [findings, setFindings] = useState<Finding[]>();
 
   function load() {
-    request<Details>("GET", endpoint).then(setDetails, (reason: Error) => setError(reason.message));
+    const failed = (reason: Error) => setError(reason.message);
+    profileFacts.read().then((view) => setFacts(view.facts), failed);
+    request<Details>("GET", endpoint).then(setDetails, failed);
   }
   useEffect(load, []);
+  useOnWorkspaceChange(load);
 
-  async function save(id: string, mayInclude: boolean, value?: string | null) {
-    if (!details) return;
+  const edit = (key: string, saved: string) => (value: string) => {
+    setNotice("");
+    setEdits(({ [key]: _before, ...rest }) => (value === saved ? rest : { ...rest, [key]: value }));
+  };
+  const changed = Object.keys(edits).length > 0 || !!transcript;
+
+  async function saveDetail(current: Details, id: string, value: string | null | undefined): Promise<Details> {
+    const next = await request<Details>("POST", `${endpoint}/${id}`, {
+      revision: current.revision, may_include: value !== null, value, replace_unreadable: replace,
+    });
+    setDetails(next);
+    return next;
+  }
+
+  async function perform(action: () => Promise<void>, done: string) {
     setBusy(true);
+    setError(null);
     setNotice("");
     try {
-      setDetails(await request<Details>("POST", endpoint + "/" + id, {
-        revision: details.revision, may_include: mayInclude, value, replace_unreadable: confirmed,
-      }));
-      setConfirmed(false);
-      setNotice(value === null ? "Removed." : "Saved.");
+      await action();
+      setNotice(done);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Your details could not be saved.");
     } finally {
       setBusy(false);
     }
   }
 
+  function save(event: FormEvent) {
+    event.preventDefault();
+    void perform(async () => {
+      // One at a time: each saved field stays saved if a later one is refused.
+      for (const fact of facts ?? []) {
+        const value = edits["fact:" + fact.key];
+        if (value === undefined) continue;
+        setFacts((await profileFacts.correct(fact.key, value.trim())).facts);
+        setEdits(({ ["fact:" + fact.key]: _done, ...rest }) => rest);
+      }
+      let current = details!;
+      for (const field of details?.fields ?? []) {
+        const value = edits[field.id];
+        if (value === undefined) continue;
+        current = await saveDetail(current, field.id, value.trim() || null);
+        setEdits(({ [field.id]: _done, ...rest }) => rest);
+      }
+      if (transcript) {
+        if (transcript.size > 8_000_000) throw new Error("Choose a transcript PDF under 8 MB.");
+        await saveDetail(current, "transcript", await encodePdf(transcript));
+        setTranscript(undefined);
+      }
+      setReplace(false);
+    }, "Saved.");
+  }
+
+  const pdf = details?.fields.find((field) => field.kind === "pdf");
+  const leftOut = details?.fields.filter((field) => field.present && !field.may_include) ?? [];
   return (
-    <>
-      <h1>Personal details</h1>
-      <Link to="/workspace">Back to Workspace</Link>
-      <ReusableFacts />
-      <ErrorNote error={error ?? details?.error ?? null} />
-      {notice && <p role="status">{notice}</p>}
-      <Card title="Application details">
-        <p>Windows encrypts these details for your account. The assistant uses placeholders for them.</p>
-        {details?.error && <label>
-          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          Replace the unreadable file when I save a new value
-        </label>}
-        {!details && !error && <p role="status">Loading personal details…</p>}
-        {details?.fields.map((field) => (
-          <DetailEditor key={field.id} detail={field} save={save} busy={busy} canReplace={!details.error || confirmed} />
+    <form className="narrow-page" onSubmit={save}>
+      <h1>Profile</h1>
+      <p className="muted">Fill this in once and the app uses it in every application. You check each answer before anything is sent.</p>
+      <Card title="About you">
+        {!facts && !error && <p role="status">Loading…</p>}
+        <div className="form-grid">
+          {facts?.map((fact) => (
+            <Field key={fact.key} label={fact.label}>
+              <input value={edits["fact:" + fact.key] ?? fact.value} maxLength={300}
+                type={["linkedin", "github", "portfolio"].includes(fact.key) ? "url" : "text"}
+                onChange={(event) => edit("fact:" + fact.key, fact.value)(event.target.value)} />
+            </Field>
+          ))}
+        </div>
+      </Card>
+      <Card title="Private details">
+        <p className="muted small">Encrypted on this computer. AI sees a placeholder, never the value.</p>
+        {details?.error && (
+          <>
+            <ErrorNote error={details.error} />
+            <label className="check">
+              <input type="checkbox" checked={replace} onChange={(event) => setReplace(event.target.checked)} />
+              Replace the unreadable file when I save
+            </label>
+          </>
+        )}
+        <div className="form-grid">
+          {details?.fields.filter((field) => field.kind !== "pdf").map((field) => (
+            <DetailInput key={field.id + details.revision} detail={field} value={edits[field.id] ?? field.value}
+              onChange={edit(field.id, field.value)} />
+          ))}
+          {pdf && (
+            <div>
+              <Field label={pdf.label} hint={pdf.present && !transcript ? "Saved. Choose a file to replace it." : "PDF, up to 8 MB."}>
+                <input key={details?.revision} type="file" accept="application/pdf,.pdf"
+                  onChange={(event) => { setNotice(""); setTranscript(event.target.files?.[0]); }} />
+              </Field>
+              {pdf.present && (
+                <Button size="small" disabled={busy}
+                  onClick={() => void perform(async () => { await saveDetail(details!, pdf.id, null); }, "Transcript removed.")}>
+                  Remove transcript
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        {leftOut.map((field) => (
+          <p key={field.id} className="small">
+            {field.label} is saved but not used in applications.{" "}
+            <button type="button" className="link" disabled={busy}
+              onClick={() => void perform(async () => { await saveDetail(details!, field.id, undefined); }, `${field.label} will be used.`)}>
+              Use it
+            </button>
+          </p>
         ))}
       </Card>
-      <Card title="Check imported text">
-        <Field label="Pasted text" hint="Checks for Social Security, card, and routing number patterns locally.">
-          <textarea value={pasted} onChange={(event) => { setPasted(event.target.value); setFindings(undefined); }}
-            rows={4} maxLength={80_000} />
-        </Field>
-        <Button disabled={!pasted.trim()} onClick={() => {
-          setError(null);
-          void request<{ findings: Finding[] }>("POST", endpoint + "/inspect", { text: pasted })
-            .then((result) => { setPasted(""); setFindings(result.findings); },
-              (reason: Error) => setError(reason.message));
-        }}>Check text</Button>
-        {findings && <div role="status">{findings.length ? (
-          <ul>{findings.map((finding) => <li key={finding.kind}>{finding.label} ({finding.count})</li>)}</ul>
-        ) : "No supported patterns found."}</div>}
-      </Card>
-    </>
+      <div className="save-bar">
+        <Button type="submit" variant="primary" disabled={busy || !changed}>{busy ? "Saving…" : "Save changes"}</Button>
+        {notice && <span role="status">{notice}</span>}
+        <ErrorNote error={error} onClose={() => setError(null)} />
+      </div>
+    </form>
   );
 }

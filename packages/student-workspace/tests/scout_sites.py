@@ -213,6 +213,18 @@ def pages(state):
         ),
         "/listing-login": LISTING.format(extra='<p><a href="/login">Apply now</a></p>'),
         "/form-basic": FORM,
+        "/listing-email-first": LISTING.format(extra='<p><a href="/email-first">Apply now</a></p>'),
+        "/email-first": """<!doctype html><title>Apply</title><h1>Job application form</h1>
+            <h1>Authentication screen.<br>You don't need to have an account</h1>
+            <label>Email Address <input type="email" name="primary-email"></label>
+            <label><input type="checkbox"> I agree with the terms and conditions</label><button>Next</button>""",
+        "/listing-late": """<!doctype html><title>Role</title><body><p>Loading</p><script>setTimeout(() => {
+            document.body.innerHTML = '<h1>Role</h1><a href="/form-basic">Apply now</a>'; }, 2500);</script>""",
+        "/listing-checked": LISTING.format(extra='<p><a href="/bot-check">Apply now</a></p>'),
+        "/bot-check": """<!doctype html><title>Jobs</title>
+            <iframe src="/captcha-delivery.com/captcha" width="400" height="300"></iframe>""",
+        "/hidden-only": """<!doctype html><title>Role</title><h1>Role</h1>
+            <form><input type="hidden" name="__RequestVerificationToken" value="x"></form>""",
         "/login": """<!doctype html><title>Sign in</title><h1>Sign in</h1>
             <label>Email <input type="email" name="email"></label>
             <label>Password <input type="password" name="password"></label><button>Sign in</button>

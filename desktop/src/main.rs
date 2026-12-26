@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuEvent, MenuItemBuilder, SubmenuBuilder};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -62,7 +62,7 @@ impl Exclusive {
             if let Some(taken) = Self::try_take(flag) {
                 return taken;
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
 }
@@ -99,7 +99,13 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| focus(app)))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // The plugin's own click script would cancel each link and call a command the app's page isn't
+        // allowed to use, so nothing would open. `open_outside` opens them instead.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shell)
         .setup(|app| {
@@ -217,8 +223,20 @@ fn navigation(url: &Url, port: u16) -> Navigation {
     }
 }
 
+/// Opens a link in the default browser, on a thread of its own so the window never waits for it.
 fn open_outside(app: &AppHandle, url: &Url) {
-    let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    let app = app.clone();
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        if let Err(error) = app.opener().open_url(&url, None::<&str>) {
+            app.dialog()
+                .message(format!(
+                    "Windows couldn't open this link in your browser ({error}).\n\n{url}"
+                ))
+                .title(TITLE)
+                .show(|_| {});
+        }
+    });
 }
 
 fn focus(app: &AppHandle) {
@@ -323,7 +341,7 @@ fn open_workspace(app: &AppHandle, mut workspace: Option<PathBuf>, _exclusive: &
             Ok(server) => {
                 if shell.closing.load(Ordering::SeqCst) {
                     server.stop();
-                    app.exit(0);
+                    quit(app);
                     return;
                 }
                 shell.save_settings(|settings| settings.workspace = Some(root.clone()));
@@ -340,7 +358,7 @@ fn open_workspace(app: &AppHandle, mut workspace: Option<PathBuf>, _exclusive: &
                 return;
             }
             Err(_) if shell.closing.load(Ordering::SeqCst) => {
-                app.exit(0);
+                quit(app);
                 return;
             }
             Err(LaunchError { failure, log_tail }) => match failure.kind.as_str() {
@@ -579,6 +597,14 @@ fn stop_server(app: &AppHandle) {
     }
 }
 
+/// Ends the app once the server has stopped and everything is saved. Closing the browser view can
+/// stall on a busy computer, and a process left behind would keep the app from opening again.
+fn quit(app: &AppHandle) {
+    app.exit(0);
+    std::thread::sleep(Duration::from_secs(2));
+    std::process::exit(0);
+}
+
 fn close(app: &AppHandle) {
     let shell = app.state::<Shell>();
     if shell.closing.load(Ordering::SeqCst) || !confirm_interrupt(app, "Close") {
@@ -593,7 +619,7 @@ fn close(app: &AppHandle) {
         return;
     }
     stop_server(app);
-    app.exit(0);
+    quit(app);
 }
 
 fn unix_now() -> u64 {

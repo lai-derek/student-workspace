@@ -81,6 +81,28 @@ def load_sources(sources_file: Path) -> tuple[list[SourceSpec], list[str]]:
     return sources, errors
 
 
+def _name_employers(conn) -> None:  # type: ignore[no-untyped-def]
+    """Give the roles already collected from an employer's board the name the source list has now."""
+    from .adapters.base import EMPLOYER_BOARDS
+
+    marks = ", ".join("?" * len(EMPLOYER_BOARDS))
+    conn.execute(
+        f"""
+        UPDATE opportunities SET organization = named.organization
+        FROM (
+            SELECT state.opportunity_id, sources.adapter, MIN(sources.organization) AS organization
+            FROM opportunity_source_state AS state JOIN sources USING (source_id)
+            WHERE sources.adapter IN ({marks})
+            GROUP BY state.opportunity_id, sources.adapter
+        ) AS named
+        WHERE opportunities.opportunity_id = named.opportunity_id
+          AND opportunities.provider = named.adapter
+          AND opportunities.organization IS NOT named.organization
+        """,
+        EMPLOYER_BOARDS,
+    )
+
+
 def sync_sources_to_db(conn, sources: list[SourceSpec]) -> int:  # type: ignore[no-untyped-def]
     """Upsert registry entries into the DB. Returns number of rows written."""
     import json
@@ -136,6 +158,7 @@ def sync_sources_to_db(conn, sources: list[SourceSpec]) -> int:  # type: ignore[
             ),
         )
         count += 1
+    _name_employers(conn)
     conn.commit()
     return count
 

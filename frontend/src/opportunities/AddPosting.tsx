@@ -1,6 +1,5 @@
 // Adding a posting by link, text or image. Text and images are saved before anything else is asked.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router";
 import { Button, Card, ErrorNote, Field, words } from "../kit";
 import { discovery, type AddResult, type Draft, type Options } from "./client";
 import FoundElsewhere from "./FoundElsewhere";
@@ -62,7 +61,6 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
 
   return (
     <Card title="Add a posting">
-      <p><Link to="/assistant?task=posting">Read a posting with the assistant</Link></p>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {notice && (
         <p className="small" role="status">
@@ -84,8 +82,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
       ) : (
         <form onSubmit={submit}>
           <p className="small muted">
-            Saved only to your private board, marked as added by you. Sites that need a sign-in are not read; paste the
-            text or add an image instead.
+            If the site needs a sign-in, paste the text or add a screenshot instead.
           </p>
           <div className="tabs" role="tablist" aria-label="How to add it">
             {(["link", "text", "image"] as const).map((value) => (
@@ -132,7 +129,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
           {drafts.map((row) => (
             <div className="row small" key={row.draft_id}>
               <span className="grow">
-                {row.kind === "text" ? row.text?.slice(0, 80) : "Image"} <code>{row.path}</code>
+                {row.kind === "text" ? row.text?.slice(0, 80) : "Image"}
               </span>
               <Button size="small" onClick={() => setDraft(row)}>
                 Continue

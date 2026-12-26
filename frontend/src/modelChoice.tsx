@@ -108,17 +108,16 @@ export function footerLabel(snapshot: Pick<State, "view" | "loadError">): string
   const { view, loadError } = snapshot;
   if (!view) return loadError ? "AI status unavailable" : "AI: checking…";
   const label = effectiveLabel(view);
-  if (view.effective) return `AI ${label}`;
+  if (view.effective) return `AI: ${label}`;
   if (view.problem && view.problem.problem !== "no_connection") return "AI: choose a model";
   return "AI not connected";
 }
 
-/** "gpt-6.2-sol · default" for the status bar and progress lines. */
+/** The model in use, for the status bar and progress lines. */
 export function effectiveLabel(view?: ModelChoiceView): string {
   if (!view) return "";
   if (!view.effective) return view.problem ? "Choose a model" : "";
-  const how = view.effective.origin === "suggested" ? "suggested" : "default";
-  return `${view.effective.model} · ${how}`;
+  return view.effective.model;
 }
 
 /**
@@ -174,16 +173,14 @@ export function ModelChooser({ connected }: { connected: Record<Source, boolean>
           onChange={(event) => { if (shown) void saveModelChoice(shown, event.target.value || null); }}
         >
           <option value="">{effective?.origin === "suggested" && effective.source === shown
-            ? `Not chosen (uses ${effective.model})` : "Choose a model"}</option>
+            ? `Recommended (${effective.model})` : "Choose a model"}</option>
           {options.map((name) => (
             <option key={name} value={name}>{name}{name === saved && !models.includes(name) && models.length ? " (not offered)" : ""}</option>
           ))}
         </select>
       </Field>
       <p className="muted" role="status">
-        {saving ? "Saving…" : effective
-          ? `New runs use ${effective.model}${effective.origin === "suggested" ? " until you choose" : ""}.`
-          : view?.problem?.message ?? ""}
+        {saving ? "Saving…" : effective ? "" : view?.problem?.message ?? ""}
       </p>
       {view?.problem && !!view.problem.alternatives.length && (
         <p className="muted">Offered: {view.problem.alternatives.slice(0, 8).join(", ")}</p>

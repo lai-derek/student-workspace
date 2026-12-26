@@ -8,7 +8,7 @@ from student_workspace.state import WorkspaceStateError, atomic_json, read_json,
 
 from .config import COLLECTOR_STATE
 
-Window = Literal["visit", "24h", "3d", "7d"]
+Window = Literal["visit", "24h", "3d", "7d", "30d"]
 
 
 class HomeSettings(BaseModel):

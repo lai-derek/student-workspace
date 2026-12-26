@@ -82,7 +82,7 @@ it("accepts a file dropped on the dialog and shows its name", async () => {
   expect((screen.getByLabelText("Resume name") as HTMLInputElement).value).toBe("resume");
 
   fireEvent.drop(dialog, { dataTransfer: { files: [file, pdf()] } });
-  expect(screen.getByRole("alert").textContent).toContain("Drop one resume file");
+  expect(screen.getByRole("alert").textContent).toContain("Drop one résumé file");
 });
 
 it("imports pasted text under the name the student typed", async () => {
@@ -188,8 +188,8 @@ it("lists an imported resume's original file for download", async () => {
   vi.spyOn(api, "aiSettings").mockResolvedValue({ chatgpt: false, api_key: false });
   render(<MemoryRouter><Resumes /></MemoryRouter>);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Original file" }));
-  expect(screen.getAllByRole("button", { name: "Original file" })).toHaveLength(1);
+  fireEvent.click(await screen.findByRole("button", { name: "Download the original file" }));
+  expect(screen.getAllByRole("button", { name: "Download the original file" })).toHaveLength(1);
   expect(saveFile).toHaveBeenCalledWith("/api/studio/resumes/res_1/source", "Lab Resume.pdf");
 });
 

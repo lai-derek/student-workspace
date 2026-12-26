@@ -13,8 +13,8 @@ import {
   type ResumeSummary,
 } from "../api";
 import { nextRequestSeq } from "../draftStore";
-import { inlineWordingHref, resumePickerHref, sectionHref } from "../inlineLinks";
-import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, words } from "../kit";
+import { resumePickerHref, sectionHref } from "../inlineLinks";
+import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, versionLabel, words } from "../kit";
 import {
   dismissNoAiNotice,
   isNoAiNoticeDismissed,
@@ -45,42 +45,6 @@ const JOB_TONE: Record<PreparationJob["status"], "ok" | "warning" | "error" | "n
   running: "neutral",
   cancelled: "neutral",
 };
-
-const PAUSE_REASON_LABEL: Record<Failure["reason"], string> = {
-  no_provider: "AI not connected",
-  disconnected: "AI not connected",
-  usage_limit: "Usage limit reached",
-  sign_in_expired: "ChatGPT sign-in expired",
-  provider_error: "AI provider error",
-  bad_source: "Source couldn't be read",
-  empty_result: "No results returned",
-  workspace_error: "Workspace error",
-  needs_sign_in: "Needs you to sign in",
-  human_check: "Needs you to complete a check",
-  needs_code: "Needs a code sent to you",
-  call_limit: "Reached the AI call limit",
-};
-
-function basename(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx >= 0 ? path.slice(idx + 1) : path;
-}
-
-function stoppedStepTitles(job: PreparationJob): string[] {
-  const byId = new Map(job.steps.map((s) => [s.id, s.title]));
-  const ids =
-    job.status === "paused" && job.paused?.steps?.length
-      ? [...job.paused.steps]
-      : job.steps
-          .filter((s) => s.status === "paused" || s.status === "failed" || s.status === "blocked")
-          .map((s) => s.id);
-  const errorStep = job.error && typeof job.error === "object" ? job.error.step : undefined;
-  if (errorStep && !ids.includes(errorStep)) ids.push(errorStep);
-  const wanted = new Set(ids);
-  const ordered = job.steps.filter((s) => wanted.has(s.id)).map((s) => s.title);
-  const extra = ids.filter((id) => !byId.has(id)).map((id) => words(id));
-  return [...ordered, ...extra];
-}
 
 /** Seconds until a provider-requested retry delay elapses. Never retries on its own. */
 export function useRetryCountdown(retryAfter: number | null | undefined, key: string): number {
@@ -125,7 +89,7 @@ export function FailureActions({
   retryRemaining: controlledRemaining,
   countdownKey,
   fillMyselfHref = "/opportunities",
-  editSourceHref = "/workspace#settings",
+  editSourceHref = "/settings",
 }: FailureActionsProps) {
   const normalized = normalizeFailure(failure as unknown);
   const internalRemaining = useRetryCountdown(
@@ -160,21 +124,23 @@ export function FailureActions({
         if (action === "reconnect") {
           return (
             <Link key={action} className="btn btn-small" to="/assistant">
-              Reconnect AI
+              Connect AI
             </Link>
           );
         }
         if (action === "open_workspace") {
+          // Connecting AI happens on the Assistant page; a second link to Settings adds nothing.
+          if (normalized.actions.includes("reconnect")) return null;
           return (
-            <Link key={action} className="btn btn-small" to="/workspace">
-              Open Workspace
+            <Link key={action} className="btn btn-small" to="/settings">
+              Open Settings
             </Link>
           );
         }
         if (action === "fill_myself") {
           return (
             <Link key={action} className="btn btn-small" to={fillMyselfHref}>
-              Fill myself
+              Do it myself
             </Link>
           );
         }
@@ -210,6 +176,7 @@ export default function PreparationCard({
   onRefreshApplication,
   onJobChange,
   packageRevision = 0,
+  answersBelow = false,
 }: {
   application: FullApplication;
   resumes: ResumeSummary[];
@@ -218,6 +185,8 @@ export default function PreparationCard({
   onJobChange?: (job: PreparationJob | null) => void;
   /** Goes up when the package was changed below: an answer saved there settles a question here. */
   packageRevision?: number;
+  /** The form's questions are shown below, so they are counted here and answered there. */
+  answersBelow?: boolean;
 }) {
   const id = application.application_id;
   const [prepView, setPrepView] = useState<PreparationView | null>(null);
@@ -267,7 +236,7 @@ export default function PreparationCard({
         .flatMap((r) =>
           r.versions
             .filter((v) => v.pinned)
-            .map((v) => ({ id: v.id, label: `${r.name} · ${v.name}` })),
+            .map((v) => ({ id: v.id, label: `${r.name} · ${versionLabel(v.name)}` })),
         ),
     [resumes],
   );
@@ -506,6 +475,8 @@ export default function PreparationCard({
   const unresolved: PreparationBlocker[] = job
     ? (job.questions?.length ? job.questions : job.blockers).filter((row) => !row.resolved)
     : [];
+  const below = answersBelow ? unresolved.filter((row) => row.kind === "question" && row.field_id) : [];
+  const here = unresolved.filter((row) => !below.includes(row));
   const pausedFailure = job ? normalizeFailure(job.paused as unknown) : null;
   const errorFailure = job ? normalizeFailure(job.error as unknown) : null;
   const activeFailure = job?.status === "paused" ? pausedFailure : errorFailure;
@@ -517,55 +488,33 @@ export default function PreparationCard({
         (job.status === "paused" &&
           (pausedFailure?.reason === "no_provider" || pausedFailure?.reason === "disconnected"))),
   );
-  // When the paused failure already offers these links, don't repeat them in the notice above.
+  // When the paused failure already says this and offers the links, the notice above isn't needed.
   const noAiNoticeLinksDuplicated = Boolean(
     job?.status === "paused" &&
       activeFailure?.actions.includes("reconnect") &&
       activeFailure?.actions.includes("open_workspace"),
   );
   const resume = job?.resume ?? null;
-  const resumeCount = resume ? (resume.count ?? resume.steps?.length ?? 0) : 0;
-  const resumePaidCalls = resume?.paid_calls_expected ?? 0;
+  // A paused job without its own Retry (AI disconnected) still needs a way to go on.
+  const canRetry = Boolean(activeFailure?.actions.some((action) => action === "retry" || action === "continue"));
+  const stopped = !!job && (["paused", "failed", "interrupted", "cancelled"].includes(job.status)
+    || (!!activeFailure && job.status !== "running"));
+  // The badge already says it's paused; this is the one button that goes on with what is left.
+  // After an edit to the answers alone nothing is left to do: "Check and send" names what is missing.
+  const onlyCheck = job?.status === "ready_for_review" && resume?.steps.every((step) => step === "package");
+  const goOn = job && resume?.available && !canRetry && !onlyCheck ? (
+    <Button size="small" disabled={busy || retryRemaining > 0}
+      onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}>
+      {job.status === "ready_for_review" || job.missing_files?.length ? "Update after changes" : "Continue preparing"}
+    </Button>
+  ) : null;
 
-  const tailorStep = job?.steps.find((s) => s.id === "tailor");
-  // The working résumé is there once the tailor step saved a version, whatever the job is doing now
-  // and whether or not the step is waiting for the student's review.
-  const producedVersion = tailorStep?.produced?.version_id;
-  const workingResume =
-    job?.links.resume_version ??
-    (typeof producedVersion === "string" && producedVersion
-      ? {
-          version_id: producedVersion,
-          label: typeof tailorStep?.produced?.label === "string" ? tailorStep.produced.label : undefined,
-        }
-      : null);
-  const workingResumePending =
-    !workingResume &&
-    job?.status === "running" &&
-    (tailorStep?.status === "pending" || tailorStep?.status === "running");
   const hasTailorSuggestion = job?.suggestions?.some((s) => s.step === "tailor") ?? false;
   const documentSuggestion = job?.suggestions?.find((s) => s.step === "documents") ?? null;
-  const wordingReviews = Array.isArray(tailorStep?.produced?.wording_reviews)
-    ? (tailorStep.produced.wording_reviews as string[])
-    : [];
-  const answersStep = job?.steps.find((s) => s.id === "answers");
-  const packageStep = job?.steps.find((s) => s.id === "package");
-  const showResults = Boolean(
-    job &&
-      (job.status === "ready_for_review" ||
-        workingResume ||
-        job.links.resume_pdf ||
-        job.links.document ||
-        job.links.answers > 0 ||
-        job.links.package_hash ||
-        answersStep?.status === "done" ||
-        packageStep?.status === "done"),
-  );
-  const stoppedSteps = job ? stoppedStepTitles(job) : [];
 
   return (
     <Card
-      title="Application preparation"
+      title={job ? "Preparation" : "Prepare this application"}
       actions={
         job ? (
           <div className="row">
@@ -592,20 +541,13 @@ export default function PreparationCard({
         </div>
       )}
 
-      {showNoAiNotice && (
+      {showNoAiNotice && !noAiNoticeLinksDuplicated && (
         <div className="prep-notice" role="status">
           <div className="row" style={{ flexWrap: "wrap" }}>
-            <span className="grow">No AI agent connected. Automatic drafts are paused.</span>
-            {!noAiNoticeLinksDuplicated && (
-              <>
-                <Link className="btn btn-small btn-primary" to="/assistant">
-                  Connect AI
-                </Link>
-                <Link className="btn btn-small" to="/workspace">
-                  Open Workspace
-                </Link>
-              </>
-            )}
+            <span className="grow">Connect AI to tailor your résumé and draft the answers.</span>
+            <Link className="btn btn-small btn-primary" to="/assistant">
+              Connect AI
+            </Link>
             <Button size="small" variant="ghost" onClick={() => dismissNoAiNotice(id)}>
               Dismiss
             </Button>
@@ -617,10 +559,10 @@ export default function PreparationCard({
         <div className="row" style={{ flexWrap: "wrap" }}>
           <p className="small muted grow" style={{ margin: 0 }}>
             {!prepView.ai_connected
-              ? "You can still run local preparation steps (posting and form scan) now, or connect AI first."
+              ? "Without AI, this reads the posting and the form."
               : !prepView.auto_prepare
-                ? "Automatic preparation is turned off in Workspace settings."
-                : "Prepare a tailored résumé, cover letter draft, and form answers for review."}
+                ? "Automatic preparation is off in Settings. You can still start it here."
+                : "AI reads the posting and form, tailors your résumé and drafts the answers. You review everything before it is sent."}
           </p>
           <Button
             variant="primary"
@@ -641,27 +583,43 @@ export default function PreparationCard({
 
       {job && (
         <>
-          <div className="row" style={{ marginBottom: 10 }}>
-            <Meter
-              value={job.progress.total > 0 ? job.progress.done / job.progress.total : 0}
-              label={`${job.progress.done}/${job.progress.total} steps`}
-            />
-            {job.ai && (
-              <span className="small muted">
-                {job.ai.source === "chatgpt" ? "ChatGPT" : "API key"} · {job.ai.model}
+          {job.status === "running" && (
+            <div className="row" style={{ marginBottom: 10 }}>
+              <Meter
+                value={job.progress.total > 0 ? job.progress.done / job.progress.total : 0}
+                label={`${job.progress.done}/${job.progress.total} steps`}
+              />
+              <span className="small muted" role="status">
+                {job.steps.find((step) => step.status === "running")?.title ?? "Starting"}…
               </span>
-            )}
-          </div>
-
-          {workingResume && (
-            <div style={{ marginBottom: 10 }}>
-              <Link className="btn btn-small btn-primary" to={`/resumes/${workingResume.version_id}`}>
-                Open working résumé in Studio
-              </Link>
             </div>
           )}
-          {workingResumePending && <p className="small muted">Working résumé is being prepared…</p>}
-
+          {job.status === "running" && pausedFailure && (
+            <p style={{ margin: "0 0 8px" }}>
+              {pausedFailure.message}
+              {pausedFailure.actions.includes("continue") && " Continue appears here once the other steps finish."}
+            </p>
+          )}
+          {job.status === "ready_for_review" && (
+            <p style={{ margin: "0 0 8px" }}>Check the résumé, answers and files below, then confirm.</p>
+          )}
+          {below.length > 0 && (
+            <p style={{ margin: "0 0 8px" }}>
+              <Link to={sectionHref(id, "answers")}>
+                {below.length === 1 ? "1 question needs" : `${below.length} questions need`} your answer
+              </Link>
+            </p>
+          )}
+          {!!job.missing_files?.length && (
+            <p style={{ margin: "0 0 8px" }}>
+              <Link to={sectionHref(id, "attachments")}>Attach a file</Link> for: {job.missing_files.join(", ")}
+            </p>
+          )}
+          <details className="prep-log">
+            <summary className="small muted">
+              {job.status === "running" ? "All steps" : "What was done"}
+              {job.ai && ` · ${job.ai.model}`}
+            </summary>
           <ul className="prep-steps">
             {job.steps.map((step) => {
               const stepFailure = normalizeFailure(step.failure as unknown);
@@ -685,7 +643,7 @@ export default function PreparationCard({
                   <div className="small muted">
                     You changed the résumé while preparation ran, so your version was kept. An AI version is
                     saved.{" "}
-                    <Link to={sectionHref(id, "tailoring")}>Review your résumé tailoring</Link>
+                    <Link to={sectionHref(id, "tailoring")}>See it</Link>
                   </div>
                 )}
                 {step.id === "documents" && documentSuggestion && (
@@ -718,28 +676,65 @@ export default function PreparationCard({
               );
             })}
           </ul>
+              {job.status !== "running" && (
+                <div style={{ marginTop: 8 }}>
+                  <Button
+                    size="small"
+                    disabled={busy}
+                    onClick={() => setResumePickerOpen((prev) => !prev)}
+                  >
+                    Start from a different résumé
+                  </Button>
+                  {resumePickerOpen && (
+                    <div className="disclosure-panel" style={{ marginTop: 8 }}>
+                      {pinnedVersions.length > 0 ? (
+                        <div className="row" style={{ flexWrap: "wrap" }}>
+                          <Field label="Starting résumé">
+                            <select
+                              aria-label="Starting résumé"
+                              value={selectedVersionId}
+                              onChange={(e) => setSelectedVersionId(e.target.value)}
+                            >
+                              {pinnedVersions.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </select>
+                          </Field>
+                          <Button
+                            variant="primary"
+                            disabled={busy || !selectedVersionId}
+                            onClick={() =>
+                              void runAction(
+                                () => api.choosePreparationResume(id, selectedVersionId, job.job_id),
+                                () => setResumePickerOpen(false),
+                              )
+                            }
+                          >
+                            Tailor from this résumé
+                          </Button>
+                          <Link className="btn btn-secondary" to={resumePickerHref(id, job.job_id)}>
+                            Choose from all résumés
+                          </Link>
+                        </div>
+                      ) : (
+                        <p className="small muted" style={{ margin: 0 }}>
+                          No starting résumé yet.{" "}
+                          <Link className="btn btn-primary" to={resumePickerHref(id, job.job_id)}>
+                            Choose a résumé
+                          </Link>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+          </details>
 
-          {(job.status === "paused" ||
-            job.status === "failed" ||
-            job.status === "interrupted" ||
-            job.status === "cancelled" ||
-            (activeFailure && job.status !== "running")) && (
+          {stopped && (
             <div className="prep-issue" role="status">
               <p style={{ margin: "0 0 6px" }}>
-                <strong>
-                  {job.status === "paused" && activeFailure
-                    ? `Paused (${PAUSE_REASON_LABEL[activeFailure.reason] ?? words(activeFailure.reason)})`
-                    : job.status === "paused"
-                      ? "Paused"
-                      : job.status === "interrupted"
-                        ? preparationLabel(job.status)
-                        : job.status === "cancelled"
-                          ? preparationLabel(job.status)
-                          : job.status === "failed"
-                            ? preparationLabel(job.status)
-                            : "Preparation needs attention"}
-                </strong>
-                {": "}
                 {activeFailure?.message ||
                   (job.status === "paused"
                     ? "Preparation paused."
@@ -749,11 +744,6 @@ export default function PreparationCard({
                         ? "Stopped before finishing remaining steps."
                         : "A step failed.")}
               </p>
-              {stoppedSteps.length > 0 && job.status !== "ready_for_review" && (
-                <p className="small muted" style={{ margin: "0 0 8px" }}>
-                  Stopped steps: {stoppedSteps.join(", ")}
-                </p>
-              )}
               <div className="row" style={{ flexWrap: "wrap" }}>
                 <FailureActions
                   failure={
@@ -775,34 +765,16 @@ export default function PreparationCard({
                     Start over
                   </Button>
                 )}
+                {goOn}
               </div>
             </div>
           )}
 
-          {resume?.available && (
-            <div className="prep-notice" role="status">
-              <div className="row" style={{ flexWrap: "wrap" }}>
-                <Button
-                  size="small"
-                  variant="primary"
-                  disabled={busy || retryRemaining > 0}
-                  onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}
-                >
-                  {`Resume unfinished work (${resumeCount} ${resumeCount === 1 ? "step" : "steps"})`}
-                </Button>
-                <span className="small muted">
-                  {resumePaidCalls > 0
-                    ? `Uses AI for ${resumePaidCalls} ${resumePaidCalls === 1 ? "step" : "steps"}`
-                    : "No AI needed"}
-                </span>
-              </div>
-            </div>
-          )}
+          {!stopped && goOn}
 
-          {(job.status === "waiting_for_student" || unresolved.length > 0) && (
+          {here.length > 0 && (
             <section className="prep-blockers" aria-label="Questions needing your input">
-              <h3 style={{ marginBottom: 8 }}>Needs your input</h3>
-              {unresolved.map((blocker) => (
+              {here.map((blocker) => (
                 <div key={blocker.id} className="prep-blocker">
                   {blocker.kind === "question" ? (
                     <>
@@ -931,121 +903,6 @@ export default function PreparationCard({
             </section>
           )}
 
-          {showResults && (
-            <section className="prep-results" aria-label="Prepared materials">
-              <h3 style={{ marginBottom: 6 }}>Prepared materials</h3>
-              {job.status === "ready_for_review" && (
-                <p className="small muted" style={{ margin: "0 0 8px" }}>
-                  Ready for your review. Nothing has been confirmed or sent.
-                </p>
-              )}
-              <ul className="small prep-links">
-                {workingResume && (job.status !== "running" || wordingReviews.length > 0) && (
-                  <li>
-                    {job.status !== "running" && (
-                      <>
-                        Working résumé version:{" "}
-                        <strong>{workingResume.label ?? workingResume.version_id}</strong>
-                      </>
-                    )}
-                    {wordingReviews.map((url, idx) => (
-                      <span key={url}>
-                        {(job.status !== "running" || idx > 0) && " · "}
-                        <Link to={inlineWordingHref(id, url)}>
-                          Review wording{wordingReviews.length > 1 ? ` ${idx + 1}` : ""}
-                        </Link>
-                      </span>
-                    ))}
-                  </li>
-                )}
-                {job.links.resume_pdf && (
-                  <li>
-                    Attached PDF:{" "}
-                    <Link to={`/applications/${id}/review?document=${encodeURIComponent(job.links.resume_pdf)}`}>
-                      {basename(job.links.resume_pdf)}
-                    </Link>
-                  </li>
-                )}
-                {job.links.document && (
-                  <li>
-                    Drafted document: <strong>{job.links.document.title ?? "Cover letter"}</strong> ·{" "}
-                    <Link to={sectionHref(id, "documents")}>Open document draft</Link>
-                  </li>
-                )}
-                {(job.links.answers > 0 || job.links.package_hash || answersStep?.status === "done") && (
-                  <li>
-                    Form package: {job.links.answers} answer{job.links.answers === 1 ? "" : "s"} ·{" "}
-                    <Link to={sectionHref(id, "answers")}>Review answers</Link>
-                  </li>
-                )}
-                {job.links.unscanned && (
-                  <li className="muted">
-                    Form was not scanned automatically.{" "}
-                    <Link to={sectionHref(id, "form")}>Scan the form</Link>
-                  </li>
-                )}
-              </ul>
-              {!!job.suggestions?.length && (
-                <p className="small muted" style={{ margin: "6px 0" }}>
-                  Your own draft was kept; an AI draft suggestion was saved on this preparation job.
-                </p>
-              )}
-              {job.status !== "running" && (
-                <div style={{ marginTop: 8 }}>
-                  <Button
-                    size="small"
-                    disabled={busy}
-                    onClick={() => setResumePickerOpen((prev) => !prev)}
-                  >
-                    Use a different starting résumé
-                  </Button>
-                  {resumePickerOpen && (
-                    <div className="disclosure-panel" style={{ marginTop: 8 }}>
-                      {pinnedVersions.length > 0 ? (
-                        <div className="row" style={{ flexWrap: "wrap" }}>
-                          <Field label="Pinned starting résumé">
-                            <select
-                              aria-label="Starting résumé"
-                              value={selectedVersionId}
-                              onChange={(e) => setSelectedVersionId(e.target.value)}
-                            >
-                              {pinnedVersions.map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </select>
-                          </Field>
-                          <Button
-                            variant="primary"
-                            disabled={busy || !selectedVersionId}
-                            onClick={() =>
-                              void runAction(
-                                () => api.choosePreparationResume(id, selectedVersionId, job.job_id),
-                                () => setResumePickerOpen(false),
-                              )
-                            }
-                          >
-                            Tailor from this résumé
-                          </Button>
-                          <Link className="btn btn-secondary" to={resumePickerHref(id, job.job_id)}>
-                            Choose from all résumés
-                          </Link>
-                        </div>
-                      ) : (
-                        <p className="small muted" style={{ margin: 0 }}>
-                          No résumé is pinned as a starting point yet.{" "}
-                          <Link className="btn btn-primary" to={resumePickerHref(id, job.job_id)}>
-                            Choose a résumé
-                          </Link>
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
         </>
       )}
     </Card>

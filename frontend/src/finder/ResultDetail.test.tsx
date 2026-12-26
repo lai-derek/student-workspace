@@ -23,9 +23,9 @@ const answers: Answers = {
 it("answers why, what matches, what could rule the student out, when it was verified and what's unknown", () => {
   render(<WhyThisResult answers={answers} />);
   expect(screen.getByText(/Matches your search: Near Los Angeles\. Found through synthetic-board/)).toBeTruthy();
-  expect(screen.getByText(/coursework in circuits \(from Synthetic oscillator board\)/)).toBeTruthy();
+  expect(screen.getByText(/coursework in circuits\./)).toBeTruthy();
   expect(screen.getByText("Confirmed: Must be pursuing a PhD.")).toBeTruthy();
-  expect(screen.getByText(/Not confirmed: US work authorization \(the source doesn't say\)/)).toBeTruthy();
+  expect(screen.getByText(/Not shown in your records: US work authorization\./)).toBeTruthy();
   expect(screen.getByText("Last verified")).toBeTruthy();
   expect(screen.getByText(/A later check failed on 2026-12-19/)).toBeTruthy();
   expect(screen.getByText("Pay, Deadline")).toBeTruthy();

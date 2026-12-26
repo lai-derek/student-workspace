@@ -74,7 +74,10 @@ def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
         "total": summary.detail.get("due_sources", 0),
         "failed": summary.sources_failed,
         "failures": messages,
-        "failure": failure("bad_source") if summary.sources_failed else None,
+        # A few unreadable sites among many are listed beside the count, not raised as a problem.
+        "failure": failure("bad_source")
+        if summary.sources_failed and not summary.sources_succeeded
+        else None,
     }
 
 

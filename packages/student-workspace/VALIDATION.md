@@ -4,6 +4,106 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-25: résumé tailoring
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest` | 1096 passed |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 281 passed |
+
+- Résumé wording follows standard résumé form (accomplished X, measured by Y, by doing Z). The essay and
+  answer guidance no longer reaches the résumé writer, its readers, the bullet editor or the résumé chat.
+- Tailored with a real model for a hardware posting and an inference posting: the lead project and the
+  skills changed places between them, and the page is filled.
+- A line that breaks after a hyphen is no longer reported as text the PDF lost.
+
+**Not verified:** a complete hardware run with the last rules. The AI usage limit stopped it after the
+résumé draft, before the readers and the form answers.
+
+## 2026-12-24 (final): polish from using the installed app
+
+Native Windows 11, Python 3.14. The installed app was driven on a copy of a workspace and on a new,
+empty one, at 1280 and 700 pixels wide.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest` | 1095 collected, in parallel parts: all passed |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 277 passed |
+
+- Search finds an application by company, and Home names the company.
+- A given name saved with the family name in it fills a First name question without the family name.
+- A name question whose description mentions a passport is filled, and no longer stops the browser fill.
+- A form with a question the app never handles says so before the student confirms, with a button to
+  read the form again. Checked in a browser on source code, on a copy of a workspace.
+- A saved "no sponsorship" answers a sponsorship question that names H-1B as an example.
+- A question about a saved detail offers it only when it is saved, and otherwise links to Profile.
+- Sign in with ChatGPT opens OpenAI's page in the default browser from the installed app.
+- Without AI, a new workspace ran a Find and prepared an application up to the steps that need AI.
+  The page says once that AI isn't connected.
+- With a real model, on source code from earlier the same day: preparation tailored a résumé and
+  stopped at the site's human check, and the Assistant set a next step.
+
+- Signing in with ChatGPT from the installed app returns to it and connects.
+- A live hosted Greenhouse form is filled completely from source code: lists that load late, dropdowns
+  that hide their typing box, a school search, a reformatted phone number, and saved private answers.
+- Its submission was rehearsed with every send answered on this computer: the résumé upload and the
+  application matched the confirmed package, and the receipt was recorded. Nothing reached the employer.
+
+- Five live forms were read and filled from source code, with every save and submission answered on
+  this computer: two on hosted Greenhouse, two on Ashby and one on Lever. Everything filled except
+  the work authorization, citizenship and export control questions left to the student. A submission
+  was rehearsed on both Greenhouse forms.
+- A posting that was taken down says so.
+
+**Not verified:** a real submission, whether Ashby's own server accepts the saves the app lets through,
+and how a site's own check on the applicant treats the app's browser.
+
+## 2026-12-24 (latest): the Assistant as a chat
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest -m "not live"` | 1038 collected, in parallel parts: all passed, after a test double was updated for the new streaming argument |
+| `python -m pytest -m "not live"` (opportunity-discovery) | 965 passed, in parallel parts |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 269 passed |
+
+With a real model, in the app's own pages, on a copy of a workspace:
+
+- It answered questions about the workspace and general ones, updated two applications, saved a
+  phone number, copied a résumé and changed its GPA, and asked before
+  deleting the copy. From the floating chat it renamed "this application", and the page showed it.
+- Find ran from the chat in about 2 minutes, down from 4, and showed its progress. Stop ended a
+  running search in about a second.
+
+## 2026-12-24 (later): fixes from installed-app testing
+
+Native Windows 11, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .`, `mypy` | Pass |
+| `python -m pytest -m "not live"` | 1015 collected, in parallel parts: all passed except the 2 below |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 261 passed |
+| `cargo test` (desktop) | 12 passed |
+
+**Intermittent:** `test_a_security_check_on_step_two_pauses_and_recheck_resumes_there` and
+`test_a_page_reload_midway_starts_again_from_the_page_the_site_shows` in `test_multistep_fill.py`
+failed in two full runs, reporting "handoff" instead of "captcha". They pass alone, under load, and
+in the same file order, on this code and the commit before it. The cause isn't known.
+
+- **Outside links** open in the default browser from the installed app. The opener plugin's own
+  click script had cancelled them; checked with real clicks against a local page.
+- **Résumé assistant**, with a real model: a GPA change, a new job in place of an old entry, a web
+  lookup, layout, order and contact edits, and undo of all of them. The GPA was in no request.
+- **Saved details** fill a real Greenhouse form when it's read, including a GPA list and the city.
+  Questions about a graduate or doctorate GPA are left to the student. Nothing was submitted.
+
 ## 2026-12-24: fixes from the 1.0.0 audit
 
 Native Windows 11, Python 3.14, synthetic data only.

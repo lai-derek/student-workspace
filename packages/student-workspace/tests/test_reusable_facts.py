@@ -125,7 +125,11 @@ def test_profile_links_are_reused_and_labels_match_equivalents(root):
         "Portfolio: https://example.org/ada\nhttps://github.com/example\n", encoding="utf-8"
     )
     facts = reusable_facts.lookup(root)
-    assert facts == {"github": "https://github.com/example", "portfolio": "https://example.org/ada"}
+    assert facts == {
+        "github": "https://github.com/example",
+        "portfolio": "https://example.org/ada",
+        "portfolio_or_github": "https://example.org/ada",
+    }
     assert reusable_facts.match_label("Given name") == "given_name"
     assert reusable_facts.match_label("Surname:") == "family_name"
     assert reusable_facts.match_label("GitHub URL") == "github"
@@ -150,3 +154,24 @@ def test_answered_attested_and_ambiguous_choice_fields_are_left_alone(root):
     }
     assert reusable_facts.prefill(package, reusable_facts.lookup(root)) == []
     assert package["answers"] == {"q1": "Typed by the student"}
+
+
+@pytest.mark.parametrize(
+    "label, key",
+    [("Location (City)*", "current_city"), ("Location", None), ("Preferred location (city)", None)],
+)
+def test_a_city_question_is_matched_only_when_it_plainly_asks_where_you_live(label, key):
+    assert reusable_facts.match_label(label) == key
+
+
+@pytest.mark.parametrize("given, expected", [("Ada", "Ada Example"), ("Ada Example", "Ada Example")])
+def test_a_full_name_question_is_answered_from_the_saved_names(root, given, expected):
+    reusable_facts.correct(root, "given_name", given)
+    reusable_facts.correct(root, "family_name", "Example")
+    package = {"answers": {}, "fields": [text("q1", "Full name *"), text("q2", "Emergency contact name")]}
+    package["fields"].append(text("q3", "First name"))
+    assert reusable_facts.prefill(package, reusable_facts.lookup(root)) == ["q1", "q3"]
+    assert package["answers"] == {"q1": expected, "q3": "Ada"}
+    earlier = {"answers": {"q3": "Ada Example"}, "fields": [text("q3", "First name")]}
+    assert reusable_facts.prefill(earlier, reusable_facts.lookup(root)) == ["q3"]
+    assert earlier["answers"] == {"q3": "Ada"}

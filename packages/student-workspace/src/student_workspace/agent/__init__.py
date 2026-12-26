@@ -24,6 +24,9 @@ class ToolContext:
     read_public_posting: Callable[[str, str], dict[str, Any]] | None = None
     import_source: Callable[[str], dict[str, Any]] | None = None
     on_close: Callable[[Callable[[], None]], None] | None = None
+    # In the Assistant chat: say what a long tool is doing, and be told when the student presses Stop.
+    progress: Callable[[str], None] | None = None
+    on_stop: Callable[[Callable[[], object]], None] | None = None
     run_id: str = ""
     scratch: dict[str, Any] = field(default_factory=dict)
 

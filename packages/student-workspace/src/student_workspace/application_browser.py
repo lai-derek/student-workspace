@@ -37,6 +37,7 @@ class ApplicationBrowser:
         self.lock = Lock()
         self.worker: Thread | None = None
         self.identifier: str | None = None
+        self.showing = False  # Whether a browser window is open now.
 
     def call(
         self,
@@ -72,8 +73,8 @@ class ApplicationBrowser:
         return result["fields"], result["fee"]
 
     def is_open(self) -> bool:
-        """Whether the application browser is running, as during form filling."""
-        return self.worker is not None and self.worker.is_alive()
+        """Whether the application browser has a window open, as during form filling."""
+        return self.worker is not None and self.worker.is_alive() and self.showing
 
     def shutdown(self) -> None:
         with suppress(WorkspaceStateError):
@@ -93,11 +94,14 @@ class ApplicationBrowser:
                             if not session.page.is_closed():
                                 session.page.wait_for_timeout(25)
                             session.tick()
+                    # The student may have closed the window themselves.
+                    self.showing = context is not None and bool(context.pages)
                     try:
                         cmd = self.commands.get(timeout=0.16)
                     except Empty:
                         continue
                     response: dict[str, Any]
+                    self.showing = self.showing or cmd.operation in {"start", "open"}
                     t0 = time.monotonic()
                     try:
                         if cmd.operation in {"start", "open"} and context is not None:
@@ -288,6 +292,7 @@ class ApplicationBrowser:
                         return
             finally:
                 self.identifier = None
+                self.showing = False
                 if context:
                     with suppress(Error):
                         context.close()

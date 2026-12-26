@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from html.parser import HTMLParser
 from pathlib import Path
@@ -29,7 +29,7 @@ from playwright.sync_api import (
     Route,
 )
 
-from . import applications, diagnostics, drafting, form_map, form_scan, greenhouse, scout, submissions
+from . import applications, ashby, diagnostics, drafting, form_map, form_scan, greenhouse, scout, submissions
 from .agent.privacy import Redactor
 from .agent.provider import OpenAI
 from .agent.runner import Source
@@ -45,10 +45,17 @@ from .form_browser import (
     text_entry,
 )
 from .form_widget import Widget, fill_widget
-from .greenhouse_transport import ATTACHMENT, Hosted
+from .greenhouse_transport import ATTACHMENT, LOCATION, Hosted, same_phone, same_place, words
 from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace_path, utc_now, workspace_lock
 
 _PROTECTED = ("hidden", "offscreen", "disabled")
+# The short texts shown in the block of a text box, such as the places it suggests.
+_SUGGESTIONS = """el => Array.from((el.closest('li, fieldset') || (el.closest('label') || el).parentElement)
+  .querySelectorAll('*'))
+  .filter(node => !node.childElementCount && node.checkVisibility() && node.innerText?.includes(',')
+    && node.innerText.length < 200).slice(0, 20)"""
+_PLACE = re.compile(r"\b(?:location|city|town)\b", re.I)
+_EMPTY = form_scan._signature("")
 _CHECKED = {"check", "true", "yes", "on", "1"}
 _UNCHECKED = {"", "leave unchecked", "false", "no", "off", "0"}
 _BUTTON_LABEL = "(el => (el.getAttribute('aria-label') || el.value || el.innerText || '').trim())"
@@ -82,7 +89,10 @@ _FINAL_LOOK = r"""
     .replace(/[_\/.-]+/g, ' '));
   const form = el.form || el.closest('form');
   const label = [el.getAttribute('aria-label'), el.value, el.innerText].filter(Boolean).join(' ');
-  const own = [el.id, el.getAttribute('name'), typeof el.className === 'string' ? el.className : '',
+  // A plain link only opens its address, whatever style its class names.
+  const link = el.matches('a[href]') && /^https?:$/.test(el.protocol) && !el.hasAttribute('onclick');
+  const own = [el.id, el.getAttribute('name'), link ? el.pathname :
+    typeof el.className === 'string' ? el.className : '',
     el.getAttribute('formaction'), el.getAttribute('data-action'), el.getAttribute('data-testid'),
     el.getAttribute('data-qa'), el.getAttribute('onclick')].filter(Boolean).join(' ');
   const native = !!form && el.matches('input[type=submit], button[type=submit], button:not([type])');
@@ -157,10 +167,12 @@ def _wire(request: Request) -> tuple[list[str], list[tuple[str, str]], list[tupl
 def _challenge(page: Page) -> bool:
     selector = (
         'iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha.com"], '
-        'iframe[src*="challenges.cloudflare.com"], [data-captcha-challenge], iframe[title*="challenge" i]'
+        'iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha-delivery.com"], '
+        '[data-captcha-challenge], iframe[title*="challenge" i]'
     )
     for node in page.locator(selector).all():
-        box = node.bounding_box(timeout=400)
+        # reCAPTCHA keeps its challenge ready in a hidden frame long before it asks anything.
+        box = node.bounding_box(timeout=400) if node.is_visible() else None
         if box and box["width"] > 100 and box["height"] > 45:
             return True
     return any(
@@ -216,6 +228,9 @@ def _answer(row: dict[str, Any], field: dict[str, Any], answer: str) -> Any:
         return sorted(choice for choice in choices if choice is not None) if None not in choices else None
     if kind in {"select-one", "radio"}:
         return _choice(row, answer)
+    if row["role"] == "combobox" and row["multiple"]:
+        each = [_answer({**row, "multiple": False}, field, item) for item in answer.splitlines() if item]
+        return each if None not in each else None
     if row["role"] == "combobox" or kind == "custom":
         value = _choice(field, answer)
         if value is None or not answer or answer == drafting.STUDENT or not field["options"]:
@@ -309,7 +324,7 @@ class ApplicationForm:
             raise WorkspaceStateError("This form mentions a fee. Review it in your own browser.")
         self.files = self._attachments()
         self.answers = {
-            field["id"]: drafting.expand(self.package["answers"].get(field["id"], ""), self.authorized)
+            field["id"]: drafting.expand(self.package["answers"].get(field["id"], ""), self.authorized, field)
             for field in self.fields.values()
         }
         self.page = context.pages[0] if context.pages else context.new_page()
@@ -321,6 +336,10 @@ class ApplicationForm:
         self.filled_loads = -1
         self.notes: list[str] = []
         self.set_by_app: set[str] = set()
+        # What a dropdown shows for the option the app chose, when it isn't the option's own words.
+        self.shown: dict[str, str] = {}
+        # Hidden values the page set itself when the app chose one of its places.
+        self.followed: set[str | None] = set()
         self.page.on("load", self._loaded)
         self.gate = Gate(self.page, self.url)
         self.gate.actions = {field["action"] for field in self.fields.values()} | {self.url}
@@ -355,10 +374,37 @@ class ApplicationForm:
             self.gate.routes = {_bare(self.url), *self.route["urls"]}
             self.gate.carries = self._carries
             self._set_page(1)
+        # What a page's own search of a list may ask for: an answer the student confirmed for it.
+        lookups = {
+            self.answers[field["id"]].casefold()
+            for field in self.fields.values()
+            if (field["role"] == "combobox" or _PLACE.search(field["label"]))
+            and not field["private"]
+            and not field["attestation"]
+        }
+        self.gate.by_hand = lambda: not self._in_command
+        if self.route and self.route.get("saves_as_filled"):
+            if ashby.NOTICE not in self.package["warnings"]:
+                raise WorkspaceStateError(
+                    "This site saves each answer as it is filled in, and the confirmed form does not say so. "
+                    "Read the form again, then confirm it."
+                )
+            files = {
+                (name, sha) for field in self.fields.values() for name, sha in self._expected_files(field)
+            }
+            self.gate.saves = ashby.Saves(
+                self._approved,
+                files,
+                lambda request: _wire(request)[2],
+                self.gate.by_hand,
+            )
+        self.gate.lookups = lookups - {"", drafting.STUDENT.casefold()}
         if self.hosted:
             if self.package.get("submit_url") != self.hosted.destination:
                 raise WorkspaceStateError("Scan and confirm the hosted Greenhouse submission destination.")
             self.gate.actions.add(self.hosted.destination)
+            self.hosted.lookups = lookups
+            self.hosted.by_hand = self.gate.by_hand
             self.gate.read_allowed = self.hosted.permitted_read
             self.gate.read_observer = self.hosted.read_response
             self.gate.confirmation = self.hosted.confirmation
@@ -421,6 +467,15 @@ class ApplicationForm:
         if field["options"]:
             lines |= {chosen for line in tuple(lines) if (chosen := drafting.choice_value(field, line))}
         return lines
+
+    def _approved(self, text: str) -> bool:
+        """Whether a text the page saves is a confirmed answer, in the site's own way of writing it."""
+        held = text.strip().casefold()
+        phone = len(re.sub(r"\D", "", held)) >= 10
+        return not held or any(
+            held == value or phone and same_phone(held, value) or same_place(value, held)
+            for value in self.values
+        )
 
     def _responded(self, response: Response) -> None:
         if response.request.is_navigation_request() and not 300 <= response.status < 400:
@@ -582,18 +637,31 @@ class ApplicationForm:
             return self._status("blocked", "The browser could not load the reviewed link.")
         with suppress(Error):
             self.page.wait_for_load_state("load", timeout=2400)
+        # Many forms draw themselves again once their scripts and wording arrive.
+        with suppress(Error):
+            self.page.wait_for_load_state("networkidle", timeout=6000)
         if greenhouse.posting(self.url) is None:
             self._install_click_listener(self.cdp)
-        self.gate.locked = True
         self._fresh = True
         return self.recheck()
 
     def _rows(self) -> tuple[dict[str, dict[str, Any]], bool]:
         if self.route is None:
             rows, fee = form_scan._extract(self.page, self.url, live=True)
-            return {item["identity"]: item for item in rows}, fee
+            return {
+                item["identity"]: item
+                for item in rows
+                if item["identity"] in self.active or not self._inert(item)
+            }, fee
         raw, fee = self._raw_rows()
         return self._normalised(raw, self._steps_of(self.page_no)[0]), fee
+
+    @staticmethod
+    def _inert(row: dict[str, Any]) -> bool:
+        """A hidden, empty control with no name: the form can't send it, such as a list's own search."""
+        return bool(
+            row["hidden"] and row["kind"] != "hidden" and not row["_submit_name"] and not row["_current"]
+        )
 
     def _page_matches(self) -> bool:
         if self.route is not None:
@@ -625,6 +693,8 @@ class ApplicationForm:
             if row is None:
                 if not self.filled and field.get("conditional"):
                     continue
+                if field["hidden"] and field["kind"] != "hidden" and field.get("protected_value") == _EMPTY:
+                    continue  # An empty box no one could see, such as a list's own search.
                 differences.append(self._diff(label, "This reviewed control disappeared."))
                 kinds["disappeared"] += 1
             elif (
@@ -638,10 +708,17 @@ class ApplicationForm:
                 kinds["action_changed"] += 1
             elif self._revealed(field, row):
                 continue
-            elif field.get("descriptor") != row.get("descriptor"):
+            elif field.get("descriptor") != row.get("descriptor") and not (
+                # The hosted form swaps the file control for the attached file's name.
+                self.hosted and row["kind"] == "file" and row["name"] in self.hosted.uploaded
+            ):
                 differences.append(self._diff(label, "The wording or properties of this field changed."))
                 kinds["descriptor_changed"] += 1
-            elif field.get("protected_value") != row.get("protected_value") and not self._token(row):
+            elif (
+                field.get("protected_value") != row.get("protected_value")
+                and row.get("protected_value") not in self.followed
+                and not self._token(row)
+            ):
                 differences.append(self._diff(label, "A hidden, disabled, or off-screen value changed."))
                 kinds["protected_changed"] += 1
         # A "select all that apply" question whose choices changed: the package no longer says
@@ -708,15 +785,56 @@ class ApplicationForm:
             return selected
         return row["_current"]
 
+    def _holds(self, identity: str, row: dict[str, Any], desired: Any, actual: Any) -> bool:
+        """Whether the control holds the reviewed answer, in the site's own way of showing it."""
+        if _equivalent(desired, actual):
+            return True
+        if row["role"] == "combobox" and isinstance(actual, list):
+            wanted = desired if isinstance(desired, list) else [desired]
+            held = {words(item) for item in actual}
+            # One answer of several is asked about while the others are still being chosen.
+            return {words(item) for item in wanted} == held if desired is wanted else words(desired) in held
+        if not (isinstance(desired, str) and isinstance(actual, str) and desired and actual):
+            return False
+        if row["kind"] == "tel":
+            return same_phone(desired, actual)
+        if self.shown.get(identity) == actual:
+            return True
+        return bool(row["role"] == "combobox" and words(desired) == words(actual))
+
     def _geared(self, field: dict[str, Any], row: dict[str, Any]) -> Any:
         if row["kind"] == "file":
             return self._expected_files(field)
         return _answer(row, field, self.answers[field["id"]])
 
+    def _pick_place(self, target: ElementHandle, desired: str) -> None:
+        """Choose the suggestion for a typed city, where the site lists some under a plain text box."""
+        city = desired.split(",")[0].strip()
+        for text in dict.fromkeys((desired, city)):
+            if text != desired:
+                target.fill(text, timeout=1700)
+            target.press("End", timeout=1700)  # Some lists search only when a key is pressed.
+            for _ in range(8):
+                self.page.wait_for_timeout(250)
+                listed = target.evaluate_handle(_SUGGESTIONS).get_properties().values()
+                for node in filter(None, (item.as_element() for item in listed)):
+                    if same_place(desired, node.inner_text()):
+                        node.click(timeout=1500)
+                        self.page.wait_for_timeout(200)
+                        return
+        target.fill(desired, timeout=1700)
+
     def _fill_native(self, field: dict[str, Any], row: dict[str, Any], desired: Any) -> None:
         controls = self._controls(row)
         target = controls[0]
         kind = row["kind"]
+        if row["role"] == "radiogroup" and row["options"]:
+            if isinstance(desired, str) and desired:
+                group = target.evaluate_handle("el => el.closest('[role=group]')").as_element()
+                button = group and group.query_selector(f"button:text-is({json.dumps(desired)})")
+                if button is not None:
+                    button.click(timeout=1700)
+            return
         if kind == "file":
             names = self.package.get("uploads", {}).get(field["id"], [])
             if names and (not self.hosted or self.gate.upload):
@@ -742,15 +860,16 @@ class ApplicationForm:
                 finally:
                     self.gate.paused = False
         elif kind == "radio":
-            for control in controls:
-                if desired and control.get_attribute("value") == desired:
+            for control, option in zip(controls, row["options"], strict=True):
+                if desired and option["value"] == desired:
                     control.check(timeout=1700)
                     return
         elif kind == "checkbox":
             if isinstance(desired, bool):
                 target.set_checked(desired, timeout=1700)
         elif kind in {"select-one", "select-multiple"}:
-            target.select_option(value=desired, timeout=1700)
+            # A styled list keeps the real one out of sight.
+            target.select_option(value=desired, timeout=1700, force=True)
         elif kind in {"color", "range"}:
             target.evaluate(
                 """(el, value) => {
@@ -762,11 +881,21 @@ class ApplicationForm:
             )
         elif kind not in {"custom", "password", "hidden"} and not row["role"]:
             target.fill(desired, timeout=1700)
+            if _PLACE.search(row["label"]) and row["kind"] == "text":
+                self._pick_place(target, desired)
+                self.shown[row["identity"]] = place = target.input_value(timeout=800)
+                # The page keeps the chosen place's own entry in a hidden field.
+                self.followed |= {
+                    other["protected_value"]
+                    for other in self._rows()[0].values()
+                    if other["kind"] == "hidden" and place and place in str(other["_current"])
+                }
 
     def _settle(self, loads: int) -> None:
         if self.loads != loads:
             with suppress(Error):
                 self.page.wait_for_load_state("load", timeout=4000)
+                self.page.wait_for_load_state("networkidle", timeout=4000)
 
     def _show_step(self, identity: str) -> bool:
         """Move to the form page holding this control with the form's own Next and Back buttons."""
@@ -839,7 +968,7 @@ class ApplicationForm:
             desired = self._geared(field, row)
             if desired is None or desired == drafting.STUDENT:
                 continue
-            if _equivalent(desired, self._value(row)):
+            if self._holds(identity, row, desired, self._value(row)):
                 continue
             loads = self.loads
             native_failed = False
@@ -856,26 +985,31 @@ class ApplicationForm:
             except Error, WorkspaceStateError:
                 native_failed = True
             self._settle(loads)
+            parts = desired if isinstance(desired, list) else [desired]
+            texts = bool(parts) and all(part and isinstance(part, str) for part in parts)
             needs_helper = (
                 not field["private"]
-                and isinstance(desired, str)
-                and bool(desired)
+                and texts
                 and bool(row["role"] or row["kind"] == "custom")
                 and row["kind"] != "file"
             )
             if needs_helper:
-                if self.selection:
-                    helper_attempts += 1
-                    if self._helper(identity, row, field, desired):
-                        helper_successes += 1
-                        filled.append(field["id"])
-                    else:
-                        missed_by_kind[row["kind"]] += 1
+                helper_attempts += 1
+                if all(self._helper(identity, row, field, part) for part in parts):
+                    helper_successes += 1
+                    filled.append(field["id"])
                 else:
-                    unsupported_by_kind[row["kind"]] += 1
+                    if not self.selection:
+                        unsupported_by_kind[row["kind"]] += 1
                     missed_by_kind[row["kind"]] += 1
             elif native_failed:
                 missed_by_kind[row["kind"]] += 1
+            elif row["role"] == "combobox" and field["private"] and texts:
+                picks = [(part, *self._widget(identity, row, part)) for part in parts]
+                if all(widget.choose(part.__eq__, confirmed) for part, widget, confirmed in picks):
+                    filled.append(field["id"])
+                else:
+                    missed_by_kind[row["kind"]] += 1
             elif row["kind"] in {"custom", "password", "hidden"} or (row["role"] and field["private"]):
                 unsupported_by_kind[row["kind"]] += 1
                 missed_by_kind[row["kind"]] += 1
@@ -927,28 +1061,67 @@ class ApplicationForm:
             "reload_passes": passes,
         }
 
+    def _widget(self, identity: str, row: dict[str, Any], desired: str) -> tuple[Widget, Callable[[], bool]]:
+        """One dropdown, and the check that it holds the reviewed answer."""
+        widget = Widget(self._controls(row)[0], self.page.frames[row["frame"] - 1], self.page)
+
+        def confirmed() -> bool:
+            new, _fee = self._rows()
+            # Text typed to search an open list is not an answer until an option is chosen.
+            if identity not in new or widget.open():
+                return False
+            actual = self._value(new[identity])
+            # A country list may show only the dial code of "United States +1".
+            if actual and widget.picked == f"{desired} {actual}":
+                self.shown[identity] = actual
+            # A city list shows "Los Angeles, California, United States" for "Los Angeles, CA".
+            if isinstance(actual, str) and self._is_place(row, desired, actual):
+                self.shown[identity] = actual
+            return self._holds(identity, new[identity], desired, actual)
+
+        return widget, confirmed
+
+    def _is_place(self, row: dict[str, Any], answer: str, shown: str) -> bool:
+        if self.hosted and row["name"] == LOCATION:
+            return bool(shown) and shown == self.hosted.place(answer)
+        return bool(_PLACE.search(row["label"])) and same_place(answer, shown)
+
+    def _pick(self, widget: Widget, row: dict[str, Any], desired: str, confirmed: Callable[[], bool]) -> bool:
+        """Choose the option that plainly is the answer; the AI is for lists where none is."""
+        if _PLACE.search(row["label"]) and not row["options"]:
+            city = desired.split(",")[0].strip()
+            return widget.choose(
+                lambda text: self._is_place(row, desired, text), confirmed, search=(city,), first=True
+            )
+
+        def same(text: str) -> bool:
+            # A country list may add the dial code: "United States +1".
+            return words(text) == words(desired) or bool(re.fullmatch(re.escape(desired) + r" \+\d+", text))
+
+        # A list may write "University of California - Los Angeles" and find it only by one part.
+        parts = re.split(r",\s+|\s+[-\u2013]\s+", desired)
+        return widget.choose(same, confirmed, search=tuple(dict.fromkeys((desired, *parts))))
+
     def _helper(self, identity: str, row: dict[str, Any], field: dict[str, Any], desired: str) -> bool:
         current, _fee = self._rows()
         latest = current.get(identity)
         if latest is None:
             return False
-        if _equivalent(desired, self._value(latest)):
+        if self._holds(identity, latest, desired, self._value(latest)):
             return True
         if _challenge(self.page):
             return False
-        assert self.selection is not None
+        widget, confirmed = self._widget(identity, latest, desired)
+        if row["role"] == "combobox" and self._pick(widget, row, desired, confirmed):
+            return True
+        if self.selection is None:
+            return False
         source, model = self.selection
-        control = self._controls(latest)[0]
-        frame = self.page.frames[row["frame"] - 1]
         allow_images = not any(
             self.fields[key]["private"] and bool(item["_current"])
             for key, item in current.items()
             if key in self.fields
         )
-
-        def confirmed() -> bool:
-            new, _fee = self._rows()
-            return identity in new and _equivalent(desired, self._value(new[identity]))
 
         t0 = time.monotonic()
         diag: dict[str, Any] = {}
@@ -956,7 +1129,7 @@ class ApplicationForm:
             OpenAI(self.root),
             source,
             model,
-            Widget(control, frame, self.page),
+            widget,
             field["label"],
             desired,
             confirmed,
@@ -1033,7 +1206,7 @@ class ApplicationForm:
             # A box of a "select all that apply" group may stay unchecked; the group needs one choice.
             grouped = isinstance(field.get("group"), dict)
             if (
-                not _equivalent(desired, actual)
+                not self._holds(key, row, desired, actual)
                 or field["required"]
                 and not grouped
                 and desired in ("", None, [], False)
@@ -1164,9 +1337,12 @@ class ApplicationForm:
                         raise WorkspaceStateError("A Greenhouse checkbox option could not be verified.")
                     values.setdefault(name, []).append(option)
             elif name:
-                values[name] = (
-                    _choice(field, answer) if row["role"] == "combobox" else self._geared(field, row)
-                )
+                if row["role"] != "combobox":
+                    values[name] = self._geared(field, row)
+                elif row["multiple"]:
+                    values[name] = [_choice(field, item) for item in answer.splitlines() if item]
+                else:
+                    values[name] = _choice(field, answer)
         return values
 
     def _upload_hosted(self, field: dict[str, Any], row: dict[str, Any], filename: str, sha: str) -> None:
@@ -1185,12 +1361,11 @@ class ApplicationForm:
                 if route.request.frame != self.page.main_frame or not self._page_matches():
                     raise WorkspaceStateError("The page left the confirmed job during the Greenhouse upload.")
                 remote = hosted.check_upload(route.request, name, filename, sha)
+                # The browser sends the checked file itself: the page shows it as attached only once it
+                # has seen the upload progress and the storage accept it.
                 with self._binding_locks():
-                    reply = route.fetch(timeout=13_000, max_redirects=0)
-                if not 200 <= reply.status < 300:
-                    raise WorkspaceStateError("Greenhouse did not accept the reviewed attachment.")
-                hosted.uploaded[name] = filename, sha, remote
-                route.fulfill(response=reply)
+                    hosted.uploaded[name] = filename, sha, remote
+                    route.continue_()
                 return True
             except (Error, OSError, TypeError, ValueError, KeyError, WorkspaceStateError) as exc:
                 self.wire_issue = (
@@ -1212,11 +1387,12 @@ class ApplicationForm:
             self.gate.upload = None
             self.gate.preflight.clear()
         if name in hosted.uploaded:
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 if _equivalent(self._value(row), [[filename, sha]]):
                     return
                 self.page.wait_for_timeout(100)
+            del hosted.uploaded[name]
         raise WorkspaceStateError(self.wire_issue or "The Greenhouse attachment could not be verified.")
 
     def _upload_attachments(self) -> None:
@@ -1276,6 +1452,15 @@ class ApplicationForm:
             return self._status("blocked", "The live form differs from the reviewed package.", differences)
         if not self.filled or self.loads != self.filled_loads:
             self._fill()
+            if self.gate.saves is not None:
+                # The page saves an answer a moment after it is typed or left, and a file once uploaded.
+                self.page.evaluate("() => document.activeElement?.blur()")
+                self.page.wait_for_timeout(1200)
+                with suppress(Error):
+                    self.page.wait_for_load_state("networkidle", timeout=15_000)
+                # It may draw itself again from what it saved first, and drop what was typed meanwhile.
+                self._fill_pass()
+                self.page.wait_for_timeout(800)
         if _challenge(self.page):
             return self._status(
                 "captcha", "Complete the security check yourself in the application browser, then recheck."
@@ -1337,6 +1522,12 @@ class ApplicationForm:
         rows, observed = self._last
         if self.route is not None:
             observed = dict(self._seen)
+        if self.gate.saves is not None and self.gate.saves.missing():
+            return self._status(
+                "handoff",
+                "The site did not save everything the app filled in. Check each answer and file in the "
+                "application browser and enter again what is missing, then recheck.",
+            )
         if greenhouse.posting(self.url) is None:
             self.manual_observed = observed
             self.selection = None
@@ -1641,7 +1832,7 @@ class ApplicationForm:
         where = f"Step {number} of {self._count()}"
         if page is None or not page["next"]:
             return self._hand_over(
-                f"{where}: the scout mapped the form only this far. Continue yourself in the application "
+                f"{where}: the app could read the form only this far. Continue yourself in the application "
                 "browser; the app sends nothing more."
             )
         label = page["next"]
@@ -1807,7 +1998,7 @@ class ApplicationForm:
         try:
             if self.plan is not None:
                 action, expected, _observed, _button = self.plan
-                clicked = self.click_time >= self.armed_at and time.monotonic() - self.click_time <= 5
+                clicked = self.click_time >= self.armed_at and time.monotonic() - self.click_time <= 15
                 if clicked and request.frame == self.page.main_frame and self._page_matches():
                     if self.hosted:
                         self.hosted.check_submission(request, cast("dict[str, Any]", expected))
@@ -1866,8 +2057,12 @@ class ApplicationForm:
         if self.manual_observed is not None:
             return dict(self.state)
         if wait:
-            with suppress(Error):
-                self.page.wait_for_timeout(700)
+            # A site may run its own check on the applicant before it sends anything.
+            for _ in range(20 if self.hosted else 1):
+                with suppress(Error):
+                    self.page.wait_for_timeout(700)
+                if self.gate.receipt or self.gate.rejected or self.wire_issue or _challenge(self.page):
+                    break
         if self.gate.release_started:
             self.gate.allowed = None
             self.gate.preflight.clear()

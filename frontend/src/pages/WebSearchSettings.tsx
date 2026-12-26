@@ -3,8 +3,7 @@ import { finder, type Settings } from "../finder/client";
 import { Button, Card, ErrorNote, Field } from "../kit";
 
 /**
- * Settings → Web search: the Exa key, with Test and Remove, and the one explanation of what web
- * search sends. The key is saved on this device outside the workspace, the way the AI connection
+ * Settings → Web search: the Exa key, with Test and Remove, and what web search sends. The key is saved on this device outside the workspace, the way the AI connection
  * is, and is used from the next Find on. EXA_API_KEY, when set, overrides it.
  */
 export default function WebSearchSettings() {
@@ -38,45 +37,19 @@ export default function WebSearchSettings() {
     void act(async () => {
       setSettings(await finder.saveKey(key.trim()));
       setKey("");
-      setNote("Key saved on this device. Find uses it from the next search.");
+      setNote("Key saved on this computer. Find uses it from the next search.");
     });
   };
 
   return (
     <section id="web-search">
       <Card title="Web search">
-        <p className="small">
-          {settings?.explanation ??
-            "When you press Find, web search sends Exa only short generic searches built from the fields, never your name, contact details, résumé or your own words."}
+        <p className="small muted">
+          Lets Find look beyond the job sites the app already checks. It uses Exa, which needs its own key.
         </p>
-        {settings?.key_source === "environment" && (
-          <p className="small muted">An Exa key is set in the EXA_API_KEY environment variable, and it's used instead of a saved key.</p>
-        )}
-        {settings?.key_source === "settings" && <p className="small">An Exa key is saved on this device.</p>}
-        {settings && !settings.configured && <p className="small muted">No Exa key yet, so Find searches only what's collected.</p>}
-        <form onSubmit={save} className="row">
-          <Field label={settings?.key_source === "settings" ? "Replace the Exa API key" : "Exa API key"}>
-            <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
-          </Field>
-          <Button type="submit" size="small" variant="primary" disabled={busy || !key.trim()}>Save key</Button>
-        </form>
-        <div className="row">
-          <Button size="small" disabled={busy || !settings?.configured} onClick={() => void act(async () => setNote((await finder.testKey()).message))}>
-            Test
-          </Button>
-          <Button
-            size="small"
-            variant="ghost"
-            disabled={busy || settings?.key_source !== "settings"}
-            onClick={() => void act(async () => {
-              setSettings(await finder.removeKey());
-              setNote("Key removed from this device.");
-            })}
-          >
-            Remove
-          </Button>
-          {settings?.configured && (
-            <label className="small">
+        {settings?.configured && (
+          <>
+            <label className="check">
               <input
                 type="checkbox"
                 checked={settings.external_search}
@@ -85,13 +58,38 @@ export default function WebSearchSettings() {
                   const on = e.target.checked;
                   void act(async () => setSettings(await finder.setExternal(on)));
                 }}
-              />{" "}
-              Use web search in Find
+              />
+              Search the web in Find
             </label>
-          )}
-        </div>
+            <div className="row">
+              <span className="small muted">{settings.key_source === "environment"
+                ? "Using the Exa key set in Windows (EXA_API_KEY)." : "An Exa key is saved on this computer."}</span>
+              <Button size="small" disabled={busy} onClick={() => void act(async () => setNote((await finder.testKey()).message))}>Test key</Button>
+              {settings.key_source === "settings" && (
+                <Button size="small" disabled={busy} onClick={() => void act(async () => {
+                  setSettings(await finder.removeKey());
+                  setNote("Key removed from this computer.");
+                })}>Remove key</Button>
+              )}
+            </div>
+          </>
+        )}
+        {settings && !settings.configured && (
+          <form onSubmit={save} className="row field-row">
+            <Field label="Exa API key">
+              <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
+            </Field>
+            <Button type="submit" variant="primary" disabled={busy || !key.trim()}>Save key</Button>
+            <a href="https://dashboard.exa.ai/api-keys" target="_blank" rel="noreferrer">Get a key</a>
+          </form>
+        )}
         {note && <p className="small" role="status">{note}</p>}
-        <p className="small muted">{settings?.price_note}</p>
+        {settings?.explanation && (
+          <details className="small muted">
+            <summary>What Exa receives</summary>
+            <p>{settings.explanation} {settings.price_note}</p>
+          </details>
+        )}
         <ErrorNote error={error} onClose={() => setError(null)} />
       </Card>
     </section>

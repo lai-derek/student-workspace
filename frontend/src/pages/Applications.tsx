@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field, StatusBadge, preparationLabel, words } from "../kit";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, StatusBadge, preparationLabel, preparationNeeds, words } from "../kit";
+import { day } from "../opportunities/parts";
 import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
 import { useOnSectionReturn } from "../sectionVisibility";
 import { setPreferences, usePreferences } from "../shell/prefs";
@@ -77,18 +78,16 @@ function trackerNextAction(a: Application): string {
   if (a.next_action?.text) return a.next_action.text;
   if (a.archived) return "Archived";
   if (a.preparation) {
-    const { status, progress, questions } = a.preparation;
-    if (status === "running") return `Preparing (${progress.done}/${progress.total})`;
-    if (status === "waiting_for_student") {
-      return questions > 0 ? `Answer ${questions} question${questions === 1 ? "" : "s"}` : "Needs your input";
-    }
+    const { status } = a.preparation;
+    if (status === "running") return "AI is working on it";
+    if (status === "waiting_for_student") return preparationNeeds(a.preparation);
     if (status === "ready_for_review") return "Review prepared package";
     if (status === "paused" || status === "interrupted" || status === "failed") return "Retry preparation";
   }
-  if (a.resume?.deleted) return "Choose a resume";
+  if (a.resume?.deleted) return "Choose a résumé";
   if (a.status === "not-started" || a.status === "in-progress") {
     if (!a.posting) return "Add posting";
-    if (!a.resume) return "Choose a resume";
+    if (!a.resume) return "Choose a résumé";
     return "Prepare application";
   }
   if (a.status === "submitted") return a.has_recorded_submission ? "Follow up" : "Record submission copy";
@@ -101,7 +100,8 @@ function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>):
   const label = preparationLabel(prep.status);
   if (prep.status === "running") return { text: `${label} ${prep.progress.done}/${prep.progress.total}`, tone: "neutral" };
   if (prep.status === "waiting_for_student") {
-    return { text: prep.questions > 0 ? `${label} (${prep.questions})` : label, tone: "warning" };
+    const needs = prep.questions || prep.files;
+    return { text: needs ? `${label} (${needs})` : label, tone: "warning" };
   }
   if (prep.status === "ready_for_review") return { text: label, tone: "ok" };
   if (prep.status === "failed") return { text: label, tone: "error" };
@@ -110,14 +110,14 @@ function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>):
 }
 
 function trackerDate(a: Application): { label: string; unverified?: boolean } {
-  if (a.status === "interview" && a.interview_on) return { label: `Interview ${a.interview_on}` };
-  if (a.next_action?.date) return { label: `By ${a.next_action.date}` };
+  if (a.status === "interview" && a.interview_on) return { label: `Interview ${day(a.interview_on)}` };
+  if (a.next_action?.date) return { label: `By ${day(a.next_action.date)}` };
   if (a.effective_deadline?.date) {
-    return { label: `Due ${a.effective_deadline.date}`, unverified: a.effective_deadline.source === "stated" };
+    return { label: `Due ${day(a.effective_deadline.date)}`, unverified: a.effective_deadline.source === "stated" };
   }
   const latest = a.history[a.history.length - 1]?.on ?? a.updated_at.slice(0, 10);
   const prefix = a.status === "submitted" ? "Sent" : !a.open ? "Closed" : "Updated";
-  return { label: `${prefix} ${latest}` };
+  return { label: `${prefix} ${day(latest)}` };
 }
 
 function matchesSearch(a: Application, query: string): boolean {
@@ -185,7 +185,6 @@ export default function Applications() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [roleLink, setRoleLink] = useState("");
-  const [moreOpen, setMoreOpen] = useState(false);
   const [moreForm, setMoreForm] = useState<MoreForm>(null);
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
@@ -267,22 +266,19 @@ export default function Applications() {
   const history = all.filter((a) => !a.open);
   const scoped = view === "open" ? open : view === "follow-up" ? followUp : history;
   const visible = scoped.filter((a) => matchesSearch(a, search));
-  const activePreparations = open.filter(
-    (a) =>
-      a.preparation &&
-      (a.preparation.status === "running" || a.preparation.status === "waiting_for_student"),
-  );
-
   return (
     <>
       <div className="row" style={{ marginBottom: 12 }}>
         <h1 className="grow" style={{ margin: 0 }}>
           Applications
         </h1>
-        <Link to="/opportunities">Choose from Opportunities</Link>
-        <Button variant="primary" onClick={() => setShowNew((prev) => !prev)}>
+        <Button variant={showNew ? "secondary" : "primary"} onClick={() => setShowNew((prev) => !prev)}>
           {showNew ? "Cancel" : "New application"}
         </Button>
+        <Menu label="More ways to add an application">
+          <button type="button" onClick={() => setMoreForm("manual")}>Record one I already applied to</button>
+          <button type="button" onClick={() => { setMoreForm("folder"); setFolder(list?.folders[0] ?? ""); }}>Add an existing folder</button>
+        </Menu>
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {dialog}
@@ -308,8 +304,8 @@ export default function Applications() {
       {showNew && (
         <form onSubmit={submitRoleLink} className="card card-inset">
           <Field
-            label="Role link"
-            hint="Paste a valid role link to start an application without naming it or finding a folder."
+            label="Link to the role"
+            hint="The app reads the posting and starts preparing your application."
           >
             <input
               type="text"
@@ -322,21 +318,54 @@ export default function Applications() {
             <Button variant="primary" type="submit" disabled={!isValidRoleLink(roleLink)}>
               Start application
             </Button>
-            <Link to="/opportunities">Choose from Opportunities</Link>
+            <Link to="/opportunities">Choose from Opportunities instead</Link>
           </div>
         </form>
       )}
-      {activePreparations.length > 0 && (
-        <div className="prep-notice" aria-label="Active preparation">
-          <strong className="small">Preparation activity:</strong>{" "}
-          {activePreparations.map((a, index) => (
-            <span key={a.application_id} className="small">
-              {index > 0 ? " · " : ""}
-              <Link to={`/applications/${a.application_id}`}>{a.title}</Link>{" "}
-              ({preparationSummaryLabel(a.preparation!).text})
-            </span>
-          ))}
-        </div>
+      {moreForm && (
+        <form onSubmit={submitMore} className="card card-inset" aria-label={moreForm === "folder" ? "Add an existing folder" : "Record an application"}>
+          {moreForm === "folder" && (
+            <Field
+              label="Folder"
+              hint={
+                list?.folders.length
+                  ? "Nothing already in the folder changes."
+                  : "Every folder in applications/ is already an application."
+              }
+            >
+              <select value={folder} onChange={(e) => setFolder(e.target.value)} required>
+                {list?.folders.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Field
+            label="Title"
+            hint={moreForm === "folder" ? "Leave empty to use the folder's name." : undefined}
+          >
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required={moreForm === "manual"}
+            />
+          </Field>
+          <Field label="Link (optional)">
+            <input type="text" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" />
+          </Field>
+          {moreForm === "manual" && (
+            <Field label="Applied on (optional)">
+              <input type="date" value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
+            </Field>
+          )}
+          <Button variant="primary" type="submit" disabled={moreForm === "manual" ? !title.trim() : !folder}>
+            {moreForm === "manual" ? "Save" : "Add folder"}
+          </Button>{" "}
+          <Button variant="ghost" onClick={() => setMoreForm(null)}>Cancel</Button>
+        </form>
       )}
       <Card>
         <div className="toolbar tracker-toolbar" style={{ marginBottom: 12 }}>
@@ -380,7 +409,7 @@ export default function Applications() {
             className="tracker-search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search company, role, or next action"
+            placeholder="Search"
             aria-label="Search applications"
           />
         </div>
@@ -398,7 +427,7 @@ export default function Applications() {
           ) : view === "open" ? (
             <EmptyState title="No open applications">
               <p>
-                <Link to="/opportunities">Choose from Opportunities</Link> or paste a role link above.
+                <Link to="/opportunities">Choose from Opportunities</Link>, or press New application and paste a link.
               </p>
             </EmptyState>
           ) : view === "follow-up" ? (
@@ -414,78 +443,6 @@ export default function Applications() {
           <Rows items={visible} />
         )}
       </Card>
-      <details
-        className="card"
-        open={moreOpen}
-        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
-      >
-        <summary className="disclosure-summary">More</summary>
-        <div style={{ marginTop: 12 }}>
-          <div className="row" style={{ marginBottom: moreForm ? 12 : 0 }}>
-            <Button
-              size="small"
-              onClick={() => {
-                setMoreForm(moreForm === "manual" ? null : "manual");
-              }}
-            >
-              {moreForm === "manual" ? "Cancel manual record" : "Manual record"}
-            </Button>
-            <Button
-              size="small"
-              onClick={() => {
-                setMoreForm(moreForm === "folder" ? null : "folder");
-                setFolder(list?.folders[0] ?? "");
-              }}
-            >
-              {moreForm === "folder" ? "Cancel folder import" : "Add existing folder"}
-            </Button>
-          </div>
-          {moreForm && (
-            <form onSubmit={submitMore} className="card card-inset" style={{ marginBottom: 0 }}>
-              {moreForm === "folder" && (
-                <Field
-                  label="Folder"
-                  hint={
-                    list?.folders.length
-                      ? "Only application.json is added. Nothing else in the folder changes."
-                      : "Every folder in applications/ is already an application."
-                  }
-                >
-                  <select value={folder} onChange={(e) => setFolder(e.target.value)} required>
-                    {list?.folders.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-              <Field
-                label="Title"
-                hint={moreForm === "folder" ? "Leave empty to use the folder's name." : undefined}
-              >
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  required={moreForm === "manual"}
-                />
-              </Field>
-              <Field label="Link (optional)">
-                <input type="text" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" />
-              </Field>
-              {moreForm === "manual" && (
-                <Field label="I already applied on (optional)">
-                  <input type="date" value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
-                </Field>
-              )}
-              <Button variant="primary" type="submit" disabled={moreForm === "manual" ? !title.trim() : !folder}>
-                {moreForm === "manual" ? "Create manual record" : "Add folder"}
-              </Button>
-            </form>
-          )}
-        </div>
-      </details>
     </>
   );
 }

@@ -29,6 +29,17 @@ VAULT_NAME = "personal-details.bin"
 class Field:
     label: str
     kind: str = "text"
+    # Answers a form can use. Another answer can still be written.
+    choices: tuple[str, ...] = ()
+    hint: str = ""
+
+
+ANY_EMPLOYER = "Authorized to work in the U.S. for any employer"
+WITH_VISA = "Authorized with a visa or student work permission (CPT, OPT, H-1B)"
+NOT_AUTHORIZED = "Not authorized to work in the U.S."
+NEVER_SPONSORED = "No sponsorship needed, now or later"
+SPONSORED_LATER = "No sponsorship needed now, but needed later"
+SPONSORED_NOW = "Sponsorship needed now"
 
 
 FIELDS = {
@@ -36,10 +47,16 @@ FIELDS = {
     "phone": Field("Phone"),
     "email": Field("Personal email", "email"),
     "date_of_birth": Field("Date of birth", "date"),
-    "student_id": Field("Student ID"),
-    "work_authorization": Field("Work authorization"),
-    "sponsorship": Field("Sponsorship status"),
-    "citizenship": Field("Citizenship"),
+    "student_id": Field("Student ID", hint="Your school ID number. Few applications ask for it."),
+    "work_authorization": Field(
+        "Work authorization", choices=(ANY_EMPLOYER, WITH_VISA, NOT_AUTHORIZED), hint="In the U.S."
+    ),
+    "sponsorship": Field(
+        "Sponsorship status",
+        choices=(NEVER_SPONSORED, SPONSORED_LATER, SPONSORED_NOW),
+        hint="Whether an employer would have to sponsor a work visa for you.",
+    ),
+    "citizenship": Field("Citizenship", choices=("U.S. citizen", "U.S. permanent resident")),
     "gpa": Field("GPA"),
     "transcript": Field("Transcript", "pdf"),
 }
@@ -108,6 +125,8 @@ def view(saved: Details) -> dict[str, Any]:
                 "id": key,
                 "label": field.label,
                 "kind": field.kind,
+                "choices": list(field.choices),
+                "hint": field.hint,
                 "value": item.get("value", "") if field.kind != "pdf" else "",
                 "present": bool(item),
                 "may_include": item.get("may_include", False),

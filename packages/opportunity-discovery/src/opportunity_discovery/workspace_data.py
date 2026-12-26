@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import db as dbm
 from .config import collector_dir
+from .review import name_board_employers
 from .tool_setup import repair_task
 
 
@@ -31,5 +32,7 @@ def migrate(root: Path) -> None:
 
 
 def on_launch(root: Path) -> None:
-    """Re-register the daily collection task if the program has moved since it was registered."""
+    """Correct employers' names on the board, and re-register the daily collection task if the
+    program has moved since it was registered."""
+    name_board_employers(root)
     repair_task(root)

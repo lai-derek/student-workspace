@@ -303,7 +303,7 @@ def test_suggested_next_action_follows_the_facts(root: Path) -> None:
     waiting = {"path": "requests/req_x", "response_status": "awaiting-response", "target": {}}
     assert suggest(application, [waiting], []).startswith("Give HANDOFF.md")
     drafted = {"path": "requests/req_y", "response_status": "drafted", "target": {"kind": "studio-section"}}
-    assert suggest(application, [drafted], []) == "Review agent wording"
+    assert suggest(application, [drafted], []) == "Review the suggested wording"
     assert suggest(application, [drafted], [], reviewed={"requests/req_y"}) == "Record submission"
     assert suggest({**application, "archived": True}, [], []).startswith("Nothing")
 

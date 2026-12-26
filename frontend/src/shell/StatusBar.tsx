@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useReadyAssistantRuns } from "../assistantStore";
-import { useConversation } from "../conversation";
+import { useConversation, working } from "../conversation";
 import { footerLabel, refreshModelChoice, useModelChoice } from "../modelChoice";
 import { clearActivity, dismissToast, useNotifications, useSaveState } from "../notifications";
 import { useTrackedPreparations } from "../preparationStore";
@@ -25,9 +25,9 @@ export default function StatusBar({ assistantOpen, onAssistant }: { assistantOpe
   const { toasts, activity } = useNotifications();
   const preps = useTrackedPreparations();
   const ready = useReadyAssistantRuns();
-  const { pending } = useConversation();
+  const replies = working(useConversation());
   const [open, setOpen] = useState(false);
-  const running = preps.filter((item) => item.summary.status === "running").length + (pending ? 1 : 0);
+  const running = preps.filter((item) => item.summary.status === "running").length + replies;
   const items = [
     ...preps.map((item) => ({
       key: "prep-" + item.application_id,

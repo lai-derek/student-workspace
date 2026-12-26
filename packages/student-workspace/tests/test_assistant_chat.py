@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from collections import deque
 
@@ -10,6 +11,7 @@ import pytest
 import test_ai_foundation as foundation
 from student_workspace import applications
 from student_workspace import project_evidence as pe
+from student_workspace.agent import provider
 from student_workspace.agent.provider import OpenAI
 from student_workspace.studio import assistant_chat
 from student_workspace.studio.store import Studio
@@ -39,7 +41,7 @@ def resume(root):
             header={"name": "Casey Example", "contact": [{"text": "casey@example.test", "url": None}]},
         )
         section = studio.add_section(version, "Projects", "project")
-        audio = studio.create_entry("project", "Audio Transcriber", dates="2026")
+        audio = studio.create_entry("project", "Dictation App", dates="2026")
         synth = studio.create_entry("project", "Synth engine", dates="2025")
         studio.add_entry_to_section(section, audio)
         studio.add_entry_to_section(section, synth)
@@ -109,12 +111,12 @@ def test_edits_apply_at_once_and_undo_one_turn_or_the_whole_conversation(root, w
     original = texts(root, version)
     wire.output.append(
         answer(
-            "I shortened both Audio Transcriber bullets.",
+            "I shortened both Dictation App bullets.",
             rewrite(resume["a"], SHORT_A),
             rewrite(resume["b"], SHORT_B),
         )
     )
-    first = chat(api, version, "Shorten the Audio Transcriber bullets")
+    first = chat(api, version, "Shorten the Dictation App bullets")
     assert first["version_id"] == version  # an ordinary version is the working version
     assert [c["status"] for c in first["turn"]["changes"]] == ["applied", "applied"]
     now = texts(root, version)
@@ -131,7 +133,7 @@ def test_edits_apply_at_once_and_undo_one_turn_or_the_whole_conversation(root, w
     assert second["turn"]["changes"][0]["status"] == "applied"
     assert hidden(root, version) == {resume["c"]}
     # The model saw the earlier turn.
-    assert "Shorten the Audio Transcriber bullets" in json.dumps(wire.calls[-1][1], ensure_ascii=False)
+    assert "Shorten the Dictation App bullets" in json.dumps(wire.calls[-1][1], ensure_ascii=False)
 
     undone = post(api, f"/api/studio/versions/{version}/chat/undo", {"turn_id": first["turn"]["id"]})
     assert len(undone["undone"]) == 2 and undone["skipped"] == []
@@ -146,7 +148,7 @@ def test_edits_apply_at_once_and_undo_one_turn_or_the_whole_conversation(root, w
     # The conversation is kept with the version and read back as it is now.
     again = api.get(f"/api/studio/versions/{version}/chat").json()
     assert [t["request"] for t in again["turns"]] == [
-        "Shorten the Audio Transcriber bullets",
+        "Shorten the Dictation App bullets",
         "Make room for another project",
     ]
 
@@ -277,7 +279,7 @@ def add(target, text=None):
 
 @pytest.fixture
 def library(root, resume):
-    """Library items this version doesn't have: a project, a job, and one more Audio Transcriber bullet."""
+    """Library items this version doesn't have: a project, a job, and one more Dictation App bullet."""
     with Studio(root) as studio:
         modular = studio.create_entry("project", "Modular synth playground", dates="2025", note=ENTRY_NOTE)
         patch = studio.create_bullet(modular, "Built a browser patching surface for modular synthesis.")
@@ -406,3 +408,263 @@ def test_an_entry_is_not_added_into_a_hidden_section(root, wire, keyed, resume, 
     change = chat(api, version, "Add my synth playground")["turn"]["changes"][0]
     assert change["status"] == "not_applied" and "hidden" in change["reason"]
     assert library["modular"] not in entry_ids(root, version)["Projects"]
+
+
+# ---------- the assistant can change anything the editor can ----------
+
+from student_workspace import personal_details, reusable_facts  # noqa: E402
+from student_workspace.agent.privacy import clean_text  # noqa: E402
+from student_workspace.studio import chat_actions  # noqa: E402
+
+
+def edit(op, target="", why="Asked for.", **parts):
+    return {"op": op, "target": target, "text": None, "evidence": [], "why": why, **parts}
+
+
+def fields(**values):
+    return {"kind": None, **dict.fromkeys(chat_actions.EDITABLE), **values}
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    """The encrypted file without Windows encryption, so the test also runs elsewhere."""
+    monkeypatch.setattr(personal_details, "dpapi", lambda data, protect: data)
+
+
+@pytest.fixture
+def student(root):
+    with Studio(root) as studio:
+        _resume, version = studio.create_resume(
+            "Student",
+            header={"name": "Casey Example", "contact": [{"text": "old@example.test", "url": None}]},
+        )
+        education = studio.add_section(version, "Education", "education")
+        school = studio.create_entry(
+            "education", "Synthetic University", subtitle="B.S. in Electrical Engineering", location="3.2 GPA"
+        )
+        earlier = studio.create_entry("education", "Example High School", details="Honors | 4.4 weighted GPA")
+        studio.add_entry_to_section(education, school)
+        studio.add_entry_to_section(education, earlier)
+        leading = studio.add_section(version, "Leadership", "leadership")
+        club = studio.create_entry("leadership", "President, Culture Club", dates="2024 - 2026")
+        golf = studio.create_entry("leadership", "Founder, Golf Club")
+        studio.add_entry_to_section(leading, club)
+        studio.add_entry_to_section(leading, golf)
+        studio.add_bullet(version, club, "Ran weekly meetings.")
+    return {
+        "version": version,
+        "school": school,
+        "earlier": earlier,
+        "leading": leading,
+        "club": club,
+        "golf": golf,
+    }
+
+
+def entries(root, version_id):
+    with Studio(root) as studio:
+        version = studio.version(version_id)
+    return {e["id"]: e | {"section": s["title"]} for s in version["sections"] for e in s["entries"]}
+
+
+def test_a_new_gpa_and_a_new_job_replace_the_old_ones_in_one_turn(root, wire, keyed, student, vault):
+    api, version = client(root), student["version"]
+    before = entries(root, version)
+    wire.output.append(
+        answer(
+            "I updated your GPA and swapped in the internship.",
+            edit("set_gpa", student["school"]),
+            toggle("hide", student["club"]),
+            edit(
+                "new_entry",
+                student["leading"],
+                fields=fields(
+                    kind="experience",
+                    title="Growth & Operations Intern",
+                    subtitle="Synthetic Fragrance",
+                    dates="Nov. 2026 \u2013 Present",
+                ),
+                bullets=["Automated Shopify workflows handling 5,000+ transactions per month."],
+                position=0,
+            ),
+            edit("rename_section", student["leading"], text="Experience"),
+        )
+    )
+    turn = chat(
+        api,
+        version,
+        "change my gpa to 3.9 and replace the culture club with my internship at Synthetic Fragrance, "
+        "started nov 26, automated shopify workflows handling 5000+ transactions monthly",
+    )["turn"]
+    assert [c["status"] for c in turn["changes"]] == ["applied"] * 4, turn["changes"]
+    now = entries(root, version)
+    assert now[student["school"]]["location"] == "3.9 GPA"
+    assert now[student["earlier"]]["details"] == "Honors | 4.4 weighted GPA"  # another school's GPA
+    assert now[student["club"]]["hidden"]
+    made = next(e for key, e in now.items() if key not in before)
+    assert (made["title"], made["section"], made["dates"]) == (
+        "Growth & Operations Intern",
+        "Experience",
+        "Nov. 2026 \u2013 Present",
+    )
+    assert (
+        len(made["bullets"]) == 1
+        and next(k for k, e in now.items() if e["section"] == "Experience") == (made["id"])
+    )
+    # It's saved for later applications, and the number itself never reached the model.
+    assert personal_details.load(root).authorized()["gpa"] == "3.9"
+    assert any("Personal details" in line for line in turn["notes"])
+    assert "3.9" not in sent(wire) and "3.2 GPA" not in sent(wire) and "4.4" not in sent(wire)
+
+    undone = post(api, f"/api/studio/versions/{version}/chat/undo", {"turn_id": turn["id"]})
+    assert len(undone["undone"]) == 4 and undone["skipped"] == []
+    assert entries(root, version) == before
+    with Studio(root) as studio:
+        assert made["id"] not in {row["id"] for row in studio.library()}
+
+
+def test_edits_stay_in_this_version(root, wire, keyed, student):
+    api, version = client(root), student["version"]
+    with Studio(root) as studio:
+        other = studio.new_version(version)
+    wire.output.append(
+        answer("Done.", edit("edit_entry", student["golf"], fields=fields(dates="2024 - 2025")))
+    )
+    assert chat(api, version, "golf was 2024 to 2025")["turn"]["changes"][0]["status"] == "applied"
+    assert entries(root, version)[student["golf"]]["dates"] == "2024 - 2025"
+    assert entries(root, other)[student["golf"]]["dates"] == ""
+
+
+def test_changes_to_a_pinned_version_land_in_its_copy(root, wire, keyed, student):
+    api, version = client(root), student["version"]
+    with Studio(root) as studio:
+        studio.set_pinned(version, True)
+    wire.output.append(answer("Renamed.", edit("rename_section", student["leading"], text="Experience")))
+    result = chat(api, version, "call that section Experience")
+    assert result["version_id"] != version
+    titles = {e["section"] for e in entries(root, result["version_id"]).values()}
+    assert "Experience" in titles and "Experience" not in {
+        e["section"] for e in entries(root, version).values()
+    }
+
+
+def test_skills_layout_order_and_contact_change_and_undo(root, wire, keyed, student, vault):
+    api, version = client(root), student["version"]
+    with Studio(root) as studio:
+        before = studio.version(version)
+    wire.output.append(
+        answer(
+            "Done.",
+            edit("set_skills", skills=[{"label": "Languages", "value": "Python, C++"}]),
+            edit(
+                "set_layout",
+                layout={"template": "modern", "font_size": 10, "spacing": None, "margin": None},
+            ),
+            edit("move", student["golf"], position=0),
+            edit("set_contact", "email"),
+            edit("set_contact", "github", text="https://github.com/casey-example"),
+        )
+    )
+    turn = chat(
+        api,
+        version,
+        "add python and c++, tighten it, golf first, my email is new@example.test and "
+        "https://github.com/casey-example",
+    )["turn"]
+    assert [c["status"] for c in turn["changes"]] == ["applied"] * 5, turn["changes"]
+    with Studio(root) as studio:
+        now = studio.version(version)
+    assert now["template"] == "modern" and now["settings"]["font_size"] == 10
+    assert [e["id"] for e in now["sections"][1]["entries"]] == [student["golf"], student["club"]]
+    assert [c["text"] for c in now["header"]["contact"]] == ["new@example.test", "github.com/casey-example"]
+    assert "new@example.test" not in sent(wire)
+    assert reusable_facts.lookup(root)["github"] == "https://github.com/casey-example"
+    post(api, f"/api/studio/versions/{version}/chat/undo", {})
+    with Studio(root) as studio:
+        after = studio.version(version)
+    assert {k: v for k, v in after.items() if k != "updated_at"} == {
+        k: v for k, v in before.items() if k != "updated_at"
+    }
+
+
+def test_new_wording_uses_only_figures_and_links_the_student_gave(root, wire, keyed, student):
+    api, version = client(root), student["version"]
+    wire.output.append(
+        answer(
+            "Added.",
+            edit("new_bullet", student["golf"], text="Managed accounts with 600K+ followers."),
+            edit("new_bullet", student["golf"], text="Grew sales by 40%."),
+            edit("edit_entry", student["golf"], fields=fields(url="https://made-up.example")),
+            edit("set_gpa"),
+        )
+    )
+    turn = chat(api, version, "i managed social accounts with over 600k followers")["turn"]
+    assert [c["status"] for c in turn["changes"]] == ["applied"] + ["not_applied"] * 3
+    reasons = [c["reason"] for c in turn["changes"]]
+    assert "40" in reasons[1] and "link" in reasons[2] and "GPA" in reasons[3]
+
+
+def test_it_looks_something_up_then_answers_with_what_it_found(root, wire, keyed, student):
+    api = client(root)
+    wire.output.append(message({"reply": "", "edits": [], "look_up": "Synthetic Fragrance company"}))
+    wire.output.append(
+        [{"type": "message", "content": [{"type": "output_text", "text": "It sells perfume online."}]}]
+    )
+    wire.output.append(answer("It sells perfume online, so I'd say e-commerce."))
+    turn = chat(api, student["version"], "look up Synthetic Fragrance")["turn"]
+    assert "e-commerce" in turn["reply"]
+    search, final = wire.calls[-2][1], wire.calls[-1][1]
+    assert search["tools"] == [{"type": "web_search"}]
+    assert json.dumps(search["input"]).count("Synthetic Fragrance") == 1
+    assert "Culture Club" not in json.dumps(search)  # only the search is sent
+    assert "It sells perfume online." in json.dumps(final, ensure_ascii=False)
+
+
+def test_output_sent_only_while_streaming_is_kept(root, monkeypatch):
+    # What a ChatGPT sign-in returns for a web search: the items as they finish, then an empty output.
+    item = {"type": "message", "content": [{"type": "output_text", "text": "It sells perfume."}]}
+    events = [
+        ("response.output_item.done", {"item": item}),
+        ("response.completed", {"response": {"output": []}}),
+    ]
+    body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events).encode()
+    monkeypatch.setattr(provider, "_open", lambda *args, **kwargs: io.BytesIO(body))
+    assert provider.OpenAI(root)._respond("synthetic-key", b"{}")["output"] == [item]
+
+
+def test_an_entry_added_without_bullets_then_edited_undoes_completely(root, wire, keyed, student):
+    api, version = client(root), student["version"]
+    before = entries(root, version)
+    new = edit("new_entry", student["leading"], fields=fields(kind="experience", title="Intern"))
+    wire.output.append(answer("Added.", new))
+    made = chat(api, version, "add my internship")["turn"]["changes"][0]
+    assert made["status"] == "applied"
+    entry = next(key for key in entries(root, version) if key not in before)
+    wire.output.append(
+        answer(
+            "Filled in.",
+            edit("edit_entry", entry, fields=fields(subtitle="Synthetic Fragrance")),
+            edit("new_bullet", entry, text="Automated order workflows."),
+        )
+    )
+    chat(api, version, "it's Synthetic Fragrance, i automated order workflows")
+    undone = post(api, f"/api/studio/versions/{version}/chat/undo", {})
+    assert len(undone["undone"]) == 3 and undone["skipped"] == []
+    assert entries(root, version) == before
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("change gpa to 3.9", "3.9"),
+        ("my GPA is 3.85 now", "3.85"),
+        ("gpa went from 3.7 to 3.9", "3.9"),
+        ("I have a 4.0 GPA", "4.0"),
+        ("3.8/4.0 cumulative GPA", "3.8"),
+        ("raise the gpa line above the 5000 one", None),
+    ],
+)
+def test_a_stated_gpa_is_read_here_and_hidden_from_the_model(text, value):
+    assert chat_actions.stated([text]).get("gpa") == value
+    if value:
+        assert value not in clean_text(text)

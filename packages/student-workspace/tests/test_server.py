@@ -132,7 +132,6 @@ def test_sections_follow_registered_tools(workspace: Path) -> None:
         "home",
         "applications",
         "resumes",
-        "workspace",
     ]
 
     register_tool(workspace, "opportunity-discovery", run_setup=False)
@@ -142,7 +141,6 @@ def test_sections_follow_registered_tools(workspace: Path) -> None:
         "applications",
         "resumes",
         "opportunities",
-        "workspace",
     ]
 
 

@@ -27,7 +27,16 @@ from . import greenhouse
 from .state import WorkspaceStateError
 
 MAX_FIELDS = 250
+MAX_OPTIONS = 5000  # A list of every university has about 3,000.
 MAX_FRAMES = 24
+# A site that turned the app's browser away. The app never works around such a check.
+REFUSED = (403, 429, 503)
+TURNED_AWAY = (
+    "This site didn't let the app's browser in, so the app can't read its form. "
+    "Open the posting and apply on the site yourself, or try again later."
+)
+GONE = {404, 410}
+REMOVED = "The site says this page no longer exists, so the posting was probably taken down."
 # Captcha plumbing a page adds to its form: not a question, and never the student's to answer.
 _CAPTCHA = re.compile(
     r"g-recaptcha-response(?:-\d+)?|recaptcha-token|h-captcha-response|cf-turnstile-response"
@@ -52,6 +61,8 @@ hosted => {
   }
   return controls.filter(el => !['button', 'submit', 'reset', 'image'].includes(el.type))
     .filter(el => !(hosted && el.type === 'file' && el.closest(upload)))
+    // Select2 draws its own box beside the real list, which is the one that is read and filled.
+    .filter(el => !(el.closest('.select2-container')?.previousElementSibling instanceof HTMLSelectElement))
     // React Select renders an unnamed, empty native validation shim until an option is selected.
     .filter(el => !(hosted && el.form?.id === 'application-form' &&
       el instanceof HTMLInputElement && !el.id && !el.name && !el.value &&
@@ -108,6 +119,18 @@ READ_FIELDS = r"""
     + '(\\d{1,5})\\s*words?)|(?:(\\d{1,5})\\s*words?\\s*(?:max(?:imum)?|limit|or (?:fewer|less)))'
     + '|(?:\\/\\s*(\\d{1,5})\\s*words?)', 'i');
   const size = /(\d+(?:\.\d+)?)\s*(KB|MB|GB)\b/i;
+  const scrolled = el => {
+    let across = 0, down = 0;
+    for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+      if (getComputedStyle(node).position === 'fixed') return [across, down];
+      const above = node.parentElement || node.getRootNode().host;
+      if (above && above !== document.scrollingElement && above !== document.documentElement) {
+        across += above.scrollLeft;
+        down += above.scrollTop;
+      }
+    }
+    return [across + scrollX, down + scrollY];
+  };
   const hiddenWithin = (el, stop) => {
     if (el.type === 'hidden') return true;
     for (let node = el; node && node !== stop; node = node.parentElement) {
@@ -124,7 +147,54 @@ READ_FIELDS = r"""
     if (!node || node.matches(choices)) return '';
     const copy = node.cloneNode(true);
     copy.querySelectorAll(choices).forEach(part => part.remove());
+    // Some form builders end each label with a hidden code made anew at every visit.
+    copy.querySelectorAll('span').forEach(part => {
+      if (!part.children.length && /^\s*(?=[a-f]*\d)[0-9a-f]{8}\s*$/.test(part.textContent)) part.remove();
+    });
     return copy.textContent;
+  };
+  // The words before a control in the label or block that holds it, not the ones after or around it,
+  // such as an upload's status or a list's "No results".
+  const wordsBefore = (el, holder) => {
+    const path = [];
+    for (let node = el; node && node !== holder; node = node.parentElement) path.unshift(node);
+    for (const part of path) {
+      const said = [];
+      for (const node of part.parentNode.childNodes) {
+        if (node === part) break;
+        if (node.nodeType === 3) said.push(node.textContent);
+        else if (node.nodeType === 1 && !node.matches('script,style')) said.push(ownText(node));
+      }
+      const text = trim(said.join(' '));
+      if (text) return text;
+    }
+    return '';
+  };
+  const labelWords = (el, label) => !['checkbox', 'radio'].includes(el.type) && label.contains(el)
+    && wordsBefore(el, label) || ownText(label);
+  // The question of a control no label names: the words before it in the nearest block that holds no
+  // other question's control.
+  const wordsNearby = (el, block) => {
+    const same = other => other === el || !!el.name && other.name === el.name;
+    const first = el.type === 'radio' && Array.from((el.form || document)
+      .querySelectorAll('input[type=radio]')).find(same) || block;
+    let node = first.parentElement;
+    for (let up = 0; node && up < 6 && !node.matches('form,body,fieldset'); node = node.parentElement, up++) {
+      const held = node.querySelectorAll('input:not([type=hidden]),select,textarea');
+      if (!Array.from(held).every(same)) return '';
+      const text = wordsBefore(first, node);
+      if (text) return text;
+    }
+    return '';
+  };
+  // What the page shows for a control it hides: an upload's button, a styled list or choice.
+  const shownFor = el => {
+    const seen = {opacityProperty: true, visibilityProperty: true};
+    if (el.matches('select.select2-hidden-accessible')) return el.nextElementSibling || el;
+    if (['file', 'checkbox', 'radio'].includes(el.type) && !el.checkVisibility(seen))
+      return [...Array.from(el.labels || []), el.parentElement, el.parentElement?.parentElement]
+        .find(node => node && !node.matches('form,body') && node.checkVisibility(seen)) || el;
+    return el;
   };
   const referenceText = (id, control) => {
     const node = control.getRootNode().getElementById(id);
@@ -161,9 +231,17 @@ READ_FIELDS = r"""
       const named = (
         el.getAttribute('aria-label')
         || references.map(id => referenceText(id, el)).filter(Boolean).join(' ')
-        || Array.from(el.labels || [], ownText).join(' ') || ''
+        || Array.from(el.labels || [], part => labelWords(el, part)).join(' ') || ''
       ).trim();
-      const label = named || (el.type === 'radio' ? '' : trim(ownText(asked)));
+      const face = shownFor(el);
+      // Two or more buttons that keep a checkbox out of sight are one choice, such as Yes or No.
+      const choices = el.type === 'checkbox' && face !== el
+        ? Array.from(el.closest('[role=group]')?.querySelectorAll('button[aria-pressed]') || []) : [];
+      const drawnChoice = choices.length > 1;
+      const beside = named && el.type !== 'radio' || asked || el.type === 'hidden'
+        || el.type === 'checkbox' && !drawnChoice
+        ? '' : wordsNearby(el, drawnChoice ? el.closest('[role=group]') : el);
+      const label = named || (el.type === 'radio' ? '' : trim(ownText(asked)) || beside);
       // The label as scanners before 0.8.0 read it, with any nested control's text: a package
       // saved then is matched to this form through it.
       const legacyLabel = (
@@ -174,27 +252,36 @@ READ_FIELDS = r"""
       // A live word or character counter changes while the field is filled; it is read only for limits.
       const described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
         .map(id => root.getElementById(id)).filter(Boolean);
+      // A dropdown's own prompt ("Select...") goes away once an answer is chosen; it says nothing.
+      const prompt = /^(?:please )?(?:select|choose)(?: (?:an option|one))?\s*(?:\.{3}|\u2026)?$/i;
       const description = described.filter(node => !node.matches(live))
-        .map(node => node.textContent?.trim()).filter(Boolean).join('\n');
+        .map(node => node.textContent?.trim())
+        .filter(text => text && !(el.matches('[role=combobox]') && prompt.test(text))).join('\n');
       const counters = described.filter(node => node.matches(live)).map(node => node.textContent).join(' ');
-      const rect = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
+      const rect = face.getBoundingClientRect();
+      const style = getComputedStyle(face);
       const step = stepOf(el);
       // A control on another page of the form is judged inside its page, so moving between pages
       // does not change what was reviewed.
       const later = !!step && !step.shown;
+      // Some dropdowns make their typing box transparent while they show the chosen answer.
+      // A drawn dropdown that takes several answers shows each as a chip.
+      const several = el.matches('[role=combobox]') && el.closest('[class*="value-container--is-multi"]');
+      const drawn = el.matches('input[role=combobox]') && style.opacity === '0' && el.parentElement || face;
       const hidden = later ? hiddenWithin(el, step.step) : el.type === 'hidden'
-        || !el.checkVisibility({opacityProperty: true, visibilityProperty: true})
-        || !!el.closest('[hidden],[aria-hidden=true],[inert]');
-      const offscreen = !later && (rect.right <= 0 || rect.bottom <= 0 ||
-        rect.left >= innerWidth ||
-        (['absolute', 'fixed'].includes(style.position) && rect.top > innerHeight * 4));
+        || !drawn.checkVisibility({opacityProperty: true, visibilityProperty: true})
+        || !!face.closest('[hidden],[aria-hidden=true],[inert]');
+      // Where the control sits on the page, so scrolling to a later question changes nothing.
+      const [across, down] = scrolled(face);
+      const offscreen = !later && (rect.right + across <= 0 || rect.bottom + down <= 0 ||
+        rect.left + across >= innerWidth ||
+        (['absolute', 'fixed'].includes(style.position) && rect.top + down > innerHeight * 4));
       const limit = (label + ' ' + description + ' ' + counters).match(words);
       const file = upload || el.type === 'file';
       const bytes = file ? (label + ' ' + description).match(size) : null;
       const accept = upload ? el.querySelector('input[type=file]')?.accept
         : el.type === 'file' ? el.accept : '';
-      const role = upload ? '' :
+      const role = upload ? '' : drawnChoice ? 'radiogroup' :
         el.getAttribute('role') || (el.matches('[contenteditable=true]') ? 'textbox' : '');
       const legend = el.closest('fieldset')?.querySelector('legend');
       const radioGroup = el.type === 'radio' ? el.closest('[role=radiogroup]') : null;
@@ -217,14 +304,17 @@ READ_FIELDS = r"""
         (radioGroup?.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
           .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
       let options = [];
-      if (el instanceof HTMLSelectElement) {
-        options = Array.from(el.options).slice(0, 251).map(option => ({
+      if (drawnChoice) {
+        options = choices.map(button => ({value: trim(button.innerText), label: trim(button.innerText),
+                                          disabled: button.disabled}));
+      } else if (el instanceof HTMLSelectElement) {
+        options = Array.from(el.options).slice(0, 5001).map(option => ({
           value: String(option.value).slice(0, 1000),
           label: trim(option.textContent), disabled: option.disabled
         }));
       } else if (role) {
         const owned = root.getElementById(el.getAttribute('aria-controls') || '') || el;
-        options = Array.from(owned.querySelectorAll('[role=option]')).slice(0, 251)
+        options = Array.from(owned.querySelectorAll('[role=option]')).slice(0, 5001)
           .map(option => ({value: trim(option.textContent), label: trim(option.textContent),
                           disabled: option.getAttribute('aria-disabled') === 'true'}));
       }
@@ -239,15 +329,15 @@ READ_FIELDS = r"""
         description,
         name: trim(uploadName || el.name || el.id, 200),
         hint: trim(el.getAttribute('placeholder'), 200),
-        kind: upload ? 'file' : role && !el.matches('input,textarea,select') ? 'custom' :
+        kind: upload ? 'file' : drawnChoice || role && !el.matches('input,textarea,select') ? 'custom' :
           (el.type || el.tagName.toLowerCase()),
         role,
         required: !!el.required || el.getAttribute('aria-required') === 'true'
-          || !hosted && namers.some(marked),
+          || !hosted && (namers.some(marked) || /[*\u2731\uff0a]\s*$/.test(beside)),
         disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true',
         hidden,
         offscreen: !hidden && offscreen,
-        multiple: !!el.multiple,
+        multiple: !!el.multiple || !!several,
         max_length: Number.isInteger(el.maxLength) && el.maxLength >= 0 ? el.maxLength : null,
         max_words: limit ? Number(limit[1] || limit[2] || limit[3]) : null,
         max_bytes: bytes ? Math.round(Number(bytes[1]) * {kb: 1e3, mb: 1e6, gb: 1e9}[bytes[2].toLowerCase()])
@@ -255,8 +345,11 @@ READ_FIELDS = r"""
         accept: trim(accept, 200),
         step: step ? step.index + 1 : null,
         options,
-        ...(el.type === 'radio' || el.type === 'checkbox' ? {option: trim(el.value, 1000)} : {}),
-        group_label: trim(radioLabel || ownText(legend) || ownText(groupAsked)),
+        ...(el.type === 'radio' || el.type === 'checkbox' && !drawnChoice
+          // A radio button the page gave no value is known by its words.
+          ? {option: trim(el.type === 'radio' && !el.hasAttribute('value') && label || el.value, 1000)} : {}),
+        group_label: trim(radioLabel || ownText(legend) || ownText(groupAsked)
+          || el.type === 'radio' && beside),
         legacy_group_label: trim(legend?.textContent),
         scope,
         action: form?.action || location.href,
@@ -265,10 +358,14 @@ READ_FIELDS = r"""
         form: form ? Array.from(document.forms).indexOf(form) : -1,
         current: upload ? el.querySelector('input[type=file]')?.files?.length ||
             el.querySelector('.file-upload__filename')?.innerText || 0 :
+          drawnChoice
+            ? trim(choices.find(button => button.getAttribute('aria-pressed') === 'true')?.innerText) :
           el.type === 'file' ? el.files?.length || 0 :
             ['checkbox','radio'].includes(el.type) ? el.checked :
             ['checkbox','switch'].includes(role) ? el.getAttribute('aria-checked') === 'true' :
             el.type === 'select-multiple' ? Array.from(el.selectedOptions, opt => opt.value) :
+            several ? Array.from(several.querySelectorAll('[class*="multi-value__label"]'),
+                                 item => item.innerText) :
             el.closest('[class*="value-container"]')?.querySelector('[class*="single-value"]')?.innerText ??
               el.value ?? el.getAttribute('aria-valuetext') ?? el.getAttribute('data-value') ??
               (el.isContentEditable ? el.innerText : ''),
@@ -340,7 +437,11 @@ def _guard(page: Page, initial: str) -> None:
             if hosts[target[1]] or (local_form and target == original):
                 response = route.fetch(timeout=10_000, max_redirects=0)
                 if 300 <= response.status < 400:
-                    route.abort()
+                    if greenhouse.posting(initial) and "error=true" in response.headers.get("location", ""):
+                        # Greenhouse sends a removed posting back to its board this way.
+                        route.fulfill(status=410, content_type="text/plain", body="Removed")
+                    else:
+                        route.abort()
                 else:
                     route.fulfill(response=response)
                 return
@@ -350,6 +451,11 @@ def _guard(page: Page, initial: str) -> None:
 
     page.context.route("**/*", allow)
     page.context.route_web_socket(re.compile(".*"), lambda ws: ws.close())
+
+
+# Ashby starts some names with an ID it makes anew at every visit, before the question's own.
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_VISIT = re.compile(rf"^{_UUID}_(?={_UUID}$)")
 
 
 def _extract(
@@ -387,7 +493,7 @@ def _extract(
                 continue
             if (
                 len(fields) >= MAX_FIELDS
-                or len(row["options"]) > MAX_FIELDS
+                or len(row["options"]) > MAX_OPTIONS
                 or len(row["label"]) + len(row["description"]) > 60_000
             ):
                 raise WorkspaceStateError(
@@ -440,7 +546,7 @@ def _extract(
                 row["form"],
                 row["kind"],
                 row["role"],
-                name or stable or dom_id or row["label"],
+                _VISIT.sub("", name) or stable or dom_id or row["label"],
             )
             ordinal = seen.get(identity, 0)
             seen[identity] = ordinal + 1
@@ -559,6 +665,10 @@ def scan(url: str) -> tuple[list[dict[str, Any]], bool]:
                 page = context.new_page()
                 _guard(page, url)
                 response = page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                if response is not None and response.status in GONE:
+                    raise WorkspaceStateError(REMOVED)
+                if response is not None and response.status in REFUSED:
+                    raise WorkspaceStateError(TURNED_AWAY)
                 if response is None or response.status >= 400:
                     raise WorkspaceStateError("The saved link did not load a readable application page.")
                 # A slow asset need not prevent reading the fields already present.

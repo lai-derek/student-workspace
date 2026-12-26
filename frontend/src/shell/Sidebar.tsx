@@ -4,7 +4,7 @@ import type { Section } from "../api";
 import { BrandMark, Icon } from "./icons";
 
 /** The order sections take in the sidebar, expanded or collapsed to icons. */
-export const NAV_ORDER = ["home", "opportunities", "applications", "resumes", "assistant", "workspace"];
+export const NAV_ORDER = ["home", "opportunities", "applications", "resumes", "assistant"];
 
 export interface NavItem {
   id: string;

@@ -33,7 +33,7 @@ from typing import Any
 
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now
 
-from . import choices, find_understand, finder, web_search
+from . import choices, find_understand, finder, posting_check, web_search
 from .find_facts import facts as compute_facts
 from .find_review import NOTHING_LINE, Reviewer, annotate, left_out, review, without_ai
 from .finder import Corpus, Filters, SearchRequest
@@ -280,6 +280,7 @@ def decide(
     run_id: str | None = None,
     follow_ups: list[str] | None = None,
     recent_choices: str | None = None,
+    first: list[str] | None = None,
 ) -> dict[str, Any]:
     """The AI review when it may run now, otherwise the result without AI, said plainly.
 
@@ -306,6 +307,8 @@ def decide(
             request,
             follow_ups=follow_ups,
             recent_choices=recent_choices,
+            first=first,
+            check=lambda pool: posting_check.check(root, pool),
         )
 
     try:
@@ -344,6 +347,8 @@ def run(
     edited: set[str] | frozenset[str] | None = None,
     notice_seen: bool = True,
     ask: bool = True,
+    read_skills: bool = True,
+    watch: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Read, search, compute facts and review, in one run every entry point reads the same way.
 
@@ -353,6 +358,8 @@ def run(
     is read with the app's patterns.
     `ask` is False when nobody is there to answer, as in a weekly run: it searches with what the
     request does say instead of stopping at a question.
+    `read_skills` has the AI name each new role's skills after the review, which only labels them.
+    `watch` sees the run each time its progress is saved.
     """
     from student_workspace.agent.opportunity_evaluation import OpportunityEvaluator
 
@@ -364,6 +371,8 @@ def run(
 
     def save(state: dict[str, Any]) -> None:
         finder.write_run(root, state)
+        if watch:
+            watch(state)
 
     state = run or finder.new_run(root, request, interpretation)
     state["flow"] = "find"
@@ -473,7 +482,7 @@ def run(
         ai["steps"].append(
             {"step": "review", "model": state["review"].get("model"), "ok": state["review"]["mode"] == "ai"}
         )
-    if status == "ok" and state["review"]["mode"] == "ai":
+    if read_skills and status == "ok" and state["review"]["mode"] == "ai":
         try:
             _read_skills(root, state, ai_reviewer, ai)
         except Cancelled:

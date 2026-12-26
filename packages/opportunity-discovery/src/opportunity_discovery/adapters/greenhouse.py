@@ -118,8 +118,12 @@ class GreenhouseAdapter:
         return RawOpportunity(
             title=(job.get("title") or "").strip(),
             canonical_url=job.get("absolute_url") or "",
-            organization=org.replace("-", " ").title(),
+            organization=(
+                re.sub(r"\s+(?:jobs|careers)$", "", str(job.get("company_name") or "").strip(), flags=re.I)
+                or org.replace("-", " ").title()
+            ),
             provider="greenhouse",
+            posted_date=str(job.get("first_published") or "")[:10] or None,
             provider_req_id=str(job.get("id")) if job.get("id") is not None else None,
             location_text=loc_text,
             remote_signal=(

@@ -476,7 +476,7 @@ def test_a_used_up_cap_falls_back_with_a_warning(root):
     assert len(reviewer.sent) == 1
     save_settings(root, HomeSettings(auto_evaluate=False))
     off = find(root, reviewer)
-    assert off["review"]["status"] == "off" and "off in Workspace" in off["review"]["line"]
+    assert off["review"]["status"] == "off" and "off in Settings" in off["review"]["line"]
 
 
 def test_find_assessments_are_shared_with_home(root):

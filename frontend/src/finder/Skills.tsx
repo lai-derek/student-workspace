@@ -170,7 +170,7 @@ export function SkillsToExplore() {
       <summary>Skills to explore</summary>
       <p className="small muted">
         A private list. It isn't experience and doesn't change your ranking, profile or résumé. Want ideas for exploring
-        one? <Link to="/assistant?task=opportunity_project_ideas">Ask the Assistant for project ideas</Link>.
+        one? <Link to="/assistant?ask=Suggest+project+ideas+for+the+skills+I+want+to+explore.">Ask the Assistant for project ideas</Link>.
       </p>
       <ul className="plain small">
         {list.map((item) => (

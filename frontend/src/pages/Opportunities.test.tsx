@@ -57,6 +57,7 @@ function setup(view = "active", board: BoardItem = item) {
   vi.spyOn(discovery, "summary").mockResolvedValue({ error: null, not_collected: false, queue_count: 3 });
   vi.spyOn(discovery, "history").mockResolvedValue([]);
   vi.spyOn(discovery, "drafts").mockResolvedValue([]);
+  vi.spyOn(discovery, "stage").mockResolvedValue({ stage: "early-opportunities" });
   const items = vi.spyOn(discovery, "items").mockResolvedValue({ view, total: 1, next_offset: null, items: [board] });
   const detail = vi
     .spyOn(discovery, "item")
@@ -74,12 +75,12 @@ it("lists the saved board with deadlines, overlaps and the student's actions, as
   expect(await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" })).toBeTruthy();
   expect(screen.getByRole("tab", { name: "Saved (1)" }).getAttribute("aria-selected")).toBe("true");
   expect(screen.getAllByText(/Overlaps your tentative plan: Semester abroad/).length).toBeGreaterThan(0);
-  expect(screen.getByText(/due 2027-01-15 \(unverified\)/)).toBeTruthy();
+  expect(screen.getAllByText(/Jan 15/)[0]).toBeTruthy();
   await waitFor(() => expect(detail).toHaveBeenCalledWith("opp_1"));
   expect(await screen.findByRole("button", { name: "Start application" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Set waiting" })).toBeTruthy();
-  expect(screen.getByText("Forget Completely")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Mark done" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Wait" })).toBeTruthy();
+  expect(screen.getByText("Forget completely")).toBeTruthy();
   // A collected link that isn't http(s) is never made clickable.
   expect(screen.queryByRole("link", { name: "Open collected lead" })).toBeNull();
 });
@@ -93,6 +94,20 @@ it("asks the server again when filters change", async () => {
   expect(items.mock.calls.at(-1)?.[0].get("view")).toBe("active");
 });
 
+it("changes the stage from the slider and lists again", async () => {
+  const save = vi.spyOn(discovery, "setStage").mockResolvedValue({ stage: "new-grad" });
+  const { items } = setup("explore");
+  const grads = await screen.findByRole("radio", { name: "Grads" });
+  expect((screen.getByRole("radio", { name: "Underclassmen" }) as HTMLInputElement).checked).toBe(true);
+  const before = items.mock.calls.length;
+  items.mockImplementation(() => new Promise(() => undefined));
+  fireEvent.click(grads);
+  expect(await screen.findByText("Loading opportunities…")).toBeTruthy();
+  await waitFor(() => expect(items.mock.calls.length).toBeGreaterThan(before));
+  expect(save).toHaveBeenCalledWith("new-grad");
+  expect(screen.getByText("Early-career and graduate roles")).toBeTruthy();
+});
+
 it("explains an empty board instead of showing nothing", async () => {
   setup("recommended");
   vi.spyOn(discovery, "items").mockResolvedValue({ view: "recommended", total: 0, next_offset: null, items: [], reviewed_count: 0 });
@@ -102,21 +117,21 @@ it("explains an empty board instead of showing nothing", async () => {
       <Opportunities />
     </MemoryRouter>,
   );
-  expect(await screen.findByText(/No recommended roles in this freshness window/)).toBeTruthy();
+  expect(await screen.findByText(/Nothing new that fits you in this period/)).toBeTruthy();
 });
 
 
 it("starts a background collection, refreshes the board, and links AI picks to their run", async () => {
   const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "running", checked: 1, total: 2 });
   const { progress, items } = setup("home", { ...item, review: { custom: { assistant_run: "airun_synthetic" } } });
-  const link = await screen.findByRole("link", { name: "AI pick · View run" });
+  const link = await screen.findByRole("link", { name: "Picked by AI" });
   expect(link.getAttribute("href")).toBe("/assistant/runs/airun_synthetic");
   progress.mockResolvedValue({
     status: "completed", checked: 2, total: 2, failed: 1, failures: { "example-feed": "check-failed" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Collect now" }));
-  expect(await screen.findByText(/Collection complete.*2 of 2 sources checked.*1 failed/)).toBeTruthy();
-  expect(screen.getByText("Source failures")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Check for new roles" }));
+  expect(await screen.findByText(/Up to date.*2 of 2 sources checked.*1 couldn't be read/)).toBeTruthy();
+  expect(screen.getByText("Which ones")).toBeTruthy();
   expect(collect).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
 });
@@ -227,10 +242,10 @@ it("opens Recommended by default without imported reviews, shows clean card fiel
 
   // Recommended card renders without imported reviews, with clean pay and work summary
   const cardBtn = await screen.findByRole("button", { name: "View Robotics Software Intern" });
-  expect(screen.getByRole("tab", { name: "Recommended (30)" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("tab", { name: "For you (30)" }).getAttribute("aria-selected")).toBe("true");
   // One table row: company, location, clean pay, the stated deadline and the work summary.
   const row = cardBtn.closest("tr")!;
-  for (const fact of ["North Labs", "Boston, MA", "$35/hr", "due 2035-09-01 (unverified)", "Build perception pipelines and sensor drivers."]) {
+  for (const fact of ["North Labs", "Boston, MA", "$35/hr", "Sep 1", "Build perception pipelines and sensor drivers."]) {
     expect(row.textContent).toContain(fact);
   }
   expect(row.textContent).not.toContain("$40M");
@@ -283,7 +298,7 @@ it("does not request board detail before the recommended list loads for a deep-l
 
   await waitFor(() => expect(postingSpy).toHaveBeenCalledWith("opp_explore_only", "3d", expect.any(AbortSignal)));
   expect(await screen.findByRole("heading", { name: "Explore-Only Role" })).toBeTruthy();
-  expect(screen.getByText(/Outside this freshness window — available in Explore\./)).toBeTruthy();
+  expect(screen.getByText(/Found earlier, so it.s in All roles\./)).toBeTruthy();
   expect(boardDetailSpy).not.toHaveBeenCalled();
   expect(consoleError).not.toHaveBeenCalled();
 });
@@ -332,7 +347,7 @@ it("shows collection and evaluation failures while keeping collected results lis
   expect(await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" })).toBeTruthy();
   expect(screen.getByText("Synthetic collection source could not be read.")).toBeTruthy();
   expect(screen.getByText("Synthetic evaluation usage limit reached.")).toBeTruthy();
-  expect(screen.getAllByRole("link", { name: "Open Workspace" }).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("link", { name: "Open Settings" }).length).toBeGreaterThan(0);
   expect(collect).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
@@ -374,7 +389,7 @@ it("pauses a running collection, shows where it stopped and resumes it", async (
   const { progress, items } = setup();
   await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
   progress.mockResolvedValue({ status: "running", checked: 12, total: 30 });
-  fireEvent.click(screen.getByRole("button", { name: "Collect now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check for new roles" }));
   const button = await screen.findByRole("button", { name: "Pause" });
   progress.mockResolvedValue({ status: "paused", checked: 12, total: 30 });
   fireEvent.click(button);
@@ -386,7 +401,7 @@ it("pauses a running collection, shows where it stopped and resumes it", async (
   await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
 
   progress.mockResolvedValue({ status: "running", checked: 12, total: 30 });
-  fireEvent.click(screen.getByRole("button", { name: "Resume collection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue checking" }));
   expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
   expect(resume).toHaveBeenCalledTimes(2);
 });

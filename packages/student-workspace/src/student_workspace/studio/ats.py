@@ -18,6 +18,7 @@ from pdfminer.high_level import extract_pages
 from pdfminer.layout import LTChar, LTTextContainer, LTTextLine
 from pypdf import PdfReader
 
+from ..state import counted
 from .markup import plain
 
 LETTER = (612.0, 792.0)
@@ -135,6 +136,11 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def _unwrapped(text: str) -> str:
+    """Normalized text where a line that breaks after a hyphen, dash or slash reads as one word."""
+    return re.sub(r"(?<=[-\u2010-\u2014/])\s+", "", _norm(text))
+
+
 def _finding(level: str, code: str, message: str) -> dict[str, str]:
     return {"level": level, "code": code, "message": message}
 
@@ -175,12 +181,14 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
             expected.extend(b["text"] for b in entry["bullets"] if not b.get("raw"))
     for group in data.get("skills", []):
         expected.extend((group["label"], group["value"]))
-    missing = [plain(value)[:60] for value in expected if value and _norm(plain(value)) not in flat]
+    whole = _unwrapped(text)
+    missing = [plain(value)[:60] for value in expected if value and _unwrapped(plain(value)) not in whole]
     findings.append(
         _finding(
             "error",
             "missing-text",
-            f"{len(missing)} item(s) don't extract as written: " + "; ".join(missing[:3]),
+            f"{counted(len(missing), 'item')} can't be read back from the PDF as written: "
+            + "; ".join(missing[:3]),
         )
         if missing
         else _finding("ok", "text", "The résumé content extracts as written.")
@@ -220,7 +228,9 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
     lost = sorted(expected_links - found_links)
     findings.append(
         _finding(
-            "warning", "links", f"{len(lost)} link(s) aren't clickable in the PDF: " + ", ".join(lost[:3])
+            "warning",
+            "links",
+            f"{counted(len(lost), 'link')} not clickable in the PDF: " + ", ".join(lost[:3]),
         )
         if lost
         else _finding("ok", "links", f"All {len(expected_links)} links are clickable.")

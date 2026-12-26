@@ -7,7 +7,15 @@ from typing import Any
 
 import pytest
 
-from student_workspace import applications, diagnostics, drafting, personal_details, submissions, workspace
+from student_workspace import (
+    applications,
+    diagnostics,
+    drafting,
+    personal_details,
+    reusable_facts,
+    submissions,
+    workspace,
+)
 from student_workspace.state import WorkspaceStateError, atomic_json
 
 
@@ -550,3 +558,140 @@ def test_a_sensitive_answer_that_cannot_be_kept_is_named_in_a_warning(tmp_path: 
         "Answer again after the form changed (an earlier answer could not be kept): "
         "Are you authorized to work in Canada?"
     ]
+
+
+def test_saved_details_fill_the_form_as_soon_as_it_is_read(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    first = personal_details.save(
+        root, "email", {"revision": None, "value": "alex@example.edu", "may_include": True}
+    )
+    second = personal_details.save(
+        root, "phone", {"revision": first.revision, "value": "310 555 0100", "may_include": False}
+    )
+    personal_details.save(
+        root,
+        "sponsorship",
+        {"revision": second.revision, "value": personal_details.NEVER_SPONSORED, "may_include": True},
+    )
+    yes_no = [{"value": text, "label": text, "disabled": False} for text in ("Yes", "No")]
+
+    def scan() -> tuple[list[dict[str, Any]], bool]:
+        return [
+            _field("f-email", "id-email", "Email", kind="email", required=True),
+            _field("f-phone", "id-phone", "Phone", kind="tel", required=True),
+            _field(
+                "f-visa",
+                "id-visa",
+                "Will you now or in the future require sponsorship?",
+                kind="select-one",
+                options=yes_no,
+            ),
+        ], False
+
+    drafting.snapshot(root, app_id, url, scanned=scan)
+    view = drafting.read(root, app_id)
+    # No draft and no choice by the student: only the detail they kept out of applications waits.
+    assert view["package"]["answers"] == {"f-email": "{{email}}", "f-visa": "{{sponsorship}}"}
+    # The student's page shows what will be sent, as the form takes it.
+    assert view["private_values"] == {"f-email": "alex@example.edu", "f-visa": "No"}
+
+
+def test_a_name_described_by_an_id_is_filled_and_a_blank_only_field_is_not(tmp_path: Path) -> None:
+    root, app_id, _folder = _setup_app(tmp_path)
+    reusable_facts.correct(root, "family_name", "Example")
+    reusable_facts.correct(root, "major", "Physics")
+    described = "As shown on your government-issued ID (e.g. passport or driver's license)."
+    fields = [
+        _field("field-1", "id-last", "Legal Last Name *", kind="text", description=described),
+        _field("field-2", "id-id", "Passport number", kind="text"),
+        _field("field-3", "id-major", "Major", kind="text", description="Your passport stays with you."),
+        _field("field-4", "id-why", "Why this role?"),
+    ]
+    drafting.snapshot(root, app_id, "https://company.example/apply", scanned=lambda: (fields, False))
+    # An answer cleared from the saved package is offered again only where it can be saved.
+    path = drafting._target(root, app_id)[1]
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["package"]["answers"] = {}
+    atomic_json(path, stored)
+    view = drafting.read(root, app_id)
+    flagged = {row["id"]: row["never_held"] for row in view["package"]["fields"]}
+    assert flagged == {"field-1": False, "field-2": True, "field-3": True, "field-4": False}
+    assert view["known_answers"] == {"field-1": "Example"}
+
+
+def test_a_choice_left_to_the_student_offers_only_a_detail_that_is_saved(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    yes_no = [{"value": text, "label": text, "disabled": False} for text in ("Yes", "No")]
+    question = "Will you now or in the future require sponsorship?"
+
+    def scan() -> tuple[list[dict[str, Any]], bool]:
+        return [_field("f-visa", "id-visa", question, kind="select-one", options=yes_no)], False
+
+    first = drafting.snapshot(root, app_id, url, scanned=scan)
+    drafting.edit(root, app_id, first["hash"], {"f-visa": drafting.STUDENT}, [])
+    view = drafting.read(root, app_id)
+    assert view["private_values"] == {} and view["unsaved_details"] == ["f-visa"]
+    personal_details.save(
+        root,
+        "sponsorship",
+        {"revision": None, "value": personal_details.NEVER_SPONSORED, "may_include": True},
+    )
+    view = drafting.read(root, app_id)
+    assert view["private_values"] == {"f-visa": "No"} and view["unsaved_details"] == []
+
+
+def test_an_answer_profile_filled_is_not_asked_for_again(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    label = "Legal First Name"
+    described = "As shown on your passport."
+
+    def scan() -> tuple[list[dict[str, Any]], bool]:
+        return [_field("field-1", "id-first", label, kind="text", description=described)], False
+
+    drafting.snapshot(root, app_id, url, scanned=scan)
+    path = drafting._target(root, app_id)[1]
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["package"]["fields"][0]["never_held"] = True  # As an earlier version read it.
+    stored["package"]["answers"] = {"field-1": "Casey Example"}
+    atomic_json(path, stored)
+    reusable_facts.correct(root, "given_name", "Casey")
+    view = drafting.snapshot(root, app_id, url, scanned=scan)
+    assert view["package"]["answers"] == {"field-1": "Casey"}
+    assert not [text for text in view["package"]["warnings"] if text.startswith("Answer again")]
+
+
+def test_a_change_in_profile_reaches_open_applications_but_not_the_students_own_answers(
+    tmp_path: Path,
+) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    reusable_facts.correct(root, "given_name", "Ada")
+    rows = [
+        _field("f1", "id-first", "First name", kind="text"),
+        _field("f2", "id-last", "Last name", kind="text"),
+        _field("f3", "id-city", "City", kind="text"),
+    ]
+    drafting.snapshot(root, app_id, url, scanned=lambda: (rows, False))
+    view = drafting.read(root, app_id)
+    assert view["package"]["answers"] == {"f1": "Ada"}
+    drafting.edit(root, app_id, view["hash"], {"f3": "Oxford"}, [])
+
+    def answers() -> dict[str, str]:
+        return drafting.read(root, app_id)["package"]["answers"]
+
+    for key, value in (("given_name", "Grace"), ("family_name", "Example"), ("current_city", "London")):
+        before = reusable_facts.lookup(root)
+        reusable_facts.correct(root, key, value)
+        drafting.apply_profile(root, before)
+    assert answers() == {"f1": "Grace", "f2": "Example", "f3": "Oxford"}
+
+    # The same at launch does nothing more, and a confirmed package is never touched.
+    drafting.apply_profile(root)
+    drafting.confirm(root, app_id, drafting.read(root, app_id)["hash"])
+    before = reusable_facts.lookup(root)
+    reusable_facts.correct(root, "given_name", "Edith")
+    drafting.apply_profile(root, before)
+    assert answers()["f1"] == "Grace" and drafting.read(root, app_id)["confirmed"]

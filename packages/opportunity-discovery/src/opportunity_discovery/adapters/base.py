@@ -22,6 +22,9 @@ from ..models import AdapterResult, SourceSpec
 log = logging.getLogger(__name__)
 
 DEFAULT_EXCERPT_CHARS = 600
+# Each of these boards lists one employer, whose name the source list already has. The board's own
+# address only has a squashed form of it ("thetradedesk").
+EMPLOYER_BOARDS = ("ashby", "greenhouse", "lever", "smartrecruiters", "workday")
 
 
 @dataclass
@@ -116,6 +119,9 @@ def run_source(
         result.ok = False
         result.state = c.HEALTH_FORMAT_CHANGED
         result.detail = result.detail or "no recognizable records in response"
+    if source.adapter in EMPLOYER_BOARDS:
+        for record in result.records:
+            record.organization = source.organization
     if result.pages_fetched is None and result.http_status is not None:
         result.pages_fetched = 1
     return result

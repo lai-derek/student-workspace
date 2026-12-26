@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import diagnostics, preparation, search
 from ..agent import runs
+from ..agent.app_actions import AppActions
 from ..agent.model_choice import ModelChoiceError
 from ..application_browser import browser_for
 from ..applications import FolderTaken
@@ -33,6 +34,7 @@ from ..tools import registered_tools
 from ..workspace import agent_files_enabled, set_up_agent_files
 from .agent_api import agent_router
 from .applications_api import applications_router
+from .assistant_api import assistant_router
 from .drafting_api import drafting_router
 from .personal_details_api import personal_details_router
 from .preparation_api import preparation_router
@@ -62,9 +64,8 @@ _STATUS: dict[int, Status] = {0: "ok", STALE: "stale", ERROR: "error"}
 _SECTIONS: tuple[tuple[str, str, str | None], ...] = (
     ("home", "Home", None),
     ("applications", "Applications", None),
-    ("resumes", "Resumes", None),
+    ("resumes", "Résumés", None),
     ("opportunities", "Opportunities", "opportunity-discovery"),
-    ("workspace", "Workspace", None),
 )
 # Sections made of their tool's own routes, so they can't work without them.
 _ROUTED_TOOLS = frozenset({"opportunity-discovery"})
@@ -169,7 +170,9 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
     app.include_router(applications_router(root))
     app.include_router(studio_router(root))
     app.include_router(project_evidence_router(root))
-    app.include_router(agent_router(root))
+    actions = AppActions(app, token=token, port=port)
+    app.include_router(agent_router(root, actions))
+    app.include_router(assistant_router(root, actions))
     app.include_router(personal_details_router(root))
     app.include_router(profile_router(root))
     app.include_router(ui_router(root))

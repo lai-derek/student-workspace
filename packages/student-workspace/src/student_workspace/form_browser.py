@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, quote, quote_plus, unquote, urljoin, urlspli
 
 from playwright.sync_api import APIResponse, BrowserContext, Error, Page, Playwright, Request, Route
 
+from . import ashby
 from .form_scan import _address, _public, _same_page
 from .state import WorkspaceStateError
 
@@ -118,6 +119,16 @@ def request_payload(request: Request) -> Payload:
     return result
 
 
+def _person_check(url: str) -> bool:
+    """Google's own check that a person is applying, which a form runs when it is submitted."""
+    parts = urlsplit(url)
+    return (
+        parts.scheme == "https"
+        and parts.hostname in {"www.recaptcha.net", "www.google.com", "www.gstatic.com"}
+        and parts.path.startswith("/recaptcha/")
+    )
+
+
 def _resends(reply: APIResponse) -> bool:
     """A redirect the browser answers by sending the body again, wherever it points: it follows a
     redirect by itself, without asking the boundary, so such a reply is never passed on."""
@@ -149,7 +160,8 @@ _HOLD_UNLOAD = """
 def _stop(route: Route) -> None:
     """Stop a request. A form that tried to send itself stays on the page: any other failure would
     put the browser's error page in its place."""
-    route.abort("aborted" if route.request.is_navigation_request() else "failed")
+    with suppress(Error):  # Its page closed meanwhile: the request ended with it.
+        route.abort("aborted" if route.request.is_navigation_request() else "failed")
 
 
 def _matches(a: str, b: str) -> bool:
@@ -163,6 +175,18 @@ def _matches(a: str, b: str) -> bool:
 # holds the student's answers. Anything else with a query is how a tracking pixel, a suggestion box
 # or a validation call reports what was typed, sometimes hashed, so it stays stopped.
 _CODE = {"script", "stylesheet", "font"}
+
+
+def _same_search(before: Any, now: Any, answers: set[str] | None) -> bool:
+    """The same request, except that a text in it may now be part of an answer a list looks up,
+    or any text (`answers` is None) once the student is the one typing."""
+    if isinstance(before, dict) and isinstance(now, dict):
+        return before.keys() == now.keys() and all(
+            _same_search(before[key], now[key], answers) for key in before
+        )
+    if isinstance(before, str) and isinstance(now, str) and before != now:
+        return answers is None or any(now.strip().casefold() in answer for answer in answers)
+    return bool(before == now)
 
 
 class Gate:
@@ -193,7 +217,6 @@ class Gate:
         self.redirect: str | None = None
         self.rejected = False
         self.paused = False
-        self.locked = False
         self.student_control = False
         # A mapped route: the bare addresses its pages may load from, and what an address may not hold.
         self.routes: set[str] | None = None
@@ -201,11 +224,18 @@ class Gate:
         # Whether the app has put any answer in the page, and the addresses read before it did.
         self.filled = False
         self.seen: set[str] = set()
+        # The searches a page's lists made then, and the confirmed answers one may look for later.
+        self.searches: dict[str, Any] = {}
+        self.lookups: set[str] = set()
         # The student signs in or passes a check; only ever open while the page holds no answer.
         self.signing_in = False
         # The one request a Next click may send: it approves a request or refuses it (never twice).
         self.step: Callable[[Request], bool] | None = None
         self.refused = 0  # The writes it stopped.
+        # A site that saves each answer as it is filled in: which of its saves may leave.
+        self.saves: ashby.Saves | None = None
+        # Whether the student, not the app, is filling the page.
+        self.by_hand: Callable[[], bool] = lambda: False
         # An Apply click may open the form in a new tab: its requests are the page's from then on.
         self.adopting = False
         self.public = lru_cache(maxsize=150)(_public)
@@ -252,6 +282,14 @@ class Gate:
             if method == "POST" and self.step is not None and self.step(request):
                 self._release(route)
                 return
+            if method == "POST" and self.saves is not None and self.saves.permits(request):
+                reply = route.fetch(timeout=30_000, max_redirects=0)
+                self.saves.observe(request, reply)
+                if 300 <= reply.status < 400:
+                    _stop(route)
+                else:
+                    route.fulfill(response=reply)
+                return
             if method == "POST" and self._post_read(request, address[1]):
                 reply = route.fetch(timeout=9_000, max_redirects=0)
                 if 300 <= reply.status < 400:
@@ -259,14 +297,16 @@ class Gate:
                 else:
                     route.fulfill(response=reply)
                 return
+            if self.allowed and _person_check(url):
+                route.continue_()
+                return
             if method not in {"GET", "HEAD"} or self.paused:
                 if method not in {"GET", "HEAD"}:
                     self.refused += 1
                 if method == "POST" and any(_matches(url, action) for action in self.actions):
                     self.rejected = True
             elif request.is_navigation_request() and request.frame == self.page.main_frame:
-                # The first load and later reloads of the reviewed link itself. Only the document
-                # loads while the gate is locked, so a reload cannot send anything else.
+                # The first load and later reloads of the reviewed link itself.
                 if (self.initial_open or not self.release_started) and _matches(url, self.initial):
                     self.initial_open = False
                     self._get(route)
@@ -300,9 +340,19 @@ class Gate:
         if self.routes is None or self.paused or not self._host_ok(host) or not _only_reads(request):
             return False
         key = f"POST {request.url} {hashlib.sha256(request.post_data_buffer or b'').hexdigest()}"
+        try:
+            body = json.loads(request.post_data_buffer or b"")
+        except ValueError:
+            body = None
+        search = f"{request.url} {body.get('operationName')}" if isinstance(body, dict) else request.url
         if not self.filled:
             self.seen.add(key)
-        return key in self.seen
+            self.searches[search] = body
+        return key in self.seen or (
+            isinstance(body, dict)
+            and search in self.searches
+            and _same_search(self.searches[search], body, None if self.by_hand() else self.lookups)
+        )
 
     def _readable(self, request: Request, url: str, address: tuple[str, str, int]) -> bool:
         if self.read_allowed and self.read_allowed(request):
@@ -314,6 +364,9 @@ class Gate:
             if not self.filled:
                 self.seen.add(url)
                 return True
+            listing = _address(url) == _address(self.page.url) and request.resource_type in {"fetch", "xhr"}
+            if self._searches(url) or listing and self.by_hand() and not self.carries(url):
+                return True
             return url in self.seen or (
                 (not query or request.resource_type in _CODE)
                 and not self.carries(url)
@@ -322,8 +375,24 @@ class Gate:
             )
         if any(_matches(url, action) for action in self.actions):
             return False
-        return not self.locked and (
-            address == self.origin or self.origin[1] not in LOOPBACK and self.public(address[1])
+        if address != self.origin and not (self.origin[1] not in LOOPBACK and self.public(address[1])):
+            return False
+        # The page finishes loading before it holds an answer. After that, only what it already
+        # read may load again, so no address can carry an answer.
+        if not self.filled:
+            self.seen.add(url)
+        return url in self.seen
+
+    def _searches(self, url: str) -> bool:
+        """The form's own site looking up a confirmed answer in one of its lists."""
+        given = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+        return (
+            bool(given)
+            and _address(url) == _address(self.page.url)
+            and all(
+                value.strip() and any(value.strip().casefold() in answer for answer in self.lookups)
+                for _name, value in given
+            )
         )
 
     def _route_page(self, request: Request) -> bool:

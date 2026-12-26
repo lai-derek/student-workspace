@@ -3,7 +3,6 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resetNotificationsForTests } from "../notifications";
 import type { Filters, Result, Run } from "./client";
-import CurrentSearch from "./CurrentSearch";
 import FindPanel from "./FindPanel";
 import { resetSkillsForTests } from "./Skills";
 import { resetFinderForTests } from "./store";
@@ -64,7 +63,7 @@ function view(node: React.ReactNode) {
   return render(<MemoryRouter>{node}</MemoryRouter>);
 }
 
-it("keeps one run across Outreach, the Assistant and Opportunities, with no repeated start and no preflight", async () => {
+it("keeps one run across Outreach and Opportunities, with no repeated start and no preflight", async () => {
   let polls = 0;
   const running = (): Run => ({ ...run("running", []), progress: [{ at: "", text: "Searching the web for “analog company Los Angeles”" }], trail: [{ at: "t1", action: "search", target: "analog company Los Angeles", status: "ok" }] });
   const read = { ...filters, other_wants: ["small teams"] };
@@ -95,9 +94,6 @@ it("keeps one run across Outreach, the Assistant and Opportunities, with no repe
   expect((starts[0].body as { filters: Filters }).filters.kinds).toEqual(["company"]);
   expect(calls.some((call) => call.url.endsWith("/estimate") || call.url.endsWith("/interpret"))).toBe(false);
   first.unmount(); // the student moves to another tab while it runs
-  view(<CurrentSearch />);
-  expect(await screen.findByText(/Finished · 2 found/)).toBeTruthy();
-  cleanup();
   view(<FindPanel />);
   const list = await screen.findByRole("list", { name: "Shortlist" });
   expect(within(list).getByText("Analog Hardware Intern")).toBeTruthy();
@@ -268,4 +264,26 @@ it("keeps general mentions apart, says when evidence is missing and labels the w
   expect(screen.getByText(/nothing else without evidence/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View related opportunities" }));
   expect(screen.getByText("Showing 2 related roles.", { exact: false })).toBeTruthy();  // mentions aren't asks
+});
+
+it("lists nothing while the search runs, and keeps the fields and searches folded", async () => {
+  let answer: Run = run("running", [role, company]);
+  stub({
+    "/finder/settings": () => settings,
+    "/finder/runs": () => run("running", []),
+    "/finder/runs/find_0123456789abcdef": () => answer,
+    "/finder/skills": () => [],
+  });
+  view(<FindPanel />);
+  fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog internships" } });
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/finder/runs/find_0123456789abcdef"))).toBe(true));
+  expect(await screen.findByText(/2 found/)).toBeTruthy();
+  expect(screen.queryByText("Analog Hardware Intern")).toBeNull();
+  answer = run("done", [role, company]);
+  expect(await screen.findByText("Analog Hardware Intern")).toBeTruthy();
+  const details = screen.getByText(/^Search details/).closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("Los Angeles · summer 2027");
+  expect(details.contains(screen.getByLabelText(/^Location/))).toBe(true);
 });

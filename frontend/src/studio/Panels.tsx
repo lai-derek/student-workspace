@@ -1,37 +1,13 @@
 // Studio side panels for screening checks, earlier agent requests, and the header and skills.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { api, type Application, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
+import { api, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import type { Run } from "./Outline";
 
-/** The application whose posting to use, or none for the resume's own text. */
-function ApplicationChoice({ version, value, onChange }: { version: Version; value: string; onChange: (id: string) => void }) {
-  const [applications, setApplications] = useState<Application[]>([]);
-  useEffect(() => {
-    api.applications().then((list) => setApplications(list.applications), () => setApplications([]));
-  }, []);
-  const used = new Set(version.used_by.map((use) => use.application_id));
-  const shown = applications.filter((a) => a.open || used.has(a.application_id));
-  return (
-    <Field label="Posting from">
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">This resume's own pasted text</option>
-        {shown.map((a) => (
-          <option key={a.path} value={a.application_id}>
-            {a.title}
-            {a.posting ? "" : " (no posting yet)"}
-          </option>
-        ))}
-      </select>
-    </Field>
-  );
-}
-
-export function ChecksPanel({ version, run, active = true }: { version: Version; run: Run; active?: boolean }) {
+/** Whether software reads the PDF as written. What a role asks for is a question for the Assistant. */
+export function ChecksPanel({ version, active = true }: { version: Version; active?: boolean }) {
   const [checks, setChecks] = useState<Checks | null>(null);
-  const [posting, setPosting] = useState(version.posting_text);
-  const [application, setApplication] = useState(version.used_by.find((use) => use.open)?.application_id ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
@@ -41,7 +17,7 @@ export function ChecksPanel({ version, run, active = true }: { version: Version;
     setLoading(true);
     setError(null);
     api
-      .checks(version.id, application || undefined)
+      .checks(version.id)
       .then(
         (next) => {
           if (seq === seqRef.current) setChecks(next);
@@ -53,7 +29,7 @@ export function ChecksPanel({ version, run, active = true }: { version: Version;
       .finally(() => {
         if (seq === seqRef.current) setLoading(false);
       });
-  }, [version.id, application]);
+  }, [version.id]);
 
   useEffect(() => {
     if (active) load();
@@ -62,61 +38,19 @@ export function ChecksPanel({ version, run, active = true }: { version: Version;
   return (
     <div>
       <div className="row" style={{ marginBottom: 8 }}>
-        <h3 className="grow" style={{ margin: 0 }}>
-          PDF readability {checks && <Badge tone={checks.parse.result}>{checks.parse.result}</Badge>}
-        </h3>
+        <h3 className="grow" style={{ margin: 0 }}>Can software read it?</h3>
         <Button size="small" onClick={load} disabled={loading}>
           {loading ? "Checking…" : "Check again"}
         </Button>
       </div>
-      <ErrorNote error={error && `Could not run screening checks. ${error}`} />
+      <ErrorNote error={error && `Could not run the checks. ${error}`} />
       <ul className="findings">
         {checks?.parse.findings.map((f) => (
           <li key={f.code}>
-            <Badge tone={f.level}>{f.level}</Badge> {f.message}
+            <Badge tone={f.level}>{f.level === "ok" ? "✓" : f.level === "error" ? "Fix" : "Check"}</Badge> {f.message}
           </li>
         ))}
       </ul>
-      <h3 style={{ marginTop: 16 }}>Posting keywords</h3>
-      <ApplicationChoice version={version} value={application} onChange={setApplication} />
-      {application === "" && (
-        <>
-          <Field label="Job posting text" hint="Paste the posting to see which of its terms your resume covers.">
-            <textarea value={posting} onChange={(e) => setPosting(e.target.value)} style={{ minHeight: 100 }} />
-          </Field>
-          <Button size="small" onClick={() => run(() => api.setPosting(version.id, posting)).then(load)}>
-            Save posting
-          </Button>
-        </>
-      )}
-      {checks && checks.keywords.terms.length > 0 && (
-        <>
-          <p className="small">
-            Covered {checks.keywords.covered} of {checks.keywords.terms.length} frequent terms. Add a term only where
-            your evidence supports it.
-          </p>
-          <table className="terms small">
-            <thead>
-              <tr>
-                <th>Term</th>
-                <th>In posting</th>
-                <th>In resume</th>
-                <th>Evidence that mentions it</th>
-              </tr>
-            </thead>
-            <tbody>
-              {checks.keywords.terms.map((t) => (
-                <tr key={t.term}>
-                  <td>{t.term}</td>
-                  <td>{t.count}×</td>
-                  <td>{t.covered ? <Badge tone="ok">yes</Badge> : <Badge tone="warning">no</Badge>}</td>
-                  <td className="muted">{t.evidence.map((e) => e.title).join("; ")}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
     </div>
   );
 }
@@ -177,7 +111,7 @@ export function HeaderPanel({ version, run }: { version: Version; run: Run }) {
       </Field>
       <h3>Contact line</h3>
       {contact.map((c, i) => (
-        <div className="row" key={i} style={{ marginBottom: 6 }}>
+        <div className="pair" key={i}>
           <input type="text" value={c.text} placeholder="Shown text" onChange={(e) => updateContact(i, { text: e.target.value })} />
           <input
             type="text"
@@ -200,7 +134,7 @@ export function HeaderPanel({ version, run }: { version: Version; run: Run }) {
       </div>
       <h3 style={{ marginTop: 16 }}>Skills lines</h3>
       {skills.map((s, i) => (
-        <div className="row" key={i} style={{ marginBottom: 6 }}>
+        <div className="pair" key={i}>
           <input type="text" value={s.label} placeholder="Languages" style={{ maxWidth: 160 }} onChange={(e) => updateSkill(i, { label: e.target.value })} />
           <input type="text" value={s.value} placeholder="Python, C++, SQL" onChange={(e) => updateSkill(i, { value: e.target.value })} />
           <Button size="small" variant="ghost" onClick={() => setSkills(skills.filter((_, j) => j !== i))}>

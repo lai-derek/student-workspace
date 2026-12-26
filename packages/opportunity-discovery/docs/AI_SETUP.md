@@ -4,14 +4,14 @@
 
 1. Put a résumé, project notes or other evidence in `inbox/`. Open **Assistant** and connect ChatGPT or an OpenAI API key.
 2. Choose **Set up my opportunity profile**. Review the proposed fields and their evidence. Use **Answer questions or update profile** to give missing details. Profile and catalog edits become reviewable revisions. An imported file is copied to `sources/`, and its original stays in `inbox/`.
-3. Choose **Refresh recommendations**. The assistant screens the collection and checks up to 15 official pages. In **Opportunities**, open **Consider first** for AI picks. Each pick links to its run and **Undo run**.
-4. Use **Collect now** in **Opportunities** whenever you want fresh leads. It runs without AI. You can turn on daily collection in **Workspace**.
+3. Choose **⋯ → Pick again with AI**. The assistant screens the collection and checks up to 15 official pages. In **Opportunities**, open **For you** for AI picks. Each pick links to its run and **Undo run**.
+4. Use **Check for new roles** in **Opportunities** whenever you want fresh leads. It runs without AI. You can turn on daily collection in **Settings**.
 
 Use **Apply low-stakes changes automatically** in Assistant to save inbox imports, findings and recommendations as the run proceeds. With that setting off, review those proposals in the run. Screening profile edits and document revisions always require confirmation.
 
 ## With your own agent
 
-In the app, select **Workspace → Set up for outside AI agents**. Then open your
+In the app, select **Settings → Advanced → Set up**. Then open your
 workspace folder as a project in your AI tool. It needs access to files and local
 commands. Reviewing opportunities also needs web access. The generated
 `AGENTS.md` and `CLAUDE.md` files point to `WORKSPACE.md`. Ask your agent to read
@@ -73,13 +73,13 @@ collection in a new workspace takes about 10 minutes before screening starts.
 
 **Opportunities** in the app has two main views for this:
 
-- **Consider first** shows opportunities your AI has reviewed that need your attention.
+- **For you** shows opportunities your AI has reviewed that need your attention.
   It's empty until the first review is imported.
-- **Explore** shows every collected lead, ranked against your screening profile.
+- **All roles** shows every collected lead, ranked against your screening profile.
   Leads your AI has checked on the official page are labeled separately from
   leads that were only screened. Large employers are capped so they don't
   crowd out everything else; use the filters to see more. Without a screening
-  profile, Explore shows the general public list.
+  profile, All roles shows the general public list.
 
 ### 3. Open and use it afterward
 
@@ -89,8 +89,8 @@ Use **Done** when no further action is needed, **Delete** to hide an unwanted
 item, and **Restore** to bring either back. **Add a posting** puts a posting you
 found yourself on your board, by link, pasted text or an image.
 
-Daily collection, if you turned it on in **Workspace**, adds new leads to Explore but
-doesn't update Consider first; to turn it on later, see
+Daily collection, if you turned it on in **Settings**, adds new leads to All roles but
+doesn't update For you; to turn it on later, see
 [Collection on Windows](OPERATIONS_WINDOWS.md#daily-collection). To refresh
 recommendations, send the step 2 prompt again. Ranking runs locally; only the
 research your AI does uses your AI tool.

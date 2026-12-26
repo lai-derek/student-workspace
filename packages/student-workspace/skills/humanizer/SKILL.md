@@ -1,6 +1,6 @@
 ---
 name: humanizer
-description: Make one restrained final editing pass on an application draft to improve cadence, specificity, and natural voice. Use for polishing existing prose, not primary drafting or evidence retrieval.
+description: Make one restrained final editing pass on an application draft to improve cadence, specificity, and natural voice. Use for polishing existing prose such as essays, letters and answers, not resumes, primary drafting or evidence retrieval.
 ---
 
 # Humanizer

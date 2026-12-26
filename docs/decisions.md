@@ -7,6 +7,75 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-25: On Ashby, saving a confirmed answer comes before Submit
+
+**Problem.** Ashby's page saves each answer and file to its server as it is given, and its Submit
+sends only the form's ID. The application browser stopped those saves until the student clicked
+Submit, so a form it filled looked complete and would have arrived empty.
+
+**Options.** (1) Leave Ashby forms to the student. (2) Hold the saves and replay them when the
+student clicks Submit. (3) Let the saves of a confirmed package leave as the form is filled.
+
+**Choice.** (3), as already done for sites that save each step. The package says so beside
+Confirm. Only confirmed answers, files with the confirmed SHA-256, and what the student types by
+hand may leave; the final Submit stays with the student. Replaying (2) depends on more of the
+site's own code and would leave the student waiting after Submit with nothing they could check.
+
+**Consequence.** Opening the form saves the student's answers with the employer's job site before
+they click Submit. Rule 6 in `AGENTS.md` names the exception.
+
+**How we'll know.** A student sends an Ashby application the app filled, and the employer's
+confirmation lists every answer.
+
+---
+
+## 2026-12-24: Show what needs the student, and let AI's work go on without them
+
+**Problem.** Pages listed everything the app knew: each step, check, file and setting. Preparing
+an application stopped at the first thing a person had to do, asked for details Profile already
+held, and drafts that read more than six times failed.
+
+**Options.** (1) Add settings to hide parts. (2) Fold what's finished or rarely used, and stop
+only the step that needs the student.
+
+**Choice.** (2). A page starts with what needs the student and one main button. Less common
+actions sit behind "⋯" or a folded section, and names say what happens ("Confirm: this is what I
+want to send"). A sign-in or human check holds up only the form. Saved details fill in whenever
+they're known. The Workspace page is removed, with its parts in Settings and Profile. Reading
+limits are high enough that they stop only a loop, and the last turn has to answer.
+
+**Consequence.** Some details take one more click. A model that reads a lot costs more per draft.
+
+**How we'll know.** The owner prepares and sends an application without asking what a control does.
+
+---
+
+## 2026-12-24: The Assistant is a chat that acts, through the app's own API
+
+**Problem.** The Assistant page was a form that started runs. The chat on it could only read and
+propose, with a dozen tools of its own, so most requests ended in "you can do that in the app".
+The owner's idea of the app is that AI can do anything the student can, asked in plain words.
+
+**Options.** (1) Add a tool for each thing the student can do. (2) Let the model act through the
+app's own API, with limits in code. (3) Give it files and a shell.
+
+**Choice.** (2). The API already describes every action and validates it, so new features come
+with it and no second set of tools has to keep up. What the student asks for is done at once and
+shown, instead of waiting for a review: asking for it was the decision. Deleting, opening an
+employer's form and recording a submission wait for Confirm. Connections, keys and confirming or
+sending an application are never available. Conversations are kept in the workspace, where they
+were kept for the session only before, so they can be continued.
+
+**Consequence.** The chat reads postings and web pages and can also act. An instruction hidden in
+one is limited by the rules above, not by keeping the reader apart from the tools, as the other AI
+tasks still do. The owner accepts what's left: more limits would cost more in usefulness than the
+unlikely harm they prevent.
+
+**How we'll know.** Everyday requests, such as changing a résumé, updating an application or
+finding roles, are finished in the chat without opening another page.
+
+---
+
 ## 2026-12-22: Weekly saved searches may run Find without the student starting it
 
 **Problem.** The owner wants a search to keep looking every week. Until now Find, with its AI

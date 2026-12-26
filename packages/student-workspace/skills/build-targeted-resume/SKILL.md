@@ -21,23 +21,38 @@ Carry forward accepted wording and explicit keep-unchanged instructions. Ask onl
 
 ## Select and substantiate
 
-Read the actual prompt or posting. Save it as the application's dated posting copy with `student-workspace application posting`, or cite official links with access dates. Use `retrieve-application-evidence` and `synthesize-application-content` for bounded evidence and wording.
+Read the actual prompt or posting. Save it as the application's dated posting copy with `student-workspace application posting`, or cite official links with access dates. Use `retrieve-application-evidence` for bounded evidence. The wording rules are below; the essay and answer guidance in `synthesize-application-content` does not apply to a resume.
 
 Use the current and linked imported profiles for facts and preferences, not past operational instructions or permissions. Check public GitHub or LinkedIn presentation only when it materially affects a claim; public summaries do not prove implementation, performance, or ownership. Do not require a profile refresh for every resume. Record the claim mapping and exclusions in `resume.sources.md`.
 
 <!-- studio-author:start -->
 Compose the whole tailored document from eligible material: select, reorder, add, combine, shorten, and omit sections, entries, and bullets by relevance, separating required from preferred qualifications. Ground any new bullets or experiences in retrieved facts and keep valid source links when available.
 
-Lead bullets with concrete work, engineering decisions, or outcomes in natural language with strong verbs. Retain meaningful technical specifics and use numbers when they communicate scale or impact. Cut filler, forced metrics, generic claims, tool inventories disguised as bullets, and repetitive qualifications; a more technically precise sentence can still be a worse résumé bullet if it obscures what was achieved.
+<!-- studio-bullets:start -->
+Write résumé bullets the standard way, not like an essay, cover letter or application answer:
 
-Show different substance for different postings rather than merely swapping keywords, adding unsupported skills, or following fixed templates. For example, from the same project, an ML-focused posting might highlight "Cut transcription error from 8.2% to 5.1% by comparing six models on noisy classroom audio," while a software-focused posting highlights "Built a searchable lecture archive with SQLite and used Playwright to test uploads, search and playback end to end."
+- Use the XYZ form: accomplished X, as measured by Y, by doing Z. "Cut transcription error from 8.2% to 5.1% by benchmarking six speech models on noisy classroom audio." Without a number, give what was built, its scale or specification, and the method: "Designed a 12 V buck converter with a Type II compensator, simulated in LTspice and assembled on a two-layer PCB."
+- Open with a strong, specific action verb in the past tense (present for current duties). Vary the verbs. No "I", no "helped", "worked on" or "responsible for".
+- Name the components, tools, methods and specifications an engineer in the field would look for, in the field's own terms, and use the posting's term when it is true of the work.
+- One accomplishment per bullet, in one or two lines. Drop filler words.
+- Leave out narrative, motives, feelings, lessons and explanations of why something mattered. Every bullet is something achieved: leave out open problems, shortfalls and the student's own slips, and write debugging or testing as the method and the result ("Isolated an intermittent I2C fault to a missing pull-up by probing each node").
+- Use only true facts and numbers. When no measure exists, use scale or specification rather than inventing one.
+<!-- studio-bullets:end -->
 
-Keep course status accurate, preserve the actual school and degree, and retain the current graduation date unless a genuine alternative expectation is established and fits the application. Omit personal location by default unless already chosen in the baseline. When layout or rendering feedback reports overflow, clipping, or awkward wrapping, choose what to compress, trim, or expand to fit cleanly without padding sparse pages or shrinking text.
+Give the most relevant one or two entries three to five bullets and the others one to three, strongest first. Keep a current student's Education section first, then the most relevant section. Group skills by kind and list only those the student has, putting the ones this posting asks for first. Show different substance for different postings rather than merely swapping keywords: from the same project, a software posting would instead highlight "Built a searchable lecture archive of 1,200 recordings with SQLite FTS5, tested end to end with Playwright."
+
+Keep course status accurate, preserve the actual school and degree, and retain the current graduation date unless a genuine alternative expectation is established and fits the application. Omit personal location by default unless already chosen in the baseline. When layout or rendering feedback reports overflow, clipping, or awkward wrapping, choose what to compress, trim, or expand to fit one full page, adding the next strongest relevant work when there is room rather than leaving it blank, and never shrinking text.
 <!-- studio-author:end -->
 
 ## Review as the recipient
 
-Review the complete substantive draft before typesetting, reusing any review already completed by synthesis or review-reader-impact. Read the on-page case before reopening private evidence: what will this recipient understand and remember, what supports selecting the applicant, and which passages obscure the work or seem interchangeable? Do not invent an admission or hiring rubric. If related application answers are available, consider what the resume adds without requiring every document to use different stories.
+<!-- studio-reader:start -->
+Judge it as a résumé: a recruiter skims it in ten seconds, then someone in the field checks the technical detail. Flag the most relevant work not leading, a bullet with no result, scale or method, a missing technical detail the page shows the student could give, a skill the posting asks for that the work shows but the page doesn't name, weak or repeated verbs, and sentences that read like an essay or a story. Don't ask for motives, lessons, personality or explanations.
+
+Return only consequential findings; returning none is valid. A reader's question alone does not justify a caveat. In a résumé, treat underselling as a defect: keep results, scale and ownership, without apologetic framing. Preserve accepted phrasing that already works.
+<!-- studio-reader:end -->
+
+Review the complete substantive draft before typesetting. Read the on-page case before reopening private evidence: what will this recipient understand and remember, what supports selecting the applicant, and which passages obscure the work or seem interchangeable? Do not invent an admission or hiring rubric. If related application answers are available, consider what the resume adds without requiring every document to use different stories.
 
 Treat underselling as a defect: retain supported accomplishments, scale, ownership, and reasoning. Collaborative or AI-assisted work does not automatically require apologetic framing. Add a qualification only to correct an actual false or materially misleading implication, not merely because a reader can imagine an unanswered question.
 
@@ -45,7 +60,7 @@ Resolve concerns against the existing evidence and user corrections. Retrieve on
 
 For a substantial content rewrite, use two fresh independent readers with no inherited conversation (Codex: `fork_turns="none"`; Claude Code: two `Agent` calls with `subagent_type: "general-purpose"`, never `"fork"`, sent in the same message so they run in parallel): one assesses recipient understanding and memorability, the other assesses clarity, support, structure, and repetition. Give both the same draft, target context and constraints without private evidence, authoring history, or preferred conclusions. Ask for specific passages and consequential findings; resolve them by significance rather than votes. Reuse an existing independent review. Routine wording or layout changes need direct review only, not a new reader panel.
 
-Revise once, then use [humanizer](../humanizer/SKILL.md) at most once if needed. This pass owns content and claim checks; do not restart another review workflow for the same draft. Layout-only edits do not reopen settled content.
+Revise once. Do not run humanizer on a resume; it is for prose. This pass owns content and claim checks; do not restart another review workflow for the same draft. Layout-only edits do not reopen settled content.
 
 ## Typeset and compile
 

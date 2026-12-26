@@ -3,7 +3,7 @@ import { Link, matchPath, Navigate, Route, Routes, useLocation, useParams, type 
 import { api, type Section } from "./api";
 import Assistant, { assistantHref, RunReview } from "./Assistant";
 import { dismissReadyAssistantRun, useReadyAssistantRuns } from "./assistantStore";
-import { ErrorNote, preparationLabel } from "./kit";
+import { ErrorNote } from "./kit";
 import { syncPreparationsFromList, useTrackedPreparations } from "./preparationStore";
 import ApplicationPage from "./pages/ApplicationPage";
 import Applications from "./pages/Applications";
@@ -15,7 +15,6 @@ import PersonalDetails from "./pages/PersonalDetails";
 import Resumes from "./pages/Resumes";
 import Studio from "./pages/Studio";
 import WordingReview from "./pages/WordingReview";
-import WorkspaceView from "./pages/WorkspaceView";
 import { SectionVisible } from "./sectionVisibility";
 import SettingsPage from "./pages/SettingsPage";
 import Sidebar, { orderedItems } from "./shell/Sidebar";
@@ -29,7 +28,7 @@ import AssistantOverlay from "./shell/AssistantOverlay";
 // restores the browsing layout.
 const FOCUSED = /^\/(?:applications\/[^/]+|resumes\/[^/]+|review\/)/;
 
-const TOP_LEVEL_KEYS = ["home", "applications", "resumes", "opportunities", "workspace", "assistant"] as const;
+const TOP_LEVEL_KEYS = ["home", "applications", "resumes", "opportunities", "assistant"] as const;
 type TopKey = (typeof TOP_LEVEL_KEYS)[number];
 
 export default function App() {
@@ -81,13 +80,9 @@ export default function App() {
 
   const activePreps = trackedPreps.filter(
     (item) =>
-      item.summary.status === "running" ||
-      item.summary.status === "waiting_for_student" ||
-      item.summary.status === "paused" ||
-      item.summary.status === "failed" ||
-      item.summary.status === "interrupted",
+      item.summary.status === "running",
   );
-  const anyPrepRunning = trackedPreps.some((item) => item.summary.status === "running");
+  const anyPrepRunning = activePreps.length > 0;
 
   useEffect(() => {
     if (!anyPrepRunning) return;
@@ -164,8 +159,6 @@ export default function App() {
         ) : (
           <Opportunities />
         );
-      case "workspace":
-        return <WorkspaceView />;
       case "assistant":
         return <Assistant />;
     }
@@ -188,11 +181,7 @@ export default function App() {
                 to={`/applications/${item.application_id}`}
                 className="nav-ready-link"
               >
-                {item.summary.status === "running"
-                  ? `Preparing ${item.summary.progress.done}/${item.summary.progress.total}: ${item.title}`
-                  : item.summary.status === "waiting_for_student"
-                    ? `Needs input${item.summary.questions > 0 ? ` (${item.summary.questions})` : ""}: ${item.title}`
-                    : `${preparationLabel(item.summary.status)}: ${item.title}`}
+                Preparing {item.summary.progress.done}/{item.summary.progress.total}: {item.title}
               </Link>
             ))}
           </div>
@@ -248,7 +237,8 @@ export default function App() {
           <Route path="/applications/:applicationId/drafting" element={<DraftingRedirect />} />
           <Route path="/review/wording" element={<WordingReview />} />
           <Route path="/resumes/:versionId" element={<Studio />} />
-          <Route path="/workspace/personal-details" element={<PersonalDetails />} />
+          <Route path="/workspace" element={<Navigate to="/settings" replace />} />
+          <Route path="/workspace/personal-details" element={<Navigate to="/profile" replace />} />
           <Route path="/profile" element={<PersonalDetails />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/assistant/runs/:runId" element={<RunReview />} />
@@ -259,8 +249,8 @@ export default function App() {
           />
         </Routes>
       </main>
-      <StatusBar assistantOpen={assistantOpen} onAssistant={() => setAssistantOpen(!assistantOpen)} />
-      {assistantOpen && <AssistantOverlay onClose={() => setAssistantOpen(false)} />}
+      <StatusBar assistantOpen={assistantOpen} onAssistant={shown === "assistant" ? undefined : () => setAssistantOpen(!assistantOpen)} />
+      {assistantOpen && shown !== "assistant" && <AssistantOverlay onClose={() => setAssistantOpen(false)} />}
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
     </div>
   );

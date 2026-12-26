@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { api, type FullApplication, type PracticeNote } from "../api";
-import { getAppDraft, resetDraftStore } from "../draftStore";
+import { resetDraftStore } from "../draftStore";
 import ApplicationPage from "./ApplicationPage";
 
 beforeAll(() => {
@@ -57,6 +57,11 @@ const application: FullApplication = {
   suggested_action: "Choose a resume",
 };
 
+/** Opens one of the application's tabs once the page has loaded. */
+async function openTab(name: "Posting" | "Files" | "Details") {
+  fireEvent.click(await screen.findByRole("tab", { name }));
+}
+
 function setup(shown = application) {
   vi.spyOn(api, "application").mockResolvedValue(shown);
   vi.spyOn(api, "resumes").mockResolvedValue([]);
@@ -74,36 +79,32 @@ function setup(shown = application) {
 it("shows the status, deadline, notes, posting and a deleted resume", async () => {
   setup();
   expect(await screen.findByText(/posting on the board changed/)).toBeTruthy();
-  expect(screen.getByText(/2027-01-20/).textContent).toContain("2027-01-20");
-  expect(screen.getByText("verified on the board")).toBeTruthy();
+  expect(screen.getByText("Due Jan 20, 2027")).toBeTruthy();
   expect(screen.getByText("We build sensors.")).toBeTruthy();
   expect(screen.getAllByRole("alert").some((node) => node.textContent?.includes("was deleted"))).toBe(true);
 });
 
-it("saves a status change with its date", async () => {
+it("saves a status change with its date as soon as it is chosen", async () => {
   const { setStatus } = setup();
-  const select = (await screen.findAllByRole("combobox"))[0];
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Status" });
   fireEvent.change(select, { target: { value: "submitted" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save status" }));
   await waitFor(() => expect(setStatus).toHaveBeenCalled());
   expect(setStatus.mock.calls[0][1].status).toBe("submitted");
   expect(setStatus.mock.calls[0][1].on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-  expect((await screen.findAllByText("submitted")).some((node) => node.className.includes("badge"))).toBe(true);
+  await waitFor(() => expect(select.value).toBe("submitted"));
 });
 
-it("suggests a next action and records a submission with the chosen files", async () => {
+it("records something the student sent themselves, with the chosen files", async () => {
   setup();
-  expect(await screen.findByText("Choose a resume")).toBeTruthy();
-  expect(screen.getByText(/No copy saved/)).toBeTruthy();
+  await openTab("Files");
   const record = vi.spyOn(api, "recordSubmission").mockResolvedValue(application);
-  fireEvent.click(screen.getAllByRole("button", { name: "Record submission" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Record something I sent myself" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /essay\.md/ }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Record submission" }).at(-1)!);
+  fireEvent.click(screen.getByRole("button", { name: "Record submission" }));
   await waitFor(() => expect(record).toHaveBeenCalled());
   const body = record.mock.calls[0][1];
   expect(body.files).toEqual(["applications/example-lab/essay.md"]);
   expect(body.version_id).toBeUndefined(); // the linked resume was deleted
-  expect(screen.getByRole("link", { name: "Review" }).getAttribute("href")).toContain("/review?document=");
 });
 
 function recorded(submissionId: string, label: string) {
@@ -126,6 +127,7 @@ it("practices the chosen recorded résumé offline, reveals omissions and order,
     ],
   });
   setup({ ...application, submissions: [b, a] });
+  await openTab("Files");
   fireEvent.click(await screen.findByRole("button", { name: /Practice this résumé.*Recorded A/ }));
   const dialog = within(screen.getByRole("dialog", { name: "Practice this résumé" }));
   expect(dialog.getByText(/Submitted 2026-12-02.*sub_0123456789ab/)).toBeTruthy();
@@ -164,6 +166,7 @@ it("labels saved PDF lines and keeps private notes available for a scan", async 
     notes: [{ id: "note-1", revision: 1, kind: "gap", text: "Review the bench readings.", target: "whole", resolved: false }],
   });
   setup({ ...application, submissions: [pdf, scan] });
+  await openTab("Files");
   fireEvent.click(await screen.findByRole("button", { name: /Practice this résumé.*external.pdf/ }));
   const dialog = within(screen.getByRole("dialog"));
   expect(await dialog.findByText(/Corrected PDF lines are saved in plain text/)).toBeTruthy();
@@ -195,6 +198,7 @@ async function openPractice() {
   const sent = recorded("sub_0123456789ab", "Recorded A");
   vi.spyOn(api, "recallMaterial").mockResolvedValue({ kind: "outline", sections: [{ title: "Projects", entries: ["Test fixture"] }] });
   setup({ ...application, submissions: [sent] });
+  await openTab("Files");
   const button = await screen.findByRole("button", { name: /Practice this résumé.*Recorded A/ });
   fireEvent.click(button);
   return within(screen.getByRole("dialog"));
@@ -347,6 +351,7 @@ it.each([
     notes: [{ id: "note-1", revision: 1, kind: "original", text: "I built the test jig.", target: null, resolved: false }],
   });
   setup({ ...application, submissions: [{ ...recorded("sub_0123456789ab", "Lost"), resume: null, files, problems: [problem] }] });
+  await openTab("Files");
   fireEvent.click(await screen.findByRole("button", { name: /Review practice notes/ }));
   const dialog = within(screen.getByRole("dialog", { name: "Review practice notes" }));
   expect(await dialog.findByText("I built the test jig.")).toBeTruthy();
@@ -365,6 +370,7 @@ it("keeps the interrupted legacy copy visible without offering practice", async 
       problems: ["The record was interrupted."],
     }],
   });
+  await openTab("Files");
   expect(await screen.findByText("The record was interrupted.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "resume.pdf" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Practice this résumé|Review practice notes/ })).toBeNull();
@@ -422,6 +428,7 @@ it("uses the existing connection setup when disconnected without asking for mode
 
 it("copies debug context Markdown to the clipboard with explicit status feedback", async () => {
   setup();
+  await openTab("Details");
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const report = vi.spyOn(api, "applicationDiagnosticsReport").mockResolvedValue({
@@ -434,7 +441,7 @@ it("copies debug context Markdown to the clipboard with explicit status feedback
   fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
   await waitFor(() => expect(report).toHaveBeenCalledWith(application.application_id));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("# Application Debug Context")));
-  expect(await screen.findByText("Copied debug context to clipboard (3 event(s)).")).toBeTruthy();
+  expect(await screen.findByText("Copied debug context to clipboard (3 events).")).toBeTruthy();
 });
 
 it("preserves an unsaved next action when status is saved and updated_at changes", async () => {
@@ -453,20 +460,16 @@ it("preserves an unsaved next action when status is saved and updated_at changes
     </MemoryRouter>,
   );
 
-  const nextActionInput = (await screen.findByRole("textbox", { name: "Your own next action" })) as HTMLInputElement;
-  const nextDateInput = screen.getByLabelText("By (optional)") as HTMLInputElement;
+  await openTab("Details");
+  const nextActionInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Next step" });
   fireEvent.change(nextActionInput, { target: { value: "Email Dr. Smith" } });
-  fireEvent.change(nextDateInput, { target: { value: "2027-01-25" } });
+  fireEvent.change(screen.getByLabelText("By (optional)"), { target: { value: "2027-01-25" } });
 
-  const statusSelect = screen.getAllByRole("combobox")[0];
-  fireEvent.change(statusSelect, { target: { value: "submitted" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save status" }));
-
-  await waitFor(() =>
-    expect(screen.getAllByText("submitted").some((node) => node.className.includes("badge"))).toBe(true),
-  );
-  expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("Email Dr. Smith");
-  expect((screen.getByLabelText("By (optional)") as HTMLInputElement).value).toBe("2027-01-25");
+  const status = screen.getByRole<HTMLSelectElement>("combobox", { name: "Status" });
+  fireEvent.change(status, { target: { value: "submitted" } });
+  await waitFor(() => expect(status.value).toBe("submitted"));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Next step" }).value).toBe("Email Dr. Smith");
+  expect(screen.getByLabelText<HTMLInputElement>("By (optional)").value).toBe("2027-01-25");
 });
 
 it("scopes next action drafts by application across route changes and preserves newer edits or failed saves", async () => {
@@ -500,23 +503,26 @@ it("scopes next action drafts by application across route changes and preserves 
     </MemoryRouter>,
   );
 
-  const inputA = (await screen.findByRole("textbox", { name: "Your own next action" })) as HTMLInputElement;
+  await openTab("Details");
+  const inputA = screen.getByRole<HTMLInputElement>("textbox", { name: "Next step" });
   fireEvent.change(inputA, { target: { value: "Follow up v1" } });
 
   // Leave app_a for app_b: app_b must not see app_a's draft.
   fireEvent.click(screen.getByRole("link", { name: "Go to B" }));
   await screen.findByRole("heading", { name: /Beta Lab/ });
-  expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("");
+  await openTab("Details");
+  expect((screen.getByRole("textbox", { name: "Next step" }) as HTMLInputElement).value).toBe("");
 
   // Return to app_a: draft is preserved.
   fireEvent.click(screen.getByRole("link", { name: "Go to A" }));
   await screen.findByRole("heading", { name: /Alpha Lab/ });
-  expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("Follow up v1");
+  await openTab("Details");
+  expect((screen.getByRole("textbox", { name: "Next step" }) as HTMLInputElement).value).toBe("Follow up v1");
 
   // Save while typing a second edit; deferred resolution must preserve the newer edit.
-  fireEvent.click(screen.getByRole("button", { name: "Save next action" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save next step" }));
   expect(setDetails).toHaveBeenCalledTimes(1);
-  fireEvent.change(screen.getByRole("textbox", { name: "Your own next action" }), {
+  fireEvent.change(screen.getByRole("textbox", { name: "Next step" }), {
     target: { value: "Follow up v2" },
   });
   await act(async () => {
@@ -526,116 +532,35 @@ it("scopes next action drafts by application across route changes and preserves 
       updated_at: "2026-12-06T00:00:00Z",
     });
   });
-  expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("Follow up v2");
+  expect((screen.getByRole("textbox", { name: "Next step" }) as HTMLInputElement).value).toBe("Follow up v2");
 
   // Failed save preserves the text for retry.
   rejectNext = true;
-  fireEvent.click(screen.getByRole("button", { name: "Save next action" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save next step" }));
   expect(await screen.findByText("Save next action failed.")).toBeTruthy();
-  expect((screen.getByRole("textbox", { name: "Your own next action" }) as HTMLInputElement).value).toBe("Follow up v2");
+  expect((screen.getByRole("textbox", { name: "Next step" }) as HTMLInputElement).value).toBe("Follow up v2");
 });
 
-it("chooses Prepare, Continue, or Review as the primary action and remembers the last step", async () => {
-  const fresh: FullApplication = {
-    ...application,
-    opportunity: { id: "opp_1", title: "Example Lab", organization: "Acme Labs", link: "https://acme.example" },
-    resume: null,
-    files: [],
-    submissions: [],
-    requests: [],
-  };
-  const withProgress: FullApplication = {
-    ...fresh,
-    resume: { version_id: "ver_2", label: "Hardware · v2", deleted: false },
-  };
-  const submittedApp: FullApplication = {
-    ...withProgress,
-    status: "submitted",
-  };
-
-  const getApp = vi.spyOn(api, "application").mockResolvedValueOnce(fresh);
-  vi.spyOn(api, "resumes").mockResolvedValue([]);
-
-  render(
-    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
-      <Routes>
-        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
-      </Routes>
-    </MemoryRouter>,
-  );
-
-  // Fresh open application shows company, role, and Prepare primary action.
-  const prepare = await screen.findByRole("link", { name: "Prepare" });
-  expect(screen.getByText(/Acme Labs/)).toBeTruthy();
-  expect(prepare.getAttribute("href")).toBe("/applications/app_0123456789abcdef#prepare");
-
-  // Clicking Prepare stays on the application page, which already holds the drafting part, and
-  // remembers the last step.
-  fireEvent.click(prepare);
-  const drafting = screen.getByRole("heading", { name: "Review and confirm" });
-  await waitFor(() => expect(document.activeElement).toBe(drafting));
-  expect(screen.getByRole("heading", { name: "Example Lab" })).toBeTruthy();
-
-  cleanup();
-  getApp.mockResolvedValueOnce(withProgress);
-  vi.spyOn(api, "resumes").mockResolvedValue([]);
-  render(
-    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
-      <Routes>
-        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
-      </Routes>
-    </MemoryRouter>,
-  );
-
-  const cont = await screen.findByRole("link", { name: "Continue" });
-  expect(cont.getAttribute("href")).toBe("/applications/app_0123456789abcdef#prepare");
-  expect(screen.getByText(/Last step: Prepare/)).toBeTruthy();
-
-  cleanup();
-  getApp.mockResolvedValueOnce(submittedApp);
-  vi.spyOn(api, "resumes").mockResolvedValue([]);
-  render(
-    <MemoryRouter initialEntries={["/applications/app_0123456789abcdef"]}>
-      <Routes>
-        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
-      </Routes>
-    </MemoryRouter>,
-  );
-
-  expect(await screen.findByRole("link", { name: "Review" })).toBeTruthy();
-});
-
-it("collapses View posting and hides history, linking, diagnostics and management under More", async () => {
+it("keeps the posting, files and details in tabs of their own", async () => {
   setup({
     ...application,
     opportunity_id: "opp_1",
     opportunity: { id: "opp_1", title: "Sensor Role", organization: "Acme Labs", link: "https://acme.example" },
   });
-
   await screen.findByRole("heading", { name: "Example Lab" });
+  expect(screen.getByText(/Acme Labs/)).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Apply" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Paste the full posting" })).toBeNull();
 
-  // View posting starts collapsed and opens on click.
-  const postingSummary = screen.getByText(/View posting/);
-  const postingDetails = postingSummary.closest("details") as HTMLDetailsElement;
-  expect(postingDetails.open).toBe(false);
-  fireEvent.click(postingSummary);
-  expect(postingDetails.open).toBe(true);
-  expect(within(postingDetails).getByText("We build sensors.")).toBeTruthy();
-  expect(within(postingDetails).getByRole("button", { name: "Paste the full posting" })).toBeTruthy();
-
-  // More starts collapsed and contains history, diagnostics, requests, linking, and management.
-  const moreSummary = screen.getByText("More");
-  const moreDetails = moreSummary.closest("details") as HTMLDetailsElement;
-  expect(moreDetails.open).toBe(false);
-  fireEvent.click(moreSummary);
-  expect(moreDetails.open).toBe(true);
-  expect(within(moreDetails).getByRole("heading", { name: "Status history" })).toBeTruthy();
-  expect(within(moreDetails).getByRole("button", { name: "Copy debug context" })).toBeTruthy();
-  expect(within(moreDetails).getByRole("heading", { name: "Agent requests" })).toBeTruthy();
-  expect(within(moreDetails).getByRole("textbox", { name: /Linked opportunity/ })).toBeTruthy();
-  expect(within(moreDetails).getByRole("button", { name: "Archive" })).toBeTruthy();
-  expect(within(moreDetails).getByRole("button", { name: "Open folder" })).toBeTruthy();
-  expect(within(moreDetails).getByText("Forget Completely")).toBeTruthy();
+  await openTab("Posting");
+  expect(screen.getByRole("button", { name: "Paste the full posting" })).toBeTruthy();
+  await openTab("Details");
+  expect(screen.getByRole("heading", { name: "History" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Sensor Role" })).toBeTruthy();
+  for (const name of ["Unlink", "Archive", "Open folder", "Copy debug context"]) {
+    expect(screen.getByRole("button", { name })).toBeTruthy();
+  }
+  expect(screen.getByText("Delete this application")).toBeTruthy();
 });
 
 // ---------- the drafting part, on this page ----------
@@ -689,68 +614,63 @@ const scanned = (answer: string) => ({
 });
 const empty = { saved_url: FORM_URL, hash: null, confirmed: false, package: null, selectable_files: [] };
 
-it("holds the drafting part: Prepare reads the form here, folds what is complete and opens what needs the student", async () => {
+it("opens what needs the student and folds the rest, without leaving the page", async () => {
   const fetcher = renderApplication(
-    { ...application, link: FORM_URL, resume: null, files: [], submissions: [], requests: [], suggested_action: "Record submission" },
+    { ...application, link: FORM_URL, resume: null, files: [], submissions: [], requests: [] },
     (path, init) => {
       if (path.endsWith("/drafting/scan") && init?.method === "POST") return scanned("");
       if (path.endsWith("/drafting")) return empty;
       return undefined;
     },
   );
-  const prepare = await screen.findByRole("link", { name: "Prepare" });
-  // Before anything is read, the form part is open and the answers aren't there.
-  expect(screen.getByRole("heading", { name: "Review and confirm" })).toBeTruthy();
-  await screen.findByRole("button", { name: "Scan this URL" });
-  expect(screen.queryByRole("heading", { name: "Review answers" })).toBeNull();
-
-  fireEvent.click(prepare);
+  fireEvent.click(await screen.findByText("Do a step by hand"));
+  fireEvent.click(screen.getByText("Application form"));
+  const read = screen.getByRole<HTMLButtonElement>("button", { name: "Read the form" });
+  await waitFor(() => expect(read.disabled).toBe(false));
+  fireEvent.click(read);
   const answer = await screen.findByRole("textbox", { name: /Why this role\?/ });
   const scans = fetcher.mock.calls.filter(([path]) => String(path).endsWith("/drafting/scan"));
-  expect(scans).toHaveLength(1);
   expect(JSON.parse(String(scans[0][1]!.body))).toEqual({ url: FORM_URL });
-
-  // Still the application page; nothing navigated away.
-  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#prepare`);
   expect(screen.queryByText("Somewhere else")).toBeNull();
-  // The scanned form is complete, so it is folded; the unanswered question is open and called out.
   const part = (name: string) => screen.getByRole("heading", { name }).closest("details") as HTMLDetailsElement;
-  expect(part("Form link").open).toBe(false);
-  expect(part("Review answers").open).toBe(true);
-  expect(within(screen.getByRole("region", { name: "Blockers" })).getByText(/Answer "Why this role\?"/)).toBeTruthy();
-  expect(part("Confirm package").open).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(true);
+  expect(part("Answers").open).toBe(true);
+  expect(part("Check and send").open).toBe(true);
+  expect(part("Files to send").open).toBe(false);
+  expect(screen.getByRole("group", { name: "Before you can confirm" }).textContent).toContain("1 question above needs");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm/ }).disabled).toBe(true);
 
-  // Typing and saving happen in place.
+  // Typing happens in place; saving follows by itself, or at once with the button.
   fireEvent.change(answer, { target: { value: "I like sensors." } });
   expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this role\?/ }).value).toBe("I like sensors.");
-  expect(screen.getByRole("button", { name: "Save package" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
 });
 
 it("folds the answers once nothing is left to answer", async () => {
   renderApplication({ ...application, link: FORM_URL }, (path) =>
     path.endsWith("/drafting") ? scanned("Because I like sensors.") : undefined,
   );
-  const answers = (await screen.findByRole("heading", { name: "Review answers" })).closest("details") as HTMLDetailsElement;
+  const answers = (await screen.findByRole("heading", { name: "Answers" })).closest("details") as HTMLDetailsElement;
   expect(answers.open).toBe(false);
-  expect(screen.queryByRole("region", { name: "Blockers" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Before you can confirm" })).toBeNull();
   fireEvent.click(answers.querySelector("summary")!);
   expect(answers.open).toBe(true);
 });
 
-it("takes the suggested action to its part of the page instead of leaving it", async () => {
-  renderApplication({ ...application, suggested_action: "Paste the full posting" });
-  const go = await screen.findByRole("link", { name: "Go to: Paste the full posting" });
-  expect(go.getAttribute("href")).toBe(`/applications/${APP}#posting`);
-  const posting = screen.getByText(/View posting/).closest("details") as HTMLDetailsElement;
-  expect(posting.open).toBe(false);
-  fireEvent.click(go);
-  await waitFor(() => expect(posting.open).toBe(true));
-  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#posting`);
-  expect(screen.queryByText("Somewhere else")).toBeNull();
+it("opens the tab a link names", async () => {
+  vi.spyOn(api, "application").mockResolvedValue(application);
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  render(
+    <MemoryRouter initialEntries={[`/applications/${APP}#posting`]}>
+      <Routes>
+        <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(screen.getByRole("tab", { name: "Posting" }).getAttribute("aria-selected")).toBe("true"));
+  expect(screen.getByRole("button", { name: "Paste the full posting" })).toBeTruthy();
 });
 
-it("reviews the agent's wording in a part of this page", async () => {
+it("reviews suggested wording in a part of this page", async () => {
   const request = {
     request_id: "req_1", artifact_type: "resume", created_at: "2026-12-02T00:00:00Z", response_status: "drafted",
     path: "requests/req_1", target: { kind: "studio-section", version_id: "ver_1" }, response_errors: [], artifacts: [],
@@ -767,18 +687,12 @@ it("reviews the agent's wording in a part of this page", async () => {
     }],
   };
   renderApplication(
-    { ...application, requests: [request], suggested_action: "Review agent wording" } as unknown as FullApplication,
+    { ...application, requests: [request], suggested_action: "Review the suggested wording" } as unknown as FullApplication,
     (path) => (path.startsWith("/api/studio/review") ? review : undefined),
   );
-  const primary = (await screen.findAllByRole("link", { name: "Review" })).find((link) =>
-    link.getAttribute("href")?.includes("wording="),
-  )!;
-  expect(primary.getAttribute("href")).toContain(`/applications/${APP}?wording=`);
-  expect(primary.getAttribute("href")).toMatch(/#wording$/);
+  fireEvent.click(await screen.findByText("Suggested résumé wording"));
   expect(await screen.findByText("Built a rig")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Use" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("link", { name: "Go to: Review agent wording" }));
-  expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(`/applications/${APP}#wording`);
   expect(screen.queryByText("Somewhere else")).toBeNull();
 });
 
@@ -788,7 +702,7 @@ it("keeps the answers open while the last required one is typed", async () => {
   const answers = answer.closest("details") as HTMLDetailsElement;
   expect(answers.open).toBe(true);
   fireEvent.change(answer, { target: { value: "I" } });
-  expect(screen.queryByRole("region", { name: "Blockers" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Before you can confirm" })).toBeNull();
   expect(answers.open).toBe(true);
 });
 
@@ -796,46 +710,36 @@ it("opens the folded answers when the saved package stopped being valid", async 
   renderApplication({ ...application, link: FORM_URL }, (path) =>
     path.endsWith("/drafting") ? { ...scanned("Because I like sensors."), valid: false } : undefined,
   );
-  const answers = (await screen.findByRole("heading", { name: "Review answers" })).closest("details") as HTMLDetailsElement;
+  const answers = (await screen.findByRole("heading", { name: "Answers" })).closest("details") as HTMLDetailsElement;
   expect(answers.open).toBe(true);
-  expect(within(answers).getByText(/The saved link or personal details changed/)).toBeTruthy();
+  expect(within(answers).getByText(/your details changed since/)).toBeTruthy();
 });
 
 it("goes to a linked part once, and not again when the application is read again", async () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
   try {
-    renderApplication({ ...application, suggested_action: "Paste the full posting" });
-    fireEvent.click(await screen.findByRole("link", { name: "Go to: Paste the full posting" }));
-    expect(scroll).toHaveBeenCalledTimes(1);
+    vi.spyOn(api, "application").mockResolvedValue(application);
+    vi.spyOn(api, "resumes").mockResolvedValue([]);
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP}#details`]}>
+        <Routes>
+          <Route path="/applications/:applicationId" element={<ApplicationPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const text = await screen.findByRole("textbox", { name: "Next step" });
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
     vi.spyOn(api, "setDetails").mockResolvedValue({ ...application, title: "Example Lab 2" });
-    const text = screen.getByRole("textbox", { name: "Your own next action" });
     fireEvent.change(text, { target: { value: "Follow up" } });
     text.focus();
-    fireEvent.click(screen.getByRole("button", { name: "Save next action" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save next step" }));
     expect(await screen.findByRole("heading", { name: "Example Lab 2" })).toBeTruthy();
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(text);
   } finally {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
-});
-
-it("does not record a last step by only being opened, or scan another application's form", async () => {
-  const fetcher = renderApplication({ ...application, link: FORM_URL, resume: null, files: [], submissions: [] }, (path) =>
-    path.endsWith("/drafting") ? empty : undefined,
-  );
-  await screen.findByRole("button", { name: "Scan this URL" });
-  expect(getAppDraft(APP).lastStep).toBeUndefined();
-  const scans = () => fetcher.mock.calls.filter(([path]) => String(path).endsWith("/drafting/scan"));
-  fireEvent.click(screen.getByRole("link", { name: "Prepare" }));
-  await waitFor(() => expect(scans()).toHaveLength(1));
-  vi.mocked(api.application).mockResolvedValue({ ...application, application_id: "app_2", title: "Second", link: FORM_URL });
-  fireEvent.click(screen.getByRole("link", { name: "To app_2" }));
-  await screen.findByRole("heading", { name: "Second" });
-  await screen.findByRole("button", { name: "Scan this URL" });
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Scan this URL" }).disabled).toBe(false));
-  expect(scans()).toHaveLength(1);
 });
 
 it("reads the package again after a wording choice, so an outdated attached résumé blocks confirming", async () => {
@@ -863,17 +767,18 @@ it("reads the package again after a wording choice, so an outdated attached rés
       return undefined;
     },
   );
-  const confirm = await screen.findByRole<HTMLButtonElement>("button", { name: "Confirm this package" });
+  const confirm = await screen.findByRole<HTMLButtonElement>("button", { name: /^Confirm/ });
   expect(confirm.disabled).toBe(false);
   expect(await screen.findByText("1 to review")).toBeTruthy();
   vi.spyOn(api, "chooseWording").mockImplementation(async () => {
     stale = true;
     return { ...review, rows: [{ ...row, decision: { choice: "use" } }] } as never;
   });
+  fireEvent.click(screen.getByText("Suggested résumé wording"));
   fireEvent.click(screen.getByRole("button", { name: "Use" }));
   await waitFor(() => expect(confirm.disabled).toBe(true));
   expect(screen.getByText("All reviewed")).toBeTruthy();
-  expect(screen.getByRole("region", { name: "Blockers" }).textContent).toContain("no longer matches");
+  expect(screen.getByRole("group", { name: "Before you can confirm" }).textContent).toContain("no longer matches");
 });
 
 it("settles a preparation question answered in the package, listing it once", async () => {
@@ -896,77 +801,11 @@ it("settles a preparation question answered in the package, listing it once", as
     if (path.endsWith("/preparation")) return { job: job(), auto_prepare: false, ai_connected: true };
     return undefined;
   });
-  const blockers = await screen.findByRole("region", { name: "Blockers" });
-  await screen.findByRole("region", { name: "Questions needing your input" });
-  await waitFor(() => expect(within(blockers).getByText(/preparation is waiting/)).toBeTruthy());
-  expect(within(blockers).getAllByRole("listitem")).toHaveLength(1);
-  const answers = screen.getByRole("heading", { name: "Review answers" }).closest("details") as HTMLDetailsElement;
+  const blockers = await screen.findByRole("group", { name: "Before you can confirm" });
+  expect(blockers.textContent).toContain("1 question above needs your answer first.");
+  const answers = screen.getByRole("heading", { name: "Answers" }).closest("details") as HTMLDetailsElement;
   fireEvent.change(within(answers).getByRole("textbox"), { target: { value: "Sensors." } });
-  fireEvent.click(screen.getByRole("button", { name: "Save package" }));
-  await waitFor(() => expect(screen.queryByRole("textbox", { name: /Only you know/ })).toBeNull());
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm this package" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm/ }).disabled).toBe(false));
   expect(screen.queryByRole("button", { name: "Submit answer" })).toBeNull();
-});
-
-// ---------- 5.6: the overview shows only what needs action ----------
-
-const twoQuestions = {
-  ...scanned(""),
-  package: {
-    ...scanned("").package,
-    answers: { why: "", city: "Los Angeles" },
-    fields: [
-      { ...field, id: "why", label: "Why this role?" },
-      { ...field, id: "city", label: "City", kind: "text", required: false },
-    ],
-  },
-};
-const issue = (key: string, field: string | null = null) => ({ key, severity: "blocking", message: "", action: "", field, file: null });
-
-it("keeps the overview to action items and folds history, files, posting and details behind section links", async () => {
-  renderApplication({ ...application, link: FORM_URL, resume: null, next_action: null }, (path) => {
-    if (path.endsWith("/drafting/readiness")) return { state: "needs_input", issues: [issue("field:why", "why")] };
-    if (path.endsWith("/drafting")) return twoQuestions;
-    return undefined;
-  });
-  // The overview: the next step, the open questions, the résumé status. Nothing else.
-  const facts = await screen.findByRole("list", { name: "Needs action" });
-  const open = await within(facts).findByRole("link", { name: "1 open question" });
-  expect(open.getAttribute("href")).toBe(`/applications/${APP}#answers`);
-  expect(within(facts).getByRole("link", { name: "Résumé: none linked" }).getAttribute("href")).toBe(`/applications/${APP}#resume`);
-  const overview = document.getElementById("overview")!;
-  expect(overview.textContent).not.toMatch(/file|submission/i);
-  expect(within(overview).queryByRole("link", { name: "Confirm" })).toBeNull();
-
-  // The rest is folded, and nothing is gone.
-  const folded = (id: string) => document.getElementById(id) as HTMLDetailsElement;
-  await screen.findByRole("heading", { name: "Review answers" });
-  expect(folded("files").open).toBe(false);
-  expect(within(folded("files")).getByText("essay.md")).toBeTruthy();
-  expect(folded("submissions").open).toBe(false);
-  expect(within(folded("submissions")).getByText(/2026-12-02/)).toBeTruthy();
-  expect(folded("posting").open).toBe(false);
-  expect((screen.getByText(/1 completed answer/).closest("details") as HTMLDetailsElement).open).toBe(false);
-  expect((screen.getByText("Package details").closest("details") as HTMLDetailsElement).open).toBe(false);
-  // The open question itself stays open where it is answered.
-  expect(folded("answers").open).toBe(true);
-
-  // Each is one click away from its section link.
-  const nav = screen.getByRole("navigation", { name: "Application sections" });
-  for (const [label, id] of [["Files", "files"], ["Submissions", "submissions"], ["Posting", "posting"]]) {
-    fireEvent.click(within(nav).getByRole("link", { name: label }));
-    await waitFor(() => expect(folded(id).open).toBe(true));
-  }
-});
-
-it("offers Confirm in the overview once nothing blocks the package", async () => {
-  renderApplication({ ...application, link: FORM_URL, resume: null, next_action: null }, (path) => {
-    if (path.endsWith("/drafting/readiness")) return { state: "ready", issues: [{ ...issue("confirm"), severity: "info" }] };
-    if (path.endsWith("/drafting")) return scanned("Because I like sensors.");
-    return undefined;
-  });
-  await screen.findByRole("list", { name: "Needs action" });
-  const confirm = await within(document.getElementById("overview")!).findByRole("link", { name: "Confirm" });
-  expect(confirm.getAttribute("href")).toBe(`/applications/${APP}#confirm`);
-  expect(screen.getByRole("link", { name: "No open questions" })).toBeTruthy();
 });

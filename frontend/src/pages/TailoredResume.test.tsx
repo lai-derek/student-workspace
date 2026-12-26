@@ -38,12 +38,12 @@ it("tolerates missing highlights and warnings on existing proposals", async () =
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText("Starting point General · Pinned")).toBeTruthy();
+  expect(await screen.findByText(/Started from General · Pinned/)).toBeTruthy();
   expect(screen.getByText("Confirm whether the lab archive is public.")).toBeTruthy();
   expect(screen.getByText("Clarify scope.")).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Key changes" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Advisory warnings" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save structure as a new version" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save as a new version" }).disabled).toBe(false);
 });
 
 it("allows preview inspection when blocking errors exist, while disabling save", async () => {
@@ -80,12 +80,12 @@ it("allows preview inspection when blocking errors exist, while disabling save",
 
   expect(await screen.findByText("The résumé must fit on one page.")).toBeTruthy();
   expect(screen.getByText("Blocked")).toBeTruthy();
-  expect(screen.getByText("Warnings")).toBeTruthy();
+  expect(screen.getByText(/^Review comments/)).toBeTruthy();
   expect(screen.queryByText(/save still allowed/i)).toBeNull();
   expect(screen.getByText("Excess whitespace below skills.")).toBeTruthy();
   expect(screen.getByText("Moved Lecture Archive ahead of coursework.")).toBeTruthy();
 
-  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save structure as a new version" });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save as a new version" });
   expect(save.disabled).toBe(true);
   fireEvent.click(save);
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/save"))).toBe(false);
@@ -160,13 +160,13 @@ it("allows saving with advisory warnings only and preserves wording review links
     </MemoryRouter>,
   );
 
-  fireEvent.change(await screen.findByRole("combobox", { name: "Pinned starting point" }), { target: { value: "ver_1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Build résumé proposal" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Start from" }), { target: { value: "ver_1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Tailor with AI" }));
 
   expect(await screen.findByText("Highlighted 5.1% WER comparison on noisy classroom audio.")).toBeTruthy();
-  expect(screen.getByText("Warnings (save still allowed)")).toBeTruthy();
+  expect(screen.getByText("Review comments (1)")).toBeTruthy();
   expect(screen.getByText("Weak overlap on container orchestration.")).toBeTruthy();
-  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save structure as a new version" });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save as a new version" });
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
 
@@ -212,7 +212,7 @@ it("keeps save disabled without a binding and handles empty wording reviews", as
     </MemoryRouter>,
   );
 
-  const save = await screen.findByRole<HTMLButtonElement>("button", { name: "Save structure as a new version" });
+  const save = await screen.findByRole<HTMLButtonElement>("button", { name: "Save as a new version" });
   expect(save.disabled).toBe(true);
 });
 
@@ -242,7 +242,7 @@ it("notes when a saved tailored version has no pending wording reviews", async (
   );
 
   expect((await screen.findByRole("link", { name: "Open the new version" })).getAttribute("href")).toBe("/resumes/ver_3");
-  expect(screen.getByText("No wording reviews were created.")).toBeTruthy();
+  expect(screen.queryByText("Wording reviews")).toBeNull();
 });
 
 it("keeps review links available on return without claiming every link is still pending", async () => {
@@ -309,10 +309,10 @@ it("reports save failures without notifying the parent", async () => {
     </MemoryRouter>,
   );
 
-  fireEvent.click(await screen.findByRole("button", { name: "Save structure as a new version" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save as a new version" }));
   expect((await screen.findByRole("alert")).textContent).toContain("The résumé proposal changed.");
   expect(onSaved).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Save structure as a new version" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save as a new version" })).toBeTruthy();
 });
 
 it("sends a student with no pinned starting point to pick one, then back to this application", async () => {
@@ -322,7 +322,7 @@ it("sends a student with no pinned starting point to pick one, then back to this
       <TailoredResume applicationId="example" endpoint={ENDPOINT} model="gpt-5" />
     </MemoryRouter>,
   );
-  const link = await screen.findByRole("link", { name: "Resumes" });
+  const link = await screen.findByRole("link", { name: "Choose a résumé" });
   expect(link.getAttribute("href")).toBe("/resumes?pick=example");
 });
 

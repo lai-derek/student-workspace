@@ -1,6 +1,6 @@
 ---
 name: synthesize-application-content
-description: Draft or revise applications, profiles, and targeted outreach, including individual fields, short answers, bios, essays, cover letters, interview responses, and resume wording. Use for applicant-facing text, not opportunity-board review.
+description: Draft or revise applications, profiles, and targeted outreach, including individual fields, short answers, bios, essays, cover letters, and interview responses. Use for applicant-facing text, not opportunity-board review.
 ---
 
 # Synthesize Application Content
@@ -14,7 +14,7 @@ On the first substantive pass, read only the relevant reference; reuse it while 
 - [Cover letters, outreach, and interviews](references/cover-letter-and-interview.md)
 - [Video scripts](references/video-script.md)
 
-For a complete typeset resume, use `build-targeted-resume` unless another format is requested. For a complete cover letter, use [build-targeted-cover-letter](../build-targeted-cover-letter/SKILL.md) for packet coordination and destination-appropriate delivery. When that skill has already called this one, provide drafting and reuse the existing substantive review without routing back recursively.
+For a resume or its bullets, use `build-targeted-resume`: a resume follows standard resume form, not the voice guidance here. For a complete cover letter, use [build-targeted-cover-letter](../build-targeted-cover-letter/SKILL.md) for packet coordination and destination-appropriate delivery. When that skill has already called this one, provide drafting and reuse the existing substantive review without routing back recursively.
 
 ## Establish the packet
 
@@ -36,13 +36,11 @@ Describe AI collaboration positively and accurately through supported contributi
 
 ## Draft for the reader
 
-<!-- studio-author:start -->
 Identify what the posting and target audience would value most and choose the strongest supported angle on each experience. Let the posting drive the emphasis—including mixed or hybrid roles—rather than forcing content into fixed job categories, weights, or templates.
 
 Aim for punchy, specific, memorable writing: a reader skimming the first few lines should immediately grasp the strongest relevant accomplishment, while a technical reader looking closer finds real substance. Leave methodology and interview-style explanations off the page unless they directly strengthen the case.
 
 Tailor supporting sections—such as coursework, honors, technology lines, activities, and grouped skills—alongside bullets so the whole document reinforces the same target angle. Preserve accepted phrasing, student corrections, and accurate collaborative ownership without apologetic hedging or invented facts.
-<!-- studio-author:end -->
 
 A good default baseline is direct and confident: a clear claim, substantial evidence, concise interpretation, and personality connected to the point. Name supported accomplishments and ownership without apologetic hedging. Confidence comes from actions, results, and judgment, not inflated adjectives. A selection answer may lead with achievement; mentoring may lead with background or a concrete question.
 

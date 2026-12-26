@@ -45,31 +45,30 @@ To launch the desktop app, open **Student Workspace** from the Start menu.
 It opens your last workspace. **Workspace → Open workspace…** switches to
 another.
 
-- **Opportunities:** internships, research positions, programs and events, with AI picks in **Consider first**.
-  Use **Collect now** for fresh leads, **Add a posting** for one you found, and **Start application** to begin applying.
-- **Applications:** each application's status, deadline, posting, resume,
-  drafts and a copy of what you sent.
+- **Opportunities:** internships, research positions, programs and events. **Find** answers a plain request,
+  **For you** has new roles that fit you, and **All roles** has everything collected. Press **Start application** on any of them.
+- **Applications:** each application's status, deadline, posting, résumé,
+  answers and a copy of what you sent, as a list or a board.
   Open [Interview Prep](packages/student-workspace/docs/applications.md#interview-prep)
   from a submission to practice with its saved résumé.
-- **Resumes:** start a resume from scratch, from a LaTeX file or
-  from a copy, edit it in the preview and download a PDF. **Pin as a starting
-  point** marks the versions the AI tailors from.
-- **Assistant:** connect AI to set up your opportunity profile, refresh recommendations, read a posting,
-  suggest resume wording or review a document.
-- **Workspace:** your personal details for applications, a check that
-  everything is in order, and settings for daily collection and outside AI
-  agents.
+- **Résumés:** import the résumé you have or start a new one, edit it beside the
+  preview and download a PDF. **Use as a starting point for AI** marks the versions the
+  AI tailors from.
+- **Assistant:** a chat that knows your workspace and can use the app for you. Ask a question, or ask it to
+  find roles, edit a résumé, update an application or save a detail.
+- **Profile and Settings:** the details that fill in forms for you, your AI
+  connection, web search and the daily check for new roles.
 
 ### Apply with AI
 
 1. In **Assistant**, select **Sign in with ChatGPT** or enter an OpenAI API key.
-2. On an application's page, select **Prepare application**. Scan the
-   application form at the application's saved link, tailor your resume from a
-   pinned starting point and draft the answers.
-3. Read and edit the answers, since the AI can be wrong, then confirm them.
-4. Select **Open and fill form**. The app fills the form in its own browser
+2. Press **Start application** on a role, or paste its link in **Applications**. The app
+   reads the posting and the form, tailors your résumé, fills in what Profile already
+   knows and drafts the other answers.
+3. Answer what's left, read the rest, since the AI can be wrong, then confirm it.
+4. Select **Open and fill in the form**. The app fills the form in its own browser
    window and checks every field against what you confirmed.
-5. On Greenhouse job forms, select **Submit confirmed package**. On other sites,
+5. On Greenhouse job forms, select **Submit application**. On other sites,
    click Submit yourself, then confirm in the app that the site accepted it.
 
 You sign in to sites, solve CAPTCHAs and check agreement boxes yourself. The app
@@ -79,11 +78,10 @@ copy sheet and you submit on your own.
 
 ### Find roles and companies
 
-In **Opportunities**, choose **Find roles and companies** and describe what you want,
-such as hands-on summer engineering work near Los Angeles at smaller companies. Edit the
-filters, then search what's already collected, or also the web with your own Exa key.
-Each result cites its source and date, one thing that matches and what's unknown, and
-says why an opening counts as open, closed, not found or unknown. **Skills in these
+In **Opportunities → Find**, describe what you want, such as hands-on summer engineering
+work near Los Angeles at smaller companies. The AI searches what's collected, and the web if
+you add an Exa key in **Settings**, checks when the best ones were posted and whether they're
+still open, and says why each fits. Ask a follow-up to change the picks. **Skills in these
 results** shows the skills that recur in those roles, with how many roles each comes
 from; **Track skill** keeps one in your private **Skills to explore** list. Finds from
 Google, Handshake, Wellfound or Work at a Startup can be added to the same list by hand.
@@ -91,7 +89,7 @@ See [Finding roles and companies](packages/opportunity-discovery/docs/FINDING.md
 
 ### Show your project's evidence
 
-In **Resumes**, open a project entry's **GitHub evidence**, name its public repository
+In **Résumés**, open a project entry's **GitHub evidence**, name its public repository
 and choose a few Markdown files, such as the README or benchmarks. The app pins them to
 a commit, lists each stated result with its line, and marks whether it was measured,
 simulated, a target or an experiment. Approve, correct or reject each one: only approved
@@ -103,13 +101,12 @@ holds back claims whose documents changed until you look at them again.
 
 Home shortlists fresh leads using local screening and your watched companies.
 See deadlines and follow-ups, save a lead, dismiss it or start an application.
-Open **Explore** for the full collection and **Consider first** for reviewed
-recommendations. You can watch a company in **Opportunities → Outreach** before
+**All roles** in Opportunities has the full collection. You can watch a company in **Opportunities → Outreach** before
 it has an opening.
 
 ### Find opportunities with AI
 
-Put a résumé or notes in `inbox/`. In **Assistant**, choose **Set up my opportunity profile** and confirm the proposed preferences. Then choose **Refresh recommendations**. The assistant screens collected leads, checks a batch on official pages and proposes picks for **Opportunities**. Each pick links to its Assistant run, where you can review it or undo the run.
+In **Assistant**, attach your résumé or describe what you want, and ask it to set up your opportunity profile. Then, in **Opportunities**, choose **⋯ → Pick again with AI**. The assistant screens collected leads, checks a batch on official pages and proposes picks for **Opportunities**. Each pick links to its Assistant run, where you can review it or undo the run.
 
 ### Track outreach
 
@@ -126,15 +123,17 @@ date. Older history entries leave the current status and follow-up in place.
 
 ### Use your own agent
 
-You can also use Claude Code, Codex or another agent for opportunity recommendations. In **Workspace**, select **Set up for outside AI agents**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
+You can also use Claude Code, Codex or another agent for opportunity recommendations. In **Settings → Advanced**, select **Set up** under **Use this folder with Claude Code or Codex**, which adds `WORKSPACE.md` and the files agents read. Then open your workspace folder in your agent and ask it to read `WORKSPACE.md`, and to find internships. See [Set up your profile and first recommendations](packages/opportunity-discovery/docs/AI_SETUP.md) for both routes.
 
 ## How it works
 
 - **A desktop app:** a small Tauri window around a Python (FastAPI) server on
   127.0.0.1 with a React and TypeScript interface, built from two packages
   joined through entry points. The app brings its own Python.
-- **AI with limited reach:** the model that reads web pages gets no tools or
-  personal data, and the agent that drafts answers never sees the page.
+- **AI with limited reach:** the model that reads posting pages gets no tools or
+  personal data, and the agent that drafts answers never sees the page. The
+  Assistant uses the app through its own API, but can't confirm or send an
+  application, and asks before it deletes anything.
 - **Verified form filling:** the approved answers and files are bound by a hash,
   and the app rereads every field on the live form before Submit. Any
   difference blocks it.
@@ -148,12 +147,14 @@ You can also use Claude Code, Codex or another agent for opportunity recommendat
 Your files stay in your workspace folder, and the app has no analytics. Nothing
 goes to OpenAI until you connect AI. A run you start may send your request,
 the posting, application questions, résumé content, relevant notes and drafts.
-The **Assistant** page lists this before you connect.
+An Assistant chat sends the conversation, files you attach, an overview of your
+workspace and what it reads there to answer you. The **Assistant** page lists
+this before you connect.
 
 Automatic opportunity evaluation defaults on after successful manual or
 scheduled collection. It sends public posting excerpts and selected screening
 preferences for shortlisted opportunities. It can use ChatGPT plan limits or
-incur API charges. **Workspace → Settings** has the toggle and daily limit.
+incur API charges. **Settings** has the switch and daily limit.
 
 Personal details such as your phone number and address are encrypted for your
 Windows account. The AI sees placeholders such as `{{phone}}`, and the app fills

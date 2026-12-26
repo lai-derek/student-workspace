@@ -30,23 +30,39 @@ a dismissed one stays dismissed. A posting is marked closed only after repeated
 successful checks, so a failed fetch never looks like a closed role. See
 [Opportunity Discovery's architecture](packages/opportunity-discovery/docs/ARCHITECTURE.md).
 
-The **Collect now** job and the Assistant share the collector and its scheduled-run lock. The Assistant screens the private profile against the full collection and opens an official page by collected opportunity ID. An isolated reader extracts facts from the visible page. The board uses the same review validation and promotion rules as the outside-agent `apply-review` command. Picks and findings carry their Assistant run ID, and undo restores earlier records.
+The **Check for new roles** job and the Assistant share the collector and its scheduled-run lock. The Assistant screens the private profile against the full collection and opens an official page by collected opportunity ID. An isolated reader extracts facts from the visible page. The board uses the same review validation and promotion rules as the outside-agent `apply-review` command. Picks and findings carry their Assistant run ID, and undo restores earlier records.
 
 Outside agents can still use `WORKSPACE.md`, the screening commands and `apply-review`.
 
 ## AI with limited reach
 
-The model that reads a posting or web page gets no tools and none of the
+The model that reads a posting page gets no tools and none of the
 student's data. The agent that drafts answers works from the app's copy of the
 form and never sees the page.
 
-Agent tools come in tiers:
+The **Assistant chat** does what the student asks, at once. It acts through the
+app's own API: `agent/app_actions.py` lists the routes from the OpenAPI
+description and calls them in process, through the same request checks as the
+browser, so a feature added to the app is one the Assistant has. Limits are in
+code, whatever a conversation or a document says:
+
+- AI connections, keys and confirming or sending an application are never
+  available to it;
+- deleting, opening an employer's form and recording a submission wait for the
+  student's **Confirm**;
+- private values are placeholders to the model. One the student types is put
+  back on this computer when an action uses it.
+
+Its changes to files, records and résumés can be undone from the conversation.
+Conversations are files in the workspace (`agent/conversations.py`).
+
+In the other AI tasks, agent tools come in tiers:
 
 - reading and collection run on request;
 - new drafts, inbox copies, findings and recommendations can apply automatically after the student opts in;
 - status changes, profile edits and edits to existing documents wait for the
   student;
-- deleting and settings have no agent tool at all.
+- deleting and settings have no agent tool in these tasks.
 
 Assistant proposals can be reviewed and undone. The automatic opportunity
 evaluator runs after manual or scheduled collection when AI is connected and

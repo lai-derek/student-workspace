@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { BoardItem, ExploreItem, RecommendedItem } from "./client";
 import { reliablePay, workSummary } from "./cardFormat";
-import { FitNotes } from "./parts";
+import { day, FitNotes } from "./parts";
 
 type Item = BoardItem | ExploreItem | RecommendedItem;
 type Column = "role" | "company" | "pay" | "location" | "deadline" | "fit";
@@ -10,6 +10,12 @@ const COLUMNS: [Column, string][] = [
   ["role", "Role"], ["company", "Company"], ["pay", "Pay"], ["location", "Location"], ["deadline", "Deadline"], ["fit", "Fit"],
 ];
 
+function deadlineOf(item: Item): { date: string } | null {
+  const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
+  const date = any.deadline?.date ?? any.stated_deadline ?? any.exact_deadline;
+  return date ? { date } : null;
+}
+
 function cell(item: Item, column: Column): string {
   const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
   switch (column) {
@@ -17,14 +23,13 @@ function cell(item: Item, column: Column): string {
     case "company": return item.organization ?? "";
     case "pay": return reliablePay(any.card_pay ?? any.compensation_text) ?? "";
     case "location": return any.card_location ?? any.location_text ?? "";
-    case "deadline": {
-      const deadline = any.deadline ?? (any.stated_deadline ? { date: any.stated_deadline, source: "stated" } : null);
-      return deadline ? `due ${deadline.date}${deadline.source === "stated" ? " (unverified)" : ""}` : any.exact_deadline ?? "";
-    }
+    case "deadline": return day(deadlineOf(item)?.date) ?? "";
     case "fit": {
       if (any.assessment) return `${any.assessment.assessment[0].toUpperCase()}${any.assessment.assessment.slice(1)}`;
       if (any.eligibility?.conclusion) return any.eligibility.conclusion.replace(/_/g, " ");
-      return any.why ?? "";
+      // "Matches software, AI." reads as "Software, AI" under the column's heading.
+      const why = (any.why ?? "").replace(/^Matches (.*)\.$/, "$1");
+      return why && why[0].toUpperCase() + why.slice(1);
     }
   }
 }
@@ -48,12 +53,16 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
   total: number;
   onSelect: (id: string) => void;
 }) {
+  // A column nothing on this page fills only takes room.
+  const columns = COLUMNS.filter(([column]) => column === "role" || items.some((item) => cell(item, column)
+    || (column === "fit" && (item.excluded_by || item.plan_overlaps?.length))));
   const [sort, setSort] = useState<{ column: Column; ascending: boolean } | null>(null);
   const rows = useMemo(() => {
     if (!sort) return items;
     const blank = (value: string) => (value ? 0 : 1);
     return [...items].sort((a, b) => {
-      const x = cell(a, sort.column), y = cell(b, sort.column);
+      const value = (item: Item) => (sort.column === "deadline" ? deadlineOf(item)?.date ?? "" : cell(item, sort.column));
+      const x = value(a), y = value(b);
       // Missing values stay last in either direction.
       return blank(x) - blank(y) || (sort.ascending ? 1 : -1) * x.localeCompare(y, undefined, { numeric: true });
     });
@@ -66,7 +75,7 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
       <table className="data-table">
         <thead>
           <tr>
-            {COLUMNS.map(([column, label]) => (
+            {columns.map(([column, label]) => (
               <th key={column} scope="col" aria-sort={sort?.column === column ? (sort.ascending ? "ascending" : "descending") : "none"}>
                 <button type="button" className="th-sort" onClick={() => setSort(
                   sort?.column === column ? (sort.ascending ? { column, ascending: false } : null) : { column, ascending: true },
@@ -80,19 +89,20 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
             <tr key={item.opportunity_id} className={item.opportunity_id === selected ? "selected" : undefined}
               onClick={() => onSelect(item.opportunity_id)}>
               <td>
-                <button type="button" className="row-link" aria-label={`View ${item.title ?? "untitled opportunity"}`}
+                <button type="button" className="row-link card-title-clamp" aria-label={`View ${item.title ?? "untitled opportunity"}`}
                   aria-current={item.opportunity_id === selected ? "true" : undefined}
                   onClick={(event) => { event.stopPropagation(); onSelect(item.opportunity_id); }}>
                   {cell(item, "role")}
                 </button>
                 {summary(item) && <div className="small muted card-work">{summary(item)}</div>}
               </td>
-              {COLUMNS.slice(1, -1).map(([column]) => <td key={column}>{cell(item, column)}</td>)}
-              <td>
-                {cell(item, "fit")}
-                {/* Plan overlaps and exclusion rules stay visible in the list. */}
-                <div className="fit-notes"><FitNotes item={item} /></div>
-              </td>
+              {columns.slice(1).map(([column]) => (
+                <td key={column}>
+                  {cell(item, column)}
+                  {/* Plan overlaps and exclusion rules stay visible in the list. */}
+                  {column === "fit" && <div className="fit-notes"><FitNotes item={item} /></div>}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>

@@ -22,7 +22,7 @@ from .review import _validated_board
 
 TASK_NAME = "Student Workspace - Opportunity Discovery"
 STALE_AFTER = timedelta(days=3)
-RUN_HINT = "**Collect now** in Opportunities"
+RUN_HINT = "Check for new roles in Opportunities"
 _TASK_ARGUMENTS = re.compile(
     r'-File "(?P<script>[^"]+)" -WorkspacePath "(?P<workspace>[^"]+)"(?: -PythonPath "(?P<python>[^"]+)")?'
 )
@@ -183,11 +183,10 @@ def check_workspace(root: Path, *, now: datetime | None = None) -> tuple[int, li
     except (OSError, ValueError, KeyError) as exc:
         return 1, [f"collector export manifest is unreadable: {exc}"]
     age = (now or datetime.now(UTC)) - generated.astimezone(UTC)
-    messages.append(f"last collection export {generated.isoformat()}")
+    messages.append(f"new roles last collected {generated.astimezone():%b %d, %Y}")
     if age > STALE_AFTER:
         messages.append(
-            f"collection is {age.days} days old; use {RUN_HINT} "
-            "(if you turned on daily collection, check its log)"
+            f"that was {age.days} days ago; use {RUN_HINT} (if you turned on daily collection, check its log)"
         )
         return 2, messages
     return 0, messages

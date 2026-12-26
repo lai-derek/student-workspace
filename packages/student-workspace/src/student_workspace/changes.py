@@ -246,9 +246,17 @@ def needs_review(tier: str, *, opted_in: bool, untrusted: bool, inert: bool = Fa
 
 
 def propose(
-    root: Path, tool: str, kind: str, payload: Any, *, force_review: bool = False, exact_undo: bool = False
+    root: Path,
+    tool: str,
+    kind: str,
+    payload: Any,
+    *,
+    force_review: bool = False,
+    exact_undo: bool = False,
+    requested: bool = False,
 ) -> dict[str, Any]:
-    """Prepare a change. It is saved now only if it is not consequential and the student opted in."""
+    """Prepare a change. It is saved now only if it is not consequential and the student opted in,
+    or if it was `requested`: the student asked for it in the Assistant chat."""
     root, metadata = require_workspace(root)
     found, problems = providers(root)
     provider = next((item for item in found if item.tool == tool), None)
@@ -316,6 +324,8 @@ def propose(
             }
         change["binding"] = _binding(change)
         atomic_json(_change_path(root, change["change_id"]), change)
+        if requested:
+            return _apply(root, change, origin="requested")
         if not change["consequential"] and autosave_enabled(metadata, assistant=exact_undo):
             return _apply(root, change, origin="autosaved")
     return change

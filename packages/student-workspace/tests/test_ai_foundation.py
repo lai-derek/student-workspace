@@ -869,8 +869,9 @@ def test_application_copy_sheet_through_a_real_browser_and_fake_model(root, wire
     )
     drafted = post(api, base + "/draft", {**MODEL, "binding": scanned["hash"]})
     assert drafted["package"]["answers"][fields["phone"]["id"]] == "{{phone}}"
-    package_text = json.dumps(drafted)
-    assert phone not in package_text and phone not in json.dumps(wire.calls)
+    # The student's own page shows the saved value; the package and the model get only its placeholder.
+    assert drafted.pop("private_values") == {fields["phone"]["id"]: phone}
+    assert phone not in json.dumps(drafted) and phone not in json.dumps(wire.calls)
     label_request, draft_request, answer_request = (body for _authorization, body in wire.calls[-3:])
     assert "tools" not in label_request and "Synthetic Lab" not in json.dumps(label_request)
     names = {tool["name"] for group in draft_request["tools"] for tool in group["tools"]}
@@ -1246,10 +1247,8 @@ def test_tailoring_provider_receives_reader_impact_judgment(root, wire, resume_l
             # No approved project evidence exists here, so none reaches the author, and never a link.
             assert material["project_evidence"] == []
             assert "never present a target as a result" in instructions
-            assert (
-                "Preserve concise accurate ownership, supported results and accepted wording" in instructions
-            )
-            assert "false or materially misleading impression" in instructions
+            assert "Do not hedge, apologize, shrink the student's part" in instructions
+            assert "Facts, numbers, tools and ownership stay true" in instructions
             assert "Correct genuine ownership or metric errors using the evidence" in instructions
         else:
             assert name in {"resume_audience_reader", "resume_critical_reader"}
@@ -1867,13 +1866,12 @@ def test_whole_resume_tailoring_export_and_interview_snapshot(root, wire, monkey
         )
         assert "5,023 recordings" in transmitted and "Northfield Campus Media" in transmitted
         assert str(note_id) in transmitted and str(private) not in transmitted
-        for name in (
-            "retrieve-application-evidence",
-            "synthesize-application-content",
-            "build-targeted-resume",
-        ):
+        for name in ("retrieve-application-evidence", "build-targeted-resume"):
             extract = tailoring._studio_skill(name, "author")
             assert extract and extract in author_calls[0]["instructions"]
+        # A résumé follows résumé form; the essay and answer guidance stays out of it.
+        assert "XYZ form" in author_calls[0]["instructions"]
+        assert "memorable" not in author_calls[0]["instructions"]
         assert "<!-- studio-" not in author_calls[0]["instructions"]
         if role == "ee":
             revised = json.loads(author_calls[-1]["input"][0]["content"][0]["text"])
@@ -1979,7 +1977,7 @@ def test_tailoring_sparse_page_is_readable_in_every_template(root, wire, templat
     wire.output.extend([message(plan), message({"findings": []}), message({"findings": []})])
     result = post(api, endpoint, {**MODEL, "starting_point": starter})
     assert result["proposal"]["checks"]["errors"] == []
-    assert any("unused" in warning for warning in result["proposal"]["checks"]["warnings"])
+    assert any("fills only" in warning for warning in result["proposal"]["checks"]["warnings"])
     with Studio(root) as studio:
         studio.edit_bullet(starter, bullet, "Student updated the pinned version.")
     assert api.get(endpoint + "/preview").status_code == 400
@@ -2138,3 +2136,11 @@ def test_review_shows_the_evidence_behind_each_bullet_and_flags_later_changes(ro
     again = api.get(endpoint).json()["bullet_evidence"][0]["claims"][0]
     assert again["changed"] == ["You rejected this claim since."]
     assert stored.read_bytes() == before
+
+
+def test_starting_sign_in_again_returns_the_page_already_waiting(root, monkeypatch):
+    monkeypatch.setattr(provider.threading.Thread, "start", lambda self: None)
+    connection = provider.OpenAI(root)
+    first = connection.start_sign_in()
+    assert connection.pending and first.startswith(provider.AUTHORIZE)
+    assert connection.start_sign_in() == first

@@ -4,9 +4,8 @@
 // labels), the actions, and each edit's source, Compare and Undo. A request keeps the bullet it was
 // made for: selecting another bullet or role while it runs never retargets it. The Edit tab stays
 // the item-by-item manual surface.
-import { sectionHref } from "../inlineLinks";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import {
   api,
   type Application,
@@ -90,7 +89,6 @@ export default function AssistantPanel({
   const [useRole, setUseRole] = useState(true);
   const [sources, setSources] = useState<ProjectSource[] | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
-  const [text, setText] = useState("");
   const [inflight, setInflight] = useState<Target | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [latest, setLatest] = useState<{ target: Target; edit: BulletEdit } | null>(null);
@@ -163,7 +161,7 @@ export default function AssistantPanel({
     try {
       const result = await api.assistantEdit(version.id, bullet.id, {
         action,
-        request: action === "ask" ? text.trim() : "",
+        request: "",
         base_text: bullet.text,
         sources: attached.map((s) => s.id),
         application_id: roleActive && role ? role : null,
@@ -171,7 +169,6 @@ export default function AssistantPanel({
       });
       if (!mounted.current) return;
       setOutcome({ target, ...result });
-      if (action === "ask" && result.status === "applied") setText("");
       onChanged(target.versionId);
     } catch (e) {
       if (mounted.current) setError((e as Error).message);
@@ -196,27 +193,9 @@ export default function AssistantPanel({
   return (
     <div className="assistant-panel">
       <ErrorNote error={error} onClose={() => setError(null)} />
-      <div className="context-chips" aria-label="What the assistant will use">
-        <Chip label={`Résumé: ${version.resume_name} · ${version.name}`} />
-        {bullet && <Chip label={`Bullet: “${short(bullet.text, 48)}”`} />}
-        {roleActive && <Chip label={`Role: ${roleTitle}`} onRemove={() => setUseRole(false)} />}
-        {bullet &&
-          attached.map((source) => (
-            <Chip
-              key={source.id}
-              label={`Source: ${source.label}`}
-              onRemove={() => setRemoved((prev) => new Set(prev).add(source.id))}
-            />
-          ))}
-      </div>
-      <Conversation
-        version={version}
-        role={{ application_id: roleActive && role ? role : null, use_role: roleActive }}
-        onChanged={onChanged}
-      />
-      <Field label="Role to check against">
+      <Field label="For the role">
         <select
-          value={useRole ? role : "none"}
+          value={roleActive ? role : "none"}
           onChange={(e) => {
             const value = e.target.value;
             setUseRole(value !== "none");
@@ -224,7 +203,7 @@ export default function AssistantPanel({
           }}
         >
           <option value="none">No role</option>
-          <option value="">This résumé's pasted posting</option>
+          {version.posting_text.trim() && <option value="">This résumé's pasted posting</option>}
           {roles.map((a) => (
             <option key={a.application_id} value={a.application_id}>
               {a.title}
@@ -233,20 +212,31 @@ export default function AssistantPanel({
           ))}
         </select>
       </Field>
+      {bullet && <div className="context-chips" aria-label="What the assistant will use">
+        {bullet && <Chip label={`Bullet: “${short(bullet.text, 48)}”`} />}
+        {bullet &&
+          attached.map((source) => (
+            <Chip
+              key={source.id}
+              label={`Source: ${source.label}`}
+              onRemove={() => setRemoved((prev) => new Set(prev).add(source.id))}
+            />
+          ))}
+      </div>}
+      <Conversation
+        version={version}
+        bullet={bullet ? bullet.text : null}
+        role={{ application_id: roleActive && role ? role : null, use_role: roleActive }}
+        onChanged={onChanged}
+      />
 
-      <h3 style={{ marginTop: 16 }}>Selected bullet</h3>
-      {!bullet && (
-        <p className="small muted">
-          Select a bullet in the outline or the preview. The assistant changes only that bullet and saves each change as
-          a new working revision you can compare and undo.
-        </p>
-      )}
       {bullet && (bullet.keep_wording || bullet.raw_typst) && (
         <p className="small muted">This bullet's wording is locked, so the assistant won't change it.</p>
       )}
       {bullet && !bullet.keep_wording && !bullet.raw_typst && (
         <>
-          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+          <div className="row" style={{ marginTop: 10 }}>
+            <span className="small muted">Selected bullet:</span>
             {ACTIONS.map(([action, label]) => (
               <Button
                 key={action}
@@ -257,26 +247,7 @@ export default function AssistantPanel({
                 {label}
               </Button>
             ))}
-            {roleActive && role ? (
-              <Link className="btn btn-secondary btn-small" to={sectionHref(role, "tailoring")}>
-                Tailor this résumé
-              </Link>
-            ) : (
-              <Button size="small" disabled title="Choose an application as the role to tailor the whole résumé for it.">
-                Tailor this résumé
-              </Button>
-            )}
           </div>
-          <Field label="Or ask for a change to this bullet">
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="Use the latest test results to make this more specific."
-            />
-          </Field>
-          <Button variant="primary" size="small" disabled={Boolean(inflight) || !text.trim()} onClick={() => void ask("ask")}>
-            Ask
-          </Button>
         </>
       )}
       {inflight && (
@@ -320,6 +291,18 @@ const STATUS: Record<ChatChange["status"], [string, "ok" | "warning" | "neutral"
   not_applied: ["Not applied", "warning"],
 };
 
+const VERBS: Record<string, string> = {
+  new_entry: "New entry",
+  new_bullet: "New bullet in",
+  edit_entry: "Edit",
+  set_gpa: "GPA in",
+  rename_section: "Rename",
+  set_skills: "Update",
+  set_layout: "Change",
+  set_contact: "Update",
+  move: "Move",
+};
+
 /** One logged change of a turn: the new wording first, then what changed and why, then the original. */
 function ChatChangeRow({ change }: { change: ChatChange }) {
   const [label, tone] = STATUS[change.status] ?? ["", "neutral"];
@@ -342,6 +325,15 @@ function ChatChangeRow({ change }: { change: ChatChange }) {
         }
         original={formatted(change.before)}
       />
+    );
+  }
+  if (change.detail !== undefined && change.detail !== null) {
+    return (
+      <p className="small">
+        <Badge tone={tone}>{label}</Badge> <strong>{VERBS[change.op] ?? "Change"}</strong> {change.label}
+        {change.detail && <span className="block">{formatted(change.detail)}</span>}
+        {why.length > 0 && <span className="muted block">{why.join(" ")}</span>}
+      </p>
     );
   }
   const verb =
@@ -376,10 +368,13 @@ function ChatChangeRow({ change }: { change: ChatChange }) {
  */
 function Conversation({
   version,
+  bullet,
   role,
   onChanged,
 }: {
   version: Version;
+  /** The selected bullet's text: what the student writes is about it. */
+  bullet: string | null;
   role: { application_id: string | null; use_role: boolean };
   onChanged: (versionId: string) => void;
 }) {
@@ -405,7 +400,8 @@ function Conversation({
   }, [version.id]);
 
   async function send() {
-    const message = text.trim();
+    const request = text.trim();
+    const message = request && bullet ? `About “${bullet}”: ${request}` : request;
     if (!message || pending || undoing) return;
     const versionId = version.id;
     setPending(message);
@@ -424,7 +420,7 @@ function Conversation({
       onChanged(versionId);
     } catch (e) {
       if (!mounted.current) return;
-      setText(message);
+      setText(request);
       setError((e as Error).message);
     } finally {
       if (mounted.current) setPending(null);
@@ -439,7 +435,7 @@ function Conversation({
       const result = await api.chatUndo(version.id, turn);
       if (!mounted.current) return;
       setChat(result.conversation);
-      const parts = [`Undid ${result.undone.length} change(s).`];
+      const parts = [`Undid ${result.undone.length} ${result.undone.length === 1 ? "change" : "changes"}.`];
       if (result.skipped.length) parts.push(`${result.skipped.length} kept because you edited them since.`);
       setNote(parts.join(" "));
       onChanged(version.id);
@@ -463,11 +459,11 @@ function Conversation({
       )}
       {chat && chat.turns.length === 0 && !pending && (
         <p className="small muted">
-          Ask for a change to the whole résumé, such as “shorten the project bullets”, “tailor this to the posting” or
-          “make room for another project”. Changes apply at once; each turn can be undone.
+          Ask for any change: “tailor this to the role”, “add my new internship: I …”, “make it fit one page”. Changes show
+          in the preview at once and can be undone. Select a bullet to talk about just that one.
         </p>
       )}
-      <ol className="chat-log">
+      <ol className="chat-turns">
         {chat?.turns.map((turn) => (
           <li key={turn.id} className="chat-turn">
             <p className="chat-student">
@@ -492,7 +488,7 @@ function Conversation({
             )}
             {turn.can_undo && (
               <Button size="small" disabled={undoing || Boolean(pending)} onClick={() => void undo(turn.id)}>
-                Undo this turn
+                Undo
               </Button>
             )}
           </li>
@@ -528,7 +524,7 @@ function Conversation({
               void send();
             }
           }}
-          placeholder="Shorten the Audio Transcriber bullets."
+          placeholder={bullet ? "What should change about this bullet?" : "What should change?"}
         />
       </Field>
       <Button variant="primary" size="small" disabled={Boolean(pending) || undoing || !text.trim()} onClick={() => void send()}>
@@ -549,7 +545,7 @@ function EditView({ edit, message, onUndo }: { edit: BulletEdit; message: string
           {edit.source.quote && <span className="muted"> — “{edit.source.quote}”</span>}
         </p>
       ) : (
-        <p className="small muted">No source passage was cited for this wording.</p>
+        <p className="small muted">No source cited.</p>
       )}
       {message && <p className="small muted">{message}</p>}
       <div className="row">

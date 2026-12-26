@@ -32,7 +32,6 @@ const ORIGIN: Record<string, string> = {
   request: "from your request",
   profile: "from your profile",
   ai: "read by AI",
-  you: "set by you",
 };
 const SOURCE_LABELS: Record<string, string> = { local: "Collected roles and saved companies", web: "Web search", manual: "Company website" };
 const STATUS_LABELS: Record<string, string> = {
@@ -145,7 +144,7 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
   const title = companiesOnly ? "Find companies" : "Find";
   return (
     <section className="card finder" aria-label={title}>
-      <h2>{title}</h2>
+      {companiesOnly && <h2>{title}</h2>}
       <form onSubmit={find} className="finder-request">
         <Field label="What are you looking for?">
           <textarea
@@ -166,7 +165,10 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
         </div>
       </form>
       {showNotice && (
-        <p className="small finder-notice" aria-label="What Find sends to AI">{settings?.ai_notice}</p>
+        <details className="small finder-notice" aria-label="What Find sends to AI">
+          <summary>Find sends your request, interests, skills and résumé bullets to OpenAI. See exactly what</summary>
+          <p>{settings?.ai_notice}</p>
+        </details>
       )}
       {run?.status === "question" && run.question && (
         <p className="finder-question" role="status">
@@ -174,19 +176,26 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
         </p>
       )}
       {run?.reading?.line && <p className="small muted">{run.reading.line}</p>}
-      {run?.status !== "running" && run?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
-      {state.filters && (
-        <FieldChips
-          filters={filters}
-          origins={run?.origins ?? {}}
-          edited={state.edited}
-          companiesOnly={companiesOnly}
-          onChange={update}
-        />
-      )}
-      <WebLine settings={settings} />
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
       {run && <Progress run={run} scope={scopeShown(run, viewing)} />}
+      {/* What the AI read and searched: one line until the student wants to change or check it. */}
+      {(state.filters || settings) && (
+        <details key={run?.status === "question" ? "ask" : "folded"} className="finder-setup" open={run?.status === "question" || undefined}>
+          <summary>Search details{state.filters ? <span className="muted">{summaryOf(filters)}</span> : null}</summary>
+          {state.filters && (
+            <FieldChips
+              filters={filters}
+              origins={run?.origins ?? {}}
+              edited={state.edited}
+              companiesOnly={companiesOnly}
+              onChange={update}
+            />
+          )}
+          {run?.status !== "running" && run?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
+          <WebLine settings={settings} />
+          {run && <Searches run={run} />}
+        </details>
+      )}
       {run && run.review && (run.status !== "running" || run.follow_up_pending) && run.status !== "question" && (
         <FindResult run={run} review={reviewShown(run, viewing)!} earlier={viewing !== null} />
       )}
@@ -197,7 +206,8 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
         </>
       )}
       {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} viewing={viewing} onShowRoles={setOnly} />}
-      {run && (
+      {/* Nothing is listed while a search runs: what's gathered means little until the AI has chosen. */}
+      {run && (run.status !== "running" || run.follow_up_pending) && (
         <AllResults
           run={run}
           scope={scopeShown(run, viewing)}
@@ -209,20 +219,27 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       )}
       {run && run.status !== "running" && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
       <details className="finder-manual">
-        <summary>Enter a company website</summary>
-        <form onSubmit={readCompany} className="row">
-          <Field label="Company website">
+        <summary>Saved searches and more</summary>
+        <form onSubmit={readCompany} className="row field-row">
+          <Field label="Look at one company's site">
             <input type="url" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
           </Field>
-          <Button type="submit" size="small" disabled={busy || !url.trim()}>Read the site</Button>
+          <Button type="submit" disabled={busy || !url.trim()}>Read the site</Button>
         </form>
+        <SavedSearches />
+        <Choices />
+        <SkillsToExplore />
+        <SavedIdeas />
       </details>
-      <SavedSearches />
-      <Choices />
-      <SkillsToExplore />
-      <SavedIdeas />
     </section>
   );
+}
+
+/** The main fields in a few words, after "Search details". */
+function summaryOf(filters: Filters) {
+  const kind = KINDS.find((item) => item.value && item.value === filters.engagement[0])?.label;
+  const parts = [filters.location, filters.term, kind].filter(Boolean);
+  return parts.length ? `: ${parts.join(" · ")}` : "";
 }
 
 /** The fields read from the request, as chips the student can correct before pressing Find again. */
@@ -379,10 +396,9 @@ function WebLine({ settings }: { settings: Settings | null }) {
   return <p className="small muted">Find also searches the web with {settings.provider}.</p>;
 }
 
-/** The progress line: each step as it happens and each query as it's sent. */
+/** The progress line: the latest step, then the total. */
 function Progress({ run, scope }: { run: Run; scope: Scope }) {
   const steps = run.progress ?? [];
-  const queries = (run.trail ?? []).filter((step) => step.action === "search");
   const latest = steps[steps.length - 1]?.text;
   return (
     <div className="small finder-progress" role="status">
@@ -402,6 +418,34 @@ function Progress({ run, scope }: { run: Run; scope: Scope }) {
           </>
         )}
       </p>
+      {/* A source that needs attention shows here; the rest are under Search details. */}
+      {run.status !== "running" && (
+        <ul className="plain">
+          {Object.entries(run.sources).filter(([, source]) => PROBLEMS.has(source.status)).map(([name, source]) => (
+            <SourceLine key={name} name={name} source={source} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const PROBLEMS = new Set(["rate_limited", "timeout", "unavailable", "failed", "partial", "exhausted", "blocked"]);
+
+function SourceLine({ name, source }: { name: string; source: Run["sources"][string] }) {
+  return (
+    <li>
+      {SOURCE_LABELS[name] ?? name}: {STATUS_LABELS[source.status] ?? source.status}
+      {source.detail && ` · ${source.detail}`}
+    </li>
+  );
+}
+
+/** Each query sent and how each source went. */
+function Searches({ run }: { run: Run }) {
+  const queries = (run.trail ?? []).filter((step) => step.action === "search");
+  return (
+    <div className="small finder-progress">
       {queries.length > 0 && (
         <ul className="plain finder-queries" aria-label="Searches sent">
           {queries.map((query) => (
@@ -412,12 +456,7 @@ function Progress({ run, scope }: { run: Run; scope: Scope }) {
         </ul>
       )}
       <ul className="plain">
-        {Object.entries(run.sources).map(([name, source]) => (
-          <li key={name}>
-            {SOURCE_LABELS[name] ?? name}: {STATUS_LABELS[source.status] ?? source.status}
-            {source.detail && ` · ${source.detail}`}
-          </li>
-        ))}
+        {Object.entries(run.sources).map(([name, source]) => <SourceLine key={name} name={name} source={source} />)}
       </ul>
     </div>
   );
@@ -610,19 +649,20 @@ function ResultCard({ result, match, also, starter, runId }: {
         <span className="small muted">
           {" "}
           {result.title ? `${result.employer} · ` : ""}
-          {location}
-          {" · "}
-          {openingLabels[result.opening]}
-          {result.board && ` · via ${result.board}`}
-          {facts && role && ` · ${roleTypeLabels[facts.role_type]}`}
-          {facts?.pay && ` · ${facts.pay}`}
+          {[
+            location === "unknown" ? null : location,
+            facts && role && facts.role_type !== "unknown" ? roleTypeLabels[facts.role_type] : null,
+            facts?.pay,
+            // Where it was seen matters only when that isn't the employer's own site.
+            result.opening === "verified-opening" ? null : `${openingLabels[result.opening]}${result.board ? ` (${result.board})` : ""}`,
+          ].filter(Boolean).join(" · ")}
         </span>
       </p>
       {/* The app's own facts sit beside the AI's sentence, so a mismatch shows. */}
       {posted && <p className={`small ${posted.old ? "finder-old" : "muted"}`}>{posted.text}</p>}
       {(match?.why || also?.why) && <p className="small">{match?.why ?? also?.why}</p>}
       {also?.trade_off && <p className="small muted">Trade-off: {also.trade_off}</p>}
-      {uses.length > 0 && <p className="small">Uses: {uses.join(", ")}</p>}
+      {uses.length > 0 && <p className="small">Fits {uses.map((item) => (item === "majors" ? "your major" : item === "interest keywords" ? "your interests" : item)).join(", ")}</p>}
       <div className="row">
         {role && (
           <Button size="small" variant="primary" disabled={starter.busy !== null} onClick={() => void starter.start(result)}>

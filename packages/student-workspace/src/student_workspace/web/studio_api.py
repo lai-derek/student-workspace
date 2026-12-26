@@ -188,7 +188,7 @@ class AssistantEditBody(BaseModel):
 
 
 class ChatBody(BaseModel):
-    message: str = Field(max_length=1500)
+    message: str = Field(max_length=4000)
     application_id: str | None = None
     use_role: bool = False
     source: Literal["chatgpt", "api_key"] | None = None
@@ -442,6 +442,10 @@ def studio_router(root: Path) -> APIRouter:
         with opened() as s:
             action(s)
             return full(s, version_id)
+
+    @router.post("/versions/{version_id}/rename")
+    def rename_version(version_id: str, body: TextBody) -> dict[str, Any]:
+        return change(version_id, lambda s: s.rename_version(version_id, body.text))
 
     @router.post("/versions/{version_id}/pin")
     def set_pinned(version_id: str, body: PinBody) -> dict[str, Any]:

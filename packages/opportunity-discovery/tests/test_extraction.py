@@ -7,7 +7,7 @@ import pytest
 from opportunity_discovery.adapters.base import bounded_excerpt, run_source
 from opportunity_discovery.adapters.smartrecruiters import SmartRecruitersAdapter
 from opportunity_discovery.export import export_all
-from opportunity_discovery.extraction import extract_description
+from opportunity_discovery.extraction import extract_description, work_summary
 from opportunity_discovery.models import RawOpportunity, RunSummary
 from opportunity_discovery.pipeline import Pipeline
 from opportunity_discovery.registry import sync_sources_to_db
@@ -261,6 +261,7 @@ def test_compensation_excludes_funding_valuation_benefits_and_uncertain_pay():
     assert extract_description(non_wage_only)["compensation_text"] is None
     assert reliable_pay(non_wage_only) is None
     assert reliable_pay("$30") is None
+    assert reliable_pay("Interns earn $50/hr - $70/hr base pay") == "$50/hr - $70/hr"
     assert reliable_pay("fully funded; travel grant") is None
     assert reliable_pay("$40/hr plus relocation support") == "$40/hr"
 
@@ -300,3 +301,11 @@ def test_responsibilities_excerpt_prefers_actual_work_over_intro_and_requirement
     assert "raised $50M" not in excerpt
     assert "Enrolled in Electrical Engineering" not in excerpt
     assert extract_work_excerpt(None) is None
+
+
+def test_a_card_summary_leaves_out_the_heading_repeated_above_every_requirement():
+    requirements = "Who You Are\nStudying EE\nWho You Are\nCurious about radios"
+    excerpt = "Who You Are Studying EE Who You Are Curious..."
+    stored = {"description_excerpt": excerpt, "requirements_text": requirements}
+    assert work_summary(stored) == "Studying EE Curious about radios"
+    assert work_summary({**stored, "description_excerpt": "Tune small radios."}) == "Tune small radios."

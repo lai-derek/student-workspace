@@ -1,4 +1,6 @@
-// One application: company and role, inline status & deadline, overview & primary action, work, View posting, More.
+// One application. Apply is one path down the page: prepare, résumé, answers, send. The posting, the
+// files and the details each have a tab, so they never sit in the way.
+import { savedPosting } from "../opportunities/cardFormat";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -16,64 +18,21 @@ import {
   setLatestAppSeq,
   updateAppDraft,
 } from "../draftStore";
-import { inlineWordingHref, parseWordingUrl, sectionHref, type PageSection } from "../inlineLinks";
-import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, Section, StatusBadge, words } from "../kit";
+import { inlineWordingHref, parseWordingUrl } from "../inlineLinks";
+import { Badge, Button, Card, ConfirmWord, ErrorNote, Field, Section, versionLabel, words } from "../kit";
+import { useOnWorkspaceChange } from "../sectionVisibility";
 import { setPreparationRecord } from "../preparationStore";
-import { CopyDebugContextButton, FilesCard, FormMapCard, SubmissionsCard } from "./ApplicationParts";
+import { day } from "../opportunities/parts";
+import { CopyDebugContextButton, FilesCard, SubmissionsCard } from "./ApplicationParts";
 import DraftApplication from "./DraftApplication";
 import PreparationCard from "./PreparationCard";
-import { openQuestions, ReferencePane, useReadinessResult, useWide, WorkbenchNav, type Readiness } from "./Workbench";
+import { ReferencePane, useReadinessResult, useWide } from "./Workbench";
 import { WordingReviewPanel } from "./WordingReview";
 
 type Run = (action: () => Promise<FullApplication>, onSuccess?: (updated: FullApplication) => void) => Promise<boolean>;
 
 const STATUSES: Status[] = ["not-started", "in-progress", "submitted", "interview", "offered", "rejected", "withdrawn"];
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
-
-function getPrimaryAction(
-  application: FullApplication,
-  lastStep?: { label: string; to: string },
-  readiness?: Readiness,
-): { label: "Prepare" | "Continue" | "Review" | "Confirm"; to: string } {
-  const id = application.application_id;
-  const draftedRequest = application.requests.find(
-    (req) =>
-      req.response_status === "drafted" &&
-      (req.target.kind === "studio-section" ||
-        (req.target.kind === "document-review" && typeof req.target.document === "string")),
-  );
-  if (draftedRequest) {
-    if (draftedRequest.target.kind === "studio-section") {
-      return { label: "Review", to: inlineWordingHref(id, wordingUrlOf(draftedRequest)) };
-    }
-    return {
-      label: "Review",
-      to: `/applications/${id}/review?document=${encodeURIComponent(String(draftedRequest.target.document))}&request=${encodeURIComponent(draftedRequest.path)}`,
-    };
-  }
-  if (["submitted", "interview", "offered", "rejected", "withdrawn"].includes(application.status)) {
-    const reviewable = application.files.find((f) => ["pdf", "markdown", "text", "word"].includes(f.kind));
-    if (reviewable) {
-      return {
-        label: "Review",
-        to: `/applications/${id}/review?document=${encodeURIComponent(reviewable.path)}`,
-      };
-    }
-    return { label: "Review", to: sectionHref(id, "prepare") };
-  }
-  // Every answer and file is in place: the next thing is to look over the package and confirm it.
-  if (readiness?.state === "ready") return { label: "Confirm", to: sectionHref(id, "confirm") };
-  const hasProgress =
-    Boolean(lastStep) ||
-    Boolean(application.resume && !application.resume.deleted) ||
-    application.files.length > 0 ||
-    application.requests.length > 0 ||
-    application.submissions.length > 0;
-  if (hasProgress) {
-    return { label: "Continue", to: lastStep?.to ?? sectionHref(id, "prepare") };
-  }
-  return { label: "Prepare", to: sectionHref(id, "prepare") };
-}
 
 /** The standalone wording review's URL for a drafted request; its page shows it inline. */
 function wordingUrlOf(request: FullApplication["requests"][number]): string {
@@ -82,15 +41,10 @@ function wordingUrlOf(request: FullApplication["requests"][number]): string {
   return `/review/wording?request=${encodeURIComponent(request.path)}${version}`;
 }
 
-/** Where the suggested next action is done, when that is a part of this page. */
-function suggestionSection(application: FullApplication): PageSection | null {
-  const text = application.suggested_action ?? "";
-  if (text === "Review agent wording") return "wording";
-  if (text === "Paste the posting" || text === "Paste the full posting") return "posting";
-  if (text.startsWith("Choose a resume")) return "resume";
-  if (text === "Record submission") return "submissions";
-  return null;
-}
+type Tab = "apply" | "posting" | "files" | "details";
+const TABS: [Tab, string][] = [["apply", "Apply"], ["posting", "Posting"], ["files", "Files"], ["details", "Details"]];
+/** The tab that holds each linked part; every other part is on Apply. */
+const TAB_OF: Record<string, Tab> = { posting: "posting", files: "files", submissions: "files", details: "details" };
 
 const SETTLE_MS = 3000;
 
@@ -113,6 +67,9 @@ function showSection(id: string): () => void {
   const bring = () => {
     const part = document.getElementById(id); // Looked up each time: loading can replace it.
     if (!part) return false;
+    for (let around = part.parentElement; around; around = around.parentElement) {
+      if (around instanceof HTMLDetailsElement) around.open = true;
+    }
     part.scrollIntoView?.();
     if (!part.contains(document.activeElement)) {
       const heading = part.matches("details")
@@ -167,7 +124,7 @@ function WordingSection({
   const waiting = known.reduce((sum, key) => sum + left[key], 0);
   const note = known.length < reviews.size ? undefined : waiting ? `${waiting} to review` : "All reviewed";
   return (
-    <Section id="wording" title="Review agent wording" note={note} done={waiting === 0}>
+    <Section id="wording" title="Suggested résumé wording" note={note} done>
       {[...reviews].map(([key, { request, version }]) => (
         <WordingReviewPanel
           key={key}
@@ -191,15 +148,14 @@ export default function ApplicationPage() {
   const [busy, setBusy] = useState(false);
   // The preparation job the card shows; the drafting sections below follow it.
   const [prepJob, setPrepJob] = useState<PreparationJob | null>(null);
-  const [scanRequest, setScanRequest] = useState(0);
   // The parts of this page rest on each other's records: a wording choice changes the attached
   // résumé's version, and a saved answer settles a question of the preparation.
   const [wordingChoices, setWordingChoices] = useState(0);
   const [packageRevision, setPackageRevision] = useState(0);
   // One readiness result for the section links' counts (the same the final check uses).
   const readiness = useReadinessResult(applicationId, `${packageRevision}|${prepJob?.status ?? ""}|${prepJob?.updated_at ?? ""}`);
-  const issues = readiness.issues;
   const wide = useWide();
+  const [tab, setTab] = useState<Tab>("apply");
   const mountedRef = useRef(true);
   const activeAppIdRef = useRef(applicationId);
   activeAppIdRef.current = applicationId;
@@ -233,10 +189,11 @@ export default function ApplicationPage() {
       },
     );
   }, [applicationId]);
+  useOnWorkspaceChange(() => void load());
   useEffect(() => {
+    setTab("apply");
     setApplication(null);
     setPrepJob(null);
-    setScanRequest(0); // A request made for another application never reaches this one.
     void load();
   }, [load]);
 
@@ -295,15 +252,9 @@ export default function ApplicationPage() {
   // Not on every reload of the application: preparation reloads it while the student is typing.
   useEffect(() => {
     if (!loaded || !hash) return;
+    setTab(TAB_OF[hash.slice(1)] ?? "apply");
     return showSection(hash.slice(1));
   }, [loaded, hash, location.key]);
-
-  // Prepare and Continue ask for the form to be read: the scout follows the saved link.
-  useEffect(() => {
-    if (!application || (location.state as { scan?: boolean } | null)?.scan !== true) return;
-    setScanRequest((count) => count + 1);
-    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
-  }, [application, location.state]);
 
   if (!application) {
     return (
@@ -314,6 +265,9 @@ export default function ApplicationPage() {
     );
   }
 
+  const id = application.application_id;
+  // Marked as sent or finished by hand, perhaps without a copy of what was sent.
+  const movedOn = !["not-started", "in-progress"].includes(application.status);
   return (
     <>
       <HeaderSection key={`header-${application.application_id}`} application={application} run={run} busy={busy} />
@@ -328,7 +282,7 @@ export default function ApplicationPage() {
         <div className="warning-stack" style={{ marginBottom: 12 }}>
           {application.resume?.deleted && (
             <p role="alert" className="warning-banner">
-              {application.resume.label} was deleted. Choose another resume. Copies already submitted are kept.
+              {versionLabel(application.resume.label)} was deleted. Choose another résumé. Copies already submitted are kept.
             </p>
           )}
           {application.notes.length > 0 && (
@@ -343,419 +297,208 @@ export default function ApplicationPage() {
           ))}
         </div>
       )}
-      <WorkbenchNav issues={issues} />
-      <div className={wide ? "workbench" : undefined}>
-      <div className="workbench-main">
-      {!wide && <InlineReference application={application} />}
-      <div id="overview"><OverviewCard key={`overview-${application.application_id}`} application={application} run={run} readiness={readiness} /></div>
-      <PreparationCard
-        key={`preparation-${application.application_id}`}
-        application={application}
-        resumes={resumes}
-        onJobChange={setPrepJob}
-        packageRevision={packageRevision}
-        onRefreshApplication={() => {
-          void load();
-          api.resumes().then(
-            (list) => {
-              if (mountedRef.current) setResumes(list);
-            },
-            () => undefined,
-          );
-        }}
-      />
-      <WordingSection
-        key={`wording-${application.application_id}`}
-        application={application}
-        job={prepJob}
-        onChosen={() => {
-          setWordingChoices((count) => count + 1);
-          void load();
-        }}
-      />
-      <FormMapCard key={`form-map-${application.application_id}`} application={application} />
-      <DraftApplication
-        key={`drafting-${application.application_id}`}
-        applicationId={application.application_id}
-        job={prepJob}
-        scanRequest={scanRequest}
-        revision={`${application.link ?? ""}|${application.resume?.version_id ?? ""}|${wordingChoices}`}
-        onPackageChange={() => setPackageRevision((count) => count + 1)}
-      />
-      <ResumeCard application={application} resumes={resumes} run={run} />
-      <FilesCard application={application} />
-      <SubmissionsCard key={`submissions-${application.application_id}`} application={application} run={run} />
-      <PostingDisclosure key={`posting-${application.application_id}`} application={application} run={run} />
-      <MoreDisclosure
-        key={`more-${application.application_id}`}
-        application={application}
-        run={run}
-        reload={load}
-        onForgotten={() => navigate("/applications")}
-      />
+      <div className="tabs" role="tablist" aria-label="Application">
+        {TABS.map(([key, label]) => (
+          <button key={key} type="button" role="tab" aria-selected={tab === key} className={`tab ${tab === key ? "active" : ""}`}
+            onClick={() => setTab(key)}>{label}</button>
+        ))}
       </div>
-      {wide && <aside className="workbench-aside"><ReferencePane application={application} /></aside>}
+      {/* Every tab stays mounted, so nothing being typed or prepared is lost by looking at another. */}
+      <div hidden={tab !== "apply"} className={wide ? "workbench" : undefined}>
+        <div className="workbench-main">
+          {/* Once it is sent there is nothing left to prepare or confirm. */}
+          {movedOn && application.status !== "withdrawn" && application.submissions.length === 0 && (
+            <Card>
+              <p>You marked this as {words(application.status)}. Keep a copy of what you sent, so you can look back at it before an interview.</p>
+              <Button onClick={() => setTab("files")}>Record what I sent</Button>
+            </Card>
+          )}
+          <div hidden={application.submissions.length > 0 || movedOn}>
+          <PreparationCard
+            key={`preparation-${id}`}
+            application={application}
+            resumes={resumes}
+            onJobChange={setPrepJob}
+            packageRevision={packageRevision}
+            answersBelow={readiness.state !== "" && readiness.state !== "unscanned"}
+            onRefreshApplication={() => {
+              void load();
+              api.resumes().then(
+                (list) => {
+                  if (mountedRef.current) setResumes(list);
+                },
+                () => undefined,
+              );
+            }}
+          />
+          </div>
+          {/* While the preparation above asks which résumé to start from, asking again here only repeats it. */}
+          {(application.resume || !prepJob?.blockers.some((row) => row.kind === "resume" && !row.resolved)) && (
+            <ResumeCard application={application} resumes={resumes} run={run} tailored={tailoredVersion(prepJob)} />
+          )}
+          <WordingSection
+            key={`wording-${id}`}
+            application={application}
+            job={prepJob}
+            onChosen={() => {
+              setWordingChoices((count) => count + 1);
+              void load();
+            }}
+          />
+          <DraftApplication
+            key={`drafting-${id}`}
+            applicationId={id}
+            job={prepJob}
+            revision={`${application.link ?? ""}|${application.resume?.version_id ?? ""}|${application.updated_at}|${wordingChoices}`}
+            onPackageChange={() => setPackageRevision((count) => count + 1)}
+            submitted={application.submissions.length > 0}
+            onSent={() => void load()}
+          />
+        </div>
+        {wide && tab === "apply" && <aside className="workbench-aside"><ReferencePane application={application} /></aside>}
+      </div>
+      <div hidden={tab !== "posting"}>
+        <PostingCard key={`posting-${id}`} application={application} run={run} />
+      </div>
+      <div hidden={tab !== "files"}>
+        <SubmissionsCard key={`submissions-${id}`} application={application} run={run} />
+        <FilesCard application={application} />
+      </div>
+      <div hidden={tab !== "details"} id="details">
+        <DetailsTab key={`details-${id}`} application={application} run={run} reload={load} onForgotten={() => navigate("/applications")} />
       </div>
     </>
   );
 }
 
-/** On a narrow window the reference opens inline, and only when asked (no PDF loads otherwise). */
-function InlineReference({ application }: { application: FullApplication }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="card reference-inline" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="disclosure-summary">Reference: résumé, posting, documents</summary>
-      {open && <ReferencePane application={application} />}
-    </details>
-  );
-}
-
 function HeaderSection({ application, run, busy }: { application: FullApplication; run: Run; busy: boolean }) {
   const id = application.application_id;
-  const [status, setStatus] = useState<string>(application.status);
-  const [on, setOn] = useState(today());
-  const [interviewOn, setInterviewOn] = useState(application.interview_on ?? "");
-  const [note, setNote] = useState(() => getAppDraft(id).statusNote ?? "");
   const deadline = application.effective_deadline;
-  const own = application.deadline?.source === "student" ? application.deadline : null;
-  const [date, setDate] = useState(own?.date ?? "");
-  const [time, setTime] = useState(own?.time ?? "");
-  const [zone, setZone] = useState(own?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const changed = status !== application.status || (status === "interview" && interviewOn !== (application.interview_on ?? ""));
-
-  useEffect(() => {
-    setStatus(application.status);
-    setInterviewOn(application.interview_on ?? "");
-  }, [application.status, application.interview_on]);
-
   return (
-    <Card>
-      <div className="small muted" style={{ marginBottom: 4 }}>
+    <header className="app-header">
+      <div className="small muted">
         <Link to="/applications">Applications</Link>
         {application.opportunity?.organization && <> · {application.opportunity.organization}</>}
       </div>
-      <div className="row" style={{ marginBottom: 10 }}>
-        <h1 className="grow" style={{ margin: 0 }}>
-          {application.title}
-        </h1>
-        {busy && (
-          <span className="small muted" role="status">
-            Saving…
+      <div className="row">
+        <h1 className="grow">{application.title}</h1>
+        {busy && <span className="small muted" role="status">Saving…</span>}
+        {application.archived && <Badge tone="neutral">Archived</Badge>}
+        <select
+          aria-label="Status"
+          value={application.status}
+          style={{ width: "auto" }}
+          onChange={(e) => {
+            const status = e.target.value;
+            void run(() => api.setStatus(id, { status, on: today() }));
+          }}
+        >
+          {STATUSES.map((value) => (
+            <option key={value} value={value}>
+              {sentence(words(value))}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="row small muted">
+        {deadline && (
+          <span>
+            Due {[day(deadline.date), deadline.time, deadline.time_zone].filter(Boolean).join(" ")}
+            {deadline.source === "stated" && " (from the posting, not verified)"}
           </span>
         )}
-        <StatusBadge status={application.status} archived={application.archived} />
-      </div>
-      <div className="toolbar app-meta">
-        <div className="row">
-          <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} style={{ width: "auto" }}>
-            {STATUSES.map((value) => (
-              <option key={value} value={value}>
-                {words(value)}
-              </option>
-            ))}
-          </select>
-          {status === "interview" && (
-            <input
-              type="date"
-              aria-label="Interview date (optional)"
-              value={interviewOn}
-              onChange={(e) => setInterviewOn(e.target.value)}
-            />
-          )}
-          <Button
-            size="small"
-            variant="primary"
-            disabled={!changed && !note.trim()}
-            onClick={() => {
-              const submittedNote = note;
-              void run(
-                () =>
-                  api.setStatus(id, {
-                    status,
-                    on: on || undefined,
-                    interview_on: status === "interview" && interviewOn ? interviewOn : undefined,
-                    note: submittedNote.trim() || undefined,
-                  }),
-                () => {
-                  if ((getAppDraft(id).statusNote ?? "") === submittedNote) {
-                    updateAppDraft(id, { statusNote: undefined });
-                    setNote("");
-                  }
-                },
-              );
-            }}
-          >
-            Save status
-          </Button>
-          <details className="inline-disclosure">
-            <summary className="btn btn-ghost btn-small">Edit date & note</summary>
-            <div className="disclosure-panel row">
-              <Field label="Date">
-                <input type="date" value={on} onChange={(e) => setOn(e.target.value)} />
-              </Field>
-              <Field label="Note (optional)">
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setNote(value);
-                    updateAppDraft(id, { statusNote: value || undefined });
-                  }}
-                />
-              </Field>
-            </div>
-          </details>
-        </div>
-        <div className="row">
-          <span className="small">
-            <b>Deadline:</b>{" "}
-            {deadline ? (
-              <>
-                {[deadline.date, deadline.time, deadline.time_zone].filter(Boolean).join(" ")}{" "}
-                <span className="muted">
-                  {{ student: "set by you", verified: "verified on the board", stated: "stated by the source, unverified" }[deadline.source]}
-                </span>
-              </>
-            ) : (
-              <span className="muted">none recorded</span>
-            )}
+        {application.status === "interview" && (
+          <label>
+            Interview on{" "}
+            <input type="date" style={{ width: "auto" }} value={application.interview_on ?? ""}
+              onChange={(e) => {
+                const on = e.target.value;
+                void run(() => api.setStatus(id, { status: "interview", on: today(), interview_on: on || undefined }));
+              }} />
+          </label>
+        )}
+        {application.next_action && (
+          <span>
+            Next: {application.next_action.text}
+            {application.next_action.date && ` by ${day(application.next_action.date)}`}
           </span>
-          <details className="inline-disclosure">
-            <summary className="btn btn-small">Edit</summary>
-            <div className="disclosure-panel">
-              <div className="row">
-                <Field label="Your own deadline">
-                  <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-                </Field>
-                <Field label="Time (optional)">
-                  <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
-                </Field>
-                <Field label="Time zone">
-                  <input type="text" value={zone} onChange={(e) => setZone(e.target.value)} />
-                </Field>
-              </div>
-              <div className="row">
-                <Button
-                  size="small"
-                  disabled={!date}
-                  onClick={() =>
-                    run(() =>
-                      api.setDetails(id, {
-                        deadline: { date, time: time || null, time_zone: zone.trim() || null },
-                      }),
-                    )
-                  }
-                >
-                  Save deadline
-                </Button>
-                {own && (
-                  <Button size="small" variant="ghost" onClick={() => run(() => api.setDetails(id, { deadline: null }))}>
-                    Remove my deadline
-                  </Button>
-                )}
-              </div>
-            </div>
-          </details>
-        </div>
+        )}
+        {application.link && <a href={application.link} target="_blank" rel="noopener noreferrer">Open the posting</a>}
       </div>
-    </Card>
+    </header>
   );
 }
 
-/**
- * Only what needs action: the next step, how many questions are open, where the résumé stands and,
- * once nothing blocks it, Confirm. Everything else is one click away behind the section links.
- */
-function OverviewCard({ application, run, readiness }: { application: FullApplication; run: Run; readiness: Readiness }) {
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** The student's own deadline and next step. */
+function DatesCard({ application, run }: { application: FullApplication; run: Run }) {
   const id = application.application_id;
-  const initialDraft = getAppDraft(id);
-  const [text, setText] = useState(() => initialDraft.nextActionText ?? application.next_action?.text ?? "");
-  const [date, setDate] = useState(() => initialDraft.nextActionDate ?? application.next_action?.date ?? "");
-  const [editOpen, setEditOpen] = useState(
-    () => initialDraft.nextActionText !== undefined || initialDraft.nextActionDate !== undefined,
-  );
-  const lastStep = initialDraft.lastStep;
-  const primary = getPrimaryAction(application, lastStep, readiness);
-  const suggestedSection = suggestionSection(application);
-  const resume = application.resume;
-  const resumeStale = readiness.issues.some((row) => row.key === "resume_stale");
-  const resumeText = !resume
-    ? "none linked"
-    : resume.deleted
-      ? "deleted, choose another"
-      : resumeStale
-        ? `${resume.label}, attach the current PDF`
-        : resume.label;
-  const questions = openQuestions(readiness.issues);
-
-  useEffect(() => {
-    const draft = getAppDraft(id);
-    if (draft.nextActionText === undefined) setText(application.next_action?.text ?? "");
-    if (draft.nextActionDate === undefined) setDate(application.next_action?.date ?? "");
-  }, [id, application.next_action?.text, application.next_action?.date]);
-
+  const own = application.deadline?.source === "student" ? application.deadline : null;
+  const draft = getAppDraft(id);
+  const [date, setDate] = useState(own?.date ?? "");
+  const [time, setTime] = useState(own?.time ?? "");
+  const [next, setNext] = useState(() => draft.nextActionText ?? application.next_action?.text ?? "");
+  const [by, setBy] = useState(() => draft.nextActionDate ?? application.next_action?.date ?? "");
+  /** Drop the draft once saved, unless it was changed again meanwhile. */
+  const forget = () => {
+    const now = getAppDraft(id);
+    if ((now.nextActionText ?? next) === next && (now.nextActionDate ?? by) === by) {
+      updateAppDraft(id, { nextActionText: undefined, nextActionDate: undefined });
+    }
+  };
   return (
-    <Card>
-      <div className="row app-overview">
-        <div className="grow">
-          <div>
-            {application.next_action ? (
-              <>
-                <b>{application.next_action.text}</b>
-                {application.next_action.date && ` by ${application.next_action.date}`}{" "}
-                <span className="small muted">(yours)</span>
-              </>
-            ) : (
-              <>
-                <b>{application.suggested_action}</b> <span className="small muted">(suggested)</span>
-                {suggestedSection && (
-                  <>
-                    {" "}
-                    <Link
-                      className="btn btn-secondary btn-small"
-                      to={sectionHref(id, suggestedSection)}
-                      aria-label={`Go to: ${application.suggested_action}`}
-                    >
-                      Go
-                    </Link>
-                  </>
-                )}
-              </>
-            )}{" "}
-            <details
-              className="inline-disclosure"
-              open={editOpen}
-              onToggle={(e) => setEditOpen(e.currentTarget.open)}
-            >
-              <summary className="btn btn-ghost btn-small">Edit</summary>
-              <div className="disclosure-panel">
-                <div className="row">
-                  <Field label="Your own next action">
-                    <input
-                      type="text"
-                      value={text}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setText(value);
-                        updateAppDraft(id, { nextActionText: value });
-                      }}
-                    />
-                  </Field>
-                  <Field label="By (optional)">
-                    <input
-                      type="date"
-                      value={date}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setDate(value);
-                        updateAppDraft(id, { nextActionDate: value });
-                      }}
-                    />
-                  </Field>
-                </div>
-                <div className="row">
-                  <Button
-                    size="small"
-                    disabled={!text.trim()}
-                    onClick={() => {
-                      const submittedText = text;
-                      const submittedDate = date;
-                      void run(
-                        () => api.setDetails(id, { next_action: { text: submittedText.trim(), date: submittedDate || null } }),
-                        (updated) => {
-                          const draft = getAppDraft(id);
-                          if (draft.nextActionText === submittedText) {
-                            updateAppDraft(id, { nextActionText: undefined });
-                            setText(updated.next_action?.text ?? "");
-                          }
-                          if (draft.nextActionDate === submittedDate) {
-                            updateAppDraft(id, { nextActionDate: undefined });
-                            setDate(updated.next_action?.date ?? "");
-                          }
-                        },
-                      );
-                    }}
-                  >
-                    Save next action
-                  </Button>
-                  {application.next_action && (
-                    <Button
-                      size="small"
-                      variant="ghost"
-                      onClick={() => {
-                        const submittedText = text;
-                        const submittedDate = date;
-                        void run(
-                          () => api.setDetails(id, { next_action: null }),
-                          () => {
-                            const draft = getAppDraft(id);
-                            if (draft.nextActionText === undefined || draft.nextActionText === submittedText) {
-                              updateAppDraft(id, { nextActionText: undefined });
-                              setText("");
-                            }
-                            if (draft.nextActionDate === undefined || draft.nextActionDate === submittedDate) {
-                              updateAppDraft(id, { nextActionDate: undefined });
-                              setDate("");
-                            }
-                          },
-                        );
-                      }}
-                    >
-                      Clear
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </details>
-          </div>
-          <ul className="overview-facts small" aria-label="Needs action">
-            {readiness.state === "unscanned" && (
-              <li>
-                <Link to={sectionHref(id, "form")}>Form not read yet</Link>
-              </li>
-            )}
-            {(readiness.state === "needs_input" || readiness.state === "ready") && (
-              <li>
-                <Link to={sectionHref(id, "answers")}>
-                  {questions === 0 ? "No open questions" : `${questions} open ${questions === 1 ? "question" : "questions"}`}
-                </Link>
-              </li>
-            )}
-            <li>
-              <Link to={sectionHref(id, "resume")}>Résumé: {resumeText}</Link>
-            </li>
-            {readiness.state === "confirmed" && (
-              <li>
-                <Badge tone="ok">Package confirmed</Badge>
-              </li>
-            )}
-            {lastStep && <li className="muted">Last step: {lastStep.label}</li>}
-          </ul>
-        </div>
-        <Link
-          className="btn btn-primary"
-          to={primary.to}
-          // Prepare and Continue on a form not yet read send the scout (the drafting part scans on arrival).
-          state={primary.to === sectionHref(id, "prepare") && application.link ? { scan: true } : undefined}
-          onClick={() =>
-            updateAppDraft(id, {
-              lastStep: {
-                label: primary.to === sectionHref(id, "prepare") ? "Prepare application" : primary.label,
-                to: primary.to,
-              },
-            })
-          }
-        >
-          {primary.label}
-        </Link>
+    <Card title="Deadline and next step">
+      <div className="row field-row">
+        <Field label="Your deadline">
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+        <Field label="Time (optional)">
+          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </Field>
+        <Button size="small" disabled={!date && !own}
+          onClick={() => run(() => api.setDetails(id, {
+            deadline: date
+              ? { date, time: time || null, time_zone: time ? own?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone : null }
+              : null,
+          }))}>
+          Save deadline
+        </Button>
+      </div>
+      <div className="row field-row next-step">
+        <Field label="Next step">
+          <input type="text" value={next} placeholder={application.suggested_action ?? ""}
+            onChange={(e) => { setNext(e.target.value); updateAppDraft(id, { nextActionText: e.target.value }); }} />
+        </Field>
+        <Field label="By (optional)">
+          <input type="date" value={by}
+            onChange={(e) => { setBy(e.target.value); updateAppDraft(id, { nextActionDate: e.target.value }); }} />
+        </Field>
+        <Button size="small" disabled={!next.trim() && !application.next_action}
+          onClick={() => run(() => api.setDetails(id, { next_action: next.trim() ? { text: next.trim(), date: by || null } : null }), forget)}>
+          Save next step
+        </Button>
       </div>
     </Card>
   );
 }
 
-function ResumeCard({ application, resumes, run }: { application: FullApplication; resumes: ResumeSummary[]; run: Run }) {
+/** The version preparation tailored: a finished tailor step names it even before the job's links do. */
+function tailoredVersion(job: PreparationJob | null | undefined) {
+  if (job?.links.resume_version) return job.links.resume_version;
+  const made = job?.steps.find((step) => step.id === "tailor")?.produced;
+  return typeof made?.version_id === "string"
+    ? { version_id: made.version_id, label: typeof made.label === "string" ? made.label : null }
+    : null;
+}
+
+function ResumeCard({ application, resumes, run, tailored }: {
+  application: FullApplication;
+  resumes: ResumeSummary[];
+  run: Run;
+  /** The version the last preparation made, which a résumé the student chose keeps from being linked. */
+  tailored: { version_id: string; label?: string | null } | null;
+}) {
   const id = application.application_id;
   const [choice, setChoice] = useState("");
   const { hash, key } = useLocation();
@@ -768,44 +511,39 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
     `/resumes?application=${id}&name=${encodeURIComponent(application.title)}${copy ? `&copy=${copy}` : ""}`;
   return (
     <div id="resume">
-    <Card title="Resume">
+    <Card title="Résumé">
       <div className="row">
         <div className="grow">
           {resume ? (
             resume.deleted ? (
-              <span className="muted">{resume.label} (deleted)</span>
+              <span className="muted">{versionLabel(resume.label)} (deleted)</span>
             ) : (
-              <Link
-                to={`/resumes/${resume.version_id}`}
-                onClick={() =>
-                  updateAppDraft(id, {
-                    lastStep: { label: `Résumé: ${resume.label}`, to: `/resumes/${resume.version_id}` },
-                  })
-                }
-              >
-                {resume.label}
-              </Link>
+              <Link to={`/resumes/${resume.version_id}`}>{versionLabel(resume.label)}</Link>
             )
           ) : (
-            <span className="muted">No resume linked.</span>
+            <span className="muted">None yet. Preparing picks and tailors one for you.</span>
           )}
         </div>
-        {resume && (
-          <Button size="small" variant="ghost" onClick={() => run(() => api.linkResume(id, null))}>
-            Use none
-          </Button>
-        )}
       </div>
+      {tailored && tailored.version_id !== resume?.version_id && (
+        <div className="row small" role="status">
+          <span className="grow">
+            AI tailored a version for this role:{" "}
+            <Link to={`/resumes/${tailored.version_id}`}>{versionLabel(tailored.label ?? "tailored version")}</Link>
+          </span>
+          <Button size="small" onClick={() => run(() => api.linkResume(id, tailored.version_id))}>Use it</Button>
+        </div>
+      )}
       <details
         className="inline-disclosure"
         style={{ marginTop: 8 }}
         open={chooseOpen}
         onToggle={(e) => setChooseOpen(e.currentTarget.open)}
       >
-        <summary className="btn btn-small">{resume && !resume.deleted ? "Edit" : "Choose resume"}</summary>
+        <summary className="btn btn-small">{resume && !resume.deleted ? "Change" : "Choose a résumé"}</summary>
         <div className="disclosure-panel">
           <div className="row">
-            <Field label="An existing version" hint="Reuse links that exact version. Copy makes a separate resume.">
+            <Field label="Résumé version" hint="Copy makes a separate résumé for this application.">
               <select value={choice} onChange={(e) => setChoice(e.target.value)}>
                 <option value="">Choose…</option>
                 {resumes
@@ -813,7 +551,7 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
                   .flatMap((r) =>
                     r.versions.map((v) => (
                       <option key={v.id} value={v.id}>
-                        {r.name} · {v.name}
+                        {r.name} · {versionLabel(v.name)}
                         {v.used_by.length ? ` (used by ${v.used_by.length})` : ""}
                       </option>
                     )),
@@ -823,7 +561,7 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
           </div>
           <div className="row">
             <Button variant="primary" disabled={!choice} onClick={() => run(() => api.linkResume(id, choice))}>
-              Reuse
+              Use this version
             </Button>
             {choice ? (
               <Link className="btn btn-secondary btn-small" to={query(choice)}>
@@ -837,6 +575,11 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
             <Link className="btn btn-secondary btn-small" to={query()}>
               New
             </Link>
+            {resume && (
+              <Button size="small" variant="ghost" onClick={() => run(() => api.linkResume(id, null))}>
+                Use none
+              </Button>
+            )}
           </div>
         </div>
       </details>
@@ -845,40 +588,23 @@ function ResumeCard({ application, resumes, run }: { application: FullApplicatio
   );
 }
 
-function PostingDisclosure({ application, run }: { application: FullApplication; run: Run }) {
+function PostingCard({ application, run }: { application: FullApplication; run: Run }) {
   const id = application.application_id;
   const serverText = application.posting?.kind === "full" ? application.posting.text : "";
   const [text, setText] = useState(() => getAppDraft(id).postingText ?? serverText);
   const [editing, setEditing] = useState(() => getAppDraft(id).postingEditing ?? false);
-  const [open, setOpen] = useState(() => Boolean(getAppDraft(id).postingEditing));
   const posting = application.posting;
-  const { hash, key } = useLocation();
-
   useEffect(() => {
     if (getAppDraft(id).postingText === undefined) setText(serverText);
   }, [id, serverText]);
-  // "Paste the posting" in the suggested action links here.
-  useEffect(() => {
-    if (hash === "#posting") setOpen(true);
-  }, [hash, key]);
 
   return (
-    <details id="posting" className="card" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="disclosure-summary">
-        View posting {posting && <Badge tone="neutral">{posting.kind === "excerpt" ? "excerpt" : "full text"}</Badge>}
-      </summary>
-      <div style={{ marginTop: 12 }}>
+    <Card>
+      <div id="posting" tabIndex={-1}>
         <div className="row" style={{ marginBottom: 8 }}>
           <p className="small muted grow" style={{ margin: 0 }}>
-            {application.link && (
-              <>
-                <a href={application.link} target="_blank" rel="noopener noreferrer">
-                  Open link
-                </a>{" "}
-                ·{" "}
-              </>
-            )}
-            {posting ? `Copied ${posting.copied_at.slice(0, 10)}` : "No posting copied yet."}
+            {!posting ? "No posting saved yet."
+              : `${posting.kind === "excerpt" ? "Only part of the posting was saved" : "Saved"} ${day(posting.copied_at.slice(0, 10))}`}
           </p>
           <Button
             size="small"
@@ -888,12 +614,12 @@ function PostingDisclosure({ application, run }: { application: FullApplication;
               updateAppDraft(id, { postingEditing: next || undefined });
             }}
           >
-            {editing ? "Cancel" : "Paste the full posting"}
+            {editing ? "Cancel" : posting?.kind === "full" ? "Replace the text" : "Paste the full posting"}
           </Button>
         </div>
         {editing ? (
           <>
-            <Field label="Posting text" hint="Replaces this application's one copy of the posting.">
+            <Field label="Posting text" hint="Replaces the saved copy.">
               <textarea
                 value={text}
                 onChange={(e) => {
@@ -925,10 +651,10 @@ function PostingDisclosure({ application, run }: { application: FullApplication;
             </Button>
           </>
         ) : (
-          posting && <div style={{ whiteSpace: "pre-wrap", maxHeight: 260, overflow: "auto" }}>{posting.text}</div>
+          posting && <div className="prewrap">{savedPosting(posting.text)}</div>
         )}
       </div>
-    </details>
+    </Card>
   );
 }
 
@@ -947,10 +673,11 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
   const [text, setText] = useState(() => getAppDraft(id).requestText ?? "");
   const [references, setReferences] = useState(() => getAppDraft(id).requestReferences ?? "");
   return (
-    <Card title="Agent requests" actions={<Button size="small" onClick={reload}>Refresh</Button>}>
+    <details className="card">
+      <summary className="disclosure-summary">Hand work to an outside agent</summary>
       <p className="small muted">
-        Saves a request folder in <code>requests/</code>. Give its <code>HANDOFF.md</code> to your agent. Nothing is
-        submitted.
+        Saves a request folder in <code>requests/</code>. Give its <code>HANDOFF.md</code> to your agent.{" "}
+        <Button size="small" variant="ghost" onClick={reload}>Refresh</Button>
       </p>
       <div className="row">
         <Field label="Kind">
@@ -1036,7 +763,7 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
               <Link
                 to={inlineWordingHref(id, wordingUrlOf(request))}
               >
-                Review agent wording
+                Review suggested wording
               </Link>
             )}
             {request.target.kind === "document-review" && typeof request.target.document === "string" && (
@@ -1049,7 +776,7 @@ function RequestsCard({ application, run, reload }: { application: FullApplicati
           </li>
         ))}
       </ul>
-    </Card>
+    </details>
   );
 }
 
@@ -1079,7 +806,7 @@ export function ForgetDetails({ plan }: { plan: ForgetPlan }) {
   );
 }
 
-function MoreDisclosure({
+function DetailsTab({
   application,
   run,
   reload,
@@ -1091,10 +818,9 @@ function MoreDisclosure({
   onForgotten: () => void;
 }) {
   const id = application.application_id;
-  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState(() => getAppDraft(id).statusNote ?? "");
   const [title, setTitle] = useState(() => getAppDraft(id).manageTitle ?? application.title);
   const [link, setLink] = useState(() => getAppDraft(id).manageLink ?? application.link ?? "");
-  const [opportunity, setOpportunity] = useState(() => getAppDraft(id).manageOpportunity ?? application.opportunity_id ?? "");
   const [plan, setPlan] = useState<ForgetPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1102,44 +828,11 @@ function MoreDisclosure({
     const draft = getAppDraft(id);
     if (draft.manageTitle === undefined) setTitle(application.title);
     if (draft.manageLink === undefined) setLink(application.link ?? "");
-    if (draft.manageOpportunity === undefined) setOpportunity(application.opportunity_id ?? "");
-  }, [id, application.title, application.link, application.opportunity_id]);
+  }, [id, application.title, application.link]);
 
   return (
-    <details className="card" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="disclosure-summary">More</summary>
-      <div style={{ marginTop: 12 }}>
-        <Card title="Status history">
-          <ul className="small">
-            {[...application.history].reverse().map((row, i) => (
-              <li key={i}>
-                {row.on}: {words(row.status)}
-                {row.interview_on && `, interview on ${row.interview_on}`}
-                {row.note && ` (${row.note})`}
-              </li>
-            ))}
-          </ul>
-        </Card>
-        <Card title="Diagnostics">
-          <CopyDebugContextButton applicationId={id} />
-        </Card>
-        <RequestsCard application={application} run={run} reload={reload} />
-        <Card
-          title="Details and management"
-          actions={
-            <div className="row">
-              <Button size="small" onClick={() => api.openFolder(id).catch((e: Error) => setError(e.message))}>
-                Open folder
-              </Button>
-              <Button size="small" onClick={() => run(() => api.archiveApplication(id, !application.archived))}>
-                {application.archived ? "Unarchive" : "Archive"}
-              </Button>
-            </div>
-          }
-        >
-          <p className="small muted">
-            Folder: <code>{application.path}</code>
-          </p>
+    <>
+      <Card title="Name and link">
           <Field label="Title">
             <input
               type="text"
@@ -1186,59 +879,70 @@ function MoreDisclosure({
           >
             Save details
           </Button>
-          <Field label="Linked opportunity" hint="A board item's ID. Leave empty to unlink.">
-            <input
-              type="text"
-              value={opportunity}
-              onChange={(e) => {
-                const value = e.target.value;
-                setOpportunity(value);
-                updateAppDraft(id, { manageOpportunity: value });
-              }}
-            />
-          </Field>
-          <Button
-            size="small"
-            onClick={() => {
-              const submittedOpportunity = opportunity;
-              void run(
-                () => api.linkOpportunity(id, submittedOpportunity.trim() || null),
-                (updated) => {
-                  if (getAppDraft(id).manageOpportunity === submittedOpportunity) {
-                    updateAppDraft(id, { manageOpportunity: undefined });
-                    setOpportunity(updated.opportunity_id ?? "");
-                  }
-                },
-              );
-            }}
-          >
-            Save link
-          </Button>{" "}
           {application.opportunity && (
-            <Link to={`/opportunities?view=all&item=${application.opportunity.id}`}>{application.opportunity.title}</Link>
+            <p className="small">
+              From <Link to={`/opportunities?view=all&item=${application.opportunity.id}`}>{application.opportunity.title}</Link>{" "}
+              <Button size="small" variant="ghost" onClick={() => run(() => api.linkOpportunity(id, null))}>Unlink</Button>
+            </p>
           )}
-          <details
-            style={{ marginTop: 12 }}
-            onToggle={(e) => {
-              if (e.currentTarget.open && !plan) api.forgetPreview(id).then(setPlan, (x: Error) => setError(x.message));
-            }}
-          >
-            <summary>Forget Completely</summary>
-            <ErrorNote error={error} />
+      </Card>
+      <DatesCard application={application} run={run} />
+      <Card title="History">
+        <ul className="small">
+          {[...application.history].reverse().map((row, i) => (
+            <li key={i}>
+              {day(row.on)}: {words(row.status)}
+              {row.interview_on && `, interview on ${day(row.interview_on)}`}
+              {row.note && ` (${row.note})`}
+            </li>
+          ))}
+        </ul>
+        <div className="row field-row next-step">
+          <Field label="Add a note">
+            <input type="text" value={note}
+              onChange={(e) => { setNote(e.target.value); updateAppDraft(id, { statusNote: e.target.value || undefined }); }} />
+          </Field>
+          <Button size="small" disabled={!note.trim()}
+            onClick={() => run(() => api.setStatus(id, { status: application.status, on: today(), note: note.trim() }), () => {
+              setNote("");
+              updateAppDraft(id, { statusNote: undefined });
+            })}>
+            Add note
+          </Button>
+        </div>
+      </Card>
+      <RequestsCard application={application} run={run} reload={reload} />
+      <Card title="Manage">
+        <ErrorNote error={error} onClose={() => setError(null)} />
+        <div className="row">
+          <Button size="small" onClick={() => api.openFolder(id).catch((e: Error) => setError(e.message))}>
+            Open folder
+          </Button>
+          <Button size="small" onClick={() => run(() => api.archiveApplication(id, !application.archived))}>
+            {application.archived ? "Unarchive" : "Archive"}
+          </Button>
+          <CopyDebugContextButton applicationId={id} />
+        </div>
+        <details
+          style={{ marginTop: 12 }}
+          onToggle={(e) => {
+            if (e.currentTarget.open && !plan) api.forgetPreview(id).then(setPlan, (x: Error) => setError(x.message));
+          }}
+        >
+            <summary>Delete this application</summary>
             {plan && (
               <>
                 <p className="small">This permanently removes:</p>
                 <ForgetDetails plan={plan} />
                 <ConfirmWord
                   word="FORGET"
-                  label="Forget Completely"
+                  label="Delete permanently"
                   onConfirm={() => api.forgetApplication(id, "FORGET").then(onForgotten, (x: Error) => setError(x.message))}
                 />
               </>
             )}
-          </details>
-        </Card>
-      </div>
-    </details>
+        </details>
+      </Card>
+    </>
   );
 }

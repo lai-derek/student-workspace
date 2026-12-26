@@ -15,7 +15,7 @@ export interface Screening {
   origin: string;
   screened_at?: string;
   focus: { mode: string | null; match: string };
-  reasons: { message: string; evidence: string }[];
+  reasons: { message: string; evidence: string; field?: string }[];
   questions: string[];
 }
 
@@ -203,6 +203,8 @@ export interface Page {
   summary?: CollectionSummary;
 }
 
+export type Stage = "early-opportunities" | "standard-internships" | "new-grad";
+
 export interface PostingLookup {
   source: "board" | "collection";
   location: string;
@@ -279,6 +281,8 @@ const item = (id: string, rest = "") => `${base}/items/${encodeURIComponent(id)}
 
 export const discovery = {
   options: () => request<Options>("GET", `${base}/options`),
+  stage: () => request<{ stage: Stage | null }>("GET", `${base}/stage`),
+  setStage: (stage: Stage) => request<{ stage: Stage }>("POST", `${base}/stage`, { stage }),
   counts: (window?: string) =>
     request<Record<string, number>>(
       "GET",

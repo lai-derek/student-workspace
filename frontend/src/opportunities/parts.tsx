@@ -1,21 +1,36 @@
-import type { ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import type { Deadline } from "../api";
-import { words } from "../kit";
-import { reliablePay, workSummary } from "./cardFormat";
+import { Button } from "../kit";
+import { plain, reasonsToFit, reliablePay, requirementLines, roleExcerpt, thingsToCheck, workSummary } from "./cardFormat";
 import type { Candidate, Overlap, Screening } from "./client";
 
-/** Label and value rows; a missing value is shown as Unknown, never left out. */
+/** Label and value rows. What isn't known is left out: a list of "Unknown" says nothing. */
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  const known = rows.filter(([, value]) => value !== null && value !== undefined && value !== "" && value !== false && value !== "unknown");
+  if (!known.length) return null;
   return (
     <dl className="facts small">
-      {rows.map(([label, value]) => (
+      {known.map(([label, value]) => (
         <div key={label}>
           <dt className="muted">{label}</dt>
-          <dd>{value === null || value === undefined || value === "" ? <span className="muted">Unknown</span> : value}</dd>
+          <dd>{value}</dd>
         </div>
       ))}
     </dl>
   );
+}
+
+/** A stored date or time as a plain date. */
+export function day(value: string | null | undefined): string | null {
+  const date = value ? new Date(value.length === 10 ? value + "T12:00:00" : value) : null;
+  if (!date || Number.isNaN(date.getTime())) return value ?? null;
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** A deadline, and whether anyone checked it. */
+export function deadlineText(deadline: { date: string; source: string } | null | undefined, stated?: string | null): string | null {
+  if (deadline) return day(deadline.date) + (deadline.source === "stated" ? " (from the posting)" : "");
+  return stated ? `${day(stated)} (from the posting)` : null;
 }
 
 /** Where the student's plans overlap this opportunity, and whether a confirmed rule leaves it out. */
@@ -46,77 +61,92 @@ export function SafeLink({ href, children }: { href: string | null | undefined; 
 }
 
 export function Sources({ rows }: { rows: { source_id?: string; url?: string; source_url?: string }[] }) {
-  if (!rows?.length) return <p className="muted small">No collector provenance recorded.</p>;
+  // One link a site: a role is often seen there more than once.
+  const sites = new Map<string, string>();
+  for (const row of rows ?? []) {
+    const url = row.url ?? row.source_url ?? "";
+    const host = /^https?:\/\/(?:www\.)?([^/\s?#]+)[^\s]*$/i.exec(url)?.[1];
+    if (host && !sites.has(host)) sites.set(host, url);
+  }
+  if (!sites.size) return null;
   return (
-    <ul className="small">
-      {rows.map((row, i) => (
-        <li key={i}>
-          {row.source_id ?? "Unidentified source"} <SafeLink href={row.url ?? row.source_url}>Open source</SafeLink>
-        </li>
+    <p className="small">
+      Found on{" "}
+      {[...sites].map(([host, url], i) => (
+        <Fragment key={host}>{i > 0 && ", "}<SafeLink href={url}>{host}</SafeLink></Fragment>
       ))}
-    </ul>
+    </p>
   );
 }
 
-export function ScreeningDetails({ screening, saved, research, reasons }: {
-  screening: Screening;
-  saved?: boolean;
-  research?: string;
-  reasons?: string[];
-}) {
+/** What the student's own preferences say about a role: why it could fit, and what to check. */
+export function ScreeningDetails({ screening }: { screening: Screening }) {
+  const reasons = reasonsToFit(screening.reasons);
+  const checks = thingsToCheck(screening.questions);
   return (
     <>
-      <h3>Personal screening</h3>
-      <Facts
-        rows={[
-          ["Screening result", words(screening.state)],
-          ["Screening recorded", saved ? screening.screened_at : "Preview, not saved"],
-          ["Screening method", screening.origin ?? "deterministic"],
-          ["Opportunity focus", screening.focus.mode ?? "No stage preference"],
-          ["Stage match", screening.focus.match],
-          ["Official-page research", research],
-        ]}
-      />
-      <p className="small">
-        Screening interprets collected statements. It does not verify the official page or establish eligibility.
-      </p>
-      <ul className="small">
-        {screening.reasons.length === 0 && <li>No positive match recorded.</li>}
-        {screening.reasons.map((reason, i) => (
-          <li key={i}>
-            {reason.message} <span className="muted">{reason.evidence}</span>
-          </li>
-        ))}
-      </ul>
-      <h3>Unresolved questions</h3>
-      <ul className="small">
-        {screening.questions.length === 0 && (
-          <li>No screening question recorded. Availability still needs official checking.</li>
-        )}
-        {screening.questions.map((question) => (
-          <li key={question}>{question}</li>
-        ))}
-      </ul>
-      {reasons && (
-        <p className="small">Investigation: {reasons.map(words).join(", ") || "Findings carried forward"}</p>
+      {reasons.length > 0 && (
+        <>
+          <h3>Why it could fit</h3>
+          <ul className="small">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+        </>
+      )}
+      {checks.length > 0 && (
+        <>
+          <h3>Worth checking</h3>
+          <ul className="small">{checks.map((check) => <li key={check}>{check}</li>)}</ul>
+        </>
+      )}
+    </>
+  );
+}
+
+const SHOWN_CHARACTERS = 700;
+
+/** Posting text, cut at a line or sentence when it is long, with the rest one press away. */
+function LongText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > SHOWN_CHARACTERS * 1.3;
+  const head = text.slice(0, SHOWN_CHARACTERS);
+  const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". ") + 1);
+  const cut = end > SHOWN_CHARACTERS / 2 ? head.slice(0, end) : head.slice(0, head.lastIndexOf(" "));
+  return (
+    <>
+      <p className="small prewrap">{long && !open ? cut.trimEnd() : text}</p>
+      {long && (
+        <Button size="small" variant="ghost" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</Button>
       )}
     </>
   );
 }
 
 export function SourceSays({ candidate }: { candidate: Candidate & { raw_compensation_text?: string | null } }) {
+  const about = roleExcerpt(candidate.description_excerpt, candidate.requirements_text);
+  // A line the requirements already have isn't said again below them.
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
+  const said = flat(`${candidate.requirements_text ?? ""}`);
+  const fresh = (text: string | null | undefined) =>
+    (text ?? "").split("\n").filter((line) => line.trim() && !said.includes(flat(line))).join("\n") || null;
   return (
     <>
-      <h3>What the source says</h3>
-      <p className="small prewrap">{candidate.description_excerpt || <span className="muted">Unknown</span>}</p>
-      <h3>Captured requirements</h3>
-      <p className="small prewrap">{candidate.requirements_text || <span className="muted">Unknown</span>}</p>
+      {about && (
+        <>
+          <h3>About the role</h3>
+          <LongText text={plain(about)} />
+        </>
+      )}
+      {candidate.requirements_text && (
+        <>
+          <h3>Requirements</h3>
+          <LongText text={plain(requirementLines(candidate.requirements_text))} />
+        </>
+      )}
       <Facts
         rows={[
-          ["Location", candidate.location_text],
-          ["Graduation rule", candidate.graduation_window_language],
-          ["Major language", candidate.major_language],
-          ["Compensation", candidate.raw_compensation_text ?? candidate.compensation_text],
+          ["Graduation", fresh(candidate.graduation_window_language)],
+          ["Major", fresh(candidate.major_language)],
+          // Only when the pay shown above couldn't be read from it.
+          ["Pay, as posted", reliablePay(candidate.compensation_text) ? null : fresh(candidate.raw_compensation_text ?? candidate.compensation_text)],
         ]}
       />
     </>
@@ -142,7 +172,7 @@ export function CardSummary({
 }) {
   const pay = reliablePay(compensation_text);
   const work = workSummary({ work_summary, description_excerpt, requirements_text });
-  const deadlineText = deadline ? `due ${deadline.date}${deadline.source === "stated" ? " (unverified)" : ""}` : null;
+  const deadlineText = deadline ? `due ${day(deadline.date)}${deadline.source === "stated" ? " (unverified)" : ""}` : null;
   const meta = [organization || "Employer unknown", location_text, pay, deadlineText].filter(Boolean).join(" · ");
   return (
     <>

@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { formatted, linkSelection, wrapSelection } from "./markup";
 
 describe("markup editing", () => {
+  it("shows an escaped character as it prints", () => {
+    const { container } = render(<p>{formatted("3.0% vs.\\ 5.5%")}</p>);
+    expect(container.textContent).toBe("3.0% vs. 5.5%");
+  });
+
   it("wraps and unwraps the selection", () => {
     const wrapped = wrapSelection("cut costs 40%", 4, 9, "**");
     expect(wrapped).toEqual({ value: "cut **costs** 40%", start: 6, end: 11 });

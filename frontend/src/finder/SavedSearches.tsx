@@ -97,7 +97,7 @@ export function SavedSearches() {
   }
 
   return (
-    <details className="finder-manual" open>
+    <details className="finder-manual">
       <summary>Saved searches</summary>
       <p className="small muted">
         A weekly run is off until you turn it on. Once on, it runs this Find about once a week by itself, within its web

@@ -156,16 +156,14 @@ describe("Studio assistant", () => {
     const chips = await screen.findByLabelText("What the assistant will use");
     await within(chips).findByText(/Source: Test report/);
     expect(within(chips).getByText(/Bullet: “Tested the sync service/)).toBeTruthy();
-    expect(within(chips).getByText(/Résumé: Synthetic résumé/)).toBeTruthy();
     fireEvent.click(within(chips).getByRole("button", { name: "Remove Source: Demo deck" }));
     expect(within(chips).queryByText(/Demo deck/)).toBeNull();
     expect(screen.getByText(/Not readable/)).toBeTruthy();
 
-    fireEvent.change(screen.getByPlaceholderText(/latest test results/), { target: { value: edit.request } });
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    fireEvent.click(screen.getByRole("button", { name: "Shorten" }));
     expect(ask).toHaveBeenCalledWith("ver_1", "bul_b", {
-      action: "ask",
-      request: edit.request,
+      action: "shorten",
+      request: "",
       base_text: edit.before_text,
       sources: ["ev_r", "ev_s"],
       application_id: null,
@@ -371,11 +369,11 @@ describe("Assistant conversation", () => {
     expect(within(log).getByText(/adds a figure \(90\)/)).toBeTruthy();
     expect(screen.getByText(/I shortened the testing bullet/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo this turn" }));
-    await screen.findByText("Undid 1 change(s).");
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await screen.findByText("Undid 1 change.");
     expect(undo).toHaveBeenCalledWith("ver_1", "turn_1");
     await waitFor(() => expect(versions).toHaveBeenCalledTimes(3));
-    expect(screen.queryByRole("button", { name: "Undo this turn" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Undo all" })).toBeNull();
     expect(within(screen.getByLabelText("Changes in this turn")).getByText("Undone")).toBeTruthy();
   });
@@ -396,7 +394,7 @@ describe("Assistant conversation", () => {
     await screen.findByTestId("pdf-preview");
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
     fireEvent.click(await screen.findByRole("button", { name: "Undo all" }));
-    await screen.findByText("Undid 1 change(s). 1 kept because you edited them since.");
+    await screen.findByText("Undid 1 change. 1 kept because you edited them since.");
     expect(undo).toHaveBeenCalledWith("ver_1", null);
   });
 
@@ -456,10 +454,10 @@ describe("Assistant conversation", () => {
     await screen.findByText(/pinned as a starting point, so it stays as it is\. The assistant's first change/);
     fireEvent.change(screen.getByLabelText("Message the assistant"), { target: { value: "Shorten it" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect((screen.getByLabelText("Resume version") as HTMLSelectElement).value).toBe("ver_2"));
+    await waitFor(() => expect((screen.getByLabelText("Résumé version") as HTMLSelectElement).value).toBe("ver_2"));
     expect(screen.getByRole("tab", { name: "Assistant" }).getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByText(/pinned as a starting point, so it stays as it is\.$/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Undo this turn" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 
   it("keeps the message and shows the reason when a turn can't run", async () => {

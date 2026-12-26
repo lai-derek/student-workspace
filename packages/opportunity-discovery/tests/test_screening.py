@@ -10,6 +10,7 @@ import jsonschema
 import pytest
 from student_workspace.state import WorkspaceStateError
 
+from opportunity_discovery import screening
 from opportunity_discovery.cli import main
 from opportunity_discovery.discovery import list_explore
 from opportunity_discovery.review import apply_workspace_review
@@ -553,7 +554,29 @@ def test_new_and_changed_unreviewed_leads_precede_unchanged_backlog(tmp_path):
             lead(title="Entry Level Engineer", engagement_type="unknown", career_stage="unknown"),
             "preferred",
         ),
+        (
+            "standard-internships",
+            lead(title="First-Year Discovery Program", engagement_type="program"),
+            "other",
+        ),
+        ("new-grad", lead(title="First-Year Discovery Program", engagement_type="program"), "other"),
         ("new-grad", lead(title="New Graduate Internship"), "other"),
+        ("new-grad", lead(title="PhD Research Internship"), "preferred"),
+        (
+            "new-grad",
+            lead(title="Early Career Engineer", engagement_type="full-time", career_stage="unknown"),
+            "preferred",
+        ),
+        (
+            "new-grad",
+            lead(title="Campus Recruitment Lead", engagement_type="full-time", career_stage="entry-level"),
+            "related",
+        ),
+        (
+            "standard-internships",
+            lead(title="Entry Level Engineer", engagement_type="full-time", career_stage="unknown"),
+            "preferred",
+        ),
         ("new-grad", lead(title="New Graduate Career Fair", engagement_type="event"), "related"),
         ("new-grad", lead(title="Graduate Discovery Program", engagement_type="program"), "related"),
         ("new-grad", lead(title="Entry Level Contractor", engagement_type="contract"), "related"),
@@ -639,8 +662,8 @@ def test_focus_does_not_override_known_mismatch_and_mode_changes_preserve_identi
     assert low["items"][0]["opportunity_id"] == mismatch["opportunity_id"]
     assert low["items"][0]["screening"]["focus"]["match"] == "preferred"
     set_screening_profile(root, {**PROFILE, "opportunity_focus": "standard-internships"})
-    assert list_personal_feed(root, manifest)["coverage"]["unsaved_screening"] == 2
-    assert screen_collection(root, manifest)["updated"] == 2
+    assert list_personal_feed(root, manifest)["coverage"]["unsaved_screening"] == 0
+    assert screen_collection(root, manifest)["updated"] == 0
     assert list_personal_feed(root, manifest)["items"][0]["opportunity_id"] == ordinary["opportunity_id"]
     assert (manifest.parent / "candidates.jsonl").read_bytes() == before
     assert not (root / ".student-workspace/board.json").exists()
@@ -706,6 +729,26 @@ def test_old_experienced_label_on_internship_is_a_question_and_true_mismatch_sta
         validate_profile(PROFILE),
     )
     assert finding["state"] == "low-relevance"
+
+
+def test_changing_the_stage_keeps_the_saved_screening_and_applies_the_stage(tmp_path, monkeypatch):
+    root, manifest = setup(tmp_path, [lead(), lead(2, title="Freshman Discovery Program")])
+    set_screening_profile(root, {**PROFILE, "opportunity_focus": "standard-internships"})
+    screen_collection(root, manifest)
+    set_screening_profile(root, {**PROFILE, "opportunity_focus": "early-opportunities"})
+    fresh = {
+        row["opportunity_id"]: screen_candidate(
+            row, validate_profile({**PROFILE, "opportunity_focus": "early-opportunities"})
+        )
+        for row in [lead(), lead(2, title="Freshman Discovery Program")]
+    }
+    monkeypatch.setattr(screening, "screen_candidate", lambda *_a, **_k: pytest.fail("screened again"))
+    items = list_personal_feed(root, manifest, state_filter="all", uncapped=True)["items"]
+    assert items[0]["title"] == "Freshman Discovery Program"
+    for item in items:
+        expected = fresh[item["opportunity_id"]]
+        assert {key: item["screening"][key] for key in expected} == expected
+    assert screen_collection(root, manifest)["updated"] == 0
 
 
 def test_old_screening_version_refresh_preserves_custom_fields(tmp_path):

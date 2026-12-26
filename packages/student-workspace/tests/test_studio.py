@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -356,6 +357,10 @@ def test_new_version_copies_everything_under_a_new_name(studio: Studio) -> None:
         return [{k: s[k] for k in s if k != "id"} for s in studio.render_data(version_id)["sections"]]
 
     assert without_section_ids(other) == without_section_ids(v)  # new section ids, same content
+    studio.rename_version(other, "  Robotics ")
+    assert studio.version(other)["name"] == "Robotics"
+    with pytest.raises(StudioError, match="already has a version named Robotics"):
+        studio.rename_version(v, "Robotics")
     studio.delete_version(other)
     with pytest.raises(StudioError, match="at least one version"):
         studio.delete_version(v)
@@ -588,6 +593,15 @@ def test_evidence_links_show_on_bullets(studio: Studio) -> None:
 
 
 # ---------- screening checks ----------
+
+
+def test_a_line_that_breaks_at_a_hyphen_reads_back(studio: Studio, renderer: Renderer) -> None:
+    ids = build(studio)
+    studio.add_bullet(ids["version"], ids["project"], "Built a " + "button-and-knob-controlled-" * 9 + "fade")
+    data = studio.render_data(ids["version"])
+    report = ats.parse_check(renderer.render(data, "jake").pdf, data, margin_in=0.5)
+    assert re.search(r"-[ ]*\n", report["extracted_text"])
+    assert not [f for f in report["findings"] if f["code"] == "missing-text" and f["level"] == "error"]
 
 
 def test_parse_check_flags_problems(studio: Studio, renderer: Renderer) -> None:

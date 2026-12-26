@@ -172,7 +172,7 @@ function CompanyForm({ company, busy, onSave }: {
       <label>
         <input type="checkbox" name="watched" defaultChecked={company?.watched} /> Prioritize this company on Home
       </label>
-      <Button type="submit" disabled={busy}>{company ? "Save company" : "Create company"}</Button>
+      <p><Button type="submit" variant="primary" disabled={busy}>Save company</Button></p>
     </form>
   );
 }
@@ -509,7 +509,6 @@ function RecordLinks({ company, save, busy }: { company: Company; save: Save; bu
   return (
     <>
       <h3>Linked records</h3>
-      {company.links.length === 0 && <p className="muted">No opportunities or applications linked.</p>}
       {company.links.map((item) => (
         <div className="row" key={`${item.kind}/${item.id}`}>
           <span className="grow">
@@ -523,6 +522,8 @@ function RecordLinks({ company, save, busy }: { company: Company; save: Save; bu
         </div>
       ))}
       <ErrorNote error={error} />
+      <details>
+      <summary>Link an opportunity or application</summary>
       <form onSubmit={(event) => { event.preventDefault(); find(search); }}>
         <Field label="Record type">
           <select value={kind} onChange={(event) => { setKind(event.target.value as LinkKind); setSearch(""); find(""); }}>
@@ -554,6 +555,7 @@ function RecordLinks({ company, save, busy }: { company: Company; save: Save; bu
         {query.offset > 0 && <Button size="small" onClick={() => find(query.text, Math.max(0, query.offset - 25))}>Previous records</Button>}
         {page?.next_offset != null && <Button size="small" onClick={() => find(query.text, page.next_offset ?? 0)}>More records</Button>}
       </div>
+      </details>
     </>
   );
 }

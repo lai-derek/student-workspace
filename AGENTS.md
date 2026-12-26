@@ -67,7 +67,9 @@ Opportunity Discovery depends on the core and joins a workspace through its
    the student. Where a site saves each step, Next may send that step only if the
    confirmed package says so in plain words: one request, to the form's own
    origin, holding only confirmed values for the steps so far and the site's own
-   unchanged hidden values.
+   unchanged hidden values. Where a site saves each answer as it is filled in and
+   its Submit sends none (Ashby, `ashby.py`), those saves may leave under the same
+   condition, holding only confirmed answers and files or what the student enters.
 7. **Shared information lives in shared records.** An application is one
    `application.json`, read and changed only through `applications.py`, by the
    app, the command line and every tool alike. A resume is independent: an
@@ -102,7 +104,9 @@ has its own `AGENTS.md` with rules for that tool.
     application record), `agent_requests.py` (`requests/`),
     `application_files.py` (the application page's files and suggested next
     action), `submissions.py` (what was sent), `document_review.py` (changes,
-    checks and agent comments), `application_checks.py`, `migration.py` (data
+    checks and agent comments), `application_checks.py`,
+    `agent/` (AI runs; `assistant.py` is the chat, `app_actions.py` lets it use the app's own
+    API and holds what it may never do or must ask about, `conversations.py` keeps the chats), `migration.py` (data
     versions and the migration step), `workspace_data.py` (the core's data
     version), `cli.py`, `studio/` (the resume drive; `review.py` reviews agent
     wording).

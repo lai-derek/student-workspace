@@ -19,8 +19,8 @@ from student_workspace.tools import hidden_window, python_command
 
 log = logging.getLogger(__name__)
 UNAVAILABLE = "Opportunity screening could not finish. Try again."
-# Screening a large queue under load takes a few seconds; past this the worker is replaced.
-TIMEOUT_SECONDS = 30.0
+# The first screening of a large collection takes a while; past this the worker is replaced.
+TIMEOUT_SECONDS = 180.0
 _lock = Lock()
 _process: subprocess.Popen[str] | None = None
 
@@ -85,6 +85,9 @@ def _compute(operation: str, root: str, options: dict[str, Any]) -> Any:
         options["since"] = datetime.fromisoformat(options["since"])
         rows, profile = home.shortlist(workspace, companies=outreach.load(workspace).companies, **options)
         return [row["candidate"] for row in rows], profile
+    if operation == "explore" and screening.screening_profile_exists(workspace):
+        # Saved, so each posting is read once: later visits only screen what is new or changed.
+        screening.screen_collection(workspace, options["manifest_path"])
     readers: dict[str, Callable[..., Any]] = {
         "explore": discovery.list_explore,
         "explore_count": discovery.explore_count,

@@ -430,5 +430,5 @@ def test_the_package_says_what_the_app_will_do_and_nothing_more():
     assert "leaves the final Submit click to you" in form_map.notes(plain)[0]
     saving = form_map.route_of(mapped(saves_each_step=True, status="partial", stopped={"reason": "x"}))
     assert form_map.SAVES_NOTICE in form_map.notes(saving)
-    assert "could read only the first 2 step(s)" in form_map.notes(saving)[-1]
+    assert "Only the first 2 steps could be read" in form_map.notes(saving)[-1]
     assert form_map.notes(None) == []

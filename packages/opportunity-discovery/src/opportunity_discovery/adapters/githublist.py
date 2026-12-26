@@ -42,6 +42,22 @@ _DEFAULT_COLUMNS = {
     "deadline": "deadline",
 }
 
+# Marks these lists put beside a title, with what their legends say they mean.
+_MARKS = {
+    "\U0001f393": "Must be pursuing a Master's, PhD or MBA.",
+    "\U0001f6c2": "Does not offer visa sponsorship.",
+    "\U0001f1fa\U0001f1f8": "U.S. citizenship required.",
+}
+_ORNAMENT = re.compile("[\U0001f1e6-\U0001f1ff\U0001f300-\U0001faff\u2600-\u27bf\u2b50\ufe0f]+")
+
+
+def _plain(value: str | None) -> str | None:
+    return " ".join(_ORNAMENT.sub(" ", value or "").split()) or None
+
+
+def _marked(value: str | None) -> str | None:
+    return " ".join(meaning for mark, meaning in _MARKS.items() if mark in (value or "")) or None
+
 
 def _map_columns(header_lower: list[str], columns: dict) -> dict[str, int]:
     colmap: dict[str, int] = {}
@@ -280,7 +296,7 @@ class GithubListAdapter:
         from bs4 import BeautifulSoup
 
         columns = {**_DEFAULT_COLUMNS, **(cfg.get("columns") or {})}
-        soup = BeautifulSoup(text, "html.parser")
+        soup = BeautifulSoup(text.replace("</br>", "<br>"), "html.parser")
         rows_seen = 0
         records: list[RawOpportunity] = []
         for table in soup.find_all("table"):
@@ -305,6 +321,11 @@ class GithubListAdapter:
                     idx = _map_d.get(logical)
                     if idx is None or idx >= len(_cells):
                         return None
+                    if logical == "location_text":  # one place per line
+                        places = [str(place) for place in _cells[idx].stripped_strings]
+                        if len(places) > 1 and re.fullmatch(r"\d+ locations", places[0]):
+                            places.pop(0)  # the heading of a folded list
+                        return "; ".join(places) or None
                     return _cells[idx].get_text(strip=True) or None
 
                 def link(logical: str, _cells=bound_cells, _map_d=bound_map, _cell=cell) -> str | None:
@@ -317,10 +338,10 @@ class GithubListAdapter:
                     text_val = _cell(logical)
                     return text_val if text_val and text_val.startswith("http") else None
 
-                organization = cell("organization")
+                organization = _plain(cell("organization"))
                 if organization and organization != "↳":
                     last_organization = organization
-                title = cell("title")
+                title = _plain(cell("title"))
                 url = link("canonical_url")
                 if not title or not url:
                     continue
@@ -331,6 +352,7 @@ class GithubListAdapter:
                         organization=last_organization or default_org,
                         provider=None,
                         location_text=cell("location_text"),
+                        requirements_text=_marked(cell("title")),
                         season=cell("season"),
                     )
                 )

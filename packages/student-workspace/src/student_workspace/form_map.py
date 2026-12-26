@@ -38,8 +38,16 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from . import applications
-from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace_path, utc_now, workspace_lock
+from . import applications, ashby
+from .state import (
+    WorkspaceStateError,
+    atomic_json,
+    counted,
+    read_json,
+    secure_workspace_path,
+    utc_now,
+    workspace_lock,
+)
 
 SCHEMA_VERSION = "1.0"
 FILE = "form-map.json"
@@ -68,7 +76,7 @@ def read(root: Path, application_id: str) -> dict[str, Any] | None:
     if not found:
         return None
     if found.get("schema_version") != SCHEMA_VERSION:
-        raise WorkspaceStateError("The saved form map can't be read. Run the scout again.")
+        raise WorkspaceStateError("The saved form map can't be read. Read the form again.")
     return found
 
 
@@ -159,7 +167,9 @@ def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
         for item in form_map["route"]
         if item["action"] != "open"
     ]
-    if len(steps) <= 1 and not clicks and not form_map["stopped"] and not form_map["autofill_identity"]:
+    saves = any(ashby.hosts(step["url"]) for step in steps)
+    plain = len(steps) <= 1 and not clicks and not form_map["stopped"] and not form_map["autofill_identity"]
+    if plain and not saves:
         return None
     pages: list[dict[str, Any]] = []
     for step in steps:
@@ -179,6 +189,7 @@ def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
         "pages": pages,
         "complete": form_map["status"] == "complete" and not form_map["stopped"],
         "saves_each_step": bool(form_map["saves_each_step"]),
+        "saves_as_filled": saves,
         "skip": form_map["autofill_identity"],
         "final": {"label": final["label"]} if final else None,
     }
@@ -193,15 +204,17 @@ def notes(route: dict[str, Any] | None) -> list[str]:
     if pages > 1 or route["apply"]:
         took = [*(["a click on Apply"] if route["apply"] else []), *([f"{pages} steps"] if pages > 1 else [])]
         result.append(
-            f"The app fills this form by replaying the scout's route in its own browser ({', '.join(took)}). "
+            f"The app fills this form in its own browser, the way it read it ({', '.join(took)}). "
             "It checks each step against this package before it goes on, stops at the first difference, "
             "and leaves the final Submit click to you."
         )
     if route["saves_each_step"]:
         result.append(SAVES_NOTICE)
+    if route.get("saves_as_filled"):
+        result.append(ashby.NOTICE)
     if not route["complete"]:
         result.append(
-            f"The scout could read only the first {pages} step(s), so the app stops after "
+            f"Only the first {counted(pages, 'step')} could be read, so the app stops after "
             f"{'them' if pages > 1 else 'it'} and leaves the rest of the form to you."
         )
     return result

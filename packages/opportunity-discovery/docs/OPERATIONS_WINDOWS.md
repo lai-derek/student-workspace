@@ -21,7 +21,7 @@ installed copy.
 
 ## Run collection
 
-Use **Collect now** in **Opportunities**. **Pause** keeps the sources already
+Use **Check for new roles** in **Opportunities**. **Pause** keeps the sources already
 checked, and **Resume collection** checks only the rest. A collection paused for
 more than 24 hours starts over. From PowerShell in the workspace folder, with
 the app in its default place:

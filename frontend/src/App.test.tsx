@@ -137,7 +137,7 @@ it("keeps a section's filters, form input and URL parameters across a sidebar re
   });
 
   go("Opportunities");
-  expect(screen.getByRole("tab", { name: "Explore" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("tab", { name: /^All roles/ }).getAttribute("aria-selected")).toBe("true");
   expect(search.value).toBe("not applied yet");
   expect(onScreen(search)).toBe(true);
   // The hidden board never saw the Applications URL, so it did not reset to its default view.
@@ -175,21 +175,21 @@ it("opens the resume form when an application asks for one after Resumes was vis
     return undefined;
   });
   open("/resumes");
-  await screen.findByText("No resumes yet");
-  expect(screen.queryByLabelText(/^Resume name/)).toBeNull();
+  await screen.findByText("No résumés yet");
+  expect(screen.queryByLabelText(/^Résumé name/)).toBeNull();
   await nav().findByRole("link", { name: "Home" });
   go("Home");
   fireEvent.click(await screen.findByRole("link", { name: "Controls Intern" }));
   // Follow the application's link for a new resume.
   fireEvent.click(await screen.findByRole("link", { name: "New" }));
-  const name = await screen.findByLabelText<HTMLInputElement>(/^Resume name/);
+  const name = await screen.findByLabelText<HTMLInputElement>(/^Résumé name/);
   expect(name.value).toBe("Controls Intern");
 
   // A sidebar return leaves the form as the student left it.
   fireEvent.change(name, { target: { value: "Controls resume" } });
   go("Home");
   go("Resumes");
-  expect(screen.getByLabelText<HTMLInputElement>(/^Resume name/).value).toBe("Controls resume");
+  expect(screen.getByLabelText<HTMLInputElement>(/^Résumé name/).value).toBe("Controls resume");
 });
 
 it("keeps a deep-linked posting and its input when the refresh on return fails", async () => {
@@ -243,7 +243,6 @@ it.each([
   render(<MemoryRouter initialEntries={[path]}><App /><Where /></MemoryRouter>);
   expect((await screen.findAllByText("Controls Intern")).length).toBeGreaterThan(0);
   expect(screen.getByRole("status", { name: "Location" }).textContent).toBe(landing);
-  expect(screen.getByRole("heading", { name: "Review and confirm" })).toBeTruthy();
 });
 
 it.each(["/nowhere", "/home/nowhere", "/workspace/nowhere"])("says the unknown path %s was not found", async (path) => {
