@@ -335,7 +335,7 @@ def _missing_files(root: Path, job: dict[str, Any]) -> list[str]:
     if job["status"] != "ready_for_review":
         return []
     try:
-        package = drafting.read(root, job["application_id"])["package"] or {}
+        package = drafting.saved(root, job["application_id"])["package"] or {}
     except WorkspaceStateError:
         return []
     uploads = package.get("uploads", {})
@@ -355,7 +355,7 @@ def _form_unread(root: Path, job: dict[str, Any]) -> bool:
     if job["status"] != "ready_for_review" or not _step(job, "form_scan").get("failure"):
         return False
     try:
-        return drafting.read(root, job["application_id"])["package"] is None
+        return drafting.saved(root, job["application_id"])["package"] is None
     except WorkspaceStateError:
         return False
 
@@ -365,7 +365,7 @@ def _is_confirmed(root: Path, job: dict[str, Any]) -> bool:
     if job["status"] != "ready_for_review":
         return False
     try:
-        return bool(drafting.read(root, job["application_id"])["confirmed"])
+        return bool(drafting.saved(root, job["application_id"])["confirmed"])
     except WorkspaceStateError:
         return False
 
@@ -486,7 +486,7 @@ def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool 
     if not questions:
         return
     try:
-        package = drafting.read(root, job["application_id"])["package"] or {}
+        package = drafting.saved(root, job["application_id"])["package"] or {}
     except WorkspaceStateError:
         return
     still_open = _open_questions(package)

@@ -70,7 +70,9 @@ REVIEW_INSTRUCTIONS = (
     "one) or that have little to do with the request. Give each `why` (one plain sentence, at most 200 "
     "characters: why it suits this student or what to check; the employer, place, pay and posting age "
     "are already shown beside it, so don't repeat them) and `uses` (only items from "
-    "that candidate's `experience` list). "
+    "that candidate's `experience` list). `employer`, here and in `also_consider`, is the hiring "
+    "company's name as people write it. Go by the posting: the listed employer can be a job site, a "
+    'stock code or a web address ("acme-space", "Acmespacecorp"). Null when you can\'t tell. '
     "Return `also_consider`: zero to three other candidates worth a "
     "look for your own reasons, such as better pay in another field or a strong company in another city, "
     "each with a short `label` naming the angle in your own words, `why` and `trade_off`.\n"
@@ -159,8 +161,9 @@ REVIEW_SCHEMA: dict[str, Any] = {
                     "result_id": {"type": "string"},
                     "why": {"type": "string"},
                     "uses": {"type": "array", "items": {"type": "string"}},
+                    "employer": _NULLABLE,
                 },
-                "required": ["result_id", "why", "uses"],
+                "required": ["result_id", "why", "uses", "employer"],
                 "additionalProperties": False,
             },
         },
@@ -173,8 +176,9 @@ REVIEW_SCHEMA: dict[str, Any] = {
                     "label": {"type": "string"},
                     "why": {"type": "string"},
                     "trade_off": {"type": "string"},
+                    "employer": _NULLABLE,
                 },
-                "required": ["result_id", "label", "why", "trade_off"],
+                "required": ["result_id", "label", "why", "trade_off", "employer"],
                 "additionalProperties": False,
             },
         },

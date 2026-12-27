@@ -288,6 +288,12 @@ def _sentences(text: str, limit: int) -> str:
     return head[: end + 1] if end > 0 else f"{head[: head.rfind(' ')]}…"
 
 
+def _name_employer(result: dict[str, Any], name: Any) -> None:
+    """Show the hiring company as the AI read it: a listing can name a job site or a web address."""
+    if isinstance(name, str) and name.strip():
+        result["employer"] = " ".join(name.split())[:80]
+
+
 def validate(
     answer: dict[str, Any],
     pool: list[dict[str, Any]],
@@ -297,7 +303,8 @@ def validate(
     """The answer with only picks that keep the four rules, and every pick removed, in plain words.
 
     Displayed text is shortened, never a reason to remove a pick; an item in `uses` that isn't
-    the role's experience is taken out of `uses` and the pick stays.
+    the role's experience is taken out of `uses` and the pick stays. A pick shows the
+    hiring company the AI read in its posting.
     """
     by_id = {result["id"]: result for result in pool}
     seen: set[str] = set()
@@ -334,6 +341,7 @@ def validate(
         experience = result["facts"]["experience"]
         uses = [str(item) for item in row.get("uses") or [] if str(item) in experience]
         seen.add(identifier)
+        _name_employer(result, row.get("employer"))
         why = _sentences(str(row.get("why") or ""), 240)
         matches.append({"result_id": identifier, "why": why, "uses": uses})
     for row in answer.get("also_consider") or []:
@@ -345,6 +353,7 @@ def validate(
             break
         identifier = result["id"]
         seen.add(identifier)
+        _name_employer(result, row.get("employer"))
         also.append(
             {
                 "result_id": identifier,

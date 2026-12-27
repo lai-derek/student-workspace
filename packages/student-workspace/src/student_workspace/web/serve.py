@@ -27,6 +27,9 @@ READY = "STUDENT-WORKSPACE-READY"
 FAILED = "STUDENT-WORKSPACE-ERROR"
 # How long requests in progress may finish after the desktop app closes stdin.
 GRACEFUL_SECONDS = 30
+# Python's default is 5 ms, and Windows rounds it up to a 15 ms tick. Every small file read would then
+# wait that long for its turn while a search is busy, so a page that reads many files took 28 seconds.
+SWITCH_SECONDS = 0.0005
 
 
 def _bind(port: int) -> tuple[socket.socket, int]:
@@ -45,6 +48,7 @@ def serve(
     announce: Callable[[str], None] = print,
 ) -> None:
     """Run until interrupted. Port 0 lets the system pick a free port."""
+    sys.setswitchinterval(SWITCH_SECONDS)
     root, _metadata = require_workspace(root)
     sock, actual_port = _bind(port)
     token = secrets.token_urlsafe(32)
@@ -126,6 +130,7 @@ def serve_app(root: Path) -> int:
     Prints one line on stdout: READY with the port and this launch's token, or FAILED with what went
     wrong. The token never appears in a command line or a log.
     """
+    sys.setswitchinterval(SWITCH_SECONDS)
     stdin = _private_stdin()
     try:
         root, _metadata = require_workspace(root)
