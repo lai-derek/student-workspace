@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type Application, type ApplicationList, type FullApplication } from "../api";
+import { today } from "../kit";
 import Applications from "./Applications";
 import { resetPreferencesForTests, seedPreferencesForTests } from "../shell/prefs";
 
@@ -172,4 +173,16 @@ it("routes Choose from Opportunities to the Opportunities page and keeps folder 
   fireEvent.click(screen.getByRole("button", { name: "New application" }));
   fireEvent.click(screen.getByRole("link", { name: "Choose from Opportunities instead" }));
   expect(await screen.findByText("Opportunities Board")).toBeTruthy();
+});
+
+it("records a past application as sent today unless another date is picked", async () => {
+  const start = vi.spyOn(api, "startApplication").mockRejectedValue(new Error("stop here"));
+  renderPage();
+  await screen.findByRole("table");
+  fireEvent.click(screen.getByRole("button", { name: "Record one I already applied to" }));
+  fireEvent.change(screen.getByRole("textbox", { name: /^Title/ }), { target: { value: "Example Role" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(start).toHaveBeenCalled());
+  // Without a date it would count as unsent, and the AI would start preparing it.
+  expect(start.mock.calls[0][0].applied_on).toBe(today());
 });

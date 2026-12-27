@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import OpportunityTable from "../opportunities/OpportunityTable";
 import { Link, useSearchParams } from "react-router";
-import { Button, ErrorNote, Field, Menu, words } from "../kit";
+import { Button, ErrorNote, Field, Menu, sentence, words } from "../kit";
 import { normalizeFailure, type Failure } from "../api";
 import { useOnSectionReturn, useSectionVisible } from "../sectionVisibility";
 import { FailureNotice } from "./PreparationCard";
@@ -12,6 +12,7 @@ import BoardDetailView from "../opportunities/BoardDetailView";
 import ExploreDetail from "../opportunities/ExploreDetail";
 import Outreach from "../opportunities/Outreach";
 import StageSlider from "../opportunities/StageSlider";
+import DismissedNote, { type Dismissed } from "../opportunities/DismissedNote";
 import RecommendedDetail from "../opportunities/RecommendedDetail";
 import { homeWindows, type HomeWindow } from "../opportunities/homeClient";
 import {
@@ -76,23 +77,32 @@ export default function Opportunities() {
   const view = params.get("view");
   // A link to a posting, or to a list, opens it. Otherwise the page starts with Find.
   if (view === "find" || params.get("find") === "1" || (!view && !params.has("item") && !params.has("add") && !params.has("window"))) return <FindView />;
-  if (view === "outreach") {
-    return (
-      <>
-        <h1>Opportunities</h1>
-        <OpportunityTabs view="outreach" />
-        <Outreach />
-      </>
-    );
-  }
+  if (view === "outreach") return <OutreachView />;
   return <OpportunityBoard />;
 }
 
-function FindView() {
+/** How many roles each tab holds, read again when the student comes back to the page. */
+function useCounts() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const load = useCallback(() => void discovery.counts().then(setCounts, () => undefined), []);
   useEffect(load, [load]);
   useOnSectionReturn(load);
+  return [counts, load] as const;
+}
+
+function OutreachView() {
+  const [counts] = useCounts();
+  return (
+    <>
+      <h1>Opportunities</h1>
+      <OpportunityTabs view="outreach" counts={counts} />
+      <Outreach />
+    </>
+  );
+}
+
+function FindView() {
+  const [counts, load] = useCounts();
   return (
     <>
       <h1>Opportunities</h1>
@@ -105,8 +115,10 @@ function FindView() {
 
 function OpportunityBoard() {
   const [params, setParams] = useSearchParams();
-  const rawView = params.get("view");
-  const view = !rawView || rawView === "home" ? "recommended" : rawView;
+  const rawView = params.get("view")?.toLowerCase();
+  // A link may use a list's shown name, such as "saved". One that names no list opens For you.
+  const view = rawView === "all" ? rawView
+    : VIEWS.find(([key, label]) => rawView === key || rawView === label.toLowerCase())?.[0] ?? "recommended";
   const windowParam = params.get("window") ?? "";
   const selected = params.get("item");
   const [pageState, setPageState] = useState<{ query: string; page: Page } | null>(null);
@@ -114,6 +126,7 @@ function OpportunityBoard() {
   const [options, setOptions] = useState<Options | null>(null);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<Dismissed | null>(null);
   const [adding, setAdding] = useState(params.get("add") === "1");
   const [progress, setProgress] = useState<CollectionProgress>();
   const [startingCollection, setStartingCollection] = useState(false);
@@ -316,21 +329,21 @@ function OpportunityBoard() {
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
       {progress && progress.status !== "idle" && (
-        <div className="small" role="status">
-          <p>{progress.status === "running" ? "Checking job sites…" :
+        <div className="row small" role="status" style={{ alignItems: "baseline" }}>
+          <p style={{ margin: 0 }}>{progress.status === "running" ? "Checking job sites…" :
             progress.status === "pausing" ? "Pausing…" :
             progress.status === "paused" ? "Paused ·" :
             progress.status === "completed" ? "Up to date." :
             progress.message && !collectionFailures.some((failure) => failure.message === progress.message)
               ? progress.message
               : "Finished, with some problems."}
-            {progress.total !== undefined && ` ${progress.checked ?? 0} of ${progress.total} sources checked.`}
-            {!!progress.failed && ` ${progress.failed} couldn't be read.`}
+            {progress.total !== undefined && progress.status !== "completed"
+              && ` ${progress.checked ?? 0} of ${progress.total} sources checked.`}
           </p>
           {!!Object.keys(progress.failures ?? {}).length && (
             <details>
-              <summary>Which ones</summary>
-              <ul>{Object.entries(progress.failures ?? {}).map(([name, reason]) => <li key={name}>{name}: {words(reason)}</li>)}</ul>
+              <summary>{progress.failed || Object.keys(progress.failures ?? {}).length} of {progress.total ?? "the"} sites couldn't be read</summary>
+              <ul>{Object.entries(progress.failures ?? {}).map(([name, reason]) => <li key={name}>{name} {reason}</li>)}</ul>
             </details>
           )}
         </div>
@@ -369,6 +382,10 @@ function OpportunityBoard() {
         />
       )}
       <Notes page={current} summary={collection} view={view} />
+      {dismissed && view === "recommended" && <DismissedNote key={dismissed.id} role={dismissed} onRestored={() => {
+        setCounts((now) => ({ ...now, active: (now.active ?? 0) + 1, dismissed: Math.max(0, (now.dismissed ?? 0) - 1) }));
+        reload();
+      }} />}
       <div className="opps-layout">
         <div className="studio-left card">
           {view === "recommended" && (
@@ -393,7 +410,8 @@ function OpportunityBoard() {
             <Filters key={view} view={view} options={options} params={params} onApply={(next) => setParams({ view, ...next })} />
           )}
           {!current && !error && <p className="muted">Loading opportunities…</p>}
-          {current && current.items.length === 0 && <EmptyList view={view} page={current} />}
+          {current && current.items.length === 0 && <EmptyList view={view} page={current}
+            narrowed={[...params].some(([key, value]) => value && key !== "view" && key !== "item")} />}
           {current && current.items.length > 0 && (
             <OpportunityTable items={current.items} selected={open} total={current.total}
               onSelect={(id) => go({ item: id })} />
@@ -451,10 +469,8 @@ function OpportunityBoard() {
               <ExploreDetail
                 key={listedItem.opportunity_id}
                 item={listedItem}
-                onBoard={(id) => {
-                  setParams({ view: "active", item: id });
-                  reload();
-                }}
+                onSaved={reload}
+                onOpenSaved={(id) => setParams({ view: "active", item: id })}
               />
             ) : (
               <p className="muted">Choose a role to see its details.</p>
@@ -477,8 +493,23 @@ function OpportunityBoard() {
               <RecommendedDetail
                 key={listedItem.opportunity_id}
                 item={listedItem}
-                onChanged={(next) => {
-                  if (next === null) go({ item: null });
+                onChanged={(next, dismissed) => {
+                  if (next === null) {
+                    // A dismissed role leaves at once; the reload behind it can take seconds.
+                    const gone = listedItem.opportunity_id;
+                    setPageState((now) => now && {
+                      ...now,
+                      page: { ...now.page, total: now.page.total - 1, items: now.page.items.filter((item) => item.opportunity_id !== gone) },
+                    } as typeof now);
+                    setCounts(({ recommended, home, dismissed: hidden = 0, ...now }) => ({
+                      ...now,
+                      ...(recommended !== undefined && { recommended: recommended - 1 }),
+                      ...(home !== undefined && { home: home - 1 }),
+                      dismissed: hidden + 1,
+                    }));
+                    setDismissed({ id: dismissed ?? gone, title: listedItem.title ?? "the role" });
+                    go({ item: null });
+                  }
                   reload();
                 }}
               />
@@ -590,7 +621,7 @@ function Notes({ page, summary, view }: { page: Page | null; summary: Collection
   const notes: string[] = [];
   if (view === "explore" && summary?.error && !summary.not_collected) notes.push(summary.error);
   if (view === "explore" && summary?.hidden_by_cap) {
-    notes.push(`${summary.hidden_by_cap.toLocaleString("en-US")} more from companies with many roles; show them under Filters.`);
+    notes.push(`${summary.hidden_by_cap.toLocaleString("en-US")} more roles from companies already listed. See them with “Show every role from each company” under Filters.`);
   }
   if (page?.excluded_by_rules) {
     const hint = page.personalized ? "; choose All under Fit to see them." : ".";
@@ -608,8 +639,8 @@ function Notes({ page, summary, view }: { page: Page | null; summary: Collection
   );
 }
 
-function EmptyList({ view, page }: { view: string; page: Page }) {
-  let message = "Nothing here.";
+function EmptyList({ view, page, narrowed }: { view: string; page: Page; narrowed: boolean }) {
+  let message = narrowed ? "No roles match." : view === "active" ? "Nothing saved yet. Press Save on a role to keep it here." : "Nothing here.";
   if (view === "recommended") {
     message = page.not_collected
       ? "No roles yet. Press Check for new roles to gather some."
@@ -657,6 +688,13 @@ function Filters({
   const set = (name: string, value: string) => setValues({ ...values, [name]: value });
   const given = (next: Record<string, string>) => Object.fromEntries(Object.entries(next).filter(([, value]) => value));
 
+  // A filter applies as soon as it's chosen; only typed words wait for Search.
+  const choose = (name: string, value: string) => {
+    const next = { ...values, [name]: value };
+    setValues(next);
+    onApply(given(next));
+  };
+
   function submit(event: FormEvent) {
     event.preventDefault();
     onApply(given(values));
@@ -693,38 +731,37 @@ function Filters({
           .filter((name) => choices[name])
           .map((name) => (
             <Field key={name} label={choices[name][0]}>
-              <select value={values[name]} onChange={(e) => set(name, e.target.value)}>
+              <select value={values[name]} onChange={(e) => choose(name, e.target.value)}>
                 <option value="">{choices[name][1]}</option>
                 {choices[name][2].map((value) => (
                   <option key={value} value={value}>
-                    {words(value)}
+                    {sentence(words(value))}
                   </option>
                 ))}
               </select>
             </Field>
           ))}
+      </div>
         {view === "explore" && (
-          <>
-            <label className="small">
+          <div className="row">
+            <label>
               <input
                 type="checkbox"
                 checked={values.uncapped === "true"}
-                onChange={(e) => set("uncapped", e.target.checked ? "true" : "")}
+                onChange={(e) => choose("uncapped", e.target.checked ? "true" : "")}
               />{" "}
               Show every role from each company
             </label>
-            <label className="small">
+            <label>
               <input
                 type="checkbox"
                 checked={values.personalized !== "false"}
-                onChange={(e) => set("personalized", e.target.checked ? "" : "false")}
+                onChange={(e) => choose("personalized", e.target.checked ? "" : "false")}
               />{" "}
               Use my preferences
             </label>
-          </>
+          </div>
         )}
-      </div>
-      <Button type="submit" size="small">Apply filters</Button>
       </details>
     </form>
   );

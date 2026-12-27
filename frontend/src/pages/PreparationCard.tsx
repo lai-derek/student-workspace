@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
   api,
@@ -12,9 +12,10 @@ import {
   type PreparationView,
   type ResumeSummary,
 } from "../api";
+import { saveFile } from "../download";
 import { nextRequestSeq } from "../draftStore";
 import { resumePickerHref, sectionHref } from "../inlineLinks";
-import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, versionLabel, words } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, Meter, preparationLabel, sentence, today, versionLabel, words } from "../kit";
 import {
   dismissNoAiNotice,
   isNoAiNoticeDismissed,
@@ -78,6 +79,8 @@ export interface FailureActionsProps {
   retryRemaining?: number;
   countdownKey?: string;
   fillMyselfHref?: string;
+  /** What the student needs to do it themselves, shown in place of the link. */
+  byHand?: ReactNode;
   editSourceHref?: string;
 }
 
@@ -89,6 +92,7 @@ export function FailureActions({
   retryRemaining: controlledRemaining,
   countdownKey,
   fillMyselfHref = "/opportunities",
+  byHand,
   editSourceHref = "/settings",
 }: FailureActionsProps) {
   const normalized = normalizeFailure(failure as unknown);
@@ -106,7 +110,7 @@ export function FailureActions({
             <Button
               key={action}
               size="small"
-              variant="primary"
+              variant={byHand && normalized.actions.includes("fill_myself") ? "secondary" : "primary"}
               disabled={retryDisabled || remaining > 0}
               onClick={onRetry}
             >
@@ -138,7 +142,7 @@ export function FailureActions({
           );
         }
         if (action === "fill_myself") {
-          return (
+          return byHand ? <Fragment key={action}>{byHand}</Fragment> : (
             <Link key={action} className="btn btn-small" to={fillMyselfHref}>
               Do it myself
             </Link>
@@ -147,7 +151,7 @@ export function FailureActions({
         if (action === "edit_source") {
           return (
             <Link key={action} className="btn btn-small" to={editSourceHref}>
-              Edit source
+              Change the link
             </Link>
           );
         }
@@ -170,6 +174,13 @@ export function FailureNotice({ failure, ...rest }: FailureActionsProps) {
   );
 }
 
+const REDO: Record<string, string> = {
+  form_scan: "Read the form again",
+  tailor: "Tailor the résumé again",
+  documents: "Draft the letter again",
+  answers: "Draft the answers again",
+};
+
 export default function PreparationCard({
   application,
   resumes,
@@ -177,6 +188,7 @@ export default function PreparationCard({
   onJobChange,
   packageRevision = 0,
   answersBelow = false,
+  confirmed = false,
 }: {
   application: FullApplication;
   resumes: ResumeSummary[];
@@ -187,6 +199,8 @@ export default function PreparationCard({
   packageRevision?: number;
   /** The form's questions are shown below, so they are counted here and answered there. */
   answersBelow?: boolean;
+  /** The student confirmed what is prepared: the form is next. */
+  confirmed?: boolean;
 }) {
   const id = application.application_id;
   const [prepView, setPrepView] = useState<PreparationView | null>(null);
@@ -479,7 +493,10 @@ export default function PreparationCard({
   const here = unresolved.filter((row) => !below.includes(row));
   const pausedFailure = job ? normalizeFailure(job.paused as unknown) : null;
   const errorFailure = job ? normalizeFailure(job.error as unknown) : null;
-  const activeFailure = job?.status === "paused" ? pausedFailure : errorFailure;
+  // Everything else is ready: only the posting's text is missing, so nothing needs retrying or sending by hand.
+  const postingMissing = !!job && ["ready_for_review", "waiting_for_student"].includes(job.status)
+    && (job.error as { step?: string } | null)?.step === "posting";
+  const activeFailure = job?.status === "paused" ? pausedFailure : postingMissing ? null : errorFailure;
   const showNoAiNotice = Boolean(
     prepView &&
       !prepView.ai_connected &&
@@ -502,11 +519,20 @@ export default function PreparationCard({
   // The badge already says it's paused; this is the one button that goes on with what is left.
   // After an edit to the answers alone nothing is left to do: "Check and send" names what is missing.
   const onlyCheck = job?.status === "ready_for_review" && resume?.steps.every((step) => step === "package");
-  const goOn = job && resume?.available && !canRetry && !onlyCheck ? (
-    <Button size="small" disabled={busy || retryRemaining > 0}
-      onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}>
-      {job.status === "ready_for_review" || job.missing_files?.length ? "Update after changes" : "Continue preparing"}
-    </Button>
+  // Finished steps that no longer match what they were made from, by what pressing the button does.
+  const outdated = (job?.steps ?? []).filter((step) => step.status === "stale" && REDO[step.id]);
+  // Without the posting there's nothing new to work from; the note above says to add it.
+  const onlyPosting = postingMissing && !application.posting && !outdated.length;
+  const goOn = job && resume?.available && !canRetry && !onlyCheck && !onlyPosting ? (
+    <div className="row">
+      <Button size="small" disabled={busy || retryRemaining > 0}
+        onClick={() => void runAction(() => api.retryPreparation(id, { job_id: job.job_id }))}>
+        {outdated.length === 1 ? REDO[outdated[0].id]
+          : outdated.length || job.status === "ready_for_review" || job.missing_files?.length ? "Update after changes"
+          : "Continue preparing"}
+      </Button>
+      {outdated.length > 0 && <span className="small muted">What it was made from has changed.</span>}
+    </div>
   ) : null;
 
   const hasTailorSuggestion = job?.suggestions?.some((s) => s.step === "tailor") ?? false;
@@ -518,7 +544,7 @@ export default function PreparationCard({
       actions={
         job ? (
           <div className="row">
-            <Badge tone={JOB_TONE[job.status]}>{preparationLabel(job.status)}</Badge>
+            <Badge tone={JOB_TONE[job.status]}>{confirmed && job.status === "ready_for_review" ? "Confirmed" : preparationLabel(job.status)}</Badge>
             {job.status === "running" && (
               <Button
                 size="small"
@@ -590,7 +616,10 @@ export default function PreparationCard({
                 label={`${job.progress.done}/${job.progress.total} steps`}
               />
               <span className="small muted" role="status">
-                {job.steps.find((step) => step.status === "running")?.title ?? "Starting"}…
+                {(() => {
+                  const step = job.steps.find((one) => one.status === "running");
+                  return step ? `${step.title}${step.message ? `: ${step.message}` : ""}…` : "Starting…";
+                })()}
               </span>
             </div>
           )}
@@ -601,7 +630,13 @@ export default function PreparationCard({
             </p>
           )}
           {job.status === "ready_for_review" && (
-            <p style={{ margin: "0 0 8px" }}>Check the résumé, answers and files below, then confirm.</p>
+            <p style={{ margin: "0 0 8px" }}>{confirmed ? "Fill in the form below, then submit it." : "Check the résumé, answers and files below, then confirm."}</p>
+          )}
+          {postingMissing && !confirmed && !application.posting && (
+            <p className="small" style={{ margin: "0 0 8px" }}>
+              The link's posting text couldn't be read. <Link to={sectionHref(id, "posting")}>Add it</Link> to
+              tailor the résumé to it.
+            </p>
           )}
           {below.length > 0 && (
             <p style={{ margin: "0 0 8px" }}>
@@ -618,8 +653,8 @@ export default function PreparationCard({
           <details className="prep-log">
             <summary className="small muted">
               {job.status === "running" ? "All steps" : "What was done"}
-              {job.ai && ` · ${job.ai.model}`}
             </summary>
+            {job.ai && <p className="small muted">Model: {job.ai.model}</p>}
           <ul className="prep-steps">
             {job.steps.map((step) => {
               const stepFailure = normalizeFailure(step.failure as unknown);
@@ -630,14 +665,11 @@ export default function PreparationCard({
                     <strong>{step.title}</strong>
                   </span>
                   {step.needs_review && <Badge tone="warning">Needs review</Badge>}
-                  <Badge tone={STEP_TONE[step.status]}>{words(step.status)}</Badge>
+                  <Badge tone={STEP_TONE[step.status]}>{step.status === "stale" ? "Before your edit" : sentence(words(step.status))}</Badge>
                 </div>
                 {step.message && <div className="small muted">{step.message}</div>}
                 {stepFailure && stepFailure.message !== step.message && (
                   <div className="small muted">{stepFailure.message}</div>
-                )}
-                {step.status === "stale" && (
-                  <div className="small muted">Needs updating after your edit.</div>
                 )}
                 {step.id === "tailor" && hasTailorSuggestion && (
                   <div className="small muted">
@@ -753,8 +785,22 @@ export default function PreparationCard({
                   retryDisabled={busy}
                   retryRemaining={retryRemaining}
                   countdownKey={countdownKey}
+                  byHand={application.link && (
+                    <>
+                      <a className="btn btn-small" href={application.link} target="_blank" rel="noopener noreferrer">Open the site</a>
+                      {application.resume && !application.resume.deleted && (
+                        <Button size="small" onClick={() => {
+                          const name = `Resume - ${application.opportunity?.organization || application.title}.pdf`;
+                          saveFile(api.downloadUrl(application.resume!.version_id, "pdf"), name).catch((e: Error) => setError(e.message));
+                        }}>Download résumé</Button>
+                      )}
+                      <Button size="small" disabled={busy} onClick={() => {
+                        api.setStatus(id, { status: "submitted", on: today() }).then(onRefreshApplication, (e: Error) => setError(e.message));
+                      }}>I sent it</Button>
+                    </>
+                  )}
                   fillMyselfHref={sectionHref(id, "prepare")}
-                  editSourceHref={`/applications/${id}`}
+                  editSourceHref={`/applications/${id}#details`}
                 />
                 {job.status === "cancelled" && (
                   <Button

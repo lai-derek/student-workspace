@@ -1,41 +1,18 @@
-// Save a file wherever the student chooses. Browsers without a save dialog download it as usual.
+import { request } from "./api";
+import { notify } from "./notifications";
 
-interface SavePicker {
-  showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{
-    createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
-  }>;
-}
-
+/** Saves a file in Downloads and says so. A failed request throws its reason and saves nothing. */
 export async function saveFile(url: string, name: string): Promise<void> {
-  const suggestedName = name.replace(/[\\/:*?"<>|]/g, "-");
-  const picker = (window as SavePicker).showSaveFilePicker;
-  if (picker) {
-    let handle;
-    try {
-      // Asked first: the dialog has to open while the click is still being handled.
-      handle = await picker.call(window, { suggestedName });
-    } catch (e) {
-      if ((e as Error).name === "AbortError") return; // the student closed the dialog
-      throw e;
-    }
-    const writable = await handle.createWritable();
-    await writable.write(await fetchFile(url));
-    await writable.close();
-    return;
-  }
-  const link = document.createElement("a");
-  const object = URL.createObjectURL(await fetchFile(url));
-  link.href = object;
-  link.download = suggestedName;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(object), 10_000);
-}
-
-async function fetchFile(url: string): Promise<Blob> {
   const response = await fetch(url, { credentials: "same-origin" });
   if (!response.ok) {
     const data = (await response.json().catch(() => ({}))) as { detail?: string };
     throw new Error(data.detail ?? `${response.status} ${response.statusText}`);
   }
-  return response.blob();
+  // The desktop window's own download can stop and ask, or do nothing, so the app writes the file.
+  const saved = await request<{ name: string }>("POST", `/api/downloads?name=${encodeURIComponent(name)}`, await response.blob());
+  const show = () => {
+    request("POST", `/api/downloads/show?name=${encodeURIComponent(saved.name)}`)
+      .catch((e: Error) => notify(e.message, { tone: "error" }));
+  };
+  notify(`Saved to Downloads: ${saved.name}`, { ms: 8000, action: { label: "Show in folder", run: show } });
 }

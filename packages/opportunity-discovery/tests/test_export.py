@@ -2,6 +2,7 @@ import hashlib
 import json
 
 import opportunity_discovery.export as export_module
+from opportunity_discovery.discovery import load_current_queue
 from opportunity_discovery.export import export_all, is_review_queue_member
 from opportunity_discovery.models import RunSummary
 from opportunity_discovery.pipeline import Pipeline
@@ -637,3 +638,29 @@ def test_candidates_include_excluded_records(engine_config, tmp_path):
     )  # suppressed from queue with reason code
     cand = [json.loads(line) for line in (tmp_path / "output" / "candidates.jsonl").read_text().splitlines()]
     assert any("exclude:school-term-coop" in (c.get("reason_codes") or []) for c in cand)
+
+
+def test_a_check_leaves_the_last_list_readable_until_the_new_one_is_complete(
+    engine_config, tmp_path, monkeypatch
+):
+    def jobs(*titles):
+        rows = [
+            {"id": n, "title": t, "absolute_url": f"https://boards.greenhouse.io/acme/jobs/{n}"}
+            for n, t in enumerate(titles, 1)
+        ]
+        return json.dumps({"jobs": rows})
+
+    export_all(seed(engine_config, tmp_path / "one", jobs("Firmware Intern")), engine_config, "run-x")
+    manifest = tmp_path / "output" / "export_manifest.json"
+    counts = []
+    build = export_module.build_source_health
+
+    def while_building(*args):
+        counts.append(len(load_current_queue(manifest, filename="candidates.jsonl")[1]))
+        return build(*args)
+
+    monkeypatch.setattr(export_module, "build_source_health", while_building)
+    more = seed(engine_config, tmp_path / "two", jobs("Firmware Intern", "Hardware Intern"))
+    export_all(more, engine_config, "run-x")
+    assert counts == [1]
+    assert len(load_current_queue(manifest, filename="candidates.jsonl")[1]) == 2

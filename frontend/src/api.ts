@@ -607,6 +607,8 @@ export interface PreparationSummary {
   questions: number;
   /** Required uploads that still have no file. */
   files?: number;
+  /** Confirmed, so filling in the form is what's left. */
+  confirmed?: boolean;
   updated_at: string;
 }
 
@@ -929,21 +931,12 @@ export interface ForgetPlan {
   resume_kept: string | null;
 }
 
-/** The suggested application folder exists; the student uses it or takes the other name. */
-export interface FolderTaken {
-  folder: string;
-  usable: boolean;
-  alternative: string;
-}
-
 export class ApiError extends Error {
   readonly status: number;
-  readonly data: { folder_taken?: FolderTaken };
 
-  constructor(status: number, message: string, data: { folder_taken?: FolderTaken } = {}) {
+  constructor(status: number, message: string) {
     super(message);
     this.status = status;
-    this.data = data;
   }
 }
 
@@ -963,14 +956,14 @@ export async function request<T>(method: "GET" | "POST", path: string, body?: un
   });
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
-    let data = {} as { detail?: unknown; folder_taken?: FolderTaken };
+    let data = {} as { detail?: unknown };
     try {
       data = await response.json();
       if (typeof data.detail === "string") message = data.detail;
     } catch {
       // not JSON: keep the status line
     }
-    throw new ApiError(response.status, message, data.folder_taken ? { folder_taken: data.folder_taken } : {});
+    throw new ApiError(response.status, message);
   }
   return (await response.json()) as T;
 }

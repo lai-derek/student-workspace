@@ -12,6 +12,7 @@ import secrets
 import socket
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -67,6 +68,8 @@ FONT_FAMILIES = {
     "modern": ("segoeui", "calibri", "arial", "libertinusserif"),
 }
 MAX_READER_ROUNDS = 3
+# Seconds after which a usable draft goes to the student with its open findings, not into another round.
+REVISE_FOR = 240
 _render = Renderer()
 
 
@@ -85,14 +88,27 @@ def _path(root: Path, identifier: str) -> Path:
 
 
 def options(root: Path) -> list[dict[str, str]]:
+    """The résumés tailoring can start from: the ones marked as starting points, or, when none is,
+    the newest version of each résumé that wasn't made for an application."""
     with Studio(root) as studio:
-        return [
-            {"id": version["id"], "label": resume["name"] + " · " + version["name"]}
-            for resume in studio.resumes()
-            if not resume["archived"]
-            for version in resume["versions"]
-            if version["pinned"]
-        ]
+        resumes = [resume for resume in studio.resumes() if not resume["archived"]]
+        chosen = [(resume, v) for resume in resumes for v in resume["versions"] if v["pinned"]]
+        if not chosen and resumes:
+            used = {
+                (app.get("resume") or {}).get("version_id")
+                for app in applications.list_applications(root)["applications"]
+            }
+            newest = [
+                (r, next((v for v in r["versions"] if v["id"] not in used), None) or r["versions"][-1])
+                for r in resumes
+                if r["versions"]
+            ]
+            chosen = [
+                (resume, version)
+                for resume, version in newest
+                if any(s["entries"] for s in studio.version(version["id"])["sections"])
+            ]
+        return [{"id": v["id"], "label": resume["name"] + " · " + v["name"]} for resume, v in chosen]
 
 
 def _call(
@@ -326,7 +342,10 @@ def _normalize(
                 try:
                     text = _text(old_text if unchanged else proposed, "bullet")
                     if _links(text) - _links(old_text):
-                        raise StudioError("The proposed bullet introduced a new link.")
+                        if original is None:
+                            warnings.append(f"A suggested bullet in {label} was left out: it added a link.")
+                            continue
+                        text, unchanged = old_text, True
                 except StudioError as exc:
                     errors.append(f"{label}: {exc}")
                     if original is None:
@@ -379,10 +398,12 @@ def _entry_fields(entry: dict[str, Any], original: dict[str, Any] | None, run: R
         old = (original or {}).get(key, "")
         if original and value == run.privacy.text(old):
             continue
+        # An existing entry keeps its real title and role or degree, and no entry gains a link. The rest
+        # of the draft stands: rejecting it cost whole rewrites and dropped the entry.
         if original and key not in EDIT_FIELDS:
-            raise StudioError("Keep the title and role or degree of an existing entry.")
+            continue
         if _links(value) - _links(old):
-            raise StudioError("A résumé entry introduced a new link.")
+            continue
         fields[key] = value
     if not original and not fields.get("title"):
         raise StudioError("Give each new résumé entry a title.")
@@ -668,8 +689,10 @@ def _readers(
         "when it obscures real contributions or supported results. "
         "Preserve accepted phrasing when accurate and effective."
     )
-    for role, judgment in perspectives:
-        result = _call(
+
+    def read(perspective: tuple[str, str]) -> dict[str, Any]:
+        role, judgment = perspective
+        return _call(
             provider,
             run,
             f"resume_{role}_reader",
@@ -682,6 +705,11 @@ def _readers(
             FINDINGS,
             material,
         )
+
+    # Neither reader sees the other's findings, so they read at the same time.
+    with ThreadPoolExecutor(len(perspectives)) as pool:
+        results = list(pool.map(read, perspectives))
+    for (role, _judgment), result in zip(perspectives, results, strict=True):
         rows = result.get("findings")
         for row in rows[:12] if isinstance(rows, list) else []:
             if not isinstance(row, dict) or not all(
@@ -713,8 +741,11 @@ def tailor(
     guard: Callable[[], AbstractContextManager[None]] | None = None,
     keep_newer: bool = False,
     expected: str | None = None,
+    progress: Callable[[str], None] = lambda _text: None,
 ) -> dict[str, Any]:
-    """Propose a tailored résumé. `guard` is entered around the write and raises to stop it.
+    """Propose a tailored résumé, telling `progress` what it's doing.
+
+    `guard` is entered around the write and raises to stop it.
 
     With `keep_newer`, a proposal that is no longer the one bound by `expected` (None for none)
     is kept, and `ProposalChanged` carries the new one instead of writing it.
@@ -727,6 +758,10 @@ def tailor(
     readers = 0
     stop = "Reader round limit"
     superseded_ref: str | None = None
+
+    def late() -> bool:
+        return time.monotonic() - t0 > REVISE_FOR
+
     try:
         application = applications.find_application(root, identifier)
         posting_record = application.get("posting") or {}
@@ -823,8 +858,12 @@ def tailor(
             for bullet in entry["bullets"]
         }
         previous_errors: list[str] = []
+        slips: set[str] = set()  # Suggestions that named material the résumé can't use; each was left out.
         for _round in range(6):
             author_rounds += 1
+            progress(
+                "Writing a draft" if author_rounds == 1 else f"Improving the draft, round {author_rounds}"
+            )
             material = {
                 "role": run.privacy.text(str(application.get("title") or "")),
                 "posting": posting,
@@ -882,6 +921,7 @@ def tailor(
             )
             rendered_data = _layout(base, candidate, source["library"])
             checked, extracted = _layout_checks(rendered_data, version["template"], visited=visited)
+            slips.update(errors)
             checked["errors"] = list(dict.fromkeys([*errors, *checked["errors"]]))
             checked["warnings"] = list(dict.fromkeys([*warnings, *checked["warnings"]]))
             coverage = ats.keyword_coverage(posting, extracted, notes)
@@ -903,6 +943,8 @@ def tailor(
                 stop = "No material change"
                 break
             if checked["errors"]:
+                if late() and inspectable is not None:
+                    break
                 continue
             if readers == MAX_READER_ROUNDS:
                 review_instructions = previous_findings
@@ -922,6 +964,7 @@ def tailor(
                 stop = "No material wording change"
                 break
             reviewed_text = reader_identity
+            progress("Reading it as a recruiter and an engineer would")
             try:
                 found = _readers(provider, run, cleaned_text, posting)
             except ProviderError:
@@ -945,17 +988,23 @@ def tailor(
                     if item["id"] in repeated
                 )
                 break
-            if readers == MAX_READER_ROUNDS:
+            if late() or readers == MAX_READER_ROUNDS:
                 break
         assert previous is not None and checked is not None
         if checked["errors"]:
             if stop in {"Reader round limit", "No material change"}:
                 stop = "Code checks still need review"
             if not _can_preview(data, checked) and inspectable is not None:
-                previous, data, recovered = inspectable
+                previous, data, checked = inspectable
+            # The draft reads well without what was left out, so that alone doesn't hold it back.
+            if _can_preview(data, checked) and slips.issuperset(checked["errors"]):
                 checked = {
-                    **recovered,
-                    "errors": list(dict.fromkeys([*recovered["errors"], *checked["errors"]])),
+                    **checked,
+                    "errors": [],
+                    "warnings": [
+                        *checked["warnings"],
+                        "The AI suggested something that isn't in your résumé material. It was left out.",
+                    ],
                 }
         saved = {
             "starting_point": chosen,
@@ -1130,6 +1179,16 @@ def _order(
         studio.move(version_id, kind, identifier, position)
 
 
+def _purpose(root: Path, identifier: str) -> str:
+    """The employer and role a version is tailored for, as its name."""
+    application = applications.find_application(root, identifier)
+    linked = application["opportunity_id"]
+    role = context.opportunity_facts(root, [linked])["items"].get(linked) if linked else None
+    employer = role["organization"] if role else ""
+    title = str(application["title"])
+    return title if not employer or employer.casefold() in title.casefold() else f"{employer} – {title}"
+
+
 def save_for_review(
     root: Path,
     identifier: str,
@@ -1164,7 +1223,7 @@ def save_for_review(
                     checked, _ = _layout_checks(candidate, proposal["template"])
                     if checked["errors"]:
                         raise WorkspaceStateError(checked["errors"][0])
-                    new = studio.new_version(old["id"])
+                    new = studio.new_version(old["id"], purpose=_purpose(root, identifier))
                     applied: list[dict[str, Any]] | None = [] if apply_wording else None
                     reviews = _save_content(
                         studio,

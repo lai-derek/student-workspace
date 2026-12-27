@@ -383,7 +383,7 @@ describe("Assistant conversation", () => {
     vi.spyOn(api, "version").mockResolvedValue(makeVersion("Built an offline form.", SHORT));
     vi.spyOn(api, "preview").mockResolvedValue(preview("PDF"));
     const applied = chatTurn("applied");
-    vi.spyOn(api, "chat").mockResolvedValue({ version_id: "ver_1", protected: null, turns: [applied], can_undo: true });
+    vi.spyOn(api, "chat").mockResolvedValue({ version_id: "ver_1", protected: null, turns: [applied, { ...applied, id: "turn_2" }], can_undo: true });
     const undo = vi.spyOn(api, "chatUndo").mockResolvedValue({
       undone: ["chg_1"],
       skipped: ["chg_9"],

@@ -1,12 +1,12 @@
 import { Fragment, useState, type ReactNode } from "react";
 import type { Deadline } from "../api";
 import { Button } from "../kit";
-import { plain, reasonsToFit, reliablePay, requirementLines, roleExcerpt, thingsToCheck, workSummary } from "./cardFormat";
+import { plain, reasonsAgainst, reasonsToFit, reliablePay, requirementLines, bulletLines, isHeading, roleExcerpt, thingsToCheck, workSummary } from "./cardFormat";
 import type { Candidate, Overlap, Screening } from "./client";
 
 /** Label and value rows. What isn't known is left out: a list of "Unknown" says nothing. */
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  const known = rows.filter(([, value]) => value !== null && value !== undefined && value !== "" && value !== false && value !== "unknown");
+  const known = rows.filter(([, value]) => value !== null && value !== undefined && value !== "" && value !== false && !(typeof value === "string" && /^unknown$/i.test(value)));
   if (!known.length) return null;
   return (
     <dl className="facts small">
@@ -82,7 +82,7 @@ export function Sources({ rows }: { rows: { source_id?: string; url?: string; so
 /** What the student's own preferences say about a role: why it could fit, and what to check. */
 export function ScreeningDetails({ screening }: { screening: Screening }) {
   const reasons = reasonsToFit(screening.reasons);
-  const checks = thingsToCheck(screening.questions);
+  const checks = [...new Set([...reasonsAgainst(screening.reasons), ...thingsToCheck(screening.questions)])];
   return (
     <>
       {reasons.length > 0 && (
@@ -101,6 +101,17 @@ export function ScreeningDetails({ screening }: { screening: Screening }) {
   );
 }
 
+/** Posting text with its headings in bold, so a long one can be skimmed. */
+export function PostingText({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return lines.map((line, i) => (
+    <Fragment key={i}>
+      {isHeading(line, lines[i + 1]) ? <strong className="posting-heading">{line}</strong> : line}
+      {"\n"}
+    </Fragment>
+  ));
+}
+
 const SHOWN_CHARACTERS = 700;
 
 /** Posting text, cut at a line or sentence when it is long, with the rest one press away. */
@@ -108,11 +119,13 @@ function LongText({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const long = text.length > SHOWN_CHARACTERS * 1.3;
   const head = text.slice(0, SHOWN_CHARACTERS);
-  const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". ") + 1);
+  // "U.S. citizens" is not the end of a sentence.
+  const sentence = [...head.matchAll(/(?<![A-Z]|\be\.g|\bi\.e)\. /g)].at(-1)?.index ?? -1;
+  const end = Math.max(head.lastIndexOf("\n"), sentence + 1);
   const cut = end > SHOWN_CHARACTERS / 2 ? head.slice(0, end) : head.slice(0, head.lastIndexOf(" "));
   return (
     <>
-      <p className="small prewrap">{long && !open ? cut.trimEnd() : text}</p>
+      <p className="small prewrap"><PostingText text={long && !open ? cut.trimEnd() : text} /></p>
       {long && (
         <Button size="small" variant="ghost" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</Button>
       )}
@@ -132,7 +145,7 @@ export function SourceSays({ candidate }: { candidate: Candidate & { raw_compens
       {about && (
         <>
           <h3>About the role</h3>
-          <LongText text={plain(about)} />
+          <LongText text={plain(bulletLines(about))} />
         </>
       )}
       {candidate.requirements_text && (

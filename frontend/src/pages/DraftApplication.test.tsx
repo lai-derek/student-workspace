@@ -465,6 +465,7 @@ it("preserves unsaved form state when tailoring save, version refresh, or PDF at
       return Response.json({ detail: "PDF export failed." }, { status: 500 });
     }
     if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    if (path.endsWith("/browser")) return Response.json({ state: "closed" });
     draftGetCount += 1;
     if (draftGetCount >= 2) {
       return Response.json({ detail: "Version refresh failed." }, { status: 500 });
@@ -536,7 +537,7 @@ it("shows explicit failure feedback and manual fallback when clipboard copy fail
 
   render(<CopyDebugContextButton applicationId="app_0123456789abcdef" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy details for a bug report" }));
   expect(await screen.findByText(/Could not copy debug context to the clipboard automatically/)).toBeTruthy();
   const box = (await screen.findByRole("textbox", { name: "Debug context Markdown" })) as HTMLTextAreaElement;
   expect(box.readOnly).toBe(true);
@@ -1190,6 +1191,10 @@ it("reads the draft again when the preparation job above it moves on, without lo
   );
   const view = render(host(jobRunning));
 
+  // The empty boxes wait for the AI unless the student wants to start.
+  const early = await screen.findByRole("button", { name: "Start answering now" });
+  expect(screen.queryByRole("textbox", { name: /Why this company\?/ })).toBeNull();
+  fireEvent.click(early);
   const whyBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
   const expBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Relevant experience/ });
   fireEvent.change(whyBox, { target: { value: "My unsaved answer" } });
@@ -1291,6 +1296,7 @@ it("shows a stale reset refusal, reloads the drafting view, and does not retry t
     if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
     if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
     if (path.endsWith("/preparation")) return Response.json({ job: null, auto_prepare: true, ai_connected: false });
+    if (path.endsWith("/browser")) return Response.json({ state: "closed" });
     draftGets += 1;
     return Response.json(draftGets === 1 ? initial : fresh);
   });
@@ -1358,14 +1364,14 @@ it("selects the matching option when a drafted answer is stored as its label, wi
     name: /Authorized to work in this country\?/,
   });
   expect(labelSelect.value).toBe("yes_value");
-  expect(Array.from(labelSelect.options).map((option) => option.textContent)).toEqual(["Leave empty", "Yes", "No"]);
+  expect(Array.from(labelSelect.options).map((option) => option.textContent)).toEqual(["Choose…", "Yes", "No"]);
   expect(Array.from(labelSelect.options).map((option) => option.value)).toEqual(["", "yes_value", "no_value"]);
 
   const valueSelect = screen.getByRole<HTMLSelectElement>("combobox", {
     name: /Available for the internship term\?/,
   });
   expect(valueSelect.value).toBe("no_value");
-  expect(Array.from(valueSelect.options).map((option) => option.textContent)).toEqual(["Leave empty", "Yes", "No"]);
+  expect(Array.from(valueSelect.options).map((option) => option.textContent)).toEqual(["Choose…", "Yes", "No"]);
 
   // Displaying the mapped option must not change the stored answer by itself.
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
@@ -1384,7 +1390,7 @@ it("still shows an unknown stored choice answer as an extra option", async () =>
   });
   expect(select.value).toBe("Maybe");
   expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-    "Leave empty",
+    "Choose…",
     "Yes",
     "No",
     "Maybe",
@@ -1699,7 +1705,7 @@ it("does not offer to send an application that was already sent", async () => {
     });
   }));
   render(<MemoryRouter><DraftApplication applicationId="example" job={null} submitted /></MemoryRouter>);
-  expect(await screen.findByText(/You sent this application/)).toBeTruthy();
+  expect(await screen.findByText("Check and send")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open and fill in the form" })).toBeNull();
   expect(screen.queryByRole("button", { name: "I’ll fill it in myself" })).toBeNull();
 });
@@ -1758,4 +1764,68 @@ it("says where to add a required file that is still missing", async () => {
   expect((await screen.findByRole("link", { name: "Add your transcript in Profile" })).getAttribute("href")).toBe("/profile");
   expect(screen.getByText("Work sample")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "this application's folder" })).toHaveLength(1);
+});
+
+it("picks up a form still open in the browser after leaving the page, and its receipt", async () => {
+  const hash = "1".repeat(64);
+  const url = "https://company.example/apply";
+  let sent = false;
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    if (path.endsWith("/browser")) return Response.json(sent
+      ? { state: "submitted", binding: hash, message: "The site says it received your application." }
+      : { state: "student_control", binding: hash, message: "Waiting for the site." });
+    return Response.json({
+      saved_url: url, hash, confirmed: true, valid: true, selectable_files: [],
+      package: { url, files: [], warnings: [], answers: {}, fields: [] },
+    });
+  }));
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("Waiting for the site.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "The site received my application" })).toBeTruthy();
+  sent = true;
+  expect(await screen.findByText("The site says it received your application.", {}, { timeout: 4000 })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "The site received my application" })).toBeNull();
+});
+
+it("has nothing to save when the saved uploads are only listed in another order", async () => {
+  const url = "https://company.example/apply";
+  const [resume, letter] = ["applications/example/resume.pdf", "applications/example/letter.pdf"];
+  const field = {
+    kind: "file", multiple: false, required: true, options: [], disabled: false, hidden: false, offscreen: false,
+    voluntary: false, never_held: false, private: null, action: url, attestation: false, max_length: null,
+  };
+  const view = {
+    saved_url: url, hash: "1".repeat(64), confirmed: false, valid: true,
+    selectable_files: [{ path: resume }, { path: letter }],
+    package: {
+      url, warnings: [], answers: {}, resume: { path: resume, name: "resume.pdf", marked: false },
+      files: [resume, letter].map((path) => ({ path, name: path, sha256: "a".repeat(64) })),
+      uploads: { "field-10": [letter], "field-9": [resume] },
+      fields: [
+        { ...field, id: "field-9", label: "Resume", resume_upload: true },
+        { ...field, id: "field-10", label: "Cover letter" },
+      ],
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: false, api_key: false });
+    if (path.endsWith("/tailoring")) return Response.json({ starting_points: [], proposal: null });
+    if (path.endsWith("/document")) return Response.json({ document: null, files: [] });
+    return Response.json(view);
+  }));
+  render(
+    <MemoryRouter initialEntries={["/applications/example/prepare"]}>
+      <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
+    </MemoryRouter>,
+  );
+  const confirm = await screen.findByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 });

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -15,7 +16,7 @@ from student_workspace.state import STATE_DIR, WorkspaceStateError, require_work
 from student_workspace.tools import hidden_window, package_dir
 
 from . import db as dbm
-from . import outreach
+from . import home, outreach
 from .config import COLLECTOR_STATE, collector_dir, load_workspace_config
 from .registry import load_sources, sync_sources_to_db
 from .review import _validated_board
@@ -176,17 +177,20 @@ def check_workspace(root: Path, *, now: datetime | None = None) -> tuple[int, li
         return 1, [f"opportunity state is unreadable: {exc}"]
     manifest_path = collector_dir(root) / "output" / "export_manifest.json"
     if not manifest_path.exists():
-        return 0, [f"no collection yet; use {RUN_HINT}"]
+        return 0, [f"Roles haven't been checked yet. Use {RUN_HINT}."]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         generated = datetime.fromisoformat(str(manifest["generated_at"]).replace("Z", "+00:00"))
     except (OSError, ValueError, KeyError) as exc:
         return 1, [f"collector export manifest is unreadable: {exc}"]
-    age = (now or datetime.now(UTC)) - generated.astimezone(UTC)
-    messages.append(f"new roles last collected {generated.astimezone():%b %d, %Y}")
+    # A paused check exports too. Home shows the last one that finished, so this does as well.
+    try:
+        finished = home.collection_health(root)["last_success"]
+        checked = datetime.fromisoformat(finished) if finished else generated
+    except (OSError, ValueError, WorkspaceStateError, sqlite3.Error) as exc:
+        return 1, [f"The saved role checks are unreadable: {exc}"]
+    age = (now or datetime.now(UTC)) - checked.astimezone(UTC)
+    last = f"Roles were last checked {checked.astimezone():%b} {checked.astimezone().day}"
     if age > STALE_AFTER:
-        messages.append(
-            f"that was {age.days} days ago; use {RUN_HINT} (if you turned on daily collection, check its log)"
-        )
-        return 2, messages
-    return 0, messages
+        return 2, [*messages, f"{last}, {age.days} days ago. Use {RUN_HINT}."]
+    return 0, [*messages, f"{last}."]

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reasonsToFit, reliablePay, requirementLines, roleExcerpt, savedPosting, thingsToCheck, workSummary } from "./cardFormat";
+import { bulletLines, isHeading, reasonsAgainst, reasonsToFit, reliablePay, requirementLines, roleExcerpt, savedPosting, thingsToCheck, workSummary } from "./cardFormat";
 
 it("keeps only what the role is from a list entry made of labelled fields", () => {
   expect(workSummary({
@@ -38,14 +38,15 @@ it("shows a list entry's requirements one field a line, without what the page al
 });
 
 it("keeps both ends of a pay range that repeats its unit", () => {
-  expect(reliablePay("ranges from $50/hr - $70/hr including base")).toBe("$50/hr - $70/hr");
-  expect(reliablePay("$32-$38 per hour")).toBe("$32-$38 per hour");
+  expect(reliablePay("ranges from $50/hr - $70/hr including base")).toBe("$50–$70/hr");
+  expect(reliablePay("$32-$38 per hour")).toBe("$32–$38/hr");
 });
 
 it("shows a saved posting once, without the excerpt that repeats its start", () => {
   const text = "Who You Are\nStudying EE\nWho You Are\nCurious about radios\n\nWho You Are Studying EE Who You Are Curious...";
   expect(savedPosting(text)).toBe("Who You Are\nStudying EE\nCurious about radios");
   expect(savedPosting("Intro\n\nSomething else")).toBe("Intro\n\nSomething else");
+  expect(savedPosting("Intern\nApply\nWhat you'll do\nOwnership\n: You lead.\nApply your skills")).toBe("Intern\nWhat you'll do\nOwnership: You lead.\nApply your skills");
 });
 
 it("says what to check in a few words, once each", () => {
@@ -61,4 +62,43 @@ it("says what to check in a few words, once each", () => {
     { code: "interest-match", message: "Matches your interests.", evidence: "software, AI" },
     { code: "location-match", message: "Source lists a configured location.", evidence: "Example City" },
   ])).toEqual(["Matches software, AI", "In a place you chose"]);
+});
+
+it("keeps what speaks against a role out of why it could fit", () => {
+  const reasons = [{ code: "location-outside-regions", message: "Source explicitly lists a state or country outside configured regions." }];
+  expect(reasonsToFit(reasons)).toEqual([]);
+  expect(reasonsAgainst(reasons)).toEqual(["Outside the places you chose"]);
+});
+
+it("puts each bullet of a list stored as one line on its own line", () => {
+  expect(bulletLines("- Build sensor boards - Test 5-pin parts")).toBe("• Build sensor boards\n• Test 5-pin parts");
+  expect(bulletLines("Work on robots - Los Angeles")).toBe("Work on robots - Los Angeles");
+});
+
+it("shows dashed requirements as bullets, and pay by degree isn't a degree question", () => {
+  expect(requirementLines("Qualifications\n- Studying EE\n- Studying EE\n- Python")).toBe("Qualifications\n• Studying EE\n• Python");
+  expect(thingsToCheck(["Confirm completed degrees: The range is $57/hr for Bachelors and $61/hr for Masters."])).toEqual([]);
+});
+
+it("knows a posting's headings from its short lines", () => {
+  const sentence = "Act as an extreme owner for the mechanical parts of our field-deployed systems";
+  expect(isHeading("Key Responsibilities", sentence)).toBe(true);
+  expect(isHeading("What you'll bring:", "• Python")).toBe(true);
+  expect(isHeading("Preferred Skills and Experience", sentence)).toBe(true);
+  expect(isHeading("Experience with pumps and fluidics", sentence)).toBe(false);
+  expect(isHeading("Location", "Berkeley")).toBe(false);
+});
+
+it("quotes a sentence that raises two questions once", () => {
+  expect(thingsToCheck([
+    "Confirm the exact work-authorization rule: Must be a U.S. Person.",
+    "Confirm additional security-clearance rules: Must be a U.S. Person.",
+  ])).toEqual(["Work authorization: Must be a U.S. Person.", "Security clearance"]);
+});
+
+it("shows pay in one short form", () => {
+  expect(reliablePay("$49 per hour")).toBe("$49/hr");
+  expect(reliablePay("$50.00 per hour")).toBe("$50/hr");
+  expect(reliablePay("$46.15 - $50.71/hour")).toBe("$46.15–$50.71/hr");
+  expect(reliablePay("$90,000 to $110,000 per year")).toBe("$90,000–$110,000/year");
 });

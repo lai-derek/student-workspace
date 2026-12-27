@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { request } from "./api";
-import { Button, Card, ErrorNote, Field } from "./kit";
+import { Button, Card, ErrorNote, Field, sentence, words } from "./kit";
 import { ModelChooser, refreshModelChoice } from "./modelChoice";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 
@@ -131,15 +131,15 @@ export function ConnectCard({ settings, setSettings }: Shared) {
       ) : (
         <details className="small">
           <summary>Use an OpenAI API key instead</summary>
-          <div className="row field-row">
+          <form className="row field-row" onSubmit={(event) => event.preventDefault()}>
             <Field label="OpenAI API key">
               <input type="password" value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
             </Field>
-            <Button disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
+            <Button type="submit" disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
               setSettings(await post<AiSettings>("/connect-key", { key }));
               setKey("");
             })}>Connect key</Button>
-          </div>
+          </form>
         </details>
       )}
       <details className="small">
@@ -165,10 +165,10 @@ export function RecentAiWork() {
   useEffect(() => { get<RecentRun[]>("/runs").then((list) => setRuns(Array.isArray(list) ? list : []), () => undefined); }, []);
   if (!runs.length) return null;
   return (
-    <details className="card section">
-      <summary className="disclosure-summary">Recent AI work</summary>
+    <details className="settings-fold">
+      <summary>Recent AI work</summary>
       <ul className="section-body">{runs.map((run) => (
-        <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{run.kind.replace(/[-_]/g, " ")} · {new Date(run.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</Link>{run.status !== "completed" && ` · ${run.status}`}</li>
+        <li key={run.id}><Link to={"/assistant/runs/" + run.id}>{sentence(words(run.kind)).replace(/\bresume\b/gi, (word) => (word[0] === "R" ? "Résumé" : "résumé"))} · {new Date(run.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</Link>{run.status !== "completed" && ` · ${run.status === "error" ? "failed" : words(run.status)}`}</li>
       ))}</ul>
     </details>
   );

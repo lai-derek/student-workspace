@@ -46,13 +46,32 @@ _ENGAGEMENT_PATTERNS = (
 )
 _CAREER_PATTERNS = (
     (c.CAREER_NEW_GRAD, r"new grad(?:uate)?|recent grad(?:uate)?|graduate (?:role|program|position)"),
-    (c.CAREER_ENTRY_LEVEL, r"entry[- ]level|early career|\bjunior (?:engineer|developer|analyst)\b"),
+    (
+        c.CAREER_ENTRY_LEVEL,
+        r"entry[- ]level|early career|\bjunior (?!year\b|standing\b|high\b|achievement\b|to\b)\w",
+    ),
     (
         c.CAREER_EXPERIENCED,
         r"\b(?:senior|staff|principal|lead)\b(?=[^.\n]{0,40}"
         r"\b(?:engineer|developer|analyst|scientist)\b)|\bmanager\b",
     ),
-    (c.CAREER_STUDENT, r"\bstudent\b|undergrad|freshman|sophomore|\bjunior\b|\bsenior\b"),
+    (
+        c.CAREER_STUDENT,
+        r"\bstudent\b|undergrad|freshman|sophomore"
+        r"|\b(?:high school|college|rising|graduating|current) (?:juniors?|seniors?)\b"
+        r"|\b(?:junior|senior) (?:year|standing)\b",
+    ),
+)
+# "Senior Buyer" and "Data Engineer - Senior" are a level. A rising or high school senior and a
+# "Senior Design Intern" are students, "Senior Living Aide" names who is cared for, and
+# "Junior to Senior" or "Associate/Senior Associate" is open to more than one level.
+_SENIOR_TITLE_RE = re.compile(
+    r"^(?!.*\b(?:intern(?:ship)?s?|co[- ]?op|students?|scholars?|scholarships?|undergrad\w*)\b)"
+    r"(?!.*\b(?:junior|associate|mid)\s*(?:to|/|-|or)\s*senior\b)"
+    r".*(?<!school )(?<!college )(?<!rising )(?<!graduating )\b(?:senior|sr|principal)\b"
+    r"(?!\s+(?:year|standing|design (?:project|program)|capstone|thesis|care|living|"
+    r"center|citizens?|home|high)\b)",
+    re.I,
 )
 _DIRECTOR_TITLE_RE = re.compile(r"^\s*(?:(?:senior|sr\.?)\s+)?director\b(?!['’]s\b)", re.I)
 
@@ -237,7 +256,9 @@ def normalize_routing_fields(raw: RawOpportunity) -> dict[str, Any]:
                     tuple(p for p in _CAREER_PATTERNS if p[0] not in {c.CAREER_EXPERIENCED, c.CAREER_STUDENT})
                     + ((c.CAREER_STUDENT, r"\bstudents?\b|undergrad|freshman|sophomore|currently enrolled"),),
                 )
-    if raw.career_stage is None and _DIRECTOR_TITLE_RE.search(raw.title or ""):
+    if raw.career_stage is None and (
+        _DIRECTOR_TITLE_RE.search(raw.title or "") or _SENIOR_TITLE_RE.search(raw.title or "")
+    ):
         career_stage = c.CAREER_EXPERIENCED
     if career_stage == c.UNKNOWN and engagement in {
         c.ENGAGEMENT_INTERNSHIP,

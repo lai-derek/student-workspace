@@ -7,6 +7,7 @@ import pytest
 from student_workspace import reusable_facts
 from student_workspace.context import PROFILE
 from student_workspace.state import WorkspaceStateError
+from student_workspace.studio.store import Studio
 from student_workspace.workspace import initialize_workspace
 
 
@@ -102,22 +103,43 @@ def test_undo_restores_the_earlier_value_but_never_a_later_edit(root):
     assert reusable_facts.lookup(root)["current_city"] == "Newer Example"
 
 
-def test_imports_are_idempotent_and_never_override_the_student(root):
-    assert reusable_facts.import_facts(root, {"given_name": "Ada", "family_name": "Example"})["changed"] == [
-        "given_name",
-        "family_name",
-    ]
-    assert reusable_facts.import_facts(root, {"given_name": "Ada", "family_name": "Example"})["changed"] == []
+def resume(root, name, *contact):
+    with Studio(root) as studio:
+        rows = [{"text": text, "url": url} for text, url in contact]
+        return studio.create_resume(f"Resume {name}", header={"name": name, "contact": rows})
+
+
+def test_the_resume_answers_what_the_student_has_not_entered(root):
+    resume(
+        root,
+        "Ada Example",
+        ("ada@example.org", "mailto:ada@example.org"),
+        ("555-010-0142", None),
+        ("github.com/ada", "https://github.com/ada"),
+        ("Los Angeles, CA", None),
+    )
+    package = {
+        "answers": {},
+        "fields": [text("q1", "Full Name"), text("q2", "Location"), text("q3", "GitHub URL")],
+    }
+    reusable_facts.prefill(package, reusable_facts.lookup(root))
+    assert package["answers"] == {"q1": "Ada Example", "q2": "Los Angeles", "q3": "https://github.com/ada"}
+
     reusable_facts.correct(root, "family_name", "Example-Corrected")
-    reusable_facts.import_facts(root, {"family_name": "Example"})
-    assert reusable_facts.lookup(root)["family_name"] == "Example-Corrected"
+    reusable_facts.correct(root, "github", "https://github.com/other")
+    facts = reusable_facts.lookup(root)
+    assert facts["full_name"] == "Ada Example-Corrected" and facts["github"].endswith("/other")
+    # A detail the student clears stays empty.
+    reusable_facts.correct(root, "github", "")
+    assert "github" not in reusable_facts.lookup(root)
 
 
-def test_a_full_name_is_never_split(root):
-    # Only explicit keys are imported: an ambiguous "name" stays unknown.
-    assert reusable_facts.import_facts(root, {"name": "Mary Ann van Example"})["changed"] == []
-    package = {"answers": {}, "fields": [text("q1", "First name"), text("q2", "Last name")]}
-    assert reusable_facts.prefill(package, reusable_facts.lookup(root)) == []
+def test_a_longer_full_name_is_never_split(root):
+    resume(root, "Mary Ann van Example", ("mary@example.org", None))
+    fields = [text("q1", "First name"), text("q2", "Last name"), text("q3", "Full name")]
+    package = {"answers": {}, "fields": fields}
+    reusable_facts.prefill(package, reusable_facts.lookup(root))
+    assert package["answers"] == {"q3": "Mary Ann van Example"}
 
 
 def test_profile_links_are_reused_and_labels_match_equivalents(root):
@@ -158,7 +180,7 @@ def test_answered_attested_and_ambiguous_choice_fields_are_left_alone(root):
 
 @pytest.mark.parametrize(
     "label, key",
-    [("Location (City)*", "current_city"), ("Location", None), ("Preferred location (city)", None)],
+    [("Location (City)*", "current_city"), ("Location", "current_city"), ("Preferred location (city)", None)],
 )
 def test_a_city_question_is_matched_only_when_it_plainly_asks_where_you_live(label, key):
     assert reusable_facts.match_label(label) == key

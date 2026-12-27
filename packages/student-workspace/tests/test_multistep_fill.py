@@ -164,6 +164,7 @@ def switch(root, monkeypatch):
             session.page.wait_for_timeout(500)
         result = real(session)
         # What the live page held when this check ended, read on the browser's own thread.
+        session.page.wait_for_function("() => document.body")
         state.seen = session.page.evaluate(
             "() => ({filled: window.filled || {}, text: document.body.innerText,"
             " form: document.forms[0] ? Object.fromEntries(new FormData(document.forms[0])) : {}})"
@@ -246,6 +247,19 @@ def test_a_missing_next_control_stops_with_a_blocked_message(root, employer, swi
     # Everything on step 2 matched and was filled; the app pressed nothing else.
     assert switch.seen["filled"] == {"1": {"first": "Sample", "last": "Applicant", "when": ""}}
     assert employer.posts == []
+    post(api, base + "/browser/close")
+
+
+def test_the_students_click_counts_on_a_submit_button_of_any_name(root, employer, switch):
+    employer.state.wizard = wizard(last="Hand it in")
+    api, base, package = prepare(root, employer.url + "/jobs/1")
+    mapped = form_map.read(root, base.split("/")[3])
+    form_map.save(root, {**mapped, "final_submit": {"label": "Hand it in", "step": 3}})
+    outcome = start(api, base, package)
+    assert outcome["state"] == "manual_submit" and "Click “Hand it in” yourself" in outcome["message"]
+    switch.click = "#send"
+    assert recheck(api, base, package)["state"] == "student_control"
+    assert [path for path, *_rest in employer.posts] == ["/submit"]
     post(api, base + "/browser/close")
 
 
@@ -430,5 +444,5 @@ def test_the_package_says_what_the_app_will_do_and_nothing_more():
     assert "leaves the final Submit click to you" in form_map.notes(plain)[0]
     saving = form_map.route_of(mapped(saves_each_step=True, status="partial", stopped={"reason": "x"}))
     assert form_map.SAVES_NOTICE in form_map.notes(saving)
-    assert "Only the first 2 steps could be read" in form_map.notes(saving)[-1]
+    assert "can read only the first 2 steps of this form" in form_map.notes(saving)[-1]
     assert form_map.notes(None) == []

@@ -113,7 +113,11 @@ def secure_workspace_path(root: Path, allowed_root: Path, path: Path, label: str
             raise WorkspaceStateError(f"{label} contains a symlink component: {current}")
 
     resolved_allowed = allowed_root.resolve(strict=False)
-    resolved_candidate = candidate.resolve(strict=False)
+    # The last part is known not to be a link, so only its folder is resolved. A file being replaced
+    # briefly resolves to a `\\?\` or deleted-file path on Windows, which looked like an escape.
+    if not candidate.name.strip(" ."):
+        raise WorkspaceStateError(f"{label} is outside its allowed workspace directory")
+    resolved_candidate = candidate.parent.resolve(strict=False) / candidate.name
     try:
         resolved_allowed.relative_to(root.resolve(strict=False))
         resolved_candidate.relative_to(resolved_allowed)
@@ -185,8 +189,8 @@ def workspace_lock(root: Path, name: str, *, wait: float = LOCK_WAIT_SECONDS) ->
         os.close(handle)
 
 
-def _replace_file(temporary: Path, path: Path) -> None:
-    # Windows refuses to replace a file while another program is reading it, so wait for it briefly.
+def replace_file(temporary: Path, path: Path) -> None:
+    """Put `temporary` in place of `path`. Windows refuses while the file is being read, so wait briefly."""
     for attempt in range(20):
         try:
             os.replace(temporary, path)
@@ -218,7 +222,7 @@ def _publish(temporary: Path, path: Path, write: Callable[[], None]) -> None:
     """
     try:
         write()
-        _replace_file(temporary, path)
+        replace_file(temporary, path)
     except BaseException:
         with suppress(OSError):
             temporary.unlink()
@@ -257,17 +261,17 @@ def read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     if not path.exists():
         return default
     try:
-        return require_object(json.loads(_read_text(path)), str(path))
+        return require_object(json.loads(read_bytes(path).decode("utf-8")), str(path))
     except (OSError, json.JSONDecodeError) as exc:
         raise WorkspaceStateError(f"could not read {path}: {exc}") from exc
 
 
-def _read_text(path: Path) -> str:
-    # On Windows a file being replaced refuses readers for a moment, so wait for it briefly,
-    # as writers do in _replace_file.
+def read_bytes(path: Path) -> bytes:
+    """Read a file that may be replaced at any moment. Windows refuses readers while that happens, so
+    wait briefly, as writers do in `replace_file`."""
     for attempt in range(20):
         try:
-            return path.read_text(encoding="utf-8")
+            return path.read_bytes()
         except PermissionError:
             if attempt == 19:
                 raise

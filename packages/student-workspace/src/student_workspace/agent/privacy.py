@@ -103,9 +103,14 @@ class Redactor:
         self.others: set[str] = set()
         self._known = re.compile(r"(?<![\w{])(?:" + "|".join(parts) + r")(?![\w}])", re.I) if parts else None
 
+    def known(self, value: str) -> str:
+        """Only the student's saved details replaced; a referee's email, say, stays as written."""
+        if self._known is None:
+            return value
+        return self._known.sub(lambda match: "{{" + str(match.lastgroup) + "}}", value)
+
     def text(self, value: str) -> str:
-        if self._known is not None:
-            value = self._known.sub(lambda match: "{{" + str(match.lastgroup) + "}}", value)
+        value = self.known(value)
         for kind, pattern in (("email", _EMAIL), ("phone", _PHONE), ("gpa", _GPA)):
             if kind not in self.others and pattern.search(value):
                 self.others.add(kind)

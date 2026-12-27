@@ -138,9 +138,11 @@ def applications_for(root: Path, run: dict[str, Any]) -> dict[str, dict[str, Any
         listing = {"applications": [], "problems": []}
     links: dict[str, dict[str, Any]] = {}
     for result in run["results"]:
-        if result.get("kind") != "role":
-            continue
         item = saved.get(result["id"])
+        if result.get("kind") != "role":
+            in_outreach = bool((item or {}).get("links", {}).get("outreach_id"))
+            links[result["id"]] = {"saved": in_outreach, "board_id": None, "application_id": None}
+            continue
         board_id = (item or {}).get("links", {}).get("board_id") or (
             result["id"] if result.get("origin") in {"collected", "added"} else None
         )
@@ -180,7 +182,9 @@ def router(root: Path) -> APIRouter:
         except Exception as exc:  # noqa: BLE001 - the run records the failure; local results stay
             current = finder.read_run(root, run["id"])
             current["status"] = "partial"
-            current["sources"].setdefault("web", {}).update({"status": "failed", "detail": str(exc)[:300]})
+            # Only the app's own sentences are for the student; anything else is a program error.
+            detail = str(exc)[:300] if isinstance(exc, WorkspaceStateError) else ""
+            current["sources"].setdefault("web", {}).update({"status": "failed", "detail": detail})
             finder.write_run(root, current)
 
     @api.get("/settings")
@@ -237,6 +241,13 @@ def router(root: Path) -> APIRouter:
             daemon=True,
         ).start()
         return run
+
+    @api.get("/latest")
+    def latest() -> dict[str, Any]:
+        from . import find_follow_up
+
+        run_id = finder.latest_find(root)
+        return {"run": find_follow_up.recovered(root, run_id) if run_id else None}
 
     @api.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

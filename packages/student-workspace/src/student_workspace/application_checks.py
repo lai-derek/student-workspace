@@ -11,16 +11,25 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from .state import WorkspaceStateError, require_workspace, secure_workspace_path
+from .state import WorkspaceStateError, read_bytes, require_workspace, secure_workspace_path
 
 REQUEST_ID = re.compile(r"req_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{12}")
 ARTIFACT_PATH = re.compile(r"(drafts|revisions)/[A-Za-z0-9][A-Za-z0-9._-]*")
 RESPONSE_KEYS = {"schema_version", "request_id", "status", "artifacts", "source_refs", "notes", "custom"}
 
 
+# A question left for the student in brackets, not a Markdown link: "[Which project fits best?]".
+_NOTE = re.compile(r"\[[^\[\]\n]{6,400}\?[^\[\]\n]{0,200}\](?!\()")
+
+
+def notes_to_student(text: str) -> list[str]:
+    """Questions for the student still written in a draft. None may reach an employer."""
+    return _NOTE.findall(text)
+
+
 def _document(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_bytes(path).decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise WorkspaceStateError(f"cannot read JSON object {path.name}: {exc}") from exc
     if not isinstance(value, dict):

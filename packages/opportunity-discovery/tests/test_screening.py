@@ -12,7 +12,7 @@ from student_workspace.state import WorkspaceStateError
 
 from opportunity_discovery import screening
 from opportunity_discovery.cli import main
-from opportunity_discovery.discovery import list_explore
+from opportunity_discovery.discovery import explore_count, list_explore
 from opportunity_discovery.review import apply_workspace_review
 from opportunity_discovery.screening import (
     SCREENING_VERSION,
@@ -605,27 +605,31 @@ def test_early_mode_does_not_mistake_ordinary_jobs_for_exploratory_programs(titl
     assert finding["focus"]["match"] != "preferred"
 
 
-def test_early_programs_with_unresolved_fit_precede_standard_roles_across_categories(tmp_path):
+def test_early_programs_in_the_field_precede_standard_roles_and_unrelated_ones_follow(tmp_path):
     programs = [
         lead(
             index,
-            title="Business Exploration Workshop",
+            title=f"{field} Exploration Workshop",
             engagement_type="event",
             organization=f"Synthetic Sponsor {index}",
             requirements_text="Open to undergraduate students; GPA of 3.0 required.",
             major_language=None,
             graduation_window_language=None,
         )
-        for index in range(10, 14)
+        for index, field in enumerate(["Physics", "Physics", "Poetry", "Poetry"], 10)
     ]
     ordinary = lead(1, first_seen="2035-04-14T00:00:00Z", last_changed="2035-04-14T00:00:00Z")
     root, manifest = setup(tmp_path, [ordinary, *programs])
     set_screening_profile(root, {**PROFILE, "opportunity_focus": "early-opportunities"})
     screen_collection(root, manifest)
-    page = list_personal_feed(root, manifest, limit=4, now=datetime(2035, 4, 15, tzinfo=UTC))
-    assert {item["opportunity_id"] for item in page["items"]} == {p["opportunity_id"] for p in programs}
-    assert all(item["screening"]["state"] == "needs-clarification" for item in page["items"])
-    assert all(any("GPA" in q for q in item["screening"]["questions"]) for item in page["items"])
+    page = list_personal_feed(root, manifest, now=datetime(2035, 4, 15, tzinfo=UTC))
+    order = [item["opportunity_id"] for item in page["items"]]
+    assert set(order[:2]) == {p["opportunity_id"] for p in programs[:2]}
+    assert order[2] == ordinary["opportunity_id"]
+    assert set(order[3:]) == {p["opportunity_id"] for p in programs[2:]}
+    unresolved = [item for item in page["items"] if item["opportunity_id"] != ordinary["opportunity_id"]]
+    assert all(item["screening"]["state"] == "needs-clarification" for item in unresolved)
+    assert all(any("GPA" in q for q in item["screening"]["questions"]) for item in unresolved)
     assert not (root / ".student-workspace/board.json").exists()
 
 
@@ -896,3 +900,54 @@ def test_feed_orders_by_the_users_own_interest_priority_without_hiding_leads(tmp
         assert ids == [item["opportunity_id"] for item in expected]
         states = {item["opportunity_id"]: item["screening"]["state"] for item in page["items"]}
         assert states[first["opportunity_id"]] == states[second["opportunity_id"]]
+
+
+@pytest.mark.parametrize(
+    ("place", "abroad"),
+    [
+        ("Dublin, Ireland / London, UK (in-person)", True),
+        ("London, UK / Boston, MA", False),
+        ("Austin, TX", False),
+        ("Headquarters", False),
+    ],
+)
+def test_a_place_abroad_lowers_the_order_only(place, abroad):
+    from opportunity_discovery.screening import student_fit
+
+    regions = [{"label": "Boston", "match_terms": ["Boston"], "context_terms": ["Massachusetts"]}]
+    profile = validate_profile({**PROFILE, "location_regions": regions})
+    here = lead(location_text="")
+    finding = screen_candidate(here, profile)
+    there = lead(location_text=place)
+    assert (student_fit(there, profile, finding) < student_fit(here, profile, finding)) is abroad
+
+
+def test_a_search_leaves_out_closed_roles_and_lists_poor_fits_last(tmp_path):
+    root, manifest = setup(
+        tmp_path,
+        [
+            lead(
+                1, title="Senior Firmware Consultant", career_stage="experienced", engagement_type="full-time"
+            ),
+            lead(2, title="Firmware Intern"),
+            lead(3, title="Firmware Intern, Sensors", active=False),
+            lead(4, title="Sensor Intern", requirements_text="Work with a senior firmware consultant."),
+        ],
+    )
+    titles = [item["title"] for item in list_explore(root, manifest, search="firmware")["items"]]
+    assert titles == ["Firmware Intern", "Senior Firmware Consultant", "Sensor Intern"]
+    assert explore_count(root, manifest) == 3
+    everything = list_personal_feed(root, manifest, state_filter="all", search="firmware")["items"]
+    assert len(everything) == 4
+
+
+def test_saving_a_role_does_not_read_the_whole_collection_again(tmp_path, monkeypatch):
+    root, manifest = setup(tmp_path, [lead(1), lead(2, title="Firmware Intern")])
+    before = list_explore(root, manifest)
+    board = {"schema_version": "1.0", "opportunities": {before["items"][0]["opportunity_id"]: {}}}
+    (root / ".student-workspace/board.json").write_text(json.dumps(board), encoding="utf-8")
+    monkeypatch.setattr(
+        "opportunity_discovery.screening.load_current_queue", lambda *_a, **_k: pytest.fail("read again")
+    )
+    after = list_explore(root, manifest)
+    assert [item["on_board"] for item in after["items"]] == [True, False]

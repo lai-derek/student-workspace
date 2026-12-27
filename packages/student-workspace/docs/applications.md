@@ -7,8 +7,8 @@ yours. Open **Applications** in the app to see them.
 ## Start an application
 
 - **Start application** on an opportunity creates the folder and a copy of the
-  posting, and sets the status to In progress. If the suggested folder already
-  exists, you choose to use it or a numbered one.
+  posting, and sets the status to In progress. If the folder name is
+  taken, it gets a number.
 - **New application** is for something that isn't in Opportunities.
 - **I already applied** records an application you sent before, on the date
   you give.
@@ -50,9 +50,12 @@ Each step can also be done alone under **Do a step by hand**.
 
 1. **Read the form.** The app sends the
    form scout from the application's saved link. If the link is a job listing, the
-   scout reads the listing, finds Apply, follows it to the real form, and maps
+   scout reads the listing, opens the application, and maps
    every step: each question, whether it is required, its choices and limits, the
-   uploads it asks for and the consent boxes. The scout never answers a question or submits: to reach the next step of
+   uploads it asks for and the consent boxes. On each page the AI says what the page is, which
+   fields are the application's and what each button does, and the app checks that before it acts
+   (without AI, the app goes by the usual names of buttons). If the job is gone, it says so.
+   The scout never answers a question or submits: to reach the next step of
    a multi-step form it types obviously fake values that are blocked from leaving
    the browser, and it uploads only your starting résumé (also to a site's
    "autofill from résumé"). It never types a password. If the site asks you to
@@ -61,7 +64,7 @@ Each step can also be done alone under **Do a step by hand**.
    select **Continue**. A site that saves each step is mapped as far as the scout
    can go without sending anything, and the package says so. You can also
    select **Open to sign in**, sign in in the window that opens, then **Scan the
-   open form**. The AI never sees your
+   open form**. The AI sees the page's text and the names of its fields and buttons, never your
    sign-in, your answers or your personal details while scouting.
 2. **Tailor your résumé.** The AI starts from a version you marked as a starting
    point and tailors the whole résumé for the posting—selecting
@@ -100,11 +103,11 @@ Each step can also be done alone under **Do a step by hand**.
    answers and files from your package for the steps so far, plus hidden values
    unchanged since the site served them, such as its security token. Otherwise
    it stops and you continue yourself: your next click on one of the form's
-   buttons takes over, and you confirm receipt in the app once the site accepts
-   your application.
+   buttons takes over.
 6. **Submit.** On Greenhouse job forms, select **Submit application**. On
-   other sites, click Submit yourself in the window, then select **The site accepted
-   my application**.
+   other sites, click Submit yourself in the window. The app records the
+   application when the site says it received it. If the site doesn't say so,
+   select **The site received my application**.
 
 You give some answers yourself in the form window: agreement boxes such as a
 code of conduct, T-shirt size, travel, demographic questions and other people's
@@ -125,7 +128,7 @@ has a review page with **Undo run**.
 
 In **Settings → Advanced**, turn on **Keep a log of what the app does with my
 applications** before you start. On the application page or **Prepare application**, select
-**Copy debug context**. Paste the timeline into a text editor to review it
+**Copy details for a bug report**. Paste the timeline into a text editor to review it
 before sharing. Include what you expected and which step went wrong.
 
 The timeline can include filtered instructions you gave the AI for that

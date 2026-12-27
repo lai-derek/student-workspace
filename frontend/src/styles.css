@@ -88,6 +88,7 @@ input:is(:not([type]), [type="text"], [type="search"], [type="password"], [type=
 textarea { resize: vertical; min-height: 60px; }
 
 
+hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
 .card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 8px; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -200,6 +201,7 @@ table.terms td, table.terms th { text-align: left; padding: 4px 6px; border-bott
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 12px; margin: 6px 0 12px; }
 .facts dt { font-weight: 600; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+.posting-heading { display: inline-block; margin-top: 10px; }
 .prewrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .warning-text { color: var(--warn); }
 input:is([type="search"], [type="date"], [type="time"]) { width: auto; }
@@ -208,6 +210,7 @@ a.btn-primary { color: var(--accent-text); }
 
 /* Reviews and submissions */
 .diff ins, .changes ins { background: var(--ins-bg); text-decoration: none; }
+.diff del + ins { margin-left: 4px; }
 .diff del, .changes del { background: var(--del-bg); color: var(--del-text); }
 .changes { font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 .comment { border-top: 1px solid var(--line); padding: 10px 0; }
@@ -293,6 +296,9 @@ a.btn-primary { color: var(--accent-text); }
 .inline-disclosure summary { list-style: none; cursor: pointer; display: inline-block; }
 .inline-disclosure summary::-webkit-details-marker { display: none; }
 .disclosure-panel { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); }
+.settings-fold { margin-top: .75rem; }
+.settings-fold > summary { cursor: pointer; }
+.settings-fold[open] > summary { margin-bottom: .5rem; }
 .disclosure-summary { cursor: pointer; font-weight: 600; font-size: 15px; }
 .section-title { display: inline; margin: 0; font-size: 15px; }
 .section-note { margin-left: 8px; font-weight: 400; font-size: 13px; color: var(--muted); }
@@ -323,6 +329,7 @@ a.btn-primary { color: var(--accent-text); }
 .nav { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .nav a, .nav-toggle { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; padding: 7px 8px; border-radius: var(--radius); white-space: nowrap; overflow: hidden; border: 0; background: none; font: inherit; cursor: pointer; text-align: left; }
 .nav a.active, .nav a:hover, .nav-toggle:hover { background: var(--sidebar-active); color: #fff; }
+.nav a:focus-visible, .nav-toggle:focus-visible { outline-offset: -2px; }
 .nav svg { flex: none; width: 18px; height: 18px; }
 .nav-bottom { flex: none; overflow: visible; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--sidebar-line); }
 .nav-ready { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--sidebar-line); display: flex; flex-direction: column; gap: 4px; }
@@ -430,9 +437,14 @@ a.btn-primary { color: var(--accent-text); }
 .opps-layout > .card:last-child { position: sticky; top: 56px; max-height: calc(100vh - 110px); overflow: auto; }
 @media (max-width: 1100px) { .opps-layout { grid-template-columns: minmax(0, 1fr); } .opps-layout > .card:last-child { position: static; max-height: none; } }
 .table-wrap { overflow-x: auto; }
+/* In a small window the least needed columns go first; the details beside or below still have them. */
+.opps-table { container-type: inline-size; }
+@container (max-width: 520px) { .opps-table [data-col="pay"], .opps-table [data-col="fit"] { display: none; } }
 .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .data-table th, .data-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .data-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+.data-table td.company-cell { overflow-wrap: anywhere; min-width: 90px; }
+.data-table td:first-child { min-width: 170px; }
 .data-table tbody tr { cursor: pointer; }
 .data-table tbody tr:hover { background: var(--hover); }
 .data-table tbody tr.selected { background: var(--accent-soft); }
@@ -470,7 +482,7 @@ a.btn-primary { color: var(--accent-text); }
 .finder-web, .finder-progress, .finder-manual { margin: 10px 0; }
 .finder-preflight { border-left: 3px solid var(--accent); padding-left: 10px; }
 .finder-results { list-style: none; padding: 0; margin: 12px 0 0; }
-.finder-detail { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin: -4px 0 12px; background: var(--surface-2); }
+.finder-detail { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin: 8px 0 12px; background: var(--surface-2); }
 .finder-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
 .finder-facts dt { color: var(--muted); }
 .finder-facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -545,7 +557,7 @@ input[type="file"] { color: var(--text); }
 .finder-search-name { overflow-wrap: anywhere; }
 .finder-saved-searches input[type="number"] { width: 5rem; }
 .chip-reset { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0 2px; font: inherit; font-style: normal; text-decoration: underline; }
-.finder-all > summary { cursor: pointer; margin: 8px 0; }
+.finder-all > summary, .finder-fold > summary { cursor: pointer; margin: 8px 0; }
 
 /* ---------- Simple pages: one column of settings or fields, menus, lists ---------- */
 .narrow-page { max-width: 820px; margin: 0 auto; }
@@ -598,3 +610,5 @@ section[aria-label="Opportunity detail"] h3 { margin-top: 14px; }
 /* Written text shows whole, up to most of a screen, so it can be read without scrolling a small box. */
 textarea { field-sizing: content; min-height: 60px; max-height: 60vh; }
 textarea:is([rows="8"], [rows="10"]) { min-height: 190px; }
+.file-row { margin-bottom: 8px; }
+.file-row select { width: auto; max-width: 60%; }

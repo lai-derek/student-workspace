@@ -5,11 +5,40 @@
 import type { ReactNode } from "react";
 import type { WordDiff } from "../api";
 
+/**
+ * Changes a reader can follow. A few edits are marked word by word. In a rewrite, a word or two left
+ * unchanged between edits joins them, so it reads as the old phrase then the new one.
+ */
+export function phrases(parts: WordDiff[]): WordDiff[] {
+  if (parts.filter((part) => part.change !== "same").length < 5) return parts;
+  const out: WordDiff[] = [];
+  let before = "";
+  let after = "";
+  const flush = () => {
+    if (before) out.push({ change: "removed", text: before });
+    if (after) out.push({ change: "added", text: after });
+    before = after = "";
+  };
+  parts.forEach((part, i) => {
+    if (part.change === "removed") before += part.text;
+    else if (part.change === "added") after += part.text;
+    else if ((before || after) && i < parts.length - 1 && part.text.trim().split(/\s+/).length < 3) {
+      before += part.text;
+      after += part.text;
+    } else {
+      flush();
+      out.push(part);
+    }
+  });
+  flush();
+  return out;
+}
+
 /** Inline word changes: added words marked, removed words struck through. */
 export function Diff({ parts }: { parts: WordDiff[] }) {
   return (
     <span className="diff">
-      {parts.map((part, i) =>
+      {phrases(parts).map((part, i) =>
         part.change === "added" ? (
           <ins key={i}>{part.text}</ins>
         ) : part.change === "removed" ? (

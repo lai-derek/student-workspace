@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -17,7 +18,7 @@ import pytest
 from student_workspace import applications as records
 from student_workspace import context, state
 from student_workspace.agent_requests import create_request, list_requests
-from student_workspace.applications import ApplicationError, FolderTaken
+from student_workspace.applications import ApplicationError
 from student_workspace.cli import main
 from student_workspace.recovery import backup_workspace, restore_workspace_backup
 from student_workspace.search import find
@@ -125,30 +126,19 @@ def test_one_open_application_per_opportunity_and_the_old_one_stays_in_history(
         records.set_status(root, first["application_id"], "in-progress")
 
 
-def test_a_taken_folder_is_offered_or_numbered_never_chosen(root: Path, board: dict) -> None:
+def test_a_taken_folder_name_gets_a_number(root: Path, board: dict) -> None:
     folder = root / "applications/example-corp-hardware-intern-2027"
     folder.mkdir()
     (folder / "notes.md").write_text("mine", encoding="utf-8")
-    with pytest.raises(FolderTaken) as taken:
-        records.start_application(root, opportunity_id=OPP)
-    assert taken.value.usable and taken.value.alternative.endswith("-2027-2")
-    used = records.start_application(root, opportunity_id=OPP, folder=taken.value.folder)
-    assert used["path"] == taken.value.folder and (folder / "notes.md").read_text() == "mine"
+    # The student's own folder is left alone unless they name it.
+    first = records.start_application(root, opportunity_id=OPP)
+    assert first["path"].endswith("-2027-2") and [p.name for p in folder.iterdir()] == ["notes.md"]
     board[OTHER]["title"] = "Hardware Intern 2027"
-    with pytest.raises(FolderTaken) as again:
-        records.start_application(root, opportunity_id=OTHER)
-    assert not again.value.usable
-    with pytest.raises(FolderTaken):
-        records.start_application(root, opportunity_id=OTHER, folder=again.value.folder)
-    numbered = records.start_application(root, opportunity_id=OTHER, folder=again.value.alternative)
-    assert numbered["path"].endswith("-2027-2")
-
-
-def test_an_older_folder_named_by_the_opportunity_id_is_the_one_offered(root: Path, board: dict) -> None:
-    (root / "applications" / OPP).mkdir()
-    with pytest.raises(FolderTaken) as taken:
-        records.start_application(root, opportunity_id=OPP)
-    assert taken.value.folder == f"applications/{OPP}" and taken.value.usable
+    with pytest.raises(ApplicationError, match="already in use"):
+        records.start_application(root, opportunity_id=OTHER, folder=first["path"])
+    assert records.start_application(root, opportunity_id=OTHER)["path"].endswith("-2027-3")
+    named = records.start_application(root, title="Mine", folder=folder.relative_to(root).as_posix())
+    assert named["path"].endswith("-2027") and (folder / "notes.md").read_text() == "mine"
 
 
 def test_add_existing_folder_adds_only_the_record(root: Path) -> None:
@@ -329,7 +319,6 @@ def test_a_damaged_record_is_reported_and_never_overwritten(root: Path, content:
     for change in (
         lambda: records.set_status(root, bad["application_id"], "submitted"),
         lambda: records.add_existing_folder(root, bad["path"]),
-        lambda: records.start_application(root, title="Bad"),
         lambda: records.start_application(root, title="Bad", folder=bad["path"]),
         lambda: records.forget_application(root, bad["application_id"]),
     ):
@@ -455,7 +444,7 @@ def test_an_interrupted_write_keeps_the_previous_record(root: Path, monkeypatch:
     path = root / application["path"] / "application.json"
     before = path.read_bytes()
     with monkeypatch.context() as patch:
-        patch.setattr(state, "_replace_file", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+        patch.setattr(state, "replace_file", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
         with pytest.raises(OSError, match="disk full"):
             records.set_status(root, application["application_id"], "submitted")
     assert path.read_bytes() == before
@@ -506,7 +495,7 @@ def test_a_failed_replace_reports_its_own_error_when_cleanup_fails(
         real_unlink(self, missing_ok)
 
     with monkeypatch.context() as patch:
-        patch.setattr(state, "_replace_file", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+        patch.setattr(state, "replace_file", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
         patch.setattr(Path, "unlink", held)
         with pytest.raises(OSError, match="disk full"):
             state.atomic_json(path, {"saved": True})
@@ -521,10 +510,7 @@ def test_a_start_interrupted_before_the_record_can_be_repeated(
         with pytest.raises(OSError, match="disk full"):
             records.start_application(root, title="Lab")
     assert records.list_applications(root)["applications"] == []
-    with pytest.raises(FolderTaken) as taken:
-        records.start_application(root, title="Lab")
-    assert taken.value.usable
-    records.start_application(root, title="Lab", folder=taken.value.folder)
+    assert records.start_application(root, title="Lab")["path"] == "applications/lab"
 
 
 def test_concurrent_starts_make_one_application(root: Path, board: dict) -> None:
@@ -792,17 +778,17 @@ def test_a_read_waits_briefly_for_a_file_being_replaced(
     """Windows refuses readers for a moment while a file is replaced; a read retries like a write."""
     path = tmp_path / "record.json"
     state.atomic_json(path, {"saved": True})
-    real_read = Path.read_text
+    real_read = Path.read_bytes
     refusals = iter([True, True])
 
-    def busy(self: Path, *args: object, **kwargs: object) -> str:
+    def busy(self: Path, *args: object, **kwargs: object) -> bytes:
         if self == path and next(refusals, False):
             raise PermissionError(13, "Permission denied")
         return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(state.time, "sleep", lambda _seconds: None)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", busy)
+        patch.setattr(Path, "read_bytes", busy)
         assert state.read_json(path, {}) == {"saved": True}
         refusals = iter([True] * 20)
         with pytest.raises(state.WorkspaceStateError, match="Permission denied"):
@@ -864,3 +850,46 @@ def test_an_old_greenhouse_address_is_saved_as_the_one_it_moved_to(tmp_path):
     assert records.start_application(root, title="Firmware Intern", link=old)["link"] == moved
     other = "https://boards.greenhouse.io/embed/job_app?token=1"
     assert records.start_application(root, title="Other", link=other)["link"] == other
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to read a file being replaced")
+def test_an_application_is_found_while_it_is_being_saved(root: Path) -> None:
+    made = records.start_application(root, title="Example Lab")
+    record = root / made["path"] / records.RECORD
+    body, saving = record.read_bytes(), threading.Event()
+
+    def save() -> None:
+        while not saving.is_set():
+            with contextlib.suppress(PermissionError):
+                state.atomic_bytes(record, body)
+
+    writer = threading.Thread(target=save)
+    writer.start()
+    try:
+        for _ in range(400):
+            assert records.find_application(root, made["application_id"])["title"] == "Example Lab"
+    finally:
+        saving.set()
+        writer.join()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows renames a path while its file is replaced")
+def test_a_record_being_replaced_still_counts_as_inside_the_workspace(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows briefly resolves such a file to its deleted-file path."""
+    real = Path.resolve
+
+    def replaced(self: Path, strict: bool = False) -> Path:
+        if self.name == "ui.json":
+            return Path("//?/C:/$Extend/$Deleted/001B0000002595A5")
+        return real(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", replaced)
+    assert state.state_path(root, "ui.json") == root / state.STATE_DIR / "ui.json"
+
+
+@pytest.mark.parametrize("part", ["..", "../..", "x/../../..", ".. ", "../../outside.json"])
+def test_a_state_path_never_leaves_the_state_folder(root: Path, part: str) -> None:
+    with pytest.raises(WorkspaceStateError):
+        state.state_path(root, part)

@@ -11,7 +11,7 @@ Native Windows 11, Python 3.14.
 | Command | Result |
 | --- | --- |
 | `ruff format --check .`, `ruff check .`, `mypy` | Pass |
-| `python -m pytest` | 986 passed |
+| `python -m pytest` | 1028 passed |
 
 - For you says which interests a role matches, and spreads one employer's many roles through the list.
 - For you ranks by the order the student lists their interests in, and puts another college's own
@@ -24,7 +24,27 @@ Native Windows 11, Python 3.14.
 - The internship list on GitHub reads places separately and its "advanced degree" mark as a requirement,
   checked against the live list.
 
-**Not verified:** whether Find follows the stage with a real model.
+- A search for "California" takes in "Costa Mesa, CA" and "San Francisco". Before, only postings that
+  spelled out the state counted: on that copy, 17,171 of 19,342 roles were dropped as outside it.
+- Equal roles no longer reach the AI in alphabetical order, and one employer can't fill the list.
+- Find followed the stage with a real model: one request returned early-career roles for Grads and
+  internships for Underclassmen, from several employers each. One run of each; no web search.
+- A run keeps its best 600 roles: a state-wide one went from 56 MB to 14 MB.
+- A full check on a copy (242 sources, 7 minutes) replaced squashed board names ("Bostondynamics") with
+  the employer's own on all but 48 of 4,910 roles.
+- Only newly found, opened or reopened roles count as new. Before, that check's reworded postings filled
+  "the last 3 days": 361 roles, against 83 now.
+- One Find with web search on added roles from three companies not in the collection, with links and
+  dates, in 290 seconds. Starting an application from its first match prepared the form: 6 questions
+  were left for the student.
+- Reopening the app shows the last finished Find again. Before, it was lost at every launch, because
+  the browser's memory belongs to an address that changes each time.
+- For you puts an interest named in the title first, and lowers postings over a month old or, for
+  underclassmen, ones asking for juniors or seniors.
+- All roles uses the For you order. Before, it rotated through categories: law insight days in London came
+  ahead of hardware internships near the student. Its search matches words in any order.
+- A search for companies in Outreach (one run with web search, 123 seconds) listed companies to email
+  first, then those with a role.
 
 ## 2026-12-24 (final): posting dates and plainer lists
 

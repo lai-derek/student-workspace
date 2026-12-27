@@ -100,7 +100,7 @@ it("records something the student sent themselves, with the chosen files", async
   const record = vi.spyOn(api, "recordSubmission").mockResolvedValue(application);
   fireEvent.click(screen.getByRole("button", { name: "Record something I sent myself" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /essay\.md/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Record submission" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save what I sent" }));
   await waitFor(() => expect(record).toHaveBeenCalled());
   const body = record.mock.calls[0][1];
   expect(body.files).toEqual(["applications/example-lab/essay.md"]);
@@ -438,7 +438,7 @@ it("copies debug context Markdown to the clipboard with explicit status feedback
     markdown: "# Application Debug Context\n\n- **Application ID**: `app_0123456789abcdef`\n",
   });
 
-  fireEvent.click(await screen.findByRole("button", { name: "Copy debug context" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy details for a bug report" }));
   await waitFor(() => expect(report).toHaveBeenCalledWith(application.application_id));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("# Application Debug Context")));
   expect(await screen.findByText("Copied debug context to clipboard (3 events).")).toBeTruthy();
@@ -557,7 +557,7 @@ it("keeps the posting, files and details in tabs of their own", async () => {
   await openTab("Details");
   expect(screen.getByRole("heading", { name: "History" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "Sensor Role" })).toBeTruthy();
-  for (const name of ["Unlink", "Archive", "Open folder", "Copy debug context"]) {
+  for (const name of ["Unlink", "Archive", "Open folder", "Copy details for a bug report"]) {
     expect(screen.getByRole("button", { name })).toBeTruthy();
   }
   expect(screen.getByText("Delete this application")).toBeTruthy();
@@ -808,4 +808,47 @@ it("settles a preparation question answered in the package, listing it once", as
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm/ }).disabled).toBe(false));
   expect(screen.queryByRole("button", { name: "Submit answer" })).toBeNull();
+});
+
+it("leads with what was sent, folds the draft and leaves out the app's own files", async () => {
+  const file = (name: string) => ({ ...application.submissions[0].files![0], name });
+  const sent = {
+    ...recorded("sub_0123456789ab", "Recorded A"), submitted_on: "2026-12-02",
+    files: ["resume.pdf", "answers.md", "confirmed-package.json", "private-answers.bin"].map(file),
+  };
+  setup({ ...application, status: "submitted", submissions: [sent] });
+  expect(await screen.findByText(/^You sent this application on /)).toBeTruthy();
+  expect(screen.getByText("The draft you worked from").closest("details")!.open).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "See what you sent" }));
+  expect(await screen.findByRole("button", { name: "Your answers" })).toBeTruthy();
+  expect(screen.queryByText("confirmed-package.json")).toBeNull();
+  expect(screen.queryByText("private-answers.bin")).toBeNull();
+});
+
+it("offers interview prep only once there is an interview", async () => {
+  setup({ ...application, status: "interview" });
+  expect(await screen.findByRole("button", { name: "Help me prepare" })).toBeTruthy();
+  cleanup();
+  setup();
+  await screen.findByRole("tab", { name: "Apply" });
+  expect(screen.queryByRole("button", { name: "Help me prepare" })).toBeNull();
+});
+
+it("adds a note with Enter", async () => {
+  const { setStatus } = setup();
+  await openTab("Details");
+  const field = screen.getByLabelText<HTMLInputElement>("Add a note");
+  fireEvent.change(field, { target: { value: "Two rounds." } });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Add note" });
+  expect([save.type, save.form]).toEqual(["submit", field.form]); // so Enter presses it
+  fireEvent.click(save);
+  await waitFor(() => expect(setStatus.mock.calls[0][1].note).toBe("Two rounds."));
+});
+
+it("saves a typed interview date once, when its year is whole", async () => {
+  const { setStatus } = setup({ ...application, status: "interview" });
+  const field = await screen.findByLabelText<HTMLInputElement>("Interview on");
+  for (const value of ["0002-01-09", "0020-01-09", "0202-01-09", "2027-01-09"]) fireEvent.change(field, { target: { value } });
+  await waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1));
+  expect(setStatus.mock.calls[0][1]).toMatchObject({ status: "interview", interview_on: "2027-01-09" });
 });

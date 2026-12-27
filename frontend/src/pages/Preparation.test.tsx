@@ -967,6 +967,7 @@ describe("one-click application preparation", () => {
       });
     }
 
+    fireEvent.click(screen.getByRole("button", { name: "Start answering now" }));
     const whyBox = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Why this company\?/ });
     fireEvent.change(whyBox, { target: { value: "My unsaved answer" } });
 
@@ -1902,18 +1903,17 @@ describe("one-click application preparation", () => {
         expect(screen.queryByRole("link", { name: "Open Settings" })).toBeNull();
       }
       if (actions.includes("fill_myself")) {
-        expect(screen.getByRole("link", { name: "Do it myself" }).getAttribute("href")).toBe(
-          `/applications/${APP_ID}#prepare`,
-        );
+        expect(screen.getByRole("link", { name: "Open the site" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "I sent it" })).toBeTruthy();
       } else {
-        expect(screen.queryByRole("link", { name: "Do it myself" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "I sent it" })).toBeNull();
       }
       if (actions.includes("edit_source")) {
-        expect(screen.getByRole("link", { name: "Edit source" }).getAttribute("href")).toBe(
-          `/applications/${APP_ID}`,
+        expect(screen.getByRole("link", { name: "Change the link" }).getAttribute("href")).toBe(
+          `/applications/${APP_ID}#details`,
         );
       } else {
-        expect(screen.queryByRole("link", { name: "Edit source" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Change the link" })).toBeNull();
       }
 
       view.unmount();
@@ -2049,7 +2049,7 @@ describe("one-click application preparation", () => {
     expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
   });
 
-  it("labels stale steps as needing updating after an edit and offers resume with no AI needed", async () => {
+  it("says which steps were done before an edit and offers resume with no AI needed", async () => {
     const retryBodies: unknown[] = [];
     const readyJob = makeJob({
       status: "ready_for_review",
@@ -2105,15 +2105,14 @@ describe("one-click application preparation", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole("button", { name: "Update after changes" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Draft the answers again" })).toBeTruthy();
     expect(retryBodies).toHaveLength(0);
 
     const answersItem = screen.getByText("Draft answers").closest("li") as HTMLElement;
-    expect(within(answersItem).getByText("stale")).toBeTruthy();
-    expect(within(answersItem).getByText("Needs updating after your edit.")).toBeTruthy();
-    expect(screen.getAllByText("Needs updating after your edit.")).toHaveLength(2);
+    expect(within(answersItem).getByText("Before your edit")).toBeTruthy();
+    expect(screen.getAllByText("Before your edit")).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "Update after changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draft the answers again" }));
     await waitFor(() => expect(retryBodies).toHaveLength(1));
     expect(retryBodies[0]).toEqual({ job_id: "prep_0123456789abcdef" });
   });
@@ -2318,5 +2317,28 @@ describe("one-click application preparation", () => {
       );
       
     });
+  });
+
+  it("asks only for the posting's text when that is all that is missing", async () => {
+    const job = makeJob({
+      status: "ready_for_review",
+      active: false,
+      error: { reason: "bad_source", message: "Synthetic bad_source message.", actions: ["edit_source", "fill_myself", "retry"], retry_after: null, step: "posting" },
+      steps: makeSteps({ posting: { status: "skipped" }, package: { status: "done" } }),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/studio/resumes") return Response.json([]);
+      if (url === `/api/applications/${APP_ID}`) return Response.json({ ...makeApp(), posting: null });
+      if (url === `/api/applications/${APP_ID}/preparation`) return Response.json({ job, auto_prepare: true, ai_connected: true });
+      return Response.json({});
+    }));
+    render(
+      <MemoryRouter initialEntries={[`/applications/${APP_ID}`]}>
+        <Routes><Route path="/applications/:applicationId" element={<ApplicationPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByRole("link", { name: "Add it" })).getAttribute("href")).toContain("#posting");
+    expect(screen.queryByText("Synthetic bad_source message.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "I sent it" })).toBeNull();
   });
 });

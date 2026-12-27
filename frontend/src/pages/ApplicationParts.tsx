@@ -3,14 +3,14 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, type AppFile, type FullApplication, type Submission } from "../api";
 import { saveFile } from "../download";
-import { Badge, Button, Card, ErrorNote, Field, versionLabel } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, today, versionLabel } from "../kit";
+import { day } from "../opportunities/parts";
 import { ResumePractice } from "./ResumePractice";
 
 // Loaded only when a PDF is shown: pdf.js is large.
 const PdfView = lazy(() => import("../PdfView"));
 
 type Run = (action: () => Promise<FullApplication>) => Promise<boolean>;
-const today = () => new Date().toLocaleDateString("en-CA");
 const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const REVIEWABLE = new Set(["pdf", "markdown", "text", "word"]);
 
@@ -101,7 +101,7 @@ export function CopyDebugContextButton({
     <div style={{ display: "inline-flex", flexDirection: "column", gap: 6 }}>
       <div className="row">
         <Button size={size} disabled={busy} onClick={() => void onCopy()}>
-          {busy ? "Preparing debug context…" : "Copy debug context"}
+          {busy ? "Copying…" : "Copy details for a bug report"}
         </Button>
         {status && (
           <span className="small" role="status">
@@ -188,18 +188,14 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
         <b className="grow">
           {submission.method === "manual" ? "Submitted manually" : submission.method === "student"
             ? "Submitted by you in the browser" : submission.method === "automated" ? "Submitted by the app" : "Sent"}{" "}
-          {date}
+          {day(date)}
           {submission.corrects && <span className="muted"> · corrects {submission.corrects}</span>}
         </b>
-        {submission.problems.length === 0 && files.length > 0 && <Badge tone="ok">copies unchanged</Badge>}
       </div>
-      {submission.confirmation_source === "student" && (
-        <div className="muted">Receipt confirmed by you. Saved values were checked before handover.</div>
-      )}
       {submission.note && <div>{submission.note}</div>}
       {!submission.interrupted && (resumeLabel || canReviewUnavailable) && submission.submission_id && (
         <div className="toolbar submission-practice">
-          {resumeLabel && <span className="muted">{resumeLabel}</span>}
+          {resumeLabel && <span className="muted">{versionLabel(resumeLabel)}</span>}
           <Button
             size="small"
             aria-label={`${resumeLabel ? "Practice this résumé" : "Review practice notes"} · ${date} · ${resumeLabel ?? "Archive unavailable"} · ${submission.submission_id}`}
@@ -234,7 +230,8 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
         </div>
       ) : (
         <ul>
-          {files.map((file) => (
+          {/* The app's own records are kept with the copy; they aren't something the student sent. */}
+          {files.filter((file) => ![submission.resume?.structure, "confirmed-package.json", "private-answers.bin"].includes(file.name)).map((file) => (
             <li key={file.name}>
               <Button
                 size="small"
@@ -245,9 +242,8 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
                   )
                 }
               >
-                {file.name}
-              </Button>{" "}
-              <span className="muted">from {file.from.startsWith("studio") ? "Studio" : file.from}</span>
+                {file.name === "answers.md" ? "Your answers" : file.name}
+              </Button>
             </li>
           ))}
         </ul>
@@ -257,7 +253,8 @@ function SubmissionRecord({ application, submission, onAddCopy }: { application:
   );
 }
 
-export function SubmissionsCard({ application, run }: { application: FullApplication; run: Run }) {
+/** `asked` opens the form each time it goes up. */
+export function SubmissionsCard({ application, run, asked = 0 }: { application: FullApplication; run: Run; asked?: number }) {
   const id = application.application_id;
   const resume = application.resume && !application.resume.deleted ? application.resume : null;
   const [open, setOpen] = useState(false);
@@ -271,6 +268,9 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
   const [lines, setLines] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pdfs = application.files.filter((file) => file.kind === "pdf");
+  useEffect(() => {
+    if (asked) setOpen(true);
+  }, [asked]);
   function start(correcting: string | null) {
     setCorrects(correcting);
     setOpen(true);
@@ -316,10 +316,10 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
       {open && (
         <div className="submission-form">
           <p className="small muted">
-            A record is never edited; a correction is a new record. Nothing is sent from here.
+            This only keeps a copy for you. Nothing is sent from here.
           </p>
           {corrects && <p className="small">Adds a copy for the submission {corrects}.</p>}
-          <div className="row">
+          <div className="row field-row">
             <Field label="Date sent">
               <input type="date" value={on} onChange={(e) => setOn(e.target.value)} />
             </Field>
@@ -329,8 +329,8 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           </div>
           {resume && (
             <label className="small">
-              <input type="checkbox" checked={useResume} onChange={(e) => setUseResume(e.target.checked)} /> Resume PDF from{" "}
-              {resume.label} (frozen now, with its structure)
+              <input type="checkbox" checked={useResume} onChange={(e) => setUseResume(e.target.checked)} /> The résumé:{" "}
+              {versionLabel(resume.label)}
             </label>
           )}
           {application.files.length > 0 && (
@@ -350,7 +350,7 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           )}
           {pdfs.length > 0 && (
             <div className="row">
-              <Field label="Resume made elsewhere (optional)" hint="Its text is saved with it; correct the line breaks first.">
+              <Field label="A résumé made elsewhere (optional)" hint="Its text is saved with it, so you can fix the line breaks.">
                 <select value={elsewhere} onChange={(e) => { setElsewhere(e.target.value); setLines(null); }}>
                   <option value="">None</option>
                   {pdfs.map((file) => (
@@ -368,16 +368,18 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
             </div>
           )}
           {lines !== null && (
-            <Field label="Resume text, one line per line">
+            <Field label="Résumé text">
               <textarea value={lines} onChange={(e) => setLines(e.target.value)} style={{ minHeight: 160 }} />
             </Field>
           )}
+          <details>
+          <summary>Add answers you gave</summary>
           {answers.map((row, i) => (
-            <div key={i} className="row">
-              <Field label={`Question ${i + 1} (optional)`}>
+            <div key={i}>
+              <Field label={`Question ${i + 1}`}>
                 <input type="text" value={row.prompt} onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? { ...a, prompt: e.target.value } : a)))} />
               </Field>
-              <Field label="Answer you pasted">
+              <Field label="Your answer">
                 <textarea value={row.text} onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? { ...a, text: e.target.value } : a)))} />
               </Field>
             </div>
@@ -385,10 +387,11 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           <Button size="small" variant="ghost" onClick={() => setAnswers([...answers, { prompt: "", text: "" }])}>
             Add another answer
           </Button>
+          </details>
           <ErrorNote error={error} onClose={() => setError(null)} />
           <div className="row">
             <Button size="small" variant="primary" onClick={record}>
-              Record submission
+              Save what I sent
             </Button>
             <Button size="small" variant="ghost" onClick={() => setOpen(false)}>
               Cancel
@@ -396,7 +399,7 @@ export function SubmissionsCard({ application, run }: { application: FullApplica
           </div>
         </div>
       )}
-      {application.submissions.length === 0 ? (
+      {application.submissions.length === 0 ? !open && (
         <p className="muted small">
           {application.status === "not-started" || application.status === "in-progress"
             ? "Nothing recorded yet."

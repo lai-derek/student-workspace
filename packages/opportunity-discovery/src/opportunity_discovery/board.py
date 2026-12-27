@@ -25,6 +25,7 @@ from .review import (
     OPPORTUNITY_ID,
     _validated_board,
 )
+from .text_search import TextSearch
 
 BOARD_VIEWS = ("active", "waiting", "dismissed", "history", "all")
 WAITING_STATUSES = frozenset({"submitted", "interview"})
@@ -158,7 +159,7 @@ def list_workspace_board(
     )
     board = _validated_board(board_path)
     opportunities = require_object(board["opportunities"], "board.opportunities")
-    needle = search.casefold().strip() if search else None
+    wanted = TextSearch(search)
     search_fields: tuple[str, ...] = ("opportunity_id", "title", "organization")
     posting_fields = ("location_text", "provider_req_id")
     if include_posting_details:
@@ -182,7 +183,7 @@ def list_workspace_board(
         if include_posting_details:
             collector = opportunities[opportunity_id].get("collector_snapshot", {})
             item.update({key: collector.get(key) for key in posting_fields})
-        if needle and not any(needle in str(item[key] or "").casefold() for key in search_fields):
+        if not wanted.matches(item[key] for key in search_fields):
             continue
         items.append(item)
     # Saved (the Active list) shows what a review promoted before what still needs research.

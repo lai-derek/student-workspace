@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { WhyThisResult } from "./ResultDetail";
+import { WhyThisResult, workLine } from "./ResultDetail";
 import type { Answers } from "./client";
 
 afterEach(() => cleanup());
@@ -20,15 +20,18 @@ const answers: Answers = {
   unknown: ["Pay", "Deadline"],
 };
 
-it("answers why, what matches, what could rule the student out, when it was verified and what's unknown", () => {
+it("answers what matches and what could rule the student out", () => {
   render(<WhyThisResult answers={answers} />);
-  expect(screen.getByText(/Matches your search: Near Los Angeles\. Found through synthetic-board/)).toBeTruthy();
   expect(screen.getByText(/coursework in circuits\./)).toBeTruthy();
   expect(screen.getByText("Confirmed: Must be pursuing a PhD.")).toBeTruthy();
   expect(screen.getByText(/Not shown in your records: US work authorization\./)).toBeTruthy();
-  expect(screen.getByText("Last verified")).toBeTruthy();
-  expect(screen.getByText(/A later check failed on 2026-12-19/)).toBeTruthy();
-  expect(screen.getByText("Pay, Deadline")).toBeTruthy();
+  // How it was found and what the posting leaves out aren't the student's concern here.
+  expect(screen.queryByText(/synthetic-board/)).toBeNull();
+});
+
+it("shows the work as one line without the part that was cut off", () => {
+  expect(workLine("- Design boards. - Test them. - Co")).toBe("Design boards. · Test them. …");
+  expect(workLine("Build test-ready boards.")).toBe("Build test-ready boards.");
 });
 
 it("calls a saved link a reference, never a verified opening", () => {

@@ -1,6 +1,7 @@
 // Adding a posting by link, text or image. Text and images are saved before anything else is asked.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button, Card, ErrorNote, Field, words } from "../kit";
+import { request } from "../api";
 import { discovery, type AddResult, type Draft, type Options } from "./client";
 import FoundElsewhere from "./FoundElsewhere";
 
@@ -10,6 +11,33 @@ export function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
+}
+
+type Read = Partial<Record<"title" | "employer" | "location" | "deadline" | "posting_type", string>>;
+
+async function readPosting(draft: Draft): Promise<Read> {
+  let given: { text: string } | { image: string } = { text: draft.text ?? "" };
+  if (draft.kind === "image") {
+    const image = await fetch(discovery.draftOriginalUrl(draft.draft_id));
+    given = { image: base64(new Uint8Array(await image.arrayBuffer())) };
+  }
+  const run = await request<{ output?: { fields?: Read } | null }>("POST", "/api/ai/runs", { kind: "posting", ...given });
+  return run.output?.fields ?? {};
+}
+
+/** A stated deadline as the date input wants it; empty unless the posting gives the whole date. */
+export function statedDay(text = ""): string {
+  const iso = text.match(/\b\d{4}-\d{2}-\d{2}(?!\d)/);
+  if (iso) return iso[0];
+  const written = text.match(/\b[A-Za-z]{3,9}\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}\b|\b\d{1,2}\/\d{1,2}\/\d{4}\b/);
+  const day = written ? new Date(written[0].replace(/(\d)(?:st|nd|rd|th)/, "$1")) : null;
+  if (!day || Number.isNaN(day.getTime())) return "";
+  return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+}
+
+function typeOf(text = "", types: string[]): string {
+  const said = text.toLowerCase().replace(/[^a-z]+/g, " ");
+  return types.find((value) => value !== "unknown" && said.includes(value.replace(/[^a-z]+/g, " ").replace("internship", "intern"))) ?? "";
 }
 
 export default function AddPosting({ options, onAdded }: { options: Options | null; onAdded: (id: string) => void }) {
@@ -92,7 +120,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
             ))}
           </div>
           <Field label={mode === "link" ? "Link" : "Link (optional)"}>
-            <input type="text" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" required={mode === "link"} />
+            <input type="text" value={link} autoFocus onChange={(e) => setLink(e.target.value)} placeholder="https://" required={mode === "link"} />
           </Field>
           {mode === "link" && (
             <Field label="Name (optional)" hint="Leave empty to use the name on the page.">
@@ -110,7 +138,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
             </Field>
           )}
           <Button type="submit" variant="primary" disabled={busy || (mode === "image" && !image)}>
-            {busy ? "Saving…" : mode === "link" ? "Add posting" : "Save and fill in the details"}
+            {busy ? "Saving…" : mode === "link" ? "Add posting" : "Read the posting"}
           </Button>
         </form>
       )}
@@ -176,8 +204,37 @@ function DraftForm({
     engagement_type: "",
     link: draft.link ?? "",
   });
+  const [reading, setReading] = useState(true);
   const set = (key: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setFields({ ...fields, [key]: e.target.value });
+
+  // AI reads the saved posting and fills the empty fields. Without a connection the student fills them.
+  const types = options?.engagement_types;
+  useEffect(() => {
+    let open = true;
+    readPosting(draft)
+      .then((found) => {
+        if (!open) return;
+        const read = {
+          name: found.title,
+          organization: found.employer,
+          location: found.location,
+          deadline: statedDay(found.deadline),
+          engagement_type: typeOf(found.posting_type, types ?? []),
+        };
+        setFields((now) => {
+          const next = { ...now };
+          for (const [key, value] of Object.entries(read) as [keyof typeof read, string | undefined][])
+            if (value && !next[key]) next[key] = value.slice(0, 300);
+          return next;
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => open && setReading(false));
+    return () => {
+      open = false;
+    };
+  }, [draft, types]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -188,8 +245,8 @@ function DraftForm({
   return (
     <div className="studio">
       <form onSubmit={submit}>
-        <p className="small">
-          The original is saved in <code>{draft.path}</code>. Fill in what you know; the rest stays unknown.
+        <p className="small muted" role="status">
+          {reading ? "Reading the posting…" : "Check the details, then add it. Leave anything unknown empty."}
         </p>
         <Field label="Name">
           <input type="text" value={fields.name} onChange={set("name")} required />
@@ -204,9 +261,11 @@ function DraftForm({
           <Field label="Deadline">
             <input type="date" value={fields.deadline} onChange={set("deadline")} />
           </Field>
-          <Field label="Time zone">
-            <input type="text" value={fields.deadline_time_zone} onChange={set("deadline_time_zone")} />
-          </Field>
+          {fields.deadline && (
+            <Field label="Time zone (optional)">
+              <input type="text" value={fields.deadline_time_zone} onChange={set("deadline_time_zone")} />
+            </Field>
+          )}
         </div>
         <Field label="Type">
           <select value={fields.engagement_type} onChange={set("engagement_type")}>
@@ -215,7 +274,7 @@ function DraftForm({
               .filter((value) => value !== "unknown")
               .map((value) => (
                 <option key={value} value={value}>
-                  {words(value)}
+                  {value.charAt(0).toUpperCase() + words(value).slice(1)}
                 </option>
               ))}
           </select>

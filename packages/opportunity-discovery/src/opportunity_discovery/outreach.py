@@ -332,7 +332,7 @@ def record_message(root: Path, company_id: UUID, fields: MessageInput) -> Compan
         if backfill and follow_up is not None:
             raise WorkspaceStateError(
                 "This message predates the latest recorded message. Clear its follow-up date "
-                "and use Save follow-up to change the schedule."
+                "and change the date under Follow-up instead."
             )
         company.history.append(Message(**fields.model_dump(exclude={"follow_up_on"}), id=uuid4()))
         if backfill:

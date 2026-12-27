@@ -31,7 +31,8 @@ def headless_scout_browser(monkeypatch):
         profile.mkdir(parents=True, exist_ok=True)
         for channel in ("chrome", "msedge"):
             try:
-                context = playwright.chromium.launch_persistent_context(
+                context = form_browser.open_profile(
+                    playwright,
                     profile,
                     channel=channel,
                     headless=True,

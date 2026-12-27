@@ -8,12 +8,14 @@ import logging
 import re
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from . import constants as c
 from . import facts_cache
 from .adapters.base import run_source
+from .adapters.githublist import clean_name
 from .config import EngineConfig
 from .db import store_observation_payload
 from .http_client import Fetcher
@@ -22,7 +24,7 @@ from .models import AdapterResult, RawOpportunity, RunSummary, SourceSpec
 from .routing import normalize_routing_fields, route_profiles
 from .scoring import classify, extract_explicit_language, infer_season
 from .source_constraints import parse_constraints
-from .urlnorm import normalize_url
+from .urlnorm import normalize_url, posting_key
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ class Pipeline:
         self.summary = summary
         self._observed_by_source: dict[str, set[str]] = {}
         self._facts_cache = facts_cache.FactsCache(conn)
+        self._postings: dict[str, str] | None = None  # posting_key -> the role kept for it
         # ensure the run row exists before child rows reference it
         conn.execute(
             "INSERT OR IGNORE INTO collection_runs (run_id, started_at, mode) VALUES (?, ?, 'collect')",
@@ -166,6 +169,7 @@ class Pipeline:
             ),
         )
         self.summary.detail.setdefault("sources", {})[source.source_id] = {
+            "name": source.display_name,
             "state": state,
             "records_seen": 0,
             "records_new": 0,
@@ -187,6 +191,12 @@ class Pipeline:
             title=raw.title,
             canonical_url=raw.canonical_url,
             location_text=raw.location_text,
+        )
+        # The ID above keeps using the source's own words, so cleaning them never makes a second role.
+        raw = replace(
+            raw,
+            title=clean_name(raw.title) or raw.title,
+            organization=clean_name(raw.organization),
         )
         existing = self.conn.execute(
             "SELECT * FROM opportunities WHERE opportunity_id = ?", (opp_id,)
@@ -308,11 +318,34 @@ class Pipeline:
         ).fetchone()
         if row and row["opportunity_id"] != opp_id:
             return str(row["opportunity_id"])
-        return None
+        key = posting_key(norm_url)
+        if key is None:
+            return None
+        if self._postings is None:
+            self._postings = self._known_postings()
+        known = self._postings.setdefault(key, opp_id)
+        return None if known == opp_id else known
+
+    def _known_postings(self) -> dict[str, str]:
+        """The role kept for each known job site's posting, after merging ones stored twice."""
+        kept: dict[str, str] = {}
+        rows = self.conn.execute(
+            "SELECT opportunity_id, canonical_url FROM opportunities ORDER BY first_seen, opportunity_id"
+        ).fetchall()
+        for identifier, url in rows:
+            key = posting_key(url or "")
+            if key and kept.setdefault(key, identifier) != identifier:
+                self._fold(kept[key], identifier, url)
+        self.conn.commit()
+        return kept
 
     def _merge_duplicate(self, kept_id: str, merged_id: str, source_id: str, url: str) -> None:
         """Merge a differently-keyed duplicate into an existing opportunity."""
-        now = _now()
+        self._fold(kept_id, merged_id, url)
+        self._touch_provenance_url(kept_id, source_id, url, _now())
+        self.conn.commit()
+
+    def _fold(self, kept_id: str, merged_id: str, url: str) -> None:
         self.conn.execute(
             "UPDATE observations SET opportunity_id = ? WHERE opportunity_id = ?",
             (kept_id, merged_id),
@@ -335,11 +368,9 @@ class Pipeline:
         self.conn.execute(
             "INSERT OR IGNORE INTO duplicate_decisions (kept_id, merged_id, basis, detail, decided_at)"
             " VALUES (?, ?, 'normalized-url-equal', ?, ?)",
-            (kept_id, merged_id, f"url={url}", now),
+            (kept_id, merged_id, f"url={url}", _now()),
         )
         self.conn.execute("DELETE FROM opportunities WHERE opportunity_id = ?", (merged_id,))
-        self._touch_provenance_url(kept_id, source_id, url, now)
-        self.conn.commit()
 
     def _apply_observation(
         self,
@@ -804,7 +835,11 @@ class Pipeline:
         threshold = self.cfg.changes.closed_after_consecutive_successes
         now = _now()
         affected: set[str] = set()
+        # A role merged into another since the run began is no longer stored.
+        stored = {row[0] for row in self.conn.execute("SELECT opportunity_id FROM opportunities")}
         for opp_id, source_ids in expected_opps.items():
+            if opp_id not in stored:
+                continue
             for source_id in source_ids & successful_sources:
                 if opp_id in self._observed_by_source.get(source_id, set()):
                     continue

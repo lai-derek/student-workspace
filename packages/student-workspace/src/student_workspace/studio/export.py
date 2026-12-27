@@ -1,7 +1,6 @@
 """A version as a file: its Typst source, or the PDF compiled from exactly that source.
 
-Downloads are not tracked: the student chooses where a file goes, and the studio
-doesn't follow it afterwards.
+A download goes to the Downloads folder, and the studio doesn't follow it afterwards.
 """
 
 from __future__ import annotations
@@ -26,8 +25,11 @@ def build(studio: Studio, version_id: str, kind: Format) -> bytes:
 
 def file_name(studio: Studio, version_id: str, kind: Format) -> str:
     version = studio.version(version_id)
-    safe = "".join(ch if ch.isalnum() or ch in " ._-" else "-" for ch in version["resume_name"]).strip(" .")
-    return f"{safe or 'resume'} {version['name']}.{kind}"
+    resume, name = (
+        "".join(ch if ch.isalnum() or ch in " ._-" else "-" for ch in part).strip(" .")
+        for part in (version["resume_name"], version["name"])
+    )
+    return f"{resume or 'resume'} {name}.{kind}"
 
 
 def sent_name(studio: Studio, version_id: str) -> str:

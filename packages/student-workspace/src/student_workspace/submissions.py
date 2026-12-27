@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import diagnostics
-from .application_files import application_file, list_files
+from .application_files import application_file, list_files, sent_names
 from .applications import (
     FOLDER,
     ApplicationError,
@@ -163,10 +163,9 @@ def record_submission(
         raise ApplicationError("Choose a valid submission method.")
     if confirmed_files is not None and (confirmed_package is None or set(confirmed_files) != set(files)):
         raise ApplicationError("The recorded attachments do not match the confirmed package.")
+    sent = sent_names(files)
     chosen = [
-        (path, PurePosixPath(path).name, confirmed_files[path])
-        if confirmed_files is not None
-        else (path, "", b"")
+        (path, sent[path], confirmed_files[path] if confirmed_files is not None else b"")
         for path in dict.fromkeys(files)
     ]
     if resume_file is not None and resume_file not in files:
@@ -198,7 +197,7 @@ def record_submission(
         if confirmed_files is None:
             path = application_file(root, application_id, relative)
             relative = path.relative_to(root).as_posix()
-            data, filename = path.read_bytes(), path.name
+            data = path.read_bytes()
         name = _file_name(filename, taken)
         if confirmed_package is not None and confirmed_package["file_hashes"].get(relative) != _sha256(data):
             raise ApplicationError("A confirmed attachment changed before the submission was recorded.")

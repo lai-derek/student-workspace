@@ -48,3 +48,45 @@ it("groups records and commands, opens a record by keyboard, closes on Escape an
   await act(async () => { fireEvent.keyDown(again, { key: "Escape" }); });
   expect(closeAgain).toHaveBeenCalled();
 });
+
+it("opens the application whose posting matches, and hides the app's own files", async () => {
+  const app = (id: string, title: string) => ({ application_id: id, title, status: "in-progress", opportunity: null, path: `applications/${id}` });
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.startsWith("/api/applications")) return Response.json({ applications: [app("app_1", "Oscilloscope Intern"), app("app_2", "Lab Role")] });
+    if (url.startsWith("/api/studio/resumes")) return Response.json([]);
+    if (url.startsWith("/api/search")) {
+      return Response.json({ records: [], files: [
+        { path: "applications/app_1/application.json" }, { path: "applications/app_2/application.json" },
+        { path: "sources/resumes/1f657d63ac281be2-sample.pdf" },
+      ] });
+    }
+    return Response.json({});
+  }));
+  render(
+    <MemoryRouter initialEntries={["/home"]}>
+      <Routes><Route path="*" element={<><Where /><CommandPalette onClose={() => undefined} /></>} /></Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.change(screen.getByRole("combobox", { name: "Search" }), { target: { value: "oscilloscope" } });
+  expect(await screen.findByText("sample.pdf")).toBeTruthy();
+  expect(screen.queryByText("application.json")).toBeNull();
+  expect(screen.getAllByText("Oscilloscope Intern")).toHaveLength(1);
+  fireEvent.click(screen.getByText("Lab Role"));
+  await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/applications/app_2"));
+});
+
+it("finds an accented page typed without accents, and always offers the roles and the Assistant", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+  render(
+    <MemoryRouter initialEntries={["/home"]}>
+      <Routes><Route path="*" element={<><Where /><CommandPalette onClose={() => undefined} /></>} /></Routes>
+    </MemoryRouter>,
+  );
+  const box = screen.getByRole("combobox", { name: "Search" });
+  fireEvent.change(box, { target: { value: "resume" } });
+  expect(screen.getByText("Go to Résumés")).toBeTruthy();
+  fireEvent.change(box, { target: { value: "example chips" } });
+  expect(screen.getByText("Ask the Assistant “example chips”")).toBeTruthy();
+  fireEvent.click(screen.getByText("Search all roles for “example chips”"));
+  await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/opportunities"));
+});

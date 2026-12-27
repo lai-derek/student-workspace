@@ -18,7 +18,7 @@ import WordingReview from "./pages/WordingReview";
 import { SectionVisible } from "./sectionVisibility";
 import SettingsPage from "./pages/SettingsPage";
 import Sidebar, { orderedItems } from "./shell/Sidebar";
-import { setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
+import { recordOpened, setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
 import TopBar from "./shell/TopBar";
 import StatusBar from "./shell/StatusBar";
 import CommandPalette from "./shell/CommandPalette";
@@ -47,6 +47,12 @@ export default function App() {
   const [focusOverride, setFocusOverride] = useState<boolean | null>(null);
   const [palette, setPalette] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // A page can hand the Assistant a request and stay where it is.
+  useEffect(() => {
+    const open = () => setAssistantOpen(true);
+    window.addEventListener("open-assistant", open);
+    return () => window.removeEventListener("open-assistant", open);
+  }, []);
   // Ctrl+K (Cmd+K on a Mac keyboard) opens search from anywhere, mid-edit included.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -119,9 +125,8 @@ export default function App() {
   const openedApplication = pathname.match(/^\/applications\/([^/]+)$/)?.[1];
   useEffect(() => {
     if (!openedApplication) return;
-    const id = decodeURIComponent(openedApplication);
-    void setPreferences({ tracker_opened: { ...prefs.tracker_opened, [id]: new Date().toISOString() } });
-  }, [openedApplication]); // eslint-disable-line react-hooks/exhaustive-deps
+    void recordOpened(decodeURIComponent(openedApplication));
+  }, [openedApplication]);
 
   const has = (id: string) => sections.some((s) => s.id === id);
   const errorOf = (id: string) => sections.find((s) => s.id === id)?.error;

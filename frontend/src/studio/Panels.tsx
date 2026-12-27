@@ -99,20 +99,35 @@ export function HeaderPanel({ version, run }: { version: Version; run: Run }) {
   const [contact, setContact] = useState<Contact[]>(version.header.contact);
   const [skills, setSkills] = useState<SkillLine[]>(version.skills);
 
+  // Rows left empty are dropped.
+  const header = { name: name.trim(), contact: contact.filter((c) => c.text.trim()) };
+  const lines = skills.filter((s) => s.label.trim() && s.value.trim());
+  const headerChanged = JSON.stringify(header) !== JSON.stringify(version.header);
+  const skillsChanged = JSON.stringify(lines) !== JSON.stringify(version.skills);
+  // A half-filled skills row isn't lost: Save waits until it's finished.
+  const unfinished = skills.some((s) => !s.label.trim() !== !s.value.trim());
+
+  async function save() {
+    let saved = version;
+    if (headerChanged) saved = await api.setHeader(version.id, header);
+    if (skillsChanged) saved = await api.setSkills(version.id, lines);
+    return saved;
+  }
+
   const updateContact = (i: number, patch: Partial<Contact>) =>
     setContact(contact.map((c, j) => (j === i ? { ...c, ...patch } : c)));
   const updateSkill = (i: number, patch: Partial<SkillLine>) =>
     setSkills(skills.map((s, j) => (j === i ? { ...s, ...patch } : s)));
 
   return (
-    <div>
+    <form onSubmit={(event) => event.preventDefault()}>
       <Field label="Name">
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
-      <h3>Contact line</h3>
+      <h3>Contact</h3>
       {contact.map((c, i) => (
         <div className="pair" key={i}>
-          <input type="text" value={c.text} placeholder="Shown text" onChange={(e) => updateContact(i, { text: e.target.value })} />
+          <input type="text" value={c.text} placeholder="Email, phone or website" onChange={(e) => updateContact(i, { text: e.target.value })} />
           <input
             type="text"
             value={c.url ?? ""}
@@ -127,12 +142,7 @@ export function HeaderPanel({ version, run }: { version: Version; run: Run }) {
       <Button size="small" onClick={() => setContact([...contact, { text: "", url: null }])}>
         + Contact item
       </Button>
-      <div style={{ marginTop: 8 }}>
-        <Button size="small" variant="primary" onClick={() => run(() => api.setHeader(version.id, { name, contact }))}>
-          Save header
-        </Button>
-      </div>
-      <h3 style={{ marginTop: 16 }}>Skills lines</h3>
+      <h3 style={{ marginTop: 16 }}>Skills</h3>
       {skills.map((s, i) => (
         <div className="pair" key={i}>
           <input type="text" value={s.label} placeholder="Languages" style={{ maxWidth: 160 }} onChange={(e) => updateSkill(i, { label: e.target.value })} />
@@ -146,10 +156,10 @@ export function HeaderPanel({ version, run }: { version: Version; run: Run }) {
         + Skills line
       </Button>
       <div style={{ marginTop: 8 }}>
-        <Button size="small" variant="primary" onClick={() => run(() => api.setSkills(version.id, skills))}>
-          Save skills
+        <Button type="submit" variant="primary" disabled={!header.name || unfinished || !(headerChanged || skillsChanged)} onClick={() => run(save)}>
+          Save
         </Button>
       </div>
-    </div>
+    </form>
   );
 }

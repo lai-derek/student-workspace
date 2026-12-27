@@ -22,12 +22,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import diagnostics, preparation, search
+from .. import diagnostics, downloads, preparation, search
 from ..agent import runs
 from ..agent.app_actions import AppActions
 from ..agent.model_choice import ModelChoiceError
 from ..application_browser import browser_for
-from ..applications import FolderTaken
 from ..check import ERROR, STALE, check_workspace
 from ..state import WorkspaceStateError
 from ..tools import registered_tools
@@ -162,11 +161,6 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
             return JSONResponse({"detail": str(exc), "model_choice": exc.detail()}, status_code=400)
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
-    @app.exception_handler(FolderTaken)
-    async def folder_taken(_request: Request, exc: FolderTaken) -> JSONResponse:
-        taken = {"folder": exc.folder, "usable": exc.usable, "alternative": exc.alternative}
-        return JSONResponse({"detail": str(exc), "folder_taken": taken}, status_code=409)
-
     app.include_router(applications_router(root))
     app.include_router(studio_router(root))
     app.include_router(project_evidence_router(root))
@@ -236,6 +230,15 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
         set_up_agent_files(root)
         return WorkspaceSettings(agent_files=agent_files_enabled(root))
 
+    @app.post("/api/downloads")
+    async def save_download(name: str, request: Request) -> dict[str, str]:
+        return {"name": await run_in_threadpool(downloads.save, name, await request.body())}
+
+    @app.post("/api/downloads/show")
+    def show_download(name: str) -> dict[str, bool]:
+        downloads.show(name)
+        return {"shown": True}
+
     @app.get("/api/workspace/diagnostics")
     def diagnostics_status() -> DiagnosticsStatus:
         return DiagnosticsStatus(**diagnostics.status(root))
@@ -257,7 +260,7 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
             root=result["workspace"],
             version=result["version"],
             status=result["status"],
-            findings=audit["detail"],
+            findings=audit["messages"],
             tools=[
                 ToolStatus(
                     name=item["name"],

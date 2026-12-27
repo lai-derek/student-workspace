@@ -556,19 +556,16 @@ def test_hackathon_portal_from_sign_in_to_student_submit(root, wire, browser, po
     student.append(lambda page: page.get_by_role("button", name="Submit application").click())
     deadline = time.monotonic() + 20
     outcome = {}
-    while time.monotonic() < deadline and not (
-        outcome.get("state") == "student_control" and portal.submissions
-    ):
+    while time.monotonic() < deadline and not (outcome.get("state") == "submitted" and portal.submissions):
         outcome = _wait(student, api, base)
         time.sleep(0.1)
-    assert outcome["state"] == "student_control", outcome
+    assert outcome["state"] == "submitted", outcome
     media, raw = portal.submissions[0]
     assert media.startswith("multipart/form-data") and data in raw
     assert ESSAYS["essay_team"].encode() in raw and b'"tshirt":"M"' in raw
 
-    # 7. The record says the student submitted it, with the compared values and the frozen résumé.
-    recorded = post(api, base + "/browser/record", {"binding": binding})
-    assert recorded["state"] == "submitted", recorded
+    # 7. The site's receipt records it: the student submitted it, with the compared values and the
+    # frozen résumé.
     submission = api.get(f"/api/applications/{aid}").json()["submissions"][0]
     assert submission["method"] == "student" and submission["confirmation_source"] == "student"
     folder = root / submission["path"]

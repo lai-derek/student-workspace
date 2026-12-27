@@ -46,6 +46,15 @@ function cleanPayContext(before: string, span: string, after: string): boolean {
   return nonzeroPay(span);
 }
 
+/** Pay in one short form: "$50 per hour - $70 per hour" is "$50–$70/hr". */
+export function shortPay(pay: string): string {
+  return pay
+    .replace(/(\$\d[\d,]*)\.00\b/g, "$1")
+    .replace(/(\d[kK]?)\s*(?:\/\s*|per\s+|an?\s+)(hour|hr|week|wk|month|mo|year|yr|annum)\b/gi, (_all, amount: string, unit: string) =>
+      amount + { h: "/hr", w: "/week", m: "/month", y: "/year", a: "/year" }[unit[0].toLowerCase()])
+    .replace(/(\d[kK]?)(?:\/\w+)?\s*(?:-|–|—|\bto\b)\s*(?=\$?\d)/g, "$1–");
+}
+
 export function reliablePay(text: string | null | undefined): string | null {
   if (!text || !text.trim()) return null;
   for (const rawSentence of text.split(/[\n;]+|(?<!\d)\.(?!\d)/)) {
@@ -60,7 +69,7 @@ export function reliablePay(text: string | null | undefined): string | null {
         const span = suffixMatch[1].replace(/\s+/g, " ").trim();
         const before = clause.slice(0, suffixMatch.index);
         const after = clause.slice(suffixMatch.index + suffixMatch[0].length);
-        if (cleanPayContext(before, span, after)) return span;
+        if (cleanPayContext(before, span, after)) return shortPay(span);
       }
       const prefixMatch = PREFIX_UNIT_PAY_RE.exec(clause);
       if (prefixMatch) {
@@ -68,7 +77,7 @@ export function reliablePay(text: string | null | undefined): string | null {
         const amount = prefixMatch[2].replace(/\s+/g, " ").trim();
         const before = clause.slice(0, prefixMatch.index);
         const after = clause.slice(prefixMatch.index + prefixMatch[0].length);
-        if (unit && cleanPayContext(before, amount, after)) return `${amount}${unit}`;
+        if (unit && cleanPayContext(before, amount, after)) return shortPay(`${amount}${unit}`);
       }
     }
   }
@@ -112,12 +121,24 @@ export function requirementLines(text: string): string {
       .map((field) => field.replace(/\s*—\s*$/, "").trim()).join("\n");
   }
   const seen = new Set<string>();
-  return text.split("\n").filter((line) => {
+  // A bold word at the start of a sentence is stored on a line of its own: "Ownership", then ": you lead".
+  return text.replace(/\s*\n\s*(?=[:;,] )/g, "").split("\n").filter((line) => {
     const key = line.trim().toLowerCase();
     if (key && seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).join("\n");
+  }).map((line) => line.replace(/^\s*[-–*] /, "• ")).join("\n");
+}
+
+const SMALL_WORDS = new Set(["a", "an", "and", "as", "at", "for", "in", "is", "of", "on", "or", "the", "to", "we", "with", "you"]);
+
+/** Whether a line of a posting titles the lines below it: short, capitalized or ending in a colon,
+ * with a sentence or a bullet next. */
+export function isHeading(line: string, next: string | undefined): boolean {
+  const title = line.trim();
+  const below = next?.trim() ?? "";
+  if (!title || title.length > 60 || /^[•\-–*]|[.,;]$|\d/.test(title) || !(below.length > 60 || below.startsWith("•"))) return false;
+  return title.endsWith(":") || title.split(/\s+/).every((word, i) => (i > 0 && SMALL_WORDS.has(word.toLowerCase())) || /^[^a-z]/.test(word));
 }
 
 /** A posting saved with an application: headings once, and no excerpt at the end that only repeats its start. */
@@ -126,7 +147,8 @@ export function savedPosting(text: string): string {
   const at = text.lastIndexOf("\n\n");
   const tail = at > 0 ? flat(text.slice(at)).replace(/(?:\.{3}|…)$/, "").trim() : "";
   const own = tail && flat(text.slice(0, at)).startsWith(tail) ? text.slice(0, at) : text;
-  return plain(requirementLines(own));
+  // The site's own button is not part of the posting.
+  return plain(requirementLines(own.replace(/^[ \t]*apply(?: now)?[ \t]*\n/gim, "")));
 }
 
 /** What the posting says about the role, or null when the stored excerpt only repeats the requirements. */
@@ -135,6 +157,13 @@ export function roleExcerpt(excerpt: string | null | undefined, requirements: st
   const own = flat(excerpt ?? "");
   if (!own) return null;
   return requirements && flat(requirements).startsWith(own.replace(/(?:\.{3}|…)$/, "").trim()) ? null : excerpt!.trim();
+}
+
+/** A list stored as one line ("- Build boards - Test them") with each bullet on its own line again. */
+export function bulletLines(text: string): string {
+  return /^[-•] /.test(text)
+    ? text.replace(/ ([-•]) (?=[A-Z0-9])/g, "\n$1 ").replace(/^[-•] /gm, "• ")
+    : text;
 }
 
 /** The requirements alone, without the headings repeated above them. */
@@ -199,8 +228,12 @@ export function thingsToCheck(questions: string[]): string[] {
     let quote = at > 0 && !label?.startsWith("Whether") ? plain(question.slice(at + 2)).replace(/\s+/g, " ").trim() : "";
     // A listing's whole entry, not a sentence: only who can apply matters here.
     if (/^Status:/i.test(quote)) quote = /\bEligibility:\s*(.+)/i.exec(quote)?.[1] ?? "";
+    // Pay that depends on the degree says nothing about who can apply.
+    if (label === "Degree" && /\$\s?\d/.test(quote)) continue;
     if (quote.length > QUOTED_CHARACTERS) quote = `${quote.slice(0, quote.lastIndexOf(" ", QUOTED_CHARACTERS))}…`;
     const name = label ?? (at > 0 ? question.slice(0, at) : question);
+    // One sentence can answer two questions; it's quoted once.
+    if (quote && [...shown.values()].some((line) => line.endsWith(`: ${quote}`))) quote = "";
     if (!shown.has(name)) shown.set(name, quote ? `${name}: ${quote}` : name);
   }
   return [...shown.values()];
@@ -213,8 +246,24 @@ const WHY: Record<string, string> = {
   "graduation-window-match": "Fits your graduation date",
 };
 
+// What screening found against a role. The words left out are the screening's own message.
+const AGAINST: Record<string, string> = {
+  "location-outside-regions": "Outside the places you chose",
+  "remote-outside-preference": "Remote, which you left out",
+  "source-closed": "The source says it's closed",
+  "experienced-role": "",
+  "graduate-degree-required": "",
+  "experience-mismatch": "",
+  "term-time-outside-preference": "",
+};
+
+/** What speaks against a role, for Worth checking. */
+export function reasonsAgainst(reasons: { code?: string; message: string }[]): string[] {
+  return reasons.filter((reason) => (reason.code ?? "") in AGAINST).map((reason) => AGAINST[reason.code!] || reason.message);
+}
+
 /** Why a role could fit, in a few words each. The chosen stage is what the list already shows. */
 export function reasonsToFit(reasons: { code?: string; message: string; evidence?: string | null }[]): string[] {
-  return reasons.filter((reason) => reason.code !== "opportunity-focus-match").map((reason) =>
+  return reasons.filter((reason) => reason.code !== "opportunity-focus-match" && !((reason.code ?? "") in AGAINST)).map((reason) =>
     reason.code === "interest-match" && reason.evidence ? `Matches ${reason.evidence}` : WHY[reason.code ?? ""] ?? reason.message);
 }

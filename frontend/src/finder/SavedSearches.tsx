@@ -2,6 +2,7 @@
 // a weekly run shows only roles the search hadn't found before and never saves, applies or sends.
 import { useEffect, useId, useState } from "react";
 import { Button, ErrorNote } from "../kit";
+import { day } from "../opportunities/parts";
 import { finder, type Run, type SavedSearch } from "./client";
 import { showRun } from "./store";
 
@@ -100,9 +101,7 @@ export function SavedSearches() {
     <details className="finder-manual">
       <summary>Saved searches</summary>
       <p className="small muted">
-        A weekly run is off until you turn it on. Once on, it runs this Find about once a week by itself, within its web
-        search limit and your daily AI limit, and shows only roles it hadn't found before. It never saves, applies or
-        sends anything.
+        Turn on “Run weekly” and the app repeats the search once a week and shows only new roles.
       </p>
       <ul className="plain small finder-saved-searches">
         {list.map((search) => (
@@ -113,27 +112,26 @@ export function SavedSearches() {
                 <input type="checkbox" checked={search.weekly} onChange={(e) => change(search, { weekly: e.target.checked })} />{" "}
                 Run weekly
               </label>
-              <label>
-                Web search calls per run{" "}
+              {search.weekly && <label>
+                Web searches each time, at most{" "}
                 <input
                   type="number"
                   min={1}
                   max={100}
                   value={search.max_web_calls}
-                  aria-label={`Web search calls per run for ${search.name}`}
+                  aria-label={`Web searches each time for ${search.name}`}
                   onChange={(e) => {
                     const value = Number(e.target.value);
                     if (value >= 1 && value <= 100) change(search, { max_web_calls: value });
                   }}
                 />
-              </label>
+              </label>}
             </div>}
             {!search.damaged && <p className="muted">
-              {search.last_run ? `Last run ${search.last_run.slice(0, 10)}` : "Not run yet"}
+              {search.last_run ? `Last run ${day(search.last_run)}` : "Not run yet"}
               {search.last_run && search.last_status === "failed" ? " (it failed)" : ""}
               {search.last_run && search.last_status === "question" ? " (it didn't search; the next run will)" : ""}
-              {search.weekly && search.next_run ? ` · next about ${search.next_run.slice(0, 10)}` : ""}
-              {!search.weekly && " · weekly run off"}
+              {search.weekly && search.next_run ? ` · next about ${day(search.next_run)}` : ""}
             </p>}
             <div className="row">
               {search.last_run_id && (

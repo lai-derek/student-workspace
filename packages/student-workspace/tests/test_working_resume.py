@@ -133,3 +133,16 @@ def test_a_failed_pdf_rebuild_is_reported_not_hidden(root, applied, monkeypatch)
     monkeypatch.setattr(drafting, "attach_resume", lambda *a, **k: calls.append(a))
     assert tailoring._refresh_attachment(root, app_id, saved["version"]) == {"status": "rebuilt"}
     assert len(calls) == 1
+
+
+def test_a_tailored_version_is_named_for_the_employer_and_role(root, monkeypatch):
+    record = {"title": "Data Intern", "opportunity_id": "opp_1"}
+    monkeypatch.setattr(tailoring.applications, "find_application", lambda *_args: record)
+    monkeypatch.setattr(
+        tailoring.context, "opportunity_facts", lambda *_args: {"items": {"opp_1": {"organization": "Acme"}}}
+    )
+    assert tailoring._purpose(root, "app_1") == "Acme – Data Intern"
+    record["title"] = "Acme Data Intern"
+    assert tailoring._purpose(root, "app_1") == "Acme Data Intern"
+    record["opportunity_id"] = None
+    assert tailoring._purpose(root, "app_1") == "Acme Data Intern"

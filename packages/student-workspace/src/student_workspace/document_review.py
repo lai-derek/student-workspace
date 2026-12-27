@@ -26,7 +26,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 from .agent_requests import create_request, read_request, request_folder
-from .application_checks import inspect_application_response
+from .application_checks import inspect_application_response, notes_to_student
 from .application_files import application_file, kind_of, list_files
 from .applications import ApplicationError, application_links, find_application
 from .state import secure_workspace_path, valid_url
@@ -251,6 +251,7 @@ def checks(
                     "error", "placeholder", f'Line {_line_of(text, match.start())}: placeholder "{match[0]}".'
                 )
             )
+    found += [_finding("error", "placeholder", f"Still to answer: {note}") for note in notes_to_student(text)]
     found += _links(root, document, text)
     if document["kind"] == "studio":
         found += _studio_checks(root, document["version_id"])

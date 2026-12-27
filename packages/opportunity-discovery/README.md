@@ -37,20 +37,15 @@ an opportunity; the application opens in **Applications**.
 
 ### Track outreach
 
-In **Opportunities → Outreach**, choose **Add company**, save the company, then
-choose **Add contact** and save the contact. Under **Email draft**, pick the
-recipient, write the message, and choose **Save draft** to keep it in Outreach.
-**Open in Gmail** passes the recipient, subject and message in a browser URL
-that may remain in browser history. Review and send the message in Gmail. Use
-**Open in mail client** for your system mail client or **Copy draft** to paste
-it yourself, including when the draft is too long to open in Gmail.
+In **Opportunities → Outreach**, choose **Add company**, then **Add contact**.
+**Write it for me** has the Assistant write the email and save it as the draft,
+or write it yourself. **Open in Gmail** opens it filled in (the text is part of
+the browser address, so it can stay in your browser history). Check it and send
+it there. The **⋯** menu has **Copy draft** and **Open in mail client**.
 
-After sending, choose **Record as sent…**, check the date and details, and choose
-**Record message** to add it to **Contact history**. A newly recorded sent
-message usually sets a follow-up 14 days after its message date, unless you
-enter a different date. To backfill earlier correspondence, enter the original
-message date in **Contact history**. Messages older than the latest recorded
-message leave the current status and follow-up in place.
+After sending, press **I sent this**. It goes into **Messages**, and Home reminds
+you to follow up 14 days later unless you change the date. **Add a message you
+sent or received** records older messages and replies.
 
 ## More
 

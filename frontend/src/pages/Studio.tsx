@@ -231,6 +231,8 @@ export default function Studio() {
     ? `${preview.pages} pages`
     : `${Math.round(preview.fill * 100)}% of the page used`);
 
+  // A sent application keeps its own copy, so edits here no longer reach it.
+  const stillEditable = version.used_by.filter((use) => ["not-started", "in-progress"].includes(use.status));
   return (
     <>
       <div className="small muted"><Link to="/resumes">Résumés</Link></div>
@@ -283,16 +285,15 @@ export default function Studio() {
           )}
         </Menu>
       </div>
-      {version.used_by.length > 0 && (
+      {stillEditable.length > 0 && (
         <p className="small muted" role="status">
           Edits here also change it for{" "}
-          {version.used_by.map((use, i) => (
+          {stillEditable.map((use, i) => (
             <span key={use.path}>
               {i > 0 && ", "}
               <Link to={`/applications/${use.application_id}`}>{use.title}</Link>
             </span>
           ))}
-          .
         </p>
       )}
       <ErrorNote error={error} onClose={() => setError(null)} />
@@ -348,7 +349,7 @@ export default function Studio() {
           </div>
           {visitedTabs.header && (
             <div role="tabpanel" hidden={tab !== "header"}>
-              <HeaderPanel key={version.id} version={version} run={run} />
+              <HeaderPanel key={version.id + JSON.stringify([version.header, version.skills])} version={version} run={run} />
             </div>
           )}
           {visitedTabs.checks && (

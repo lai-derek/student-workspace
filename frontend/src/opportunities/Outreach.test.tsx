@@ -54,7 +54,6 @@ it("hands off an encoded draft and requires separate action to record a sent mes
   fireEvent.change(screen.getByLabelText("Draft message"), { target: { value: draft.body } });
   const compose = screen.getByRole("button", { name: "Open in Gmail" });
   expect(compose.classList.contains("btn-primary")).toBe(true);
-  expect(screen.getByText(/browser URL that may stay in your browser history/)).toBeTruthy();
   expect(screen.queryByRole("link", { name: /Open in (Gmail|mail client)/ })).toBeNull();
   expect(handoff).not.toHaveBeenCalled();
   fireEvent.click(compose);
@@ -74,18 +73,14 @@ it("hands off an encoded draft and requires separate action to record a sent mes
   expect(record).not.toHaveBeenCalled();
   expect(collect).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Record as sent…" }));
-  expect(record).not.toHaveBeenCalled();
-  expect((screen.getByLabelText("Direction") as HTMLSelectElement).value).toBe("sent");
-  expect((screen.getByLabelText("Message text") as HTMLTextAreaElement).value).toBe(draft.body);
-  fireEvent.change(screen.getByLabelText("Message date"), { target: { value: "2027-01-01" } });
-  fireEvent.click(screen.getByRole("button", { name: "Record message" }));
-  await screen.findByRole("heading", { name: "Sent to Sam Example · 2027-01-01" });
-  expect(record).toHaveBeenCalledWith(company.id, {
-    contact_id: contact.id, on: "2027-01-01", direction: "sent",
-    subject: draft.subject, text: draft.body, outcome: "", follow_up_on: null,
-  });
-  expect((screen.getByLabelText("Next follow-up date") as HTMLInputElement).value).toBe("2027-01-15");
+  // Sending happens in Gmail; saying so here records it, clears the draft and sets the reminder.
+  fireEvent.click(screen.getByRole("button", { name: "I sent this" }));
+  await screen.findByText(/Recorded as sent/);
+  expect(record).toHaveBeenCalledWith(company.id, expect.objectContaining({
+    contact_id: contact.id, direction: "sent", subject: draft.subject, text: draft.body, follow_up_on: null,
+  }));
+  expect(save).toHaveBeenLastCalledWith(company.id, contact.id, { subject: "", body: "" });
+  expect((screen.getByLabelText("Draft message") as HTMLTextAreaElement).value).toBe("");
 });
 
 
@@ -194,10 +189,10 @@ it("explains the history-only effect of a backfill and omits the disabled follow
   fireEvent.change(input("Message subject"), { target: { value: older.subject } });
   fireEvent.change(input("Direction"), { target: { value: "sent" } });
   fireEvent.click(screen.getByRole("button", { name: "Record message" }));
-  await screen.findByRole("heading", { name: "Sent to Alice Example · 2026-11-01" });
+  await screen.findByRole("heading", { name: "Sent to Alice Example · Nov 1, 2026" });
   expect(record).toHaveBeenCalledWith(lab.id, expect.objectContaining({ on: older.on, follow_up_on: null }));
-  expect(input("Next follow-up date").value).toBe(lab.follow_up_on);
-  expect(input("Follow-up status").value).toBe(lab.status);
+  expect(input("Remind me on").value).toBe(lab.follow_up_on);
+  expect(input("Status").value).toBe(lab.status);
 });
 
 it("corrects history text without recording a new message or changing the follow-up", async () => {
@@ -223,7 +218,7 @@ it("corrects history text without recording a new message or changing the follow
   });
   expect(record).not.toHaveBeenCalled();
   expect(screen.queryByText(previous.text)).toBeNull();
-  expect(input("Next follow-up date").value).toBe(lab.follow_up_on);
+  expect(input("Remind me on").value).toBe(lab.follow_up_on);
 });
 
 it("shows the sanitized website error without closing the company editor", async () => {

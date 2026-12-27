@@ -159,6 +159,20 @@ def test_companies_that_list_no_role_can_be_named_worth_emailing_never_as_openin
     assert any("companies_to_email" in line for line in result["dropped"])
 
 
+def test_a_company_search_names_more_companies():
+    small = [_company(f"org_{index:016x}", opening="unknown") for index in range(1, 13)]
+    answer = {
+        "verdict": "Start with the first two.",
+        "matches": [],
+        "also_consider": [],
+        "companies_to_email": [{"result_id": company["id"], "why": "Small team."} for company in small],
+    }
+    ai = TwoPass(review=answer)
+    result = find_review.review(small, FILTERS.model_copy(update={"kinds": ["company"]}), ai, {})
+    assert len(ai.reviewed[0]["companies"]) == 12
+    assert len(result["companies"]) == 8
+
+
 def test_without_ai_no_company_is_named():
     result = find_review.without_ai([_company("org_" + "1" * 16, opening="unknown")], FILTERS, "disconnected")
     assert result["companies"] == []

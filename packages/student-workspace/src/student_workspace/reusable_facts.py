@@ -7,10 +7,10 @@ screening profile (Opportunity Discovery keeps that). Those boundaries stay as t
 
 Rules:
 
-- A fact comes from the student (``"student"``), an import (``"import"``) or the public links
-  in the workspace profile (``"profile_links"``). Student entries and corrections outrank imports;
-  re-importing the same values changes nothing.
-- Nothing is inferred. A full name is never split into given and family names; preferred
+- A fact comes from the student (``"student"``), the public links in the workspace profile
+  (``"profile_links"``) or the contact line of their latest résumé (``"resume"``), in that order.
+  Only the student's own entries are stored. One they clear stays empty.
+- A name of more than two words is never split into given and family names; preferred
   destinations are never read as the current location.
 - Every change keeps the previous value in ``history`` with its source, so Undo can restore it.
   Undo only restores while the fact still holds the value that save wrote, so later edits stay.
@@ -43,7 +43,6 @@ FILE = "reusable-facts.json"
 LOCK = "reusable-facts"
 HISTORY_LIMIT = 20
 
-Source = Literal["student", "import", "profile_links"]
 Scope = Literal["profile", "application"]
 
 FACTS: dict[str, str] = {
@@ -59,7 +58,6 @@ FACTS: dict[str, str] = {
     "major": "Major",
 }
 URL_FACTS = {"linkedin", "github", "portfolio"}
-_RANK: dict[str, int] = {"profile_links": 0, "import": 1, "student": 2}
 
 # Equivalent question labels, matched locally. A label that also mentions a preference, a
 # destination or another person is never a reusable fact.
@@ -76,7 +74,8 @@ _LABELS: list[tuple[str, re.Pattern[str]]] = [
     (
         "current_city",
         re.compile(
-            r"^(?:(?:current\s+)?(?:location\s+)?city(?:\s+of\s+residence)?|(?:current\s+)?town)$", re.I
+            r"^(?:(?:current\s+)?(?:location\s+)?city(?:\s+of\s+residence)?|(?:current\s+)?(?:town|location))$",
+            re.I,
         ),
     ),
     (
@@ -182,11 +181,55 @@ def _profile_links(root: Path) -> dict[str, str]:
     return {key: value for key, value in public_links(root).items() if key in URL_FACTS}
 
 
+def _resume_header(root: Path) -> dict[str, Any]:
+    """The name and contact line of the student's latest résumé."""
+    from .studio.db import DB_RELATIVE
+    from .studio.store import Studio
+
+    if not (root / DB_RELATIVE).is_file():
+        return {}
+    with Studio(root) as studio:
+        for resume in studio.resumes():
+            for version in resume["versions"][:1] if not resume["archived"] else []:
+                header = studio.version(version["id"])["header"]
+                if header.get("name") and header.get("contact"):
+                    return header
+    return {}
+
+
+def _resume_facts(root: Path) -> dict[str, str]:
+    """What the résumé's contact line says. The AI is never shown it, so it can't answer these."""
+    header = _resume_header(root)
+    found: dict[str, str] = {}
+    name = " ".join(str(header.get("name") or "").split())
+    if name:
+        found["full_name"] = name
+    if len(name.split()) == 2:
+        found["given_name"], found["family_name"] = name.split()
+    for item in header.get("contact") or []:
+        text, url = str(item.get("text") or "").strip(), str(item.get("url") or "")
+        if place := re.fullmatch(r"([^\d@,/]{2,60}), ?(?:[A-Z]{2}|[A-Z][a-z][A-Za-z ]+)(?: \d{5})?", text):
+            found.setdefault("current_city", place[1])
+        elif re.match(r"https?://(?:[\w-]+\.)?linkedin\.com/", url):
+            found.setdefault("linkedin", url)
+        elif re.match(r"https?://(?:www\.)?github\.com/", url):
+            found.setdefault("github", url)
+        elif valid_url(url):
+            found.setdefault("portfolio", url)
+    return found
+
+
+def _derived(root: Path) -> dict[str, tuple[str, str]]:
+    """Facts the student hasn't entered but the workspace states, each with where it's from."""
+    resume = {key: (value, "resume") for key, value in _resume_facts(root).items()}
+    return resume | {key: (value, "profile_links") for key, value in _profile_links(root).items()}
+
+
 def view(root: Path) -> dict[str, Any]:
     """Each fact with its value, source and whether it can be undone."""
     root, _ = require_workspace(root)
     stored = _read(root)["facts"]
-    links = _profile_links(root)
+    derived = _derived(root)
     rows = []
     for key, label in FACTS.items():
         item = stored.get(key) if isinstance(stored.get(key), dict) else None
@@ -201,15 +244,15 @@ def view(root: Path) -> dict[str, Any]:
                     "history": item.get("history", [])[-5:],
                 }
             )
-        elif key in links:
-            rows.append({"key": key, "label": label, "value": links[key], "source": "profile_links"})
+        elif key in derived and item is None:
+            rows.append({"key": key, "label": label, "value": derived[key][0], "source": derived[key][1]})
         else:
             rows.append({"key": key, "label": label, "value": "", "source": None})
     return {"facts": rows}
 
 
 def lookup(root: Path) -> dict[str, str]:
-    """Fact values for filling answers: the saved facts, then the profile's public links."""
+    """Fact values for filling answers: the saved facts, then the profile's links and the résumé."""
     facts = {row["key"]: row["value"] for row in view(root)["facts"] if row["value"]}
     if facts.get("given_name") and facts.get("family_name"):
         given, family = facts["given_name"], facts["family_name"]
@@ -217,23 +260,20 @@ def lookup(root: Path) -> dict[str, str]:
         if given.casefold().endswith(" " + family.casefold()):
             given = facts["given_name"] = given[: -len(family)].strip()
         facts["full_name"] = f"{given} {family}"
+    elif name := _derived(root).get("full_name"):
+        facts["full_name"] = name[0]
     if link := facts.get("portfolio") or facts.get("github"):
         facts["portfolio_or_github"] = link
     return facts
 
 
-def _set(
-    root: Path, key: str, value: str, source: Source, *, application_id: str | None = None
-) -> dict[str, Any]:
+def _set(root: Path, key: str, value: str, *, application_id: str | None = None) -> dict[str, Any]:
     """Write one fact under the lock. Returns {changed, previous, token}."""
     document = _read(root)
     facts = document["facts"]
     current = facts.get(key) if isinstance(facts.get(key), dict) else {}
-    if current.get("value") == value and _RANK[current.get("source", "student")] >= _RANK[source]:
-        return {"changed": False, "previous": current.get("value"), "token": None}
-    if current.get("value") and _RANK[current.get("source", "student")] > _RANK[source]:
-        # An import never replaces what the student entered or corrected.
-        return {"changed": False, "previous": current.get("value"), "token": None}
+    if current.get("value") == value:
+        return {"changed": False, "previous": value, "token": None}
     token = "fact_" + secrets.token_hex(6)
     history = list(current.get("history", []))
     if current.get("value"):
@@ -242,7 +282,7 @@ def _set(
         )
     facts[key] = {
         "value": value,
-        "source": source,
+        "source": "student",
         "updated_at": utc_now(),
         "token": token,
         "application_id": application_id,
@@ -259,7 +299,7 @@ def correct(root: Path, key: str, value: str) -> dict[str, Any]:
         raise WorkspaceStateError("Choose a supported detail.")
     value = _clean(key, value) if value.strip() else ""
     with workspace_lock(root, LOCK):
-        result = _set(root, key, value, "student")
+        result = _set(root, key, value)
     return {**view(root), "result": result}
 
 
@@ -287,10 +327,10 @@ def remember(
         current = _read(root)["facts"].get(key) or {}
         saved = current.get("value") if isinstance(current, dict) else None
         if not saved:
-            saved = _profile_links(root).get(key)
+            saved = _derived(root).get(key, (None,))[0]
         if saved and saved != value and not replace:
             return {"status": "conflict", "key": key, "profile_value": saved, "application_value": value}
-        result = _set(root, key, value, "student", application_id=application_id)
+        result = _set(root, key, value, application_id=application_id)
     if not result["changed"]:
         return {"status": "unchanged", "key": key}
     return {"status": "saved", "key": key, "undo": result["token"], "previous": result["previous"]}
@@ -318,26 +358,6 @@ def undo(root: Path, key: str, token: str) -> dict[str, Any]:
             del document["facts"][key]
         atomic_json(_path(root), document)
     return view(root)
-
-
-def import_facts(root: Path, values: dict[str, str]) -> dict[str, Any]:
-    """Facts from an import (for example a résumé header). Idempotent; never overrides the student.
-
-    Only explicit keys are accepted: a "name" is never split into given and family names.
-    """
-    root, _ = require_workspace(root)
-    changed: list[str] = []
-    with workspace_lock(root, LOCK):
-        for key, raw in values.items():
-            if key not in FACTS or not isinstance(raw, str) or not raw.strip():
-                continue
-            try:
-                value = _clean(key, raw)
-            except WorkspaceStateError:
-                continue
-            if _set(root, key, value, "import")["changed"]:
-                changed.append(key)
-    return {"changed": changed}
 
 
 def prefill(package: dict[str, Any], facts: dict[str, str]) -> list[str]:

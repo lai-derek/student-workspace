@@ -86,7 +86,10 @@ _WORK_HEADING_RE = re.compile(
     r"what\s+you\s+will\s+(?:do|be\s+doing|work\s+on)|"
     r"about\s+the\s+(?:role|position|internship|job)|the\s+role|"
     r"(?:role|position|job)\s+(?:overview|summary|description)|"
-    r"in\s+this\s+role|day\s+to\s+day|your\s+impact|duties|projects|what\s+the\s+team\s+does",
+    r"in\s+this\s+role|day\s+to\s+day|your\s+impact|duties|projects|what\s+the\s+team\s+does|"
+    r"(?:(?:in|as\s+part\s+of)\s+this\s+role,?\s+|at\s+[\w&.'’ -]{1,40},?\s+)?you\s*(?:'|’)?(?:ll|\s+will)"
+    r"(?:\s+get\s+to)?|responsibilities\s+include|what\s+you\s+will\s+learn|"
+    r"the\s+difference\s+you\s+will\s+make|how\s+you\s+will\s+make\s+an\s+impact",
     re.I,
 )
 _NON_WORK_HEADING_RE = re.compile(

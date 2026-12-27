@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -26,12 +25,7 @@ from .board import board_deadline
 from .config import COLLECTOR_STATE
 from .constants import (
     CHANGE_APPLICATION_OPENED,
-    CHANGE_DATES,
-    CHANGE_DEADLINE,
-    CHANGE_LOCATION,
-    CHANGE_MATERIAL,
     CHANGE_REOPENED,
-    CHANGE_REQUIREMENTS,
 )
 from .discovery import (
     NO_COLLECTION,
@@ -50,15 +44,8 @@ WINDOW_HOURS = {"visit": 72, "24h": 24, "3d": 72, "7d": 168, "30d": 720}
 FEW = 5
 WIDER: tuple[Window, ...] = ("7d", "30d")
 CLOSED = {"closed", "future-cycle", "notification-only", "anticipated"}
-FRESH_CHANGES = {
-    CHANGE_APPLICATION_OPENED,
-    CHANGE_DATES,
-    CHANGE_DEADLINE,
-    CHANGE_LOCATION,
-    CHANGE_MATERIAL,
-    CHANGE_REOPENED,
-    CHANGE_REQUIREMENTS,
-}
+# What makes an earlier role new again: it can be applied to now. Reworded text doesn't.
+FRESH_CHANGES = {CHANGE_APPLICATION_OPENED, CHANGE_REOPENED}
 
 
 def _default_now() -> datetime:
@@ -147,9 +134,7 @@ def shortlist(
     urgent_cap: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Select the visible shortlist with local signals and any current AI assessments."""
-    _, candidates = load_current_queue(
-        manifest_path or default_manifest_path(root), filename="candidates.jsonl"
-    )
+    _, candidates = screening.collection(manifest_path or default_manifest_path(root))
     records = _board_records(root)
     listing = list_applications(root)
     blocked = {
@@ -176,7 +161,7 @@ def shortlist(
                 blocked_urls.add(url)
     availability = load_availability(root)
     profile = screening.load_profile(root) if screening.screening_profile_exists(root) else {}
-    cached = screening._state(root)["records"] if profile else {}
+    cached = screening.saved_state(root)["records"] if profile else {}
     if ledger is None:
         from .auto_evaluation import evaluations, with_find
 
@@ -239,19 +224,7 @@ def shortlist(
             strong = finding["state"] == "worth-investigating"
             if not (strong or interest or priority == 0 or watched or route == "included"):
                 continue
-            # A college's own scholarship is nearly always for students there, whatever year it names.
-            own_students = "scholarship" in str(candidate.get("title") or "").casefold() and bool(
-                re.search(r"\b(?:university|college)\b", str(candidate.get("organization") or ""), re.I)
-            )
-            fit_score += 8 * strong + 20 * (2 - max(priority, own_students))
-            if interest:
-                # Interests are listed most important first, so a match near the top counts most.
-                keywords = profile["interest_keywords"]
-                rank = screening._interest_rank(candidate, profile)
-                fit_score += 24 * (1 - rank / len(keywords)) if keywords else 0
-            # The student's own field and several shared interests say more than one broad match.
-            fit_score += 10 * any(r.get("code") == "major-mentioned" for r in finding["reasons"])
-            fit_score += 2 * min(5, len(interest.split(", "))) if interest else 0
+            fit_score += screening.student_fit(candidate, profile, finding)
             why = f"Matches {', '.join(interest.split(', ')[:3])}." if interest else ""
         if watched:
             why = (
@@ -261,8 +234,10 @@ def shortlist(
             )
         urgency = bool(deadline and deadline["date"] <= (today + timedelta(days=1)).isoformat())
         age = (now - freshness).total_seconds() / 3600
-        score = fit_score + 25 * watched + max(0.0, 18 - age / 7)
         posted = trusted_posted_date(candidate, today)
+        # Newly found isn't newly posted: by a month, most applicants are already in.
+        stale = 20 if posted and (today - posted).days > 30 else 0
+        score = fit_score + 25 * watched + max(0.0, 18 - age / 7) - stale
         assessment, assessment_state, assessment_tier = _assessment_info(candidate, profile, ledger, now)
         results.append(
             {

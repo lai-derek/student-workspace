@@ -230,3 +230,15 @@ it("names what a prepared application still needs", () => {
   expect(preparationNeeds({ questions: 0, files: 1 })).toBe("Attach 1 file");
   expect(preparationNeeds({ questions: 0 })).toBe("Needs your input");
 });
+
+it("leaves an application that only waits for an answer out of Continue working", async () => {
+  vi.mocked(api.applications).mockResolvedValue({
+    applications: [
+      application("app_open", "Open role", ""), { ...application("app_sent", "Sent role", ""), status: "submitted" as const },
+    ].map((item) => ({ ...item, effective_deadline: null })),
+    problems: [], duplicates: [], folders: [], statuses: [],
+  });
+  render(<MemoryRouter><Home /></MemoryRouter>);
+  expect(await screen.findByRole("link", { name: "Open role" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Sent role" })).toBeNull();
+});

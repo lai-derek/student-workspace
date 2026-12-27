@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { request } from "./api";
 import { ConnectCard, useAiSettings } from "./AiConnection";
-import { loadList, newChat, openChat, remove, rename, send, setDraft, useConversation, type Row } from "./conversation";
+import { draftOf, loadList, newChat, openChat, remove, rename, send, setDraft, useConversation, type Row } from "./conversation";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
 import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
@@ -114,7 +114,9 @@ function ChatRow({ row, current }: { row: Row; current: boolean }) {
 function AssistantChat() {
   const ai = useAiSettings();
   const { view } = useModelChoice();
-  const { list, selected } = useConversation();
+  const conversation = useConversation();
+  const { list, selected } = conversation;
+  const draft = draftOf(conversation).trim();
   const [query, setQuery] = useSearchParams();
   const { state } = useLocation();
   const [panel, setPanel] = useState(false);
@@ -162,6 +164,7 @@ function AssistantChat() {
         <ErrorNote error={ai.error} />
         {panel || disconnected ? (
           <div className="chat-settings">
+            {disconnected && draft && <p>Connect AI to send “{draft}”. It’s kept until then.</p>}
             <ConnectCard {...ai} />
           </div>
         ) : (

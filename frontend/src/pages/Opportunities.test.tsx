@@ -89,9 +89,13 @@ it("asks the server again when filters change", async () => {
   const { items } = setup();
   await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "robotics" } });
-  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await waitFor(() => expect(items.mock.calls.at(-1)?.[0].get("search")).toBe("robotics"));
   expect(items.mock.calls.at(-1)?.[0].get("view")).toBe("active");
+  // A chosen filter applies at once and keeps the typed words.
+  fireEvent.change(screen.getByLabelText("Application status"), { target: { value: "submitted" } });
+  await waitFor(() => expect(items.mock.calls.at(-1)?.[0].get("application_status")).toBe("submitted"));
+  expect(items.mock.calls.at(-1)?.[0].get("search")).toBe("robotics");
 });
 
 it("changes the stage from the slider and lists again", async () => {
@@ -127,11 +131,11 @@ it("starts a background collection, refreshes the board, and links AI picks to t
   const link = await screen.findByRole("link", { name: "Picked by AI" });
   expect(link.getAttribute("href")).toBe("/assistant/runs/airun_synthetic");
   progress.mockResolvedValue({
-    status: "completed", checked: 2, total: 2, failed: 1, failures: { "example-feed": "check-failed" },
+    status: "completed", checked: 2, total: 2, failed: 1, failures: { "Example Feed": "didn't answer" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Check for new roles" }));
-  expect(await screen.findByText(/Up to date.*2 of 2 sources checked.*1 couldn't be read/)).toBeTruthy();
-  expect(screen.getByText("Which ones")).toBeTruthy();
+  expect(await screen.findByText("Up to date.")).toBeTruthy();
+  expect(screen.getByText("1 of 2 sites couldn't be read")).toBeTruthy();
   expect(collect).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
 });
@@ -162,12 +166,12 @@ it("does not let obsolete filter reads overwrite newer filter results", async ()
 
   items.mockImplementationOnce(() => slowPromise);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "robotics" } });
-  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
   const newerItem = { ...item, opportunity_id: "opp_2", title: "Physics Research Role" };
   items.mockResolvedValueOnce({ view: "explore", total: 1, next_offset: null, items: [newerItem] });
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "physics" } });
-  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
   expect(await screen.findByRole("button", { name: "View Physics Research Role" })).toBeTruthy();
 
@@ -303,6 +307,28 @@ it("does not request board detail before the recommended list loads for a deep-l
   expect(consoleError).not.toHaveBeenCalled();
 });
 
+it("removes a dismissed role at once, before the list reloads", async () => {
+  vi.spyOn(discovery, "collectionProgress").mockResolvedValue({ status: "idle" });
+  vi.spyOn(discovery, "options").mockResolvedValue(options);
+  vi.spyOn(discovery, "counts").mockResolvedValue({ recommended: 2, active: 0 });
+  const other = { ...recItem, opportunity_id: "opp_other", title: "Another Role" };
+  vi.spyOn(discovery, "items")
+    .mockResolvedValueOnce({ view: "recommended", window: "3d", total: 2, next_offset: null, items: [recItem, other] })
+    .mockReturnValue(new Promise<Page>(() => {}));
+  vi.spyOn(discovery, "addCollected").mockResolvedValue({ status: "added", opportunity_id: recItem.opportunity_id, reason: null });
+  const act = vi.spyOn(discovery, "act").mockResolvedValue({} as never);
+  vi.spyOn(discovery, "counts").mockResolvedValueOnce({ recommended: 2, active: 0 }).mockReturnValue(new Promise(() => {}));
+  render(<MemoryRouter initialEntries={["/opportunities?view=recommended"]}><Opportunities /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: `View ${recItem.title}` })).toBeNull());
+  expect(screen.getByRole("button", { name: "View Another Role" })).toBeTruthy();
+  expect(screen.getByText("For you (1)")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("link", { name: "Saved" })).toBeTruthy();
+  expect(act).toHaveBeenLastCalledWith(recItem.opportunity_id, "restore");
+  expect(screen.getByText("Saved (1)")).toBeTruthy();
+});
+
 it("shows collection and evaluation failures while keeping collected results listed", async () => {
   const collect = vi.spyOn(discovery, "collect").mockResolvedValue({ status: "completed", checked: 2, total: 2 });
   vi.spyOn(discovery, "collectionProgress").mockResolvedValue({
@@ -404,4 +430,19 @@ it("pauses a running collection, shows where it stopped and resumes it", async (
   fireEvent.click(screen.getByRole("button", { name: "Continue checking" }));
   expect(await screen.findByRole("button", { name: "Pause" })).toBeTruthy();
   expect(resume).toHaveBeenCalledTimes(2);
+});
+
+it("saves a role from All roles without leaving the list", async () => {
+  const { items } = setup("explore");
+  const { why: _why, ...role } = { ...recItem, opportunity_id: "opp_stay", title: "Bench Intern" };
+  items.mockResolvedValue({ view: "explore", total: 1, next_offset: null, items: [role] } as never);
+  await screen.findByRole("button", { name: "View Synthetic <b>Intern</b>" });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "bench" } });
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  const add = vi.spyOn(discovery, "addCollected").mockResolvedValue({ status: "added", opportunity_id: "opp_stay", reason: null });
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("button", { name: "Open in Saved" })).toBeTruthy();
+  expect(add).toHaveBeenCalledWith("opp_stay");
+  expect(screen.getByRole("button", { name: "Start application" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: /All roles/ }).getAttribute("aria-selected")).toBe("true");
 });

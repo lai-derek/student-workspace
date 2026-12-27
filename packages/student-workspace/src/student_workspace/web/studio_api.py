@@ -13,7 +13,7 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -22,7 +22,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from .. import source_passages
+from .. import drafting, personal_details, source_passages
 from ..agent import model_choice
 from ..agent.provider import OpenAI
 from ..sources import read_source_manifest
@@ -351,9 +351,14 @@ def studio_router(root: Path) -> APIRouter:
             if body.tex is not None:
                 result = importer.import_resume(s, body.resume_name, body.tex, template=body.template)
                 return full(s, result["version_id"])
+            contact = [c.model_dump() for c in body.contact]
+            if not contact:
+                # A new resume starts with the contact line of the last one that has it.
+                headers = (s.version(r["versions"][0]["id"])["header"] for r in s.resumes() if r["versions"])
+                contact = next((header["contact"] for header in headers if header.get("contact")), [])
             _resume_id, version_id = s.create_resume(
                 body.resume_name,
-                header={"name": body.name, "contact": [c.model_dump() for c in body.contact]},
+                header={"name": body.name, "contact": contact},
                 template=body.template,
                 copy_from=body.copy_from,
             )
@@ -379,7 +384,7 @@ def studio_router(root: Path) -> APIRouter:
         def work() -> dict[str, Any]:
             latex = file_name.casefold().endswith(".tex")  # read by the LaTeX importer, never by AI
             ai = resume_import.choose_ai(provider, source, model, root=root) if use_ai and not latex else None
-            return resume_import.import_resume(
+            result = resume_import.import_resume(
                 root,
                 name,
                 bytes(content),
@@ -388,6 +393,17 @@ def studio_router(root: Path) -> APIRouter:
                 provider=provider,
                 ai=ai,
             )
+            with opened() as s:
+                contact = s.version(result["version_id"])["header"]["contact"]
+            # The résumé is imported by now, so a detail that can't be saved never loses it.
+            with suppress(WorkspaceStateError, OSError):
+                if saved := personal_details.save_from_resume(root, contact):
+                    result["notes"].append(
+                        f"Saved your {' and '.join(saved)} to Profile, to fill in application forms."
+                    )
+                    for field in saved:
+                        drafting.apply_profile(root, added=field)
+            return result
 
         return await run_in_threadpool(work)
 

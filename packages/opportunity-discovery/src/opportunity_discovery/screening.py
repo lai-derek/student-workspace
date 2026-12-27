@@ -12,8 +12,9 @@ import os
 import re
 import subprocess
 from collections import Counter, deque
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from student_workspace.state import (
     WorkspaceStateError,
     atomic_json,
     parse_timestamp,
+    read_bytes,
     read_json,
     require_object,
     require_workspace,
@@ -33,7 +35,7 @@ from .availability import load_availability
 from .board import _lane as board_lane
 from .board import applications_of
 from .constraints import candidate_constraints, compare_constraints, evidence_packet
-from .discovery import _board_records, _has_imported_decision, _page, load_current_queue
+from .discovery import _board_records, _has_imported_decision, _page, load_current_queue, still_listed
 from .extraction import academic_major_language, required_statements
 from .review import (
     OPPORTUNITY_ID,
@@ -47,6 +49,7 @@ from .source_constraints import (
     term_time_placement,
     travel_funding,
 )
+from .text_search import TextSearch
 
 SCREENING_VERSION = "12"
 # The stage the student chose, with what it means for them and for the AI.
@@ -940,6 +943,62 @@ def _interest_rank(candidate: dict[str, Any], profile: dict[str, Any]) -> int:
     return keywords.index(matched[0]) if matched else len(keywords)
 
 
+# A posting that asks for students near the end of their degree ("rising senior").
+_LATER_YEARS = re.compile(
+    r"\b(?:college|university|undergraduate|rising|graduating) (?:juniors?|seniors?)\b"
+    r"|\bjuniors? (?:or|and|/) seniors?\b|\bseniors? (?:majoring|pursuing|studying)\b",
+    re.I,
+)
+
+
+def _countries(text: str) -> set[str]:
+    if _listed_states(text):
+        return {"US"}
+    return {name for name, aliases in _COUNTRIES.items() if any(_contains(text, alias) for alias in aliases)}
+
+
+def _abroad(candidate: dict[str, Any], profile: dict[str, Any]) -> bool:
+    """Every place the posting lists is in a country the student didn't choose."""
+    home: set[str] = set()
+    for region in profile["location_regions"]:
+        for term in region["context_terms"]:
+            folded = term.casefold()
+            if folded in _US_STATE_TERM_TO_CODE:
+                home.add("US")
+            elif folded in _COUNTRY_ALIAS_TO_COUNTRY:
+                home.add(_COUNTRY_ALIAS_TO_COUNTRY[folded])
+    listed = [_countries(part) for part in _location_parts(str(candidate.get("location_text") or ""))]
+    named = [places for places in listed if places]
+    return bool(home and named) and all(places.isdisjoint(home) for places in named)
+
+
+def student_fit(candidate: dict[str, Any], profile: dict[str, Any], finding: dict[str, Any]) -> float:
+    """How well a posting suits this student, for ordering lists. It never hides a posting."""
+    codes = {reason.get("code") for reason in finding["reasons"]}
+    interest = next((r["evidence"] for r in finding["reasons"] if r.get("code") == "interest-match"), "")
+    # A college's own scholarship is nearly always for students there, whatever year it names.
+    own_students = "scholarship" in str(candidate.get("title") or "").casefold() and bool(
+        re.search(r"\b(?:university|college)\b", str(candidate.get("organization") or ""), re.I)
+    )
+    score = 8.0 * (finding["state"] == "worth-investigating")
+    score += 20 * (2 - max(finding["focus"]["priority"], own_students))
+    keywords = profile["interest_keywords"]
+    if interest and keywords:
+        # Interests are listed most important first, so a match near the top counts most. The title
+        # says what the job is; a word in its text may only describe the company.
+        named = _interest_rank({"title": candidate.get("title")}, profile)
+        rank = min(named, len(keywords) - (len(keywords) - _interest_rank(candidate, profile)) / 3)
+        # The student's own field and several shared interests say more than one broad match.
+        score += 24 * (1 - rank / len(keywords)) + 2 * min(5, len(interest.split(", ")))
+    score += 10 * ("major-mentioned" in codes) + 10 * ("location-match" in codes)
+    score -= 30 * _abroad(candidate, profile)
+    if profile.get("opportunity_focus") == "early-opportunities" and _LATER_YEARS.search(
+        f"{candidate.get('class_year_language') or ''}\n{candidate.get('requirements_text') or ''}"
+    ):
+        score -= 20
+    return score
+
+
 def screen_candidate(
     candidate: dict[str, Any],
     profile: dict[str, Any],
@@ -1345,20 +1404,57 @@ def _current(
 
 def _candidates(root: Path, manifest_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The collection and the postings the student added, which are screened the same way."""
-    from .adding import _board_path, with_added
+    from .adding import with_added
 
+    manifest, candidates = collection(manifest_path)
+    return manifest, with_added(root, candidates)
+
+
+def collection(manifest_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The collected postings, kept in memory until a check for new roles changes them.
+
+    Reading thousands of postings is most of the wait for a list. Saving or dismissing one
+    changes only the board, so it doesn't read them again. Callers only read the result.
+    """
     global _read
-    # Reading thousands of postings is most of the wait for a search or the next page. The last
-    # reading is kept until a file behind it changes; callers only read it.
-    files = (manifest_path, manifest_path.parent / "candidates.jsonl", _board_path(root))
-    stamp = tuple((str(path), s.st_mtime_ns, s.st_size) for path in files if (s := _stat(path)))
+    stamp = _stamp(manifest_path, manifest_path.parent / "candidates.jsonl")
     if _read is None or _read[0] != stamp:
-        manifest, candidates = load_current_queue(manifest_path, filename="candidates.jsonl")
-        _read = (stamp, (manifest, with_added(root, candidates)))
+        _known.clear()
+        _read = (stamp, load_current_queue(manifest_path, filename="candidates.jsonl"))
     return _read[1]
 
 
-_read: tuple[tuple[tuple[str, int, int], ...], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None
+_Stamp = tuple[tuple[str, int, int], ...]
+_read: tuple[_Stamp, tuple[dict[str, Any], list[dict[str, Any]]]] | None = None
+_saved: tuple[_Stamp, dict[str, Any]] | None = None
+_known: dict[int, tuple[dict[str, Any], dict[Any, Any]]] = {}
+
+
+def _stamp(*files: Path) -> _Stamp:
+    return tuple((str(path), s.st_mtime_ns, s.st_size) for path in files if (s := _stat(path)))
+
+
+def _once(candidate: dict[str, Any], key: Any, work: Callable[[], Any]) -> Any:
+    """What `work` says about a posting, worked out once for as long as the posting is in memory."""
+    entry = _known.get(id(candidate))
+    if entry is None or entry[0] is not candidate:
+        entry = _known[id(candidate)] = (candidate, {})
+    if key not in entry[1]:
+        entry[1][key] = work()
+    return entry[1][key]
+
+
+def _fingerprint_once(candidate: dict[str, Any]) -> str:
+    return _once(candidate, "fingerprint", partial(candidate_fingerprint, candidate))
+
+
+def saved_state(root: Path) -> dict[str, Any]:
+    """The saved screenings, checked once for each version of the file. Callers only read them."""
+    global _saved
+    stamp = _stamp(_path(root, "screening.json"))
+    if _saved is None or _saved[0] != stamp or not stamp:
+        _saved = (stamp, _state(root))
+    return _saved[1]
 
 
 def _stat(path: Path) -> os.stat_result | None:
@@ -1370,7 +1466,7 @@ def _stat(path: Path) -> os.stat_result | None:
 
 def _file_digest(path: Path) -> str | None:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashlib.sha256(read_bytes(path)).hexdigest()
     except FileNotFoundError:
         return None
 
@@ -1386,7 +1482,7 @@ def _unchanged_key(root: Path, manifest_path: Path) -> dict[str, Any] | None:
     from .adding import _board_path
 
     try:
-        manifest = json.loads(manifest_path.read_bytes())
+        manifest = json.loads(read_bytes(manifest_path))
         entry = next(
             item
             for item in manifest.get("files") or []
@@ -1432,7 +1528,7 @@ def screen_collection(root: Path, manifest_path: Path) -> dict[str, Any]:
 def _screen_all(root: Path, manifest_path: Path) -> dict[str, Any]:
     profile = load_profile(root)
     manifest, candidates = _candidates(root, manifest_path)
-    state = _state(root)
+    state = saved_state(root)
     records = dict(state["records"])
     now = datetime.now(UTC).isoformat()
     updated = carried = 0
@@ -1441,7 +1537,7 @@ def _screen_all(root: Path, manifest_path: Path) -> dict[str, Any]:
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         previous = records.get(identifier, {})
-        candidate_hash = candidate_fingerprint(candidate)
+        candidate_hash = _fingerprint_once(candidate)
         kept = saved_finding(
             previous, candidate, profile, candidate_hash=candidate_hash, profile_hash=profile_hash
         )
@@ -1832,9 +1928,11 @@ def list_personal_feed(
         existing = app_by_opp.get(opp_id)
         if existing is None or (app["open"] and not existing["open"]):
             app_by_opp[opp_id] = app
-    cached = _state(root)["records"]
+    cached = saved_state(root)["records"]
+    whole_profile = _hash(profile)
     board = _board_records(root)
     now = now or datetime.now(UTC)
+    wanted = TextSearch(search)
     items = []
     counts: Counter[str] = Counter()
     lanes: Counter[str] = Counter()
@@ -1846,7 +1944,7 @@ def list_personal_feed(
     for candidate in candidates:
         identifier = candidate["opportunity_id"]
         saved = cached.get(identifier, {})
-        cand_hash = candidate_fingerprint(candidate)
+        cand_hash = _fingerprint_once(candidate)
         kept = saved_finding(saved, candidate, profile, candidate_hash=cand_hash, profile_hash=profile_hash)
         current = kept is not None
         finding = kept or _screen_once(candidate, profile, cand_hash, profile_hash)
@@ -1872,7 +1970,11 @@ def list_personal_feed(
         user_state = record.get("user_state") or {}
         application = app_by_opp.get(identifier)
         actionable = board_lane(record, user_state, application) == "active"
-        role_conflict = _review_role_conflict(candidate, profile)
+        role_conflict = _once(
+            candidate,
+            ("role", whole_profile),
+            partial(_review_role_conflict, candidate, profile),
+        )
         selection = _review_selection(finding, research, priorities, actionable, role_conflict)
         fit = availability.apply(candidate)
         overlapping += bool(fit["plan_overlaps"])
@@ -1907,7 +2009,13 @@ def list_personal_feed(
             continue
         if fit["excluded_by"] and state_filter != "all" and review_action != "excluded-window":
             continue
-        if not state_filter and (finding["state"] == "low-relevance" or not actionable):
+        # A search looks through every open role; without one, the list keeps to what could fit.
+        if not state_filter and (
+            not actionable
+            or not still_listed(candidate)
+            or not wanted
+            and finding["state"] == "low-relevance"
+        ):
             continue
         if (
             state_filter not in (None, "all")
@@ -1925,13 +2033,8 @@ def list_personal_feed(
             continue
         if review_status and review_status != ("reviewed" if imported else "unreviewed"):
             continue
-        if (
-            search
-            and search.casefold()
-            not in " ".join(
-                str(candidate.get(key) or "")
-                for key in ("title", "organization", "location_text", "requirements_text")
-            ).casefold()
+        if not wanted.matches(
+            candidate.get(key) for key in ("title", "organization", "location_text", "requirements_text")
         ):
             continue
         if not current:
@@ -1946,7 +2049,11 @@ def list_personal_feed(
                 "investigation_reasons": priorities,
                 "review_selection": selection,
                 "on_board": identifier in board,
-                "interest_rank": _interest_rank(candidate, profile),
+                "interest_rank": _once(
+                    candidate,
+                    ("interest", whole_profile),
+                    partial(_interest_rank, candidate, profile),
+                ),
                 **fit,
             }
         )
@@ -1987,11 +2094,21 @@ def list_personal_feed(
                     and focus["match"] == "preferred"
                     and focus["program"]
                 )
-                if uncapped or exempt or employer_counts[employer] < profile["employer_cap"]:
+                if uncapped or wanted or exempt or employer_counts[employer] < profile["employer_cap"]:
                     balanced.append(item)
                     cap_exempt += exempt
                     if not exempt:
                         employer_counts[employer] += 1
+    if not review_only and not audit_sample:
+        # The student's own list: best fit first, as in For you; a search puts title
+        # and company matches first, and among those what doesn't fit, such as a senior role, last.
+        balanced.sort(
+            key=lambda item: (
+                wanted.missing(f"{item.get('title') or ''} {item.get('organization') or ''}"),
+                item["screening"]["state"] == "low-relevance",
+                -student_fit(item, profile, item["screening"]),
+            )
+        )
     if audit_sample:
         groups: dict[str, deque[dict[str, Any]]] = {
             name: deque() for name in ("selected", "deferred", "excluded")

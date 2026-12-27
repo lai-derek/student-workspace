@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import PersonalDetails from "./PersonalDetails";
+import PersonalDetails, { resetUnsavedForTests } from "./PersonalDetails";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetUnsavedForTests(); vi.unstubAllGlobals(); });
 
 const field = (id: string, label: string, extra = {}) => ({
   id, label, kind: "text", value: "", present: false, may_include: false, choices: [], hint: "", ...extra,
@@ -34,4 +34,14 @@ it("keeps an answer in the student's own words, and a saved choice to leave a de
   show([field("citizenship", "Citizenship", { choices: ["U.S. citizen"], value: "Canada", present: true, may_include: false })]);
   expect((await screen.findByLabelText(/in your words/) as HTMLInputElement).value).toBe("Canada");
   expect(screen.getByText(/Citizenship is saved but not used in applications/)).toBeTruthy();
+});
+
+it("keeps an unsaved edit when the student leaves Profile and comes back", async () => {
+  const fields = [field("phone", "Phone")];
+  show(fields);
+  fireEvent.change(await screen.findByLabelText("Phone"), { target: { value: "555 0100" } });
+  cleanup();
+  show(fields);
+  expect(await screen.findByLabelText("Phone")).toHaveProperty("value", "555 0100");
+  expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", false);
 });

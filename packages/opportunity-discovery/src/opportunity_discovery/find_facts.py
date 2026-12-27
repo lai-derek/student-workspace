@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from .finder import Filters, interest_hits, location_match, term_match
@@ -242,6 +243,57 @@ _REGIONS = {
 }  # fmt: skip
 
 
+_US_STATES = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA",
+    "colorado": "CO", "connecticut": "CT", "delaware": "DE", "florida": "FL", "georgia": "GA",
+    "hawaii": "HI", "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS",
+    "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD", "massachusetts": "MA",
+    "michigan": "MI", "minnesota": "MN", "mississippi": "MS", "missouri": "MO", "montana": "MT",
+    "nebraska": "NE", "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM",
+    "new york state": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH",
+    "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI",
+    "south carolina": "SC", "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT",
+    "vermont": "VT", "virginia": "VA", "washington state": "WA", "west virginia": "WV",
+    "wisconsin": "WI", "wyoming": "WY",
+}  # fmt: skip
+
+
+@lru_cache(maxsize=50_000)
+def in_region(wanted: str, place: str) -> bool | None:
+    """Whether a place is in a whole state or part of California a request names, or None when the
+    request names something else. "California" takes in "Costa Mesa, CA" and "San Francisco"."""
+    region = re.sub(r",?\s*(?:usa?|u\.s\.|united states)$", "", wanted.strip().lower())
+    region = {"socal": "southern california", "norcal": "northern california"}.get(region, region)
+    if region in {"southern california", "northern california"}:
+        metros = metros_in(place)
+        if re.search(rf"(?<![a-z]){region}(?![a-z])", place, re.I):
+            return True
+        north = region.startswith("north")
+        return any((metro == "Bay Area") == north for metro in metros)
+    code = _US_STATES.get(region)
+    if code is None:
+        return None
+    name = region.removesuffix(" state")
+    if re.search(rf",\s*{code}(?![\w])|^{code}(?![\w])|(?<![\w]){code}\s*[-–(]", place):
+        return True
+    if re.search(rf"(?<![a-z]){name}(?![a-z])", place, re.I):
+        return True
+    return code == "CA" and bool(metros_in(place))
+
+
+@lru_cache(maxsize=50_000)
+def remote_elsewhere(place: str) -> bool:
+    """Whether a remote role says it's only for another state or country: "Remote - Texas"."""
+    words = re.sub(r"[^a-z ]", " ", place.lower())
+    if re.search(r"\b(?:us|usa|united states|california|anywhere|north america)\b|u\.s\.", place, re.I):
+        return False
+    abroad = (
+        r"spain|portugal|poland|brazil|argentina|colombia|philippines|romania|italy|emea|europe|latam|apac"
+    )
+    named = "|".join(re.escape(name) for name in sorted(_REGIONS, key=len, reverse=True))
+    return bool(re.search(rf"\b(?:{named}|{abroad})\b", words))
+
+
 def _elsewhere(segment: str) -> bool:
     """Whether one place ("City, ST" or "City, Region") names a state or country other than California."""
     if "," not in segment:
@@ -358,6 +410,9 @@ def role_type(result: dict[str, Any]) -> str:
         return "co-op"
     if engagement in {"new-grad", "new grad"}:
         return "new-grad"
+    # What the collection read from the posting's text, when the title doesn't say.
+    if (stage := result.get("career_stage")) in {"new-grad", "entry-level", "experienced"}:
+        return str(stage)
     return "unknown"
 
 
@@ -454,7 +509,8 @@ def _place_disagreement(fact: dict[str, Any], filters: Filters) -> list[str]:
         return [] if fact["metro"] == wanted else ["outside the area"]
     if fact["remote"]:
         return []
-    return [] if location_match(filters.location, location) == "match" else ["outside the area"]
+    found = {"match": [], "unknown": ["location not stated"]}
+    return found.get(location_match(filters.location, location), ["outside the area"])
 
 
 def nearby(fact: dict[str, Any], filters: Filters) -> bool:

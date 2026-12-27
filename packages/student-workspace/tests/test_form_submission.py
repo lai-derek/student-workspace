@@ -19,6 +19,7 @@ from student_workspace import (
     form_scan,
     greenhouse,
     greenhouse_transport,
+    scout,
 )
 from student_workspace.application_browser import browser_for
 from student_workspace.form_fill import ApplicationForm
@@ -109,7 +110,8 @@ def browser(request, root, monkeypatch):
 
     def launch(playwright, path):
         profile = form_browser.profile_for(path)
-        context = playwright.chromium.launch_persistent_context(
+        context = form_browser.open_profile(
+            playwright,
             profile,
             channel=chosen,
             headless=True,
@@ -124,7 +126,7 @@ def browser(request, root, monkeypatch):
 
     real = ApplicationForm.recheck
     tick = ApplicationForm.tick
-    switch = SimpleNamespace(change=None, student_click=False)
+    switch = SimpleNamespace(change=None, student_click=False, close_window=False)
 
     def apply_change(session):
         if switch.change:
@@ -137,6 +139,9 @@ def browser(request, root, monkeypatch):
             switch.student_click = False
             session.page.get_by_role("button", name="Submit application", exact=True).click(timeout=4000)
             wait = True
+        if switch.close_window:
+            switch.close_window = False
+            session.page.close()
         return tick(session, wait=wait)
 
     monkeypatch.setattr(form_browser, "launch", launch)
@@ -160,6 +165,19 @@ def studio_resume(root, application_id):
         studio.add_bullet(version_id, entry, "Logged 40 readings a second.")
     applications.link_resume(root, application_id, version_id, "Lab · Version 1")
     return version_id
+
+
+@pytest.fixture(autouse=True)
+def read_by_rules(monkeypatch):
+    """These tests are about filling a form in: reading it asks the model nothing."""
+    real = scout.student_job
+
+    def job(root, application_id):
+        found, _ask = real(root, application_id)
+        found.ask = None
+        return found, None
+
+    monkeypatch.setattr(scout, "student_job", job)
 
 
 def prepared(root, api, site, *, path="/apply", studio=False):
@@ -301,12 +319,22 @@ def test_browser_sets_all_standard_and_custom_controls_and_records_exact_receipt
         outcome = {}
         while time.monotonic() < deadline:
             outcome = api.get(base + "/browser").json()
-            if outcome.get("state") == "student_control" and forms.posts:
+            if forms.posts and outcome.get("state") == (
+                "submitted" if system == "unchecked" else "student_control"
+            ):
                 break
             time.sleep(0.1)
-        assert outcome["state"] == "student_control", outcome
-        assert not api.get(f"/api/applications/{app['application_id']}").json()["submissions"]
-        outcome = post(api, base + "/browser/record", {"binding": binding})
+        if system == "scripted":
+            # This site never says it received the application, so the student does, even after
+            # closing the browser window.
+            assert outcome["state"] == "student_control", outcome
+            switch.close_window = True
+            while switch.close_window and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert not switch.close_window
+            assert api.get(base + "/browser").json()["state"] == "student_control"
+            assert not api.get(f"/api/applications/{app['application_id']}").json()["submissions"]
+            outcome = post(api, base + "/browser/record", {"binding": binding})
     else:
         assert ready["state"] == "ready", ready
         assert not forms.posts
@@ -735,6 +763,38 @@ def test_browser_fills_the_reviewed_value_when_two_options_share_a_label(root, w
         assert post(api, base + "/browser/recheck", {"binding": binding})["state"] == "manual_submit"
         assert switch.change is None
         assert site.posts == []
+
+
+def test_a_form_with_no_place_for_the_resume_is_filled_without_it(root, browser):
+    switch, _, _ = browser
+    api = client(root)
+    html = b"""<form action="/receipt" method="post"><label>Nickname <input name="nick" required></label>
+        <button type="submit">Submit application</button></form>"""
+    with mock_form(html) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scanned = post(api, base + "/scan", {"url": url})
+        attached = post(
+            api, base + "/resume-pdf", {"version_id": studio_resume(root, app["application_id"])}
+        )["attached"]
+        field = scanned["package"]["fields"][0]["id"]
+        edited = post(
+            api, base + "/edit", {"binding": scanned["hash"], "answers": {field: "Sam"}, "files": [attached]}
+        )
+        binding = post(api, base + "/confirm", {"binding": edited["hash"]})["hash"]
+        assert post(api, base + "/browser/start", {**MODEL, "binding": binding})["state"] == "manual_submit"
+        switch.student_click = True
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if api.get(base + "/browser").json().get("state") == "submitted":
+                break
+            time.sleep(0.1)
+        assert len(site.posts) == 1
+    (sent,) = api.get(f"/api/applications/{app['application_id']}").json()["submissions"]
+    # The record says what went: no résumé.
+    assert sent["method"] == "student" and not sent.get("resume")
+    assert not list((root / sent["path"]).glob("*.pdf"))
 
 
 @pytest.mark.parametrize("browser", ["chrome"], indirect=True)
@@ -1256,3 +1316,21 @@ def test_the_sent_application_may_differ_only_in_form(change, refused):
             hosted.check_submission(request, expected)
     else:
         hosted.check_submission(request, expected)
+
+
+def test_a_profile_still_held_by_a_closing_browser_is_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_browser.time, "sleep", lambda _seconds: None)
+    held = form_browser.Error("Failed to create a ProcessSingleton for your profile directory.")
+    answers = [held, held, "context"]
+
+    def launch_persistent_context(_profile, **_options):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    chromium = SimpleNamespace(launch_persistent_context=launch_persistent_context)
+    assert form_browser.open_profile(SimpleNamespace(chromium=chromium), tmp_path) == "context"
+    answers.append(form_browser.Error("Executable doesn't exist"))
+    with pytest.raises(form_browser.Error, match="Executable"):
+        form_browser.open_profile(SimpleNamespace(chromium=chromium), tmp_path)

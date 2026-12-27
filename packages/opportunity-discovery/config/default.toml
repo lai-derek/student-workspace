@@ -34,7 +34,7 @@ target_season = "summer-2027"
 "spr27" = "spring-2027"
 
 [change_detection]
-closed_after_consecutive_successes = 3   # conservative closure rule
+closed_after_consecutive_successes = 2   # conservative closure rule
 
 [export]
 schema_version = "1.0"

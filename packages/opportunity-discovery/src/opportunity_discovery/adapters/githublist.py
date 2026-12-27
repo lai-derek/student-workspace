@@ -51,8 +51,14 @@ _MARKS = {
 _ORNAMENT = re.compile("[\U0001f1e6-\U0001f1ff\U0001f300-\U0001faff\u2600-\u27bf\u2b50\ufe0f]+")
 
 
-def _plain(value: str | None) -> str | None:
-    return " ".join(_ORNAMENT.sub(" ", value or "").split()) or None
+def plain(value: str | None) -> str | None:
+    """A list's cell without its symbols or empty brackets ("🔥Tesla" is Tesla)."""
+    return " ".join(re.sub(r"\(\s*\)", " ", _ORNAMENT.sub(" ", value or "")).split()) or None
+
+
+def clean_name(value: str | None) -> str | None:
+    """A title or company as the app shows it: no list symbols, and "&amp;" as "&"."""
+    return plain(html.unescape(value or ""))
 
 
 def _marked(value: str | None) -> str | None:
@@ -338,10 +344,10 @@ class GithubListAdapter:
                     text_val = _cell(logical)
                     return text_val if text_val and text_val.startswith("http") else None
 
-                organization = _plain(cell("organization"))
+                organization = plain(cell("organization"))
                 if organization and organization != "↳":
                     last_organization = organization
-                title = _plain(cell("title"))
+                title = plain(cell("title"))
                 url = link("canonical_url")
                 if not title or not url:
                     continue

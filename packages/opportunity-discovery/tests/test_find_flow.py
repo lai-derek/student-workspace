@@ -1,6 +1,8 @@
 """The unified Find flow: request fields, facts, the AI review and its rules, and the result
 without AI. Synthetic pages and a fake reviewer only; nothing reaches a real service."""
 
+import queue
+import threading
 from datetime import date
 
 import pytest
@@ -173,6 +175,27 @@ def test_a_broad_place_is_searched_broadly_not_asked_about():
     assert lower["filters"]["location"] == "Los Angeles" and lower["question"] is None
 
 
+def test_the_result_is_shown_before_the_ai_reads_the_chosen_roles_skills(root):
+    """Reading skills takes the AI a minute or more, so nobody waits for it."""
+    asked, release = queue.Queue(), threading.Event()
+
+    class Slow(Reviewer):
+        def skills(self, postings):
+            asked.put([row["role_id"] for row in postings["roles"]])
+            release.wait(10)
+            raise RuntimeError("too slow")  # only the names are lost
+
+    empty = {"verdict": "", "matches": [], "also_consider": [], "assessments": []}
+    intern = ids(find(root, Reviewer([empty])), "Hardware Engineering Intern")
+    pick = {"result_id": intern, "why": "Analog circuits work.", "uses": []}
+    try:
+        run = find(root, Slow([{**empty, "verdict": "One fits.", "matches": [pick]}]))
+        assert run["status"] == "done"  # while the skills are still being read
+        assert asked.get(timeout=10) == [intern]
+    finally:
+        release.set()
+
+
 # ---------- 3.3 facts and the GTM regression ----------
 
 
@@ -237,9 +260,71 @@ def test_california_places_keep_their_metro(place, metro):
     assert finder.location_match(wanted, place) == "match"
 
 
+@pytest.mark.parametrize(
+    ("wanted", "place", "expected"),
+    [
+        ("California", "Costa Mesa, CA (OC-00)", "match"),
+        ("California", "San Francisco", "match"),
+        ("California", "Quincy, MA; Costa Mesa, CA", "match"),
+        ("California, USA", "Los Angeles", "match"),
+        ("California", "New York, NY", "mismatch"),
+        ("California", "Remote - Texas", "mismatch"),
+        ("California", "Remote Spain", "mismatch"),
+        ("California", "Remote, US", "match"),
+        ("California", "San Francisco, CA, New York City, NY, Remote", "match"),
+        ("SoCal", "Irvine, CA", "match"),
+        ("Southern California", "Palo Alto, CA", "mismatch"),
+        ("Texas", "Austin, TX", "match"),
+        ("Texas", "Tucson, AZ", "mismatch"),
+    ],
+)
+def test_a_whole_state_or_region_takes_in_its_cities(wanted, place, expected):
+    assert finder.location_match(wanted, place) == expected
+
+
+def test_equal_roles_are_not_ordered_by_name_and_one_employer_leaves_room():
+    names = [f"{letter}{number}" for letter in "abcdefghij" for number in range(4)]
+    rows = [{"id": f"opp_{name}", "employer": name[0]} for name in names]
+    ordered = finder.rank(rows)
+    assert [row["id"] for row in ordered] != sorted(row["id"] for row in rows)
+    assert ordered == finder.rank(list(reversed(rows)))
+    crowded = [{"id": str(n), "employer": "Big"} for n in range(20)] + [{"id": "x", "employer": "Small"}]
+    assert "x" in [row["id"] for row in finder.spread(crowded)[:7]]
+
+
+def test_a_wide_search_saves_only_the_best_roles(tmp_path, monkeypatch):
+    monkeypatch.setattr(finder, "KEPT_ROLES", 5)
+    root = make_workspace(tmp_path)
+    roles = [
+        {
+            "opportunity_id": f"opp_{number:03}",
+            "title": "Senior Hardware Lead" if number < 20 else "Hardware Intern",
+            "organization": f"Example {number}",
+            "location_text": "San Jose, CA",
+            "canonical_url": f"https://example.org/{number}",
+        }
+        for number in range(25)
+    ]
+    request = SearchRequest(
+        text="", filters=Filters(location="California", interests=["hardware"], engagement=["internship"])
+    )
+    run = finder.run_local(root, request, corpus=Corpus(roles=roles))
+    assert {row["title"] for row in run["results"]} == {"Hardware Intern"}
+    assert len(run["results"]) == 5 and run["excluded"]["lower in the order"] == 20
+
+
+def test_long_text_is_cut_at_a_sentence():
+    text = "Two strong fits. " + "word " * 100
+    assert find_review._sentences(text, 100) == "Two strong fits."
+    assert find_review._sentences("Short.", 100) == "Short."
+
+
 def test_a_city_in_another_metro_or_a_broad_region():
     assert finder.location_match("Los Angeles", "La Jolla, CA") == "mismatch"
     assert finder.location_match("Los Angeles", "Southern California") == "match"
+    # "Headquarters" doesn't say where, so it can't rule a role out.
+    assert finder.location_match("Los Angeles", "Headquarters") == "unknown"
+    assert finder.location_match("Los Angeles", "Multiple US Locations") == "unknown"
     assert finder.location_match("Austin, TX", "Austin, TX") == "match"
 
 
@@ -389,7 +474,7 @@ def test_the_validator_keeps_the_four_rules_and_nothing_more():
     assert [row["result_id"] for row in kept["matches"]] == [a, c, e]
     assert kept["matches"][0]["why"].startswith("Closed-loop motor control")
     # Long text is shortened, and experience that isn't the role's comes out of `uses`, not the pick.
-    assert len(kept["matches"][1]["why"]) == 200 and kept["matches"][1]["uses"] == []
+    assert len(kept["matches"][1]["why"]) <= 241 and kept["matches"][1]["uses"] == []
     assert kept["matches"][2]["uses"] == ["Bench Synth"]
     assert kept["verdict"] == "Two fits."
     text = " ".join(problems)

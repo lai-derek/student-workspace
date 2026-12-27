@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { request } from "../api";
 import { inlineWordingHref, resumePickerHref } from "../inlineLinks";
-import { Badge, Button, ErrorNote, Field, Section } from "../kit";
+import { Badge, Button, ErrorNote, Field, Section, versionLabel } from "../kit";
 import AppliedChanges, { type AppliedChange } from "./AppliedChanges";
 
 const PdfView = lazy(() => import("../PdfView"));
@@ -146,7 +146,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
           <Field label="Start from">
             <select value={starter} onChange={(event) => setStarter(event.target.value)}>
               <option value="">Let AI choose</option>
-              {view.starting_points.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              {view.starting_points.map((item) => <option key={item.id} value={item.id}>{versionLabel(item.label)}</option>)}
             </select>
           </Field>
           <Button disabled={!model || busy} onClick={() => void perform(async () => {
@@ -161,7 +161,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
       )}
       {proposal && (
         <>
-          <p className="small muted">Started from {view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? "a pinned résumé"}
+          <p className="small muted">Started from {versionLabel(view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? "a pinned résumé")}
             {" · "}{proposal.checks.pages} {proposal.checks.pages === 1 ? "page" : "pages"}
             {" · "}{proposal.checks.coverage.covered} of {proposal.checks.coverage.covered + proposal.checks.coverage.missing} posting terms</p>
           {highlights.length > 0 && (
@@ -172,7 +172,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
           )}
           {errors.length > 0 && (
             <section role="alert" aria-label="Blocking issues">
-              <p><Badge tone="error">Blocked</Badge> <strong>Fix before saving</strong></p>
+              <p><strong>This draft can’t be saved. Tailor again to get a new one.</strong></p>
               <ul>{errors.map((item, index) => <li key={index}>{item}</li>)}</ul>
             </section>
           )}

@@ -27,6 +27,7 @@ from .state import (
     WorkspaceStateError,
     atomic_json,
     atomic_text,
+    read_bytes,
     read_json,
     require_object,
     require_string,
@@ -113,7 +114,7 @@ def read_change(root: Path, change_id: str) -> dict[str, Any]:
     root, _metadata = require_workspace(root)
     path = _change_path(root, change_id)
     try:
-        change = require_object(json.loads(path.read_text(encoding="utf-8")), f"change record {change_id}")
+        change = require_object(json.loads(read_bytes(path).decode("utf-8")), f"change record {change_id}")
     except FileNotFoundError as exc:
         raise WorkspaceStateError(f"no such change: {change_id}") from exc
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, suppress
@@ -44,15 +45,30 @@ def profile_for(root: Path) -> Path:
     return path
 
 
+def open_profile(playwright: Playwright, profile: Path, **options: Any) -> BrowserContext:
+    """Open the browser on its profile, waiting while one that just closed lets go of it."""
+    deadline = time.monotonic() + 8
+    while True:
+        try:
+            return playwright.chromium.launch_persistent_context(profile, **options)
+        except Error as exc:
+            if "ProcessSingleton" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.4)
+
+
 def launch(playwright: Playwright, root: Path) -> tuple[BrowserContext, str]:
     profile = profile_for(root)
     profile.mkdir(parents=True, exist_ok=True)
     for channel in ("chrome", "msedge"):
         try:
-            context = playwright.chromium.launch_persistent_context(
+            context = open_profile(
+                playwright,
                 profile,
                 channel=channel,
                 headless=False,
+                # Playwright turns Chrome's sandbox off by default, and Chrome warns about it above the form.
+                chromium_sandbox=True,
                 service_workers="block",
                 accept_downloads=False,
                 viewport={"width": 1160, "height": 900},
@@ -482,7 +498,8 @@ def receipt_text(text: str) -> bool:
     except ValueError:
         return bool(
             re.search(
-                r"\b(?:thank you for applying|(?:your )?application (?:has been )?(?:submitted|received))\b",
+                r"\b(?:thank(?:s| you) for (?:applying|your application)|(?:received|got) your application"
+                r"|application (?:has been |was )?(?:successfully )?(?:submitted|received))\b",
                 text,
                 re.I,
             )

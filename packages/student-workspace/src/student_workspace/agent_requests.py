@@ -20,6 +20,7 @@ from .application_checks import REQUEST_ID, inspect_application_response
 from .state import (
     WorkspaceStateError,
     atomic_json,
+    read_bytes,
     require_workspace,
     secure_workspace_path,
     valid_url,
@@ -229,7 +230,7 @@ def read_request(root: Path, relative: str) -> dict[str, Any]:
     folder = request_folder(root, relative)
     path = secure_workspace_path(root, folder, folder / "request.json", "agent request file")
     try:
-        request = json.loads(path.read_text(encoding="utf-8"))
+        request = json.loads(read_bytes(path).decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise WorkspaceStateError(f"{relative}/request.json can't be read: {exc}") from exc
     if not isinstance(request, dict) or request.get("request_id") != folder.name:

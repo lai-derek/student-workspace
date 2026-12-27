@@ -6,6 +6,7 @@ import json
 import pytest
 
 from opportunity_discovery import finder, ideas, web_search
+from opportunity_discovery.adapters.githublist import clean_name
 from opportunity_discovery.finder import Filters, SearchRequest
 from tests.test_review import make_workspace
 
@@ -331,3 +332,17 @@ def test_the_corrected_names_reach_find_cards(root):
     (role,) = [result for result in found if result["kind"] == "role"]
     assert role["title"] == "Intern, Avionics"
     assert role["employer"] == "Synthetic Orbit" and "Los Angeles" not in {r["employer"] for r in found}
+
+
+def test_an_about_page_names_the_company_alone():
+    assert web_search.branded("About Acme Robotics")[1] == "Acme Robotics"
+
+
+def test_an_employer_spelled_as_its_web_address_gets_its_words_back():
+    assert web_search._employer("Synthetic-orbit-inc") == "Synthetic Orbit Inc"
+    assert web_search._employer("Hewlett-Packard") == "Hewlett-Packard"
+
+
+def test_a_title_loses_its_empty_brackets():
+    assert clean_name("Embedded Software Intern ()") == "Embedded Software Intern"
+    assert clean_name("Embedded Software Intern (Summer)") == "Embedded Software Intern (Summer)"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # Common tracking parameters that never determine a requisition.
@@ -50,6 +51,7 @@ class ATSPattern:
     req_id: str | None = None
 
 
+@lru_cache(maxsize=65536)  # every list compares every posting's links
 def normalize_url(url: str) -> str:
     """Normalize an application URL without destroying requisition semantics.
 
@@ -129,6 +131,19 @@ def detect_ats(url: str) -> ATSPattern | None:
     if m:
         return ATSPattern("workday", m.group("tenant"), board_or_site=m.group("site"))
     return None
+
+
+def posting_key(url: str) -> str | None:
+    """One key for the ways lists write a known job site's link: letter case, a language in the path,
+    the form instead of the posting, and an ID given twice.
+
+    None for any other site, where an address may depend on letter case.
+    """
+    if detect_ats(url) is None:
+        return None
+    key = re.sub(r"(myworkdayjobs\.com)/[a-z]{2}-[a-z]{2}/", r"\1/", url.lower())
+    key = re.sub(r"(ashbyhq\.com/[^/]+/[^/?]+)/application(?:\?embed=true)?$", r"\1", key)
+    return re.sub(r"(greenhouse\.io/.*/jobs/(\d+))\?gh_jid=\2$", r"\1", key)
 
 
 def humanize_slug(slug: str) -> str:

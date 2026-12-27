@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,7 +22,7 @@ from student_workspace.agent.failures import failure
 from student_workspace.state import WorkspaceStateError, parse_timestamp, read_json
 from student_workspace.tools import hidden_window, python_command
 
-from . import paused_run
+from . import paused_run, screening_worker
 from .auto_evaluation import after_collection, evaluations
 from .config import EngineConfig, collector_dir, load_workspace_config
 from .discovery import default_manifest_path, load_current_queue
@@ -61,13 +61,24 @@ def _fresh(root: Path) -> bool:
         return False
 
 
+# Why a site couldn't be read, for the student.
+UNREAD = {
+    "check-failed": "didn't answer",
+    "degraded": "didn't answer properly",
+    "rate-limited": "asked the app to try later",
+    "format-changed": "changed its page",
+    "coverage-warning": "listed far fewer roles than before",
+}
+
+
 def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
     sources = summary.detail.get("sources", {})
     failures = summary.detail.get("failures", {})
-    messages = {source: "Source could not be checked." for source in failures}
+    messages = {source: UNREAD["check-failed"] for source in failures if source not in sources}
     for source, result in sources.items():
         if isinstance(result, dict) and result.get("state") not in {"healthy", "valid-empty"}:
-            messages[source] = str(result.get("state") or "Source could not be checked.")[:300]
+            reason = UNREAD.get(str(result.get("state")), UNREAD["check-failed"])
+            messages[str(result.get("name") or source)] = reason
     return {
         "status": status,
         "checked": summary.sources_succeeded + summary.sources_failed,
@@ -76,7 +87,7 @@ def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
         "failures": messages,
         # A few unreadable sites among many are listed beside the count, not raised as a problem.
         "failure": failure("bad_source")
-        if summary.sources_failed and not summary.sources_succeeded
+        if status != "running" and summary.sources_failed and not summary.sources_succeeded
         else None,
     }
 
@@ -102,6 +113,12 @@ def _publish_paused(root: Path) -> None:
         raise WorkspaceStateError("; ".join(errors))
     with RunLock(cfg.paths.data_dir / "run.lock"), closing(ensure_ready(cfg)) as conn:
         export_all(conn, cfg, None, checkpoint=False)
+
+
+def _prepare_lists(root: Path) -> None:
+    """Screen what the check changed now, so the next list the student opens doesn't wait for it."""
+    with suppress(WorkspaceStateError):
+        screening_worker.run("explore", root, manifest_path=str(default_manifest_path(root)), limit=1)
 
 
 def recover(root: Path) -> None:
@@ -193,10 +210,12 @@ def _collect(job: CollectionJob, force: bool, root: Path, auto_evaluate: bool) -
                     _publish_paused(root)
                 except Exception:
                     log.exception("Could not publish the paused collection")
+                _prepare_lists(root)
                 job.result = _paused_progress(root) or {**job.result, "status": "paused", "failure": None}
             elif code == 3:
                 job.result = _failed("Collection is already running outside the app.")
             elif code in {0, 1, 2} and "result" in final:
+                _prepare_lists(root)
                 evaluate = auto_evaluate and not code and final["collected"]
                 job.result = final["result"]
                 if evaluate:

@@ -10,6 +10,7 @@ import pytest
 from opportunity_discovery.models import RunSummary
 from opportunity_discovery.pipeline import Pipeline, expected_opportunities_from_sources
 from opportunity_discovery.registry import sync_sources_to_db
+from opportunity_discovery.urlnorm import posting_key
 from tests.helpers import MockFetcher, load_fixture, make_db, source
 
 
@@ -138,6 +139,43 @@ def test_continuation_organization_repairs_on_successful_reobservation(engine_co
         (original,),
     ).fetchone()["changed_fields_json"]
     assert json.loads(detail)["organization"] == {"old": "↳", "new": "Acme Circuits"}
+
+    # A role collected with a list's symbols or run-together places is corrected, and isn't reported
+    # as changed.
+    conn.execute(
+        "UPDATE opportunities SET title='Hardware Intern 🎓', organization='🔥Acme &amp; Circuits',"
+        " location_text='SFPalo Alto, CAIrvine, CA' WHERE opportunity_id=?",
+        (original,),
+    )
+    sync_sources_to_db(conn, [spec])
+    corrected = conn.execute(
+        "SELECT title, organization, location_text FROM opportunities WHERE opportunity_id=?", (original,)
+    ).fetchone()
+    assert tuple(corrected) == ("Hardware Intern", "Acme & Circuits", "SF; Palo Alto, CA; Irvine, CA")
+
+    # A company named by its web address is spelled as another listing writes it.
+    others = "UPDATE opportunities SET organization=? WHERE opportunity_id != ?"
+    conn.execute(others, ("Acme Circuits", original))
+    conn.execute("UPDATE opportunities SET organization='Acmecircuits' WHERE opportunity_id=?", (original,))
+    sync_sources_to_db(conn, [spec])
+    assert {row[0] for row in conn.execute("SELECT organization FROM opportunities")} == {"Acme Circuits"}
+
+    # So is an old copy of a role on a board of the source list, by its link.
+    board = source(
+        source_id="gh-gammainternships",
+        adapter="greenhouse",
+        organization="Gamma Labs",
+        endpoint_config={"board": "gammainternships"},
+    )
+    conn.execute(
+        "UPDATE opportunities SET organization='Gammainternships',"
+        " canonical_url='https://job-boards.greenhouse.io/gammainternships/jobs/1' WHERE opportunity_id=?",
+        (original,),
+    )
+    sync_sources_to_db(conn, [spec, board])
+    renamed = conn.execute("SELECT organization FROM opportunities WHERE opportunity_id=?", (original,))
+    assert renamed.fetchone()[0] == "Gamma Labs"
+    assert summary.opportunities_changed == 1
     conn.close()
 
 
@@ -750,3 +788,81 @@ def test_stale_engagement_is_reset_when_current_classifier_finds_none(tmp_path, 
     # A reclassification is not a source change.
     assert conn.execute("SELECT COUNT(*) FROM changes WHERE change_type != 'new'").fetchone()[0] == 0
     conn.close()
+
+
+def test_one_posting_written_two_ways_is_one_role(engine_config, tmp_path):
+    conn = make_db(tmp_path)
+    fetcher = MockFetcher()
+    base = "https://job-boards.greenhouse.io/Orbital/jobs/6275141004"
+    links = {"first": base.lower(), "second": base + "?gh_jid=6275141004", "third": base[:-1] + "5"}
+    specs = []
+    for name, link in links.items():
+        url = f"https://feeds.example.org/{name}.json"
+        fetcher.add(url, 200, json.dumps([{"title": "Orbit Intern", "url": link, "company": "Orbital"}]))
+        specs.append(
+            source(
+                source_id=name,
+                adapter="jsonfeed",
+                official_source=False,
+                organization="List",
+                endpoint_config={
+                    "url": url,
+                    "fields": {"title": "title", "canonical_url": "url", "organization": "company"},
+                },
+            )
+        )
+    sync_sources_to_db(conn, specs)
+    pipeline, _ = make_pipeline(engine_config, conn)
+    for spec in specs:
+        pipeline.process_source(spec, fetcher)
+    stored = {row[0] for row in conn.execute("SELECT canonical_url FROM opportunities")}
+    assert stored == {links["first"], links["third"]}
+
+    # Stored as two before the app could tell: the next check merges them, and still finishes.
+    conn.execute(
+        "UPDATE opportunities SET canonical_url=? WHERE canonical_url=?", (links["second"], links["third"])
+    )
+    conn.commit()
+    ids = {row[0] for row in conn.execute("SELECT opportunity_id FROM opportunities")}
+    pipeline, _ = make_pipeline(engine_config, conn)
+    pipeline.process_source(specs[0], fetcher)
+    assert conn.execute("SELECT COUNT(*) FROM opportunities").fetchone()[0] == 1
+    pipeline.detect_closures(set(links), {identifier: set(links) for identifier in ids})
+    conn.close()
+
+
+def test_a_job_sites_initials_are_spelled_out(engine_config, tmp_path):
+    conn = make_db(tmp_path)
+    fetcher = MockFetcher()
+    site = "https://gh.wd1.myworkdayjobs.com/gh/job/x"
+    roles = [("A Intern", "Gh"), ("B Intern", "Guided Health"), ("C Intern", "Other Labs")]
+    feed = [
+        {"title": title, "url": f"{site}/{title[0]}_R-10{number}", "company": company}
+        for number, (title, company) in enumerate(roles)
+    ]
+    fetcher.add("https://feeds.example.org/roles.json", 200, json.dumps(feed))
+    spec = source(
+        source_id="roles",
+        adapter="jsonfeed",
+        official_source=False,
+        organization="List",
+        endpoint_config={
+            "url": "https://feeds.example.org/roles.json",
+            "fields": {"title": "title", "canonical_url": "url", "organization": "company"},
+        },
+    )
+    sync_sources_to_db(conn, [spec])
+    pipeline, _ = make_pipeline(engine_config, conn)
+    pipeline.process_source(spec, fetcher)
+    sync_sources_to_db(conn, [spec])
+    names = {row[0]: row[1] for row in conn.execute("SELECT title, organization FROM opportunities")}
+    assert names == {"A Intern": "Guided Health", "B Intern": "Guided Health", "C Intern": "Other Labs"}
+    conn.close()
+
+
+def test_the_same_postings_links_share_a_key():
+    workday = "https://acme.wd1.myworkdayjobs.com"
+    assert posting_key(f"{workday}/en-US/Careers/job/x_R1") == posting_key(f"{workday}/careers/job/x_R1")
+    ashby = "https://jobs.ashbyhq.com/acme/36d75e36"
+    assert posting_key(f"{ashby}/application?embed=true") == posting_key(ashby)
+    assert posting_key("https://careers.example.org/jobs?gh_jid=8465430") is None

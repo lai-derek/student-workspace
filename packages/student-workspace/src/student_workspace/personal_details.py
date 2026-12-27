@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import stat
 from dataclasses import dataclass
 from datetime import date
@@ -16,7 +17,14 @@ from typing import Any
 from pypdf import PdfReader
 
 from . import sensitive_patterns
-from .state import WorkspaceStateError, atomic_bytes, require_workspace, state_path, workspace_lock
+from .state import (
+    WorkspaceStateError,
+    atomic_bytes,
+    read_bytes,
+    require_workspace,
+    state_path,
+    workspace_lock,
+)
 from .windows_protection import dpapi
 
 MAX_TRANSCRIPT_BYTES = 8_000_000
@@ -43,7 +51,7 @@ SPONSORED_NOW = "Sponsorship needed now"
 
 
 FIELDS = {
-    "home_address": Field("Home address", "multiline"),
+    "home_address": Field("Home address", "multiline", hint="Street, city, state and ZIP code."),
     "phone": Field("Phone"),
     "email": Field("Personal email", "email"),
     "date_of_birth": Field("Date of birth", "date"),
@@ -92,7 +100,7 @@ def load(root: Path) -> Details:
     root, _ = require_workspace(root)
     path = _path(root)
     try:
-        encrypted = path.read_bytes()
+        encrypted = read_bytes(path)
     except FileNotFoundError:
         return Details(None, {})
     except OSError:
@@ -192,6 +200,21 @@ def _value(field: str, incoming: Any) -> str:
         except InvalidOperation:
             raise WorkspaceStateError("Enter a nonnegative numerical GPA.") from None
     return value
+
+
+def save_from_resume(root: Path, contact: list[dict[str, Any]]) -> list[str]:
+    """Save a résumé's email and phone for application forms, unless Profile already has them."""
+    saved = []
+    for field, pattern in (("email", r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}"), ("phone", r"\+?[\d()\s.\-]{7,20}")):
+        value = next(
+            (text for item in contact if re.fullmatch(pattern, text := str(item.get("text") or "").strip())),
+            None,
+        )
+        current = load(root)
+        if value and not current.unreadable and field not in current.values:
+            save(root, field, {"revision": current.revision, "value": value, "may_include": True})
+            saved.append(field)
+    return saved
 
 
 def save(root: Path, field: str, update: dict[str, Any]) -> Details:

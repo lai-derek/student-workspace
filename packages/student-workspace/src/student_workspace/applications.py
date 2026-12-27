@@ -21,7 +21,7 @@ import shutil
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from .state import (
     atomic_json,
     atomic_text,
     parse_timestamp,
+    read_bytes,
     require_workspace,
     secure_workspace_path,
     utc_now,
@@ -81,20 +82,6 @@ _GENERIC_URL_SEGMENTS = frozenset(
 
 class ApplicationError(WorkspaceStateError):
     """A request about an application that can't be carried out; the message says why."""
-
-
-class FolderTaken(ApplicationError):
-    """The suggested folder exists: use it, or take the numbered alternative."""
-
-    def __init__(self, folder: str, *, usable: bool, alternative: str) -> None:
-        super().__init__(
-            f"{folder} already exists"
-            + ("" if usable else " and is another application")
-            + f"; use {'it or ' if usable else ''}{alternative}"
-        )
-        self.folder = folder
-        self.usable = usable
-        self.alternative = alternative
 
 
 # ---------- validation ----------
@@ -274,9 +261,16 @@ def read_record(root: Path, folder: Path) -> dict[str, Any]:
 
 
 def _read_record(root: Path, folder: Path, application_id: str | None = None) -> dict[str, Any] | None:
+    if application_id is not None:
+        # Most folders hold another application: a glance at the text rules them out before the full checks,
+        # unless it has escaped plain letters, which could spell the ID.
+        with suppress(OSError):
+            text = read_bytes(folder / RECORD)
+            if application_id.encode() not in text and rb"\u00" not in text:
+                return None
     path = secure_workspace_path(root, root / FOLDER, folder / RECORD, "application record")
     try:
-        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        document = json.loads(read_bytes(path).decode("utf-8-sig"))
         if application_id is not None and (
             not isinstance(document, dict) or document.get("application_id") != application_id
         ):
@@ -400,7 +394,7 @@ def list_applications(root: Path) -> dict[str, Any]:
 def _mentioned(folder: Path) -> str | None:
     """The opportunity a damaged record names, so its board item can point to the problem."""
     try:
-        match = _OPPORTUNITY_IN_TEXT.search((folder / RECORD).read_text(encoding="utf-8", errors="replace"))
+        match = _OPPORTUNITY_IN_TEXT.search(read_bytes(folder / RECORD).decode("utf-8", errors="replace"))
     except OSError:
         return None
     return match[1] if match else None
@@ -564,8 +558,8 @@ def start_application(
     """Create the folder, the record and the posting copy. A resume is never created.
 
     For an opportunity, its title, link, posting and deadline come from the tool
-    that owns it. If the suggested folder exists, `FolderTaken` says so and the
-    caller passes `folder` to use it or another name.
+    that owns it. The folder is named for the title, with a number when that name is taken.
+    `folder` names it instead, also one the student already has files in.
     """
     t0 = time.monotonic()
     root, _metadata = require_workspace(root)
@@ -601,11 +595,11 @@ def start_application(
             _refuse_second_open(root, opportunity_id)
         path = application_folder(root, folder or suggested)
         relative = path.relative_to(root).as_posix()
-        if path.exists() and not path.is_dir():
-            raise FolderTaken(relative, usable=False, alternative=_numbered(root, relative))
-        if (path / RECORD).exists() or (path.exists() and folder is None):
-            usable = not (path / RECORD).exists()
-            raise FolderTaken(relative, usable=usable, alternative=_numbered(root, relative))
+        # An empty folder is one an interrupted start left behind.
+        if folder is None and path.exists() and not (path.is_dir() and not any(path.iterdir())):
+            path = application_folder(root, _numbered(root, relative))
+        elif (path / RECORD).exists() or (path.exists() and not path.is_dir()):
+            raise ApplicationError(f"{relative} is already in use")
         path.mkdir(parents=True, exist_ok=True)
         saved = _save(root, path, record)
     diagnostics.record(

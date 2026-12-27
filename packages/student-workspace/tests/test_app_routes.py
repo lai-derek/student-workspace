@@ -86,18 +86,6 @@ def test_i_already_applied_sets_the_status_and_its_date(root: Path) -> None:
     assert made["status"] == "submitted" and made["history"][0]["on"] == "2026-11-30"
 
 
-def test_a_taken_folder_is_a_choice_not_an_error_message(root: Path) -> None:
-    (root / "applications/example-lab").mkdir()
-    session = client(root)
-    refused = post(session, "/api/applications", {"title": "Example Lab"}, 409)
-    assert refused["folder_taken"] == {
-        "folder": "applications/example-lab",
-        "usable": True,
-        "alternative": "applications/example-lab-2",
-    }
-    post(session, "/api/applications", {"title": "Example Lab", "folder": "applications/example-lab"})
-
-
 def test_resume_link_and_posting_based_checks(root: Path) -> None:
     session = client(root)
     identifier = post(session, "/api/applications", {"title": "Example"})["application_id"]

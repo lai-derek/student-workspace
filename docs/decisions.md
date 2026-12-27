@@ -7,6 +7,33 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-26: The AI says what a form's page is; the code checks it
+
+**Problem.** The scout (2026-12-16) recognised Apply, Next, Submit and an application's own fields by
+their usual words, and asked a model only when no word matched. Each site that worded things its own
+way needed another rule: a résumé upload that only compares it with the job, a newsletter beside the
+form, a closed job that shows other openings.
+
+**Options.** (1) Keep adding rules. (2) Ask the model about every page and check its answer in code.
+(3) Let the model drive the browser freely.
+
+**Choice.** (2). With AI connected, one call per page returns what the page is, which fields aren't
+the application's, and which control opens, continues or submits it. If that leads nowhere, the page
+gets a few seconds to finish loading and the model a second look, with a picture. The code accepts
+only what is on the page, never drops a field of the application's own form, and never presses what
+the model or its name calls a submit. The network boundary and the comparison with the confirmed
+package are unchanged, so a wrong answer can cost a scan, not send anything. The word rules stay for
+use without AI.
+
+**Consequence.** Two to three seconds and one model call per page of a form. The calls carry the
+names of fields as well as controls; after the résumé or a placeholder is in, still no page text or
+picture. The application browser knows the submit button by the name the scan read, so the student's
+click on "Hand it in" counts.
+
+**How we'll know.** Forms on sites the app has never seen are read without a change to the code.
+
+---
+
 ## 2026-12-25: On Ashby, saving a confirmed answer comes before Submit
 
 **Problem.** Ashby's page saves each answer and file to its server as it is given, and its Submit

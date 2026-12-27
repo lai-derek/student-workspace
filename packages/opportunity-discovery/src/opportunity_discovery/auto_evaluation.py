@@ -41,6 +41,15 @@ _PROFILE_FIELDS = (
     "year_in_program",
 )
 
+# What each location choice means, in words: the AI can't know what a code stands for.
+_PLACES = {
+    "prefer-local": "Prefers places_chosen and is open to others.",
+    "local-only": "Only places_chosen.",
+    "local-jobs-funded-programs": (
+        "Jobs and internships only in places_chosen. Short programs elsewhere if travel is paid."
+    ),
+}
+
 
 class Evaluator(Protocol):
     def available(self) -> bool: ...
@@ -64,8 +73,8 @@ def fingerprint(candidate: dict[str, Any], profile: dict[str, Any]) -> str:
         for field, value in profile.items()
         if field not in {"custom", "source_refs", "schema_version", "stale_after_days", "employer_cap"}
     }
-    # Invalidate reasons produced before the provider boundary filtered private declarations.
-    return _hash(["2", SCREENING_VERSION, candidate_fingerprint(candidate), relevant])
+    # The number goes up when the AI is told something new, so reasons given without it are replaced.
+    return _hash(["3", SCREENING_VERSION, candidate_fingerprint(candidate), relevant])
 
 
 def _evidence(candidate: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
@@ -74,7 +83,12 @@ def _evidence(candidate: dict[str, Any], profile: dict[str, Any]) -> dict[str, A
         for field in _POSTING_FIELDS
         if isinstance(value := candidate.get(field), str) and value.strip()
     }
-    return {"public_posting": fields, "screening_preferences": _profile_facts(profile)}
+    preferences = _profile_facts(profile)
+    # Without the places, the AI could only call a role abroad "unclear".
+    if places := [region["label"] for region in profile.get("location_regions") or []]:
+        preferences["places_chosen"] = places
+        preferences["location_policy"] = _PLACES[profile["location_policy"]]
+    return {"public_posting": fields, "screening_preferences": preferences}
 
 
 def _path(root: Path) -> Path:

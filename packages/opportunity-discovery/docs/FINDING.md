@@ -223,8 +223,8 @@ roles it found, each as a count with its denominator, such as "Python · 4 of 6 
 however many searches found it. While an earlier result is open, the counts cover that
 result's roles.
 
-With AI connected, the AI reads which skills each new posting's requirements name, in the
-same Find. The app keeps a skill only when the words the AI quotes are in that posting's
+With AI connected, the AI reads which skills the postings of up to eight chosen roles name, in
+the same Find, after the result is shown. The app keeps a skill only when the words the AI quotes are in that posting's
 requirements and not negated, takes required or preferred from the posting's own line, and
 merges names ("cpp" is C++; two spellings of one skill count as one). A posting is read once
 while its text is unchanged. Roles the AI hasn't read use a fixed list of about 15 skills.

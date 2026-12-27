@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "../api";
-import { useFolderChoice } from "../pages/Applications";
+import { useStart } from "../pages/Applications";
 import { finder, type Result, type RoleLinks } from "./client";
 
 /**
@@ -17,7 +17,7 @@ export function useStartFromResults(runId: string | null, ready: boolean) {
   const [failed, setFailed] = useState<string | null>(null);
   const [tried, setTried] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
-  const folder = useFolderChoice((application) => navigate(`/applications/${application.application_id}`));
+  const folder = useStart((application) => navigate(`/applications/${application.application_id}`));
 
   useEffect(() => {
     if (!runId || !ready) return;
@@ -48,7 +48,7 @@ export function useStartFromResults(runId: string | null, ready: boolean) {
         }
         if (!boardId) throw new Error("The role was saved, but it has no board entry to start an application from.");
         const id = boardId;
-        await folder.start((location) => api.startApplication({ opportunity_id: id, folder: location }));
+        await folder.start(() => api.startApplication({ opportunity_id: id }));
       } catch (e) {
         setFailed((e as Error).message);
       } finally {
@@ -67,7 +67,6 @@ export function useStartFromResults(runId: string | null, ready: boolean) {
     tried,
     error,
     start,
-    dialog: folder.dialog,
     clear: () => {
       setFailed(null);
       folder.setError(null);

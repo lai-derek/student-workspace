@@ -17,20 +17,19 @@ export default function SettingsPage() {
       <ErrorNote error={error ?? ai.error} />
       <ConnectCard {...ai} />
       <WebSearchSettings />
-      <WorkspaceSettings />
-      <Card title="Appearance">
-        <fieldset className="row plain-fieldset">
-          <legend className="sr-only">Theme</legend>
-          {(["system", "light", "dark"] as const).map((theme) => (
-            <label key={theme} className="check">
-              <input type="radio" name="theme" checked={prefs.theme === theme} onChange={() => choose(theme)} />
-              {theme === "system" ? "Same as Windows" : theme === "light" ? "Light" : "Dark"}
-            </label>
-          ))}
-        </fieldset>
-      </Card>
-      <RecentAiWork />
-      <WorkspaceCheck />
+      <WorkspaceSettings advanced={<><RecentAiWork /><WorkspaceCheck /></>}>
+        <Card title="Appearance">
+          <fieldset className="row plain-fieldset">
+            <legend className="sr-only">Theme</legend>
+            {(["system", "light", "dark"] as const).map((theme) => (
+              <label key={theme} className="check">
+                <input type="radio" name="theme" checked={prefs.theme === theme} onChange={() => choose(theme)} />
+                {theme === "system" ? "Same as Windows" : theme === "light" ? "Light" : "Dark"}
+              </label>
+            ))}
+          </fieldset>
+        </Card>
+      </WorkspaceSettings>
     </div>
   );
 }
@@ -49,8 +48,8 @@ function WorkspaceCheck() {
   useEffect(() => { if (open) load(); }, [open, load]);
   const problems = status ? [...status.findings, ...status.tools.filter((tool) => tool.status !== "ok").flatMap((tool) => tool.detail)] : [];
   return (
-    <details className="card section" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="disclosure-summary">Workspace folder and check</summary>
+    <details className="settings-fold" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Workspace folder and check</summary>
       <div className="section-body">
         <ErrorNote error={error} />
         {status && <p className="small muted">Version {status.version} · {status.root}</p>}

@@ -98,6 +98,14 @@ it("names companies worth emailing apart from openings, and adds one to Outreach
   expect(screen.getByText(/skimmed 300 roles and read 30 in full, guided by your recent choices/)).toBeTruthy();
 });
 
+it("puts companies first when the search was for companies", async () => {
+  await open({ "/finder/runs": () => run({ filters: { ...filters, kinds: ["company"] } }) });
+  const list = await screen.findByRole("list", { name: "Companies worth emailing" });
+  expect(list.closest("details")).toBeNull();
+  const roles = screen.getByRole("list", { name: "Matches" });
+  expect(list.compareDocumentPosition(roles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("sends a follow-up, shows the reply and keeps the earlier result one click away", async () => {
   let current = run();
   await open({
@@ -151,7 +159,7 @@ it("saves a search, turns on its weekly run with its own limit, and shows only n
   await waitFor(() => expect((screen.getByRole("checkbox", { name: "Run weekly" }) as HTMLInputElement).checked).toBe(true));
   expect(calls.find((call) => call.url.endsWith("/saved-searches/saved_0123456789abcdef"))?.body).toEqual({ weekly: true });
   fireEvent.click(screen.getByRole("button", { name: "1 new role" }));
-  expect(await screen.findByText(/Weekly run of “hardware near LA” on 2026-12-29: 1 new role/)).toBeTruthy();
+  expect(await screen.findByText(/Weekly run of “hardware near LA” on Dec 29, 2026: 1 new role/)).toBeTruthy();
   const matches = screen.getByRole("list", { name: "Matches" });
   expect(within(matches).queryByText("Hardware Test Intern")).toBeNull();
   expect(within(matches).getByText("Analog Bench Intern")).toBeTruthy();
@@ -165,7 +173,7 @@ it("offers only Remove for a saved search that can't be read, and says when a we
       search({ id: "saved_0000000000000000", name: "A saved search that can't be read", damaged: true }),
     ],
   });
-  expect(await screen.findByText(/Last run 2026-12-29 \(it failed\)/)).toBeTruthy();
+  expect(await screen.findByText(/Last run Dec 29, 2026 \(it failed\)/)).toBeTruthy();
   const damaged = screen.getByText("A saved search that can't be read").closest("li")!;
   expect(within(damaged).queryByRole("checkbox")).toBeNull();
   expect(within(damaged).getByRole("button", { name: "Remove" })).toBeTruthy();
@@ -210,7 +218,6 @@ it("counts skills across recent searches, with the roles behind each count", asy
   });
   fireEvent.click(await screen.findByRole("button", { name: "Recent searches" }));
   const count = await screen.findByRole("button", { name: "Bench measurement · 2 of 4 roles" });
-  expect(screen.getByText(/The AI read the skills of 3; the rest use a fixed list/)).toBeTruthy();
   fireEvent.click(count);
   expect(await screen.findByText(/Older Bench Intern/)).toBeTruthy();
   expect(screen.getByText(/which isn't the same as not having it/)).toBeTruthy();
@@ -273,35 +280,30 @@ it("shows each earlier result with its own count and list, a legacy one without 
     "/finder/runs/find_0123456789abcdef/skills?round=1": skills(2),
   });
   expect(await screen.findByText("Latest pick.")).toBeTruthy();
-  expect(await screen.findByText(/4 of 4 roles state their requirements/)).toBeTruthy();
-  const progress = () => document.querySelector(".finder-progress p")!.textContent!;
+  expect(await screen.findByText(/Counted in the 4 roles from/)).toBeTruthy();
   const allSummary = () => document.querySelector(".finder-all summary")!.textContent!;
   const listed = () => [...document.querySelectorAll(".finder-all .finder-results > li strong")].map((node) => node.textContent);
-  expect(progress()).toMatch(/4 found\./);
   expect(allSummary()).toBe("All 4 results");
 
   const earlier = screen.getByRole("group", { name: "Earlier results" });
   fireEvent.click(within(earlier).getByRole("button", { name: "“more like the first”" }));
   expect(await screen.findByText("Original pick.")).toBeTruthy();
-  expect(progress()).toMatch(/2 found for this earlier result\./);
   expect(allSummary()).toBe("All 2 results of this earlier result");
   expect(listed()).toEqual(["Analog Bench Intern", "Hardware Test Intern"]);
   // Its skills are counted in its own roles, not the latest result's.
-  expect(await screen.findByText(/2 of 2 roles state their requirements/)).toBeTruthy();
+  expect(await screen.findByText(/Counted in the 2 roles from/)).toBeTruthy();
 
   fireEvent.click(within(earlier).getByRole("button", { name: "“smaller companies”" }));
   expect(await screen.findByText("Re-review pick.")).toBeTruthy();
-  expect(progress()).toMatch(/3 found for this earlier result\./);
+  expect(allSummary()).toBe("All 3 results of this earlier result");
   expect(listed()).toEqual(["Hardware Test Intern", "Analog Bench Intern", "Synthetic Small Labs"]);
 
   // A round kept before its list was: its shortlist shows, its total doesn't, and the list says what it covers.
   fireEvent.click(within(earlier).getByRole("button", { name: "Your request" }));
   expect(await screen.findByText("Legacy pick.")).toBeTruthy();
-  expect(progress()).not.toMatch(/found/);
   expect(allSummary()).toBe("All 4 results found so far, including later searches");
 
   fireEvent.click(within(earlier).getByRole("button", { name: "Back to the latest" }));
   expect(await screen.findByText("Latest pick.")).toBeTruthy();
-  expect(progress()).toMatch(/4 found\./);
   expect(allSummary()).toBe("All 4 results");
 });
