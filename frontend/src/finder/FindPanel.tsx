@@ -527,7 +527,7 @@ function FindResult({ run, review, earlier, onCompanyAdded }: { run: Run; review
         </>
       ) : matches.length === 0 ? (
         <p className="small muted">
-          {review.mode === "ai" ? "The AI didn't recommend any of these." : "Nothing found agrees with every part of your description."} All
+          {review.mode === "ai" ? "No role fits well enough to recommend." : "Nothing found agrees with every part of your description."} All
           results are below.
         </p>
       ) : (
@@ -553,7 +553,8 @@ function FindResult({ run, review, earlier, onCompanyAdded }: { run: Run; review
         </>
       )}
       {companies.length > 0 && !forCompanies && (
-        <details className="finder-fold">
+        // The verdict often names one of these when no role fits, so they're open then.
+        <details className="finder-fold" open={matches.length === 0}>
           <summary>Companies worth emailing ({companies.length})</summary>
           {companyList}
         </details>
@@ -674,15 +675,15 @@ function ResultCard({ result, match, also, starter, runId }: {
         <strong>{title}</strong>
         <span className="small muted">
           {" "}
-          {result.title ? `${result.employer} · ` : ""}
           {[
+            result.title ? result.employer : null,
             location === "unknown" ? null : location,
             facts && role && facts.role_type !== "unknown" ? roleTypeLabels[facts.role_type] : null,
             facts?.pay && shortPay(facts.pay),
             // Nearly every role is on a hiring board; Details names it. A doubtful opening is said here.
             result.opening === "verified-opening" || result.opening === "listed" ? null : openingLabels[result.opening],
           ].filter(Boolean).join(" · ")}
-          {posted && <> · <span className={posted.old ? "finder-old" : undefined}>{posted.text}</span></>}
+          {posted && <>{" · "}<span className={posted.old ? "finder-old" : undefined}>{posted.text}</span></>}
         </span>
       </p>
       {/* The app's own facts sit beside the AI's sentence, so a mismatch shows. */}

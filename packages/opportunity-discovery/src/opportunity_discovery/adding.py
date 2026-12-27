@@ -25,12 +25,14 @@ from pathlib import Path
 from typing import Any
 
 from student_workspace.state import (
+    LINK_NEEDED,
     STATE_DIR,
     WorkspaceStateError,
     atomic_json,
     require_object,
     require_workspace,
     secure_workspace_path,
+    typed_url,
     utc_now,
     valid_url,
     workspace_lock,
@@ -72,9 +74,10 @@ def _board_path(root: Path) -> Path:
 def _link(value: Any) -> str | None:
     if value in (None, ""):
         return None
-    if not isinstance(value, str) or len(value) > 2000 or not valid_url(value.strip()):
-        raise WorkspaceStateError("the link must start with http:// or https://")
-    return value.strip()
+    link = typed_url(value) if isinstance(value, str) else ""
+    if len(link) > 2000 or not valid_url(link):
+        raise WorkspaceStateError(LINK_NEEDED)
+    return link
 
 
 def _urls(record: dict[str, Any]) -> set[str]:

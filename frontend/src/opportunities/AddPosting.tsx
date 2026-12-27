@@ -1,5 +1,5 @@
 // Adding a posting by link, text or image. Text and images are saved before anything else is asked.
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type ClipboardEvent, type FormEvent } from "react";
 import { Button, Card, ErrorNote, Field, words } from "../kit";
 import { request } from "../api";
 import { discovery, type AddResult, type Draft, type Options } from "./client";
@@ -65,6 +65,15 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
     }
   }
 
+  /** The posting itself pasted where its link goes: put it in the text box instead. */
+  function pasted(event: ClipboardEvent) {
+    const given = event.clipboardData.getData("text").trim();
+    if (mode !== "link" || !/\s/.test(given)) return;
+    event.preventDefault();
+    setText(given);
+    setMode("text");
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -120,7 +129,7 @@ export default function AddPosting({ options, onAdded }: { options: Options | nu
             ))}
           </div>
           <Field label={mode === "link" ? "Link" : "Link (optional)"}>
-            <input type="text" value={link} autoFocus onChange={(e) => setLink(e.target.value)} placeholder="https://" required={mode === "link"} />
+            <input type="text" value={link} autoFocus onChange={(e) => setLink(e.target.value)} onPaste={pasted} placeholder="https://" required={mode === "link"} />
           </Field>
           {mode === "link" && (
             <Field label="Name (optional)" hint="Leave empty to use the name on the page.">

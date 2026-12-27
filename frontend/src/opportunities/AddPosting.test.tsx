@@ -49,6 +49,15 @@ it("fills the details from the pasted posting, ready to add", async () => {
   });
 });
 
+it("moves a posting pasted where its link goes to the text box", () => {
+  serve(() => Response.json({}));
+  render(<AddPosting options={options} onAdded={vi.fn()} />);
+  fireEvent.paste(screen.getByLabelText("Link"), { clipboardData: { getData: () => "https://example.com/jobs/1" } });
+  expect(screen.queryByLabelText("Posting text")).toBeNull();
+  fireEvent.paste(screen.getByLabelText("Link"), { clipboardData: { getData: () => "Hardware Intern\nSynthetic Robotics" } });
+  expect(screen.getByLabelText("Posting text")).toHaveProperty("value", "Hardware Intern\nSynthetic Robotics");
+});
+
 it("leaves the details to the student when AI can't read it", async () => {
   serve(() => Response.json({ detail: "Connect an AI provider first." }, { status: 409 }));
   await paste();
