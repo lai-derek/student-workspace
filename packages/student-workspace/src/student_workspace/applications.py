@@ -30,6 +30,7 @@ from urllib.parse import unquote, urlsplit
 from . import diagnostics
 from .context import opportunity_facts
 from .state import (
+    LINK_NEEDED,
     WorkspaceStateError,
     atomic_json,
     atomic_text,
@@ -37,6 +38,7 @@ from .state import (
     read_bytes,
     require_workspace,
     secure_workspace_path,
+    typed_url,
     utc_now,
     valid_url,
     workspace_lock,
@@ -105,9 +107,9 @@ _OLD_GREENHOUSE = re.compile(r"^https?://boards\.greenhouse\.io/(?=[\w-]+/jobs/\
 def _link(value: Any) -> str | None:
     if value in (None, ""):
         return None
-    value = _text(value, "link", limit=2000)
+    value = typed_url(_text(value, "link", limit=2000))
     if not valid_url(value):
-        raise ApplicationError("link must start with http:// or https://")
+        raise ApplicationError(LINK_NEEDED)
     # Greenhouse moved its postings here and redirects the old address, which the form reader and
     # sender (they follow no redirects) can't open.
     return _OLD_GREENHOUSE.sub("https://job-boards.greenhouse.io/", value)

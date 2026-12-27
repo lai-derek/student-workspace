@@ -1276,7 +1276,7 @@ export default function DraftApplication({
                     {field.student_only && <Badge tone="warning">You answer this</Badge>}
                   </div>
                   {blocked ? <p>{field.label} · {blocked}</p> : (
-                    <Field label={field.required ? field.label : `${field.label} (optional)`} hint={field.max_words ? "Limit " + field.max_words + " words"
+                    <Field label={field.required || /\boptional\b/i.test(field.label) ? field.label : `${field.label} (optional)`} hint={field.max_words ? "Limit " + field.max_words + " words"
                       : field.max_length == null || field.max_length >= 200 ? undefined : "Limit " + field.max_length + " characters"}>
                       {field.private ? (
                         <select multiple={field.multiple} value={field.multiple ? value.split("\n") : value}
@@ -1298,7 +1298,7 @@ export default function DraftApplication({
                             <option key={index} value={item.value}>{item.label || item.value}</option>
                           ))}
                           {!field.multiple && value && !hasMatchingOption(value) &&
-                            <option value={value}>{value}</option>}
+                            <option value={value}>{value === manual ? "Fill this in myself" : value}</option>}
                         </select>
                       ) : field.kind === "checkbox" ? (
                         <select value={value} onChange={(event) => update(event.target.value)}>

@@ -893,3 +893,12 @@ def test_a_record_being_replaced_still_counts_as_inside_the_workspace(
 def test_a_state_path_never_leaves_the_state_folder(root: Path, part: str) -> None:
     with pytest.raises(WorkspaceStateError):
         state.state_path(root, part)
+
+
+def test_a_link_typed_without_its_scheme_is_a_link(tmp_path: Path) -> None:
+    from student_workspace.state import typed_url
+
+    assert typed_url(" example.com/jobs/123 ") == "https://example.com/jobs/123"
+    assert typed_url("http://example.com") == "http://example.com"
+    for text in ("javascript:alert(1)", "not-a-link", "Hardware Intern at Example"):
+        assert typed_url(text) == text

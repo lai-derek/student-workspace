@@ -30,17 +30,6 @@ export function useStart(onStarted: (application: FullApplication) => void) {
   return { start, error, setError };
 }
 
-function isValidRoleLink(value: string): boolean {
-  const trimmed = value.trim();
-  if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function isFollowUp(a: Application): boolean {
   return a.open && (a.status === "submitted" || a.status === "interview" || a.status === "offered" || Boolean(a.next_action?.date));
 }
@@ -198,7 +187,7 @@ export default function Applications() {
 
   function submitRoleLink(event: FormEvent) {
     event.preventDefault();
-    if (!isValidRoleLink(roleLink)) return;
+    if (!roleLink.trim()) return;
     void start(() =>
       api.startApplication({
         link: roleLink.trim(),
@@ -285,7 +274,7 @@ export default function Applications() {
             />
           </Field>
           <div className="row">
-            <Button variant="primary" type="submit" disabled={!isValidRoleLink(roleLink)}>
+            <Button variant="primary" type="submit" disabled={!roleLink.trim()}>
               Start application
             </Button>
             <Link to="/opportunities">Choose from Opportunities instead</Link>

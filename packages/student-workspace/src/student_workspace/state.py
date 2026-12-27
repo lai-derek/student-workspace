@@ -146,6 +146,15 @@ def state_file(root: Path, folder: str, name: str, *, create: bool = False) -> P
     return path
 
 
+LINK_NEEDED = "That isn't a web address. Paste the link, such as https://example.com/jobs/123."
+
+
+def typed_url(value: str) -> str:
+    """A web address as people type it, with https:// in front of "example.com/jobs/123"."""
+    value = value.strip()
+    return f"https://{value}" if re.match(r"[\w-]+(?:\.[\w-]+)+(?:[/?#]|$)", value) else value
+
+
 def valid_url(value: str) -> bool:
     """An absolute HTTP(S) URL with a host and no spaces."""
     try:
