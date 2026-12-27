@@ -177,7 +177,7 @@ def change_workspace_opportunity(
     wait_until: str | None = None,
 ) -> dict[str, Any]:
     """Change visibility or waiting without touching verified facts or any application."""
-    if action not in {"done", "delete", "restore", "wait", "resume", "purge"}:
+    if action not in {"done", "delete", "restore", "undo", "wait", "resume", "purge"}:
         raise WorkspaceStateError("unknown board action")
     if action == "wait":
         if not wait_reason or not wait_reason.strip():
@@ -200,6 +200,14 @@ def _change(
     before = _summary(root, opportunity_id, record)
     user_state = require_object(record.get("user_state", {}), "user_state")
     now = utc_now()
+    if action == "undo":
+        # Dismissing a role from a list is what put it here, so taking that back removes it again.
+        if user_state.get("status") != "delete":
+            raise WorkspaceStateError("only a dismissed opportunity can be put back in its list")
+        plan = _purge_plan(root, record, opportunity_id)
+        if not (plan["applications"] or plan["folders"] or plan["requests"]):
+            return _purge(root, board_path, board, opportunity_id, before)
+        action = "restore"
     if action in USER_ACTIONS:
         previous = user_state.get("status", "unreviewed")
         prior_action = require_object(user_state.get("last_action", {}), "user_state.last_action")
