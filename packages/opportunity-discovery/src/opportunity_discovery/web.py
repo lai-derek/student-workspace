@@ -593,6 +593,9 @@ def router(root: Path) -> APIRouter:
             )
         elif action in {"restore", "resume"}:
             change_workspace_opportunity(root, identifier, action)
+        elif action == "undo":
+            change_workspace_opportunity(root, identifier, action)
+            return {"opportunity_id": identifier}
         else:
             raise WorkspaceStateError("Unknown board action")
         return detail(identifier)

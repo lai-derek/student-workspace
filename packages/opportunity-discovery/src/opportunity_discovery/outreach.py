@@ -20,6 +20,7 @@ from student_workspace.state import (
     atomic_json,
     read_json,
     state_file,
+    typed_url,
     valid_url,
     workspace_lock,
 )
@@ -89,6 +90,7 @@ class CompanyDetails(Record):
     @field_validator("website")
     @classmethod
     def website_url(cls, value: str) -> str:
+        value = typed_url(value)
         if value and not valid_url(value):
             raise ValueError("Enter a full company website URL starting with http:// or https://.")
         return value

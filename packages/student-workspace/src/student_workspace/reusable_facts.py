@@ -34,6 +34,7 @@ from .state import (
     read_json,
     require_workspace,
     state_path,
+    typed_url,
     utc_now,
     valid_url,
     workspace_lock,
@@ -168,6 +169,8 @@ def _clean(key: str, value: str) -> str:
     if key not in FACTS:
         raise WorkspaceStateError("That detail can't be saved to Profile.")
     value = re.sub(r"\s+", " ", value or "").strip()
+    if key in URL_FACTS:
+        value = typed_url(value)
     if not value or len(value) > 300:
         raise WorkspaceStateError(f"Enter a {FACTS[key].lower()} under 300 characters.")
     if key in URL_FACTS and not valid_url(value):

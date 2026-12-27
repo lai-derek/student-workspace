@@ -172,7 +172,7 @@ function CompanyForm({ company, busy, onSave }: {
       void onSave({ name: value("name"), website: value("website"), location: value("location"), watched: value("watched") === "on" });
     }}>
       <Field label="Company name"><input name="name" autoFocus={!company} defaultValue={company?.name} required maxLength={200} /></Field>
-      <Field label="Website"><input name="website" type="url" defaultValue={company?.website} maxLength={500} /></Field>
+      <Field label="Website"><input name="website" type="text" defaultValue={company?.website} maxLength={500} /></Field>
       <Field label="Location"><input name="location" defaultValue={company?.location} maxLength={500} /></Field>
       <label>
         <input type="checkbox" name="watched" defaultChecked={company?.watched} /> Prioritize this company on Home

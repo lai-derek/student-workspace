@@ -161,7 +161,7 @@ export default function PersonalDetails() {
           {facts?.map((fact) => (
             <Field key={fact.key} label={fact.label}>
               <input value={edits["fact:" + fact.key] ?? fact.value} maxLength={300}
-                type={["linkedin", "github", "portfolio"].includes(fact.key) ? "url" : "text"}
+                type="text"
                 onChange={(event) => edit("fact:" + fact.key, fact.value)(event.target.value)} />
             </Field>
           ))}

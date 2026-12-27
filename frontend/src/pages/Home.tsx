@@ -144,7 +144,7 @@ function useDashboardPicks() {
         await discovery.act(id, "delete");
         // It leaves the list at once; the next role joins when the list is read again.
         setData((current) => current && { ...current, items: current.items.filter((item) => item.opportunity_id !== pick.opportunity_id) });
-        setDismissed({ id, title: pick.title ?? "the role" });
+        setDismissed({ id, title: pick.title ?? "the role", added: result.status === "added" });
       } else if (action === "start") {
         await folder.start(() => api.startApplication({ opportunity_id: id }));
       } else {

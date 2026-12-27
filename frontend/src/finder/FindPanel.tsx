@@ -233,7 +233,7 @@ export default function FindPanel({ companiesOnly = false, onCompanyAdded }: { c
         {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} viewing={viewing} onShowRoles={setOnly} />}
         <form onSubmit={readCompany} className="row field-row">
           <Field label="Look at one company's site">
-            <input type="url" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
+            <input type="text" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Button type="submit" disabled={busy || !url.trim()}>Read the site</Button>
         </form>

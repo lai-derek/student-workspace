@@ -383,7 +383,8 @@ function OpportunityBoard() {
       )}
       <Notes page={current} summary={collection} view={view} />
       {dismissed && view === "recommended" && <DismissedNote key={dismissed.id} role={dismissed} onRestored={() => {
-        setCounts((now) => ({ ...now, active: (now.active ?? 0) + 1, dismissed: Math.max(0, (now.dismissed ?? 0) - 1) }));
+        const list = dismissed.added ? "recommended" : "active";
+        setCounts((now) => ({ ...now, [list]: (now[list] ?? 0) + 1, dismissed: Math.max(0, (now.dismissed ?? 0) - 1) }));
         reload();
       }} />}
       <div className="opps-layout">
@@ -507,7 +508,7 @@ function OpportunityBoard() {
                       ...(home !== undefined && { home: home - 1 }),
                       dismissed: hidden + 1,
                     }));
-                    setDismissed({ id: dismissed ?? gone, title: listedItem.title ?? "the role" });
+                    setDismissed({ id: gone, ...dismissed, title: listedItem.title ?? "the role" });
                     go({ item: null });
                   }
                   reload();

@@ -324,9 +324,9 @@ it("removes a dismissed role at once, before the list reloads", async () => {
   expect(screen.getByRole("button", { name: "View Another Role" })).toBeTruthy();
   expect(screen.getByText("For you (1)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(await screen.findByRole("link", { name: "Saved" })).toBeTruthy();
-  expect(act).toHaveBeenLastCalledWith(recItem.opportunity_id, "restore");
-  expect(screen.getByText("Saved (1)")).toBeTruthy();
+  expect(await screen.findByText(/is back in your list/)).toBeTruthy();
+  expect(act).toHaveBeenLastCalledWith(recItem.opportunity_id, "undo");
+  expect(screen.getByText("For you (2)")).toBeTruthy();
 });
 
 it("shows collection and evaluation failures while keeping collected results listed", async () => {

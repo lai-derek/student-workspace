@@ -128,6 +128,25 @@ def test_direct_done_keeps_the_application_and_can_restore(tmp_path):
     assert all_history["total"] == 3  # review report, Done, restore; no duplicate feedback report
 
 
+def test_undoing_a_dismissal_takes_the_role_off_the_board_unless_something_is_attached(tmp_path):
+    root = make_workspace(tmp_path)
+    apply_workspace_review(root, materialize_review(tmp_path), manifest_path=make_generation(tmp_path))
+    with pytest.raises(WorkspaceStateError, match="only a dismissed"):
+        change_workspace_opportunity(root, RESEARCH_ID, "undo")
+    note = root / "opportunities" / RESEARCH_ID / "note.txt"
+    note.parent.mkdir()
+    note.write_text("synthetic note", encoding="utf-8")
+    mark_workspace_opportunity(root, RESEARCH_ID, "delete")
+    change_workspace_opportunity(root, RESEARCH_ID, "undo")
+    assert note.is_file() and list_workspace_board(root, view="active", search="Robotics")["total"] == 1
+
+    note.unlink()
+    note.parent.rmdir()
+    mark_workspace_opportunity(root, RESEARCH_ID, "delete")
+    change_workspace_opportunity(root, RESEARCH_ID, "undo")
+    assert list_workspace_board(root, view="all", search="Robotics")["total"] == 0
+
+
 def test_delete_restore_wait_resume_and_purge(tmp_path):
     root = make_workspace(tmp_path)
     manifest = make_generation(tmp_path)

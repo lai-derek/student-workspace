@@ -18,7 +18,7 @@ export default function RecommendedDetail({
   locationNote?: string;
   locationTarget?: { location: string; label: string };
   onOpenLocation?: (location: string, id: string) => void;
-  onChanged: (nextSelected?: string | null, dismissed?: string) => void;
+  onChanged: (nextSelected?: string | null, dismissed?: { id: string; added: boolean }) => void;
 }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export default function RecommendedDetail({
       const id = added.opportunity_id ?? item.opportunity_id;
       if (action === "dismiss") {
         await discovery.act(id, "delete");
-        onChanged(null, id);
+        onChanged(null, { id, added: added.status === "added" });
       } else {
         onChanged(id);
       }

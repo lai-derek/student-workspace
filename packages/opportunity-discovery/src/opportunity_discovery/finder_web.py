@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
-from student_workspace.state import WorkspaceStateError
+from student_workspace.state import WorkspaceStateError, typed_url
 
 from . import find_flow, finder, ideas, search_key, skills, web_search
 from .finder import Filters, Limits, Mode, SearchRequest
@@ -312,7 +312,9 @@ def router(root: Path) -> APIRouter:
     def company_url(body: CompanyUrlBody) -> dict[str, Any]:
         from .fit import approved_projects, explain
 
-        found = web_search.add_company_url(root, body.url, body.filters, web_search.safe_reader(root))
+        found = web_search.add_company_url(
+            root, typed_url(body.url), body.filters, web_search.safe_reader(root)
+        )
         request = SearchRequest(filters=body.filters.model_copy(update={"kinds": ["company"]}))
         run = finder.new_run(root, request)
         results = [found["company"], *found["roles"]]

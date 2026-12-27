@@ -3,9 +3,10 @@ import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
 import { discovery } from "./client";
 
-export type Dismissed = { id: string; title: string };
+/** `added`: dismissing put it on the board, so Undo returns it to the list it came from. */
+export type Dismissed = { id: string; title: string; added?: boolean };
 
-/** Says which role was just dismissed and takes it back. A role taken back is kept in Saved. */
+/** Says which role was just dismissed and takes it back. */
 export default function DismissedNote({ role, onRestored }: { role: Dismissed; onRestored: () => void }) {
   const [busy, setBusy] = useState(false);
   const [restored, setRestored] = useState(false);
@@ -15,7 +16,7 @@ export default function DismissedNote({ role, onRestored }: { role: Dismissed; o
     setBusy(true);
     setError(null);
     try {
-      await discovery.act(role.id, "restore");
+      await discovery.act(role.id, role.added ? "undo" : "restore");
       setRestored(true);
       onRestored();
     } catch (e) {
@@ -28,7 +29,9 @@ export default function DismissedNote({ role, onRestored }: { role: Dismissed; o
   return (
     <>
       <div className="row small" role="status" style={{ marginBottom: 8 }}>
-        {restored ? (
+        {restored && role.added ? (
+          <span>{role.title} is back in your list.</span>
+        ) : restored ? (
           <span>{role.title} is in <Link to={`/opportunities?view=active&item=${encodeURIComponent(role.id)}`}>Saved</Link>.</span>
         ) : (
           <>
