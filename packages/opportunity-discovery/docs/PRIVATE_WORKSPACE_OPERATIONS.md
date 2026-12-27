@@ -108,8 +108,10 @@ and All roles, and Find follows it when a request doesn't say otherwise:
 | `new-grad` | Early-career and new-graduate jobs, and internships for graduate-degree students; explicit job cues with unknown employment type remain questions | Broader jobs and programs |
 
 Null preserves a feed without a stage preference. The AI asks the user rather
-than inferring this choice from their graduation date. Preferred leads appear
-before secondary leads, with category balancing within each preference tier.
+than inferring this choice from their graduation date. The stage, shared
+interests, major and place together order the list, so a program in the student's
+field leads and an unrelated or overseas one comes later. Only the review queue
+balances categories.
 In early mode, exploratory programs receive broad consideration without an
 exact major/interest keyword match. Known mismatches still mean low relevance;
 unknown GPA, coursework, and class-year eligibility remain questions. Stage

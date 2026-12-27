@@ -93,6 +93,8 @@ it("shows matches with why and experience, then also worth a look, with everythi
   const matches = await showRun(aiReview);
   expect(within(matches).getByText("Hardware Engineering Intern")).toBeTruthy();
   expect(within(matches).getByText("Hands-on analog circuits work in El Segundo.")).toBeTruthy();
+  expect(within(matches).queryByText("Fits Bench Synth")).toBeNull();
+  fireEvent.click(within(matches).getByRole("button", { name: "Details for Hardware Engineering Intern" }));
   expect(within(matches).getByText("Fits Bench Synth")).toBeTruthy();
   expect(within(matches).queryByText("GTM Engineer, New Grad")).toBeNull();
   const also = screen.getByRole("list", { name: "Also worth a look" });
@@ -100,7 +102,9 @@ it("shows matches with why and experience, then also worth a look, with everythi
   expect(within(also).getByText("Trade-off: It's in San Diego.")).toBeTruthy();
   const all = screen.getByText("All 3 results").closest("details")!;
   expect(all.open).toBe(false);
-  expect(within(all).getByText("Not above: 1 another role type.")).toBeTruthy();
+  // Every row says how it differs; the ones that agree come first.
+  expect(within(all).getAllByText(/^Differs:/).length).toBeGreaterThan(0);
+  expect(all.querySelector(".finder-results > li")!.textContent).not.toMatch(/Differs/);
   expect(screen.getByText(/Reviewed by fake-model/)).toBeTruthy();
 });
 
@@ -188,11 +192,11 @@ it("shows the verdict above Matches, and each card's own facts and posting age b
   const matches = await screen.findByRole("list", { name: "Matches" });
   expect(screen.getByText(/Three strong fits, one posted this week/)).toBeTruthy();
   expect(within(matches).getByText("Posted 3 days ago")).toBeTruthy();
-  expect(within(matches).getByText("Posted 40 days ago · over a month old")).toBeTruthy();
+  expect(within(matches).getByText("Posted 40 days ago")).toBeTruthy();
   // An unknown date is never shown as old, and first seen is never shown as the posting date.
-  expect(within(matches).getByText("Posting date unknown · first seen 2026-12-10")).toBeTruthy();
+  expect(within(matches).getByText("Posting date unknown · first seen Dec 10")).toBeTruthy();
   // The app's own type, place, status and pay stay on the card next to the AI's words.
-  expect(within(matches).getAllByText(/Internship · \$34 per hour/).length).toBe(3);
+  expect(within(matches).getAllByText(/Internship · \$34\/hr/).length).toBe(3);
 });
 
 it("shows the agreeing results under a line when the AI recommends nothing", async () => {

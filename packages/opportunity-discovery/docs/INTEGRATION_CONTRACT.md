@@ -143,7 +143,7 @@ all manifest-verified `candidates.jsonl` records, including leads excluded from
 the generic queue. Screening status and official research status are separate.
 The private opportunity focus prioritizes early programs, standard internships,
 or entry-level full-time jobs without deciding eligibility. Suggested results
-balance categories within those preference tiers and cap each employer, except
+put the best fit first, as For you does (stage, interests, major, place), and cap each employer, except
 preferred exploratory and early-year programs in early mode. Explicit filters
 and the uncapped view recover hidden leads. User decisions remain on the board.
 Without that profile, or when public-queue mode is selected, Explore reads the

@@ -9,7 +9,16 @@ from typing import Any, cast
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
-from .. import application_drafts, diagnostics, drafting, form_map, preparation, readiness, scout
+from .. import (
+    application_drafts,
+    applications,
+    diagnostics,
+    drafting,
+    form_map,
+    preparation,
+    readiness,
+    scout,
+)
 from ..agent import model_choice
 from ..agent.provider import OpenAI, ProviderError
 from ..agent.runner import Source
@@ -17,6 +26,8 @@ from ..agent.runs import Run
 from ..application_browser import browser_for
 from ..state import WorkspaceStateError
 from ..studio import tailoring
+from ..studio.store import Studio
+from ..studio.usage import use_version
 
 
 class ScanBody(BaseModel):
@@ -276,7 +287,12 @@ def drafting_router(root: Path) -> APIRouter:
 
     @router.post("/tailoring/save")
     def save_tailored(application_id: str, body: PackageHash) -> dict[str, Any]:
-        return tailoring.save_for_review(root, application_id, body.binding)
+        saved = tailoring.save_for_review(root, application_id, body.binding)
+        # An application without a résumé uses the one just tailored for it. A chosen résumé stays.
+        if not applications.find_application(root, application_id).get("resume"):
+            with Studio(root) as studio:
+                use_version(studio, application_id, saved["version"])
+        return saved
 
     @router.get("/tailoring/changes")
     def tailoring_changes(application_id: str) -> dict[str, Any]:

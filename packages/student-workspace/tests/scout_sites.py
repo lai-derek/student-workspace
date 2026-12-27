@@ -213,11 +213,28 @@ def pages(state):
         ),
         "/listing-login": LISTING.format(extra='<p><a href="/login">Apply now</a></p>'),
         "/form-basic": FORM,
+        "/form-advert": FORM + '<iframe name="advert" srcdoc="<p>Advert</p>"></iframe>',
         "/listing-email-first": LISTING.format(extra='<p><a href="/email-first">Apply now</a></p>'),
         "/email-first": """<!doctype html><title>Apply</title><h1>Job application form</h1>
             <h1>Authentication screen.<br>You don't need to have an account</h1>
             <label>Email Address <input type="email" name="primary-email"></label>
             <label><input type="checkbox"> I agree with the terms and conditions</label><button>Next</button>""",
+        "/listing-match": LISTING.format(
+            extra='<label>See how well you match <input type="file"></label>'
+            '<p><a href="/form-basic">Apply now</a></p>'
+        ),
+        "/listing-lead": LISTING.format(
+            extra='<label>See how well you match <input type="file"></label>'
+            "<p><a href=\"#\" onclick=\"document.title = 'Join us'; this.after(' Join to apply')\">Apply now</a></p>"
+        ),
+        "/listing-bar": LISTING.format(
+            extra='<label>See how well you match <input type="file"></label>'
+            '<p><a href="#bar" onclick="bar.hidden = false">Apply to job</a></p><form id="bar" method="post" hidden>'
+            "<label>First name <input></label><label>Last name <input></label><label>Email <input></label>"
+            '<button aria-label="Apply to job">Continue</button></form>'
+        ),
+        "/listing-account": LISTING.format(extra='<p><a href="/account">Apply now</a></p>'),
+        "/account": "<!doctype html><title>Apply</title><h2>Already Have an Account?</h2><button>Sign In</button>",
         "/listing-late": """<!doctype html><title>Role</title><body><p>Loading</p><script>setTimeout(() => {
             document.body.innerHTML = '<h1>Role</h1><a href="/form-basic">Apply now</a>'; }, 2500);</script>""",
         "/listing-checked": LISTING.format(extra='<p><a href="/bot-check">Apply now</a></p>'),

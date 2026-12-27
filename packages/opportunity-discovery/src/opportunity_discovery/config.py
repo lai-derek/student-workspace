@@ -68,7 +68,7 @@ class ScoringConfig:
 
 @dataclass
 class ChangeDetectionConfig:
-    closed_after_consecutive_successes: int = 3
+    closed_after_consecutive_successes: int = 2
     material_fields: list[str] = field(
         default_factory=lambda: [
             "title",

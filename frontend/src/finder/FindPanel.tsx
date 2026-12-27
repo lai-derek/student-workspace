@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Button, ErrorNote, Field } from "../kit";
+import { shortPay } from "../opportunities/cardFormat";
 import { notify } from "../notifications";
+import { day } from "../opportunities/parts";
 import {
   dismissReasons,
   finder,
@@ -58,7 +60,7 @@ const KINDS = [
   { value: "research", label: "Research" },
   { value: "fellowship", label: "Fellowship" },
 ];
-const SHOWN = 10;
+const SHOWN = 5;
 
 const defaultFilters = (kinds: Kind[]): Filters => ({
   location: null,
@@ -81,21 +83,27 @@ const defaultFilters = (kinds: Kind[]): Filters => ({
  * request. A field the student sets by hand wins over the AI's reading and stays when the
  * request changes. Nothing needs approving after Find.
  */
-export default function FindPanel({ companiesOnly = false }: { companiesOnly?: boolean }) {
+export default function FindPanel({ companiesOnly = false, onCompanyAdded }: { companiesOnly?: boolean; onCompanyAdded?: () => void }) {
   const state = useFinder();
   const kinds: Kind[] = companiesOnly ? ["company"] : ["role", "company"];
   const shared = state.filters ?? defaultFilters(kinds);
-  // Outreach searches for companies; the run and its other fields are the same everywhere.
-  const filters = companiesOnly ? { ...shared, kinds } : shared;
+  // Outreach searches for companies and Find for roles; the run and its other fields are the same
+  // in both, so a search in one never leaves the other looking for the wrong thing.
+  const filters: Filters = companiesOnly
+    ? { ...shared, kinds }
+    : { ...shared, kinds: shared.kinds.includes("company") ? ["role", "company"] : ["role"] };
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [only, setOnly] = useState<string[] | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
-  const run = state.run;
+  // Outreach doesn't list the roles of a finished Find; those stay in Opportunities.
+  const forRoles = companiesOnly && state.run?.status !== "running" && state.run?.filters.kinds.includes("role");
+  const run = forRoles ? null : state.run;
   useEffect(() => setViewing(null), [run?.id]);
   const running = run?.status === "running" || state.starting;
+  const shownReview = run && reviewShown(run, viewing);
 
   useEffect(() => {
     ensureLoaded();
@@ -177,7 +185,7 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       )}
       {run?.reading?.line && <p className="small muted">{run.reading.line}</p>}
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
-      {run && <Progress run={run} scope={scopeShown(run, viewing)} />}
+      {run && run.status !== "question" && <Progress run={run} scope={scopeShown(run, viewing)} />}
       {/* What the AI read and searched: one line until the student wants to change or check it. */}
       {(state.filters || settings) && (
         <details key={run?.status === "question" ? "ask" : "folded"} className="finder-setup" open={run?.status === "question" || undefined}>
@@ -193,19 +201,18 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
           )}
           {run?.status !== "running" && run?.notes.map((note) => <p key={note} className="small muted">{note}</p>)}
           <WebLine settings={settings} />
-          {run && <Searches run={run} />}
+          {run && run.status !== "question" && <Searches run={run} />}
+          {shownReview && <ReviewLine review={shownReview} />}
         </details>
       )}
-      {run && run.review && (run.status !== "running" || run.follow_up_pending) && run.status !== "question" && (
-        <FindResult run={run} review={reviewShown(run, viewing)!} earlier={viewing !== null} />
+      {run && shownReview && (run.status !== "running" || run.follow_up_pending) && run.status !== "question" && (
+        <FindResult run={run} review={shownReview} earlier={viewing !== null} onCompanyAdded={onCompanyAdded} />
       )}
       {run && run.review && (run.status === "done" || run.status === "partial" || run.follow_up_pending) && (
         <>
           <FollowUps run={run} viewing={viewing} onView={setViewing} />
-          <div className="row"><SaveSearchButton run={run} /></div>
         </>
       )}
-      {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} viewing={viewing} onShowRoles={setOnly} />}
       {/* Nothing is listed while a search runs: what's gathered means little until the AI has chosen. */}
       {run && (run.status !== "running" || run.follow_up_pending) && (
         <AllResults
@@ -219,7 +226,11 @@ export default function FindPanel({ companiesOnly = false }: { companiesOnly?: b
       )}
       {run && run.status !== "running" && run.results.length === 0 && run.explanation && <p className="empty">{run.explanation}</p>}
       <details className="finder-manual">
-        <summary>Saved searches and more</summary>
+        <summary>More</summary>
+        {run?.review && (run.status === "done" || run.status === "partial" || run.follow_up_pending) && (
+          <div className="row"><SaveSearchButton run={run} /></div>
+        )}
+        {run && run.status !== "running" && run.results.length > 0 && <SkillsInResults runId={run.id} viewing={viewing} onShowRoles={setOnly} />}
         <form onSubmit={readCompany} className="row field-row">
           <Field label="Look at one company's site">
             <input type="url" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
@@ -350,19 +361,13 @@ function FieldChips({ filters, origins, edited, companiesOnly, onChange }: {
         {origin("other_wants")}
       </div>
       <div className="row small">
-        {!companiesOnly && (["role", "company"] as Kind[]).map((kind) => (
-          <label key={kind}>
-            <input
-              type="checkbox"
-              checked={filters.kinds.includes(kind)}
-              onChange={(e) => {
-                const next = e.target.checked ? [...filters.kinds, kind] : filters.kinds.filter((item) => item !== kind);
-                if (next.length) onChange({ kinds: next });
-              }}
-            />{" "}
-            {kind === "role" ? "Roles" : "Companies without a posting too"}
+        {!companiesOnly && (
+          <label>
+            <input type="checkbox" checked={filters.kinds.includes("company")}
+              onChange={(e) => onChange({ kinds: e.target.checked ? ["role", "company"] : ["role"] })} />{" "}
+            Companies without a posting too
           </label>
-        ))}
+        )}
         <label>
           <input type="checkbox" checked={filters.smaller_companies} onChange={(e) => onChange({ smaller_companies: e.target.checked })} />{" "}
           Smaller companies
@@ -400,9 +405,11 @@ function WebLine({ settings }: { settings: Settings | null }) {
 function Progress({ run, scope }: { run: Run; scope: Scope }) {
   const steps = run.progress ?? [];
   const latest = steps[steps.length - 1]?.text;
+  // Once the AI has chosen, its result says the search is over; All results has the total.
+  const answered = run.status === "done" && Boolean(run.review);
   return (
     <div className="small finder-progress" role="status">
-      <p>
+      {!answered && <p>
         {run.status === "running"
           ? latest ?? "Searching…"
           : run.status === "cancelled"
@@ -417,7 +424,7 @@ function Progress({ run, scope }: { run: Run; scope: Scope }) {
             {scope.kind === "earlier" ? " for this earlier result" : ""}.
           </>
         )}
-      </p>
+      </p>}
       {/* A source that needs attention shows here; the rest are under Search details. */}
       {run.status !== "running" && (
         <ul className="plain">
@@ -466,17 +473,29 @@ function Searches({ run }: { run: Run }) {
  * Matches, then Also worth a look, then companies worth emailing. Everything found stays under All
  * results. A weekly saved search's run shows only the roles it hadn't found before.
  */
-function FindResult({ run, review, earlier }: { run: Run; review: Review; earlier: boolean }) {
+function FindResult({ run, review, earlier, onCompanyAdded }: { run: Run; review: Review; earlier: boolean; onCompanyAdded?: () => void }) {
   const onlyNew = run.only_new ? new Set(run.only_new) : null;
   const byId = new Map(run.results.map((result) => [result.id, result]));
   const keep = (row: { result_id: string }) => byId.has(row.result_id) && (!onlyNew || onlyNew.has(row.result_id));
   const matches = review.matches.filter(keep);
   const also = review.also_consider.filter(keep);
   const companies = (review.companies ?? []).filter((row) => byId.has(row.result_id));
-  const skim = review.passes?.find((step) => step.pass === "skim" && step.ok);
   const fallback = (review.fallback?.matches ?? []).filter(keep);
   const [more, setMore] = useState(false);
   const starter = useStartFromResults(run.id, run.status !== "running");
+  // A search for companies answers with companies first; a search for roles folds them below.
+  const forCompanies = companies.length > 0 && !run.filters.kinds.includes("role");
+  const companyList = (
+    <>
+      <p className="small muted">These list no matching role. Nothing is sent; adding one puts it in Outreach.</p>
+      <ol className="finder-cards" aria-label="Companies worth emailing">
+        {companies.map((row) => (
+          <CompanyCard key={row.result_id} result={byId.get(row.result_id)!} why={row.why} runId={run.id}
+            inOutreach={Boolean(starter.links[row.result_id]?.saved)} onAdded={onCompanyAdded} />
+        ))}
+      </ol>
+    </>
+  );
   const shown = more ? matches : matches.slice(0, SHOWN);
   return (
     <div className="finder-result">
@@ -485,18 +504,19 @@ function FindResult({ run, review, earlier }: { run: Run; review: Review; earlie
           {review.line}
         </p>
       )}
-      {starter.dialog}
       {earlier && <p className="small" role="status">An earlier result of this search.</p>}
       {onlyNew && (
         <p className="small" role="status">
-          Weekly run of “{run.saved_search_name ?? "your saved search"}”{run.created_at ? ` on ${run.created_at.slice(0, 10)}` : ""}:{" "}
+          Weekly run of “{run.saved_search_name ?? "your saved search"}”{run.created_at ? ` on ${day(run.created_at)}` : ""}:{" "}
           {onlyNew.size} new {onlyNew.size === 1 ? "role" : "roles"}. Only new roles are shown here; everything found is
           under All results.
         </p>
       )}
       {review.verdict && <p className="finder-verdict">{review.verdict}</p>}
-      <h3>Matches</h3>
-      {matches.length === 0 && fallback.length > 0 ? (
+      {forCompanies && <h3>Companies worth emailing</h3>}
+      {forCompanies && companyList}
+      {(!forCompanies || matches.length > 0) && <h3>{forCompanies ? "Companies with a role listed" : "Matches"}</h3>}
+      {forCompanies && matches.length === 0 ? null : matches.length === 0 && fallback.length > 0 ? (
         <>
           <p className="small muted">{review.fallback!.line}</p>
           <ol className="finder-cards" aria-label="Agree with your request">
@@ -532,38 +552,41 @@ function FindResult({ run, review, earlier }: { run: Run; review: Review; earlie
           </ol>
         </>
       )}
-      {companies.length > 0 && (
-        <>
-          <h3>Companies worth emailing</h3>
-          <p className="small muted">These list no matching role. Nothing is sent; adding one puts it in Outreach.</p>
-          <ol className="finder-cards" aria-label="Companies worth emailing">
-            {companies.map((row) => (
-              <CompanyCard key={row.result_id} result={byId.get(row.result_id)!} why={row.why} runId={run.id} />
-            ))}
-          </ol>
-        </>
-      )}
-      {review.mode === "ai" && review.model && (
-        <p className="small muted">
-          Reviewed by {review.model}{review.at ? ` on ${review.at.slice(0, 10)}` : ""}
-          {skim ? `: skimmed ${skim.entries} roles and read ${skim.chosen} in full` : ""}
-          {review.used_choices ? ", guided by your recent choices" : ""}.
-        </p>
+      {companies.length > 0 && !forCompanies && (
+        <details className="finder-fold">
+          <summary>Companies worth emailing ({companies.length})</summary>
+          {companyList}
+        </details>
       )}
     </div>
   );
 }
 
+/** Who chose the matches, and from how many. */
+function ReviewLine({ review }: { review: Review }) {
+  if (review.mode !== "ai" || !review.model) return null;
+  const skim = review.passes?.find((step) => step.pass === "skim" && step.ok);
+  return (
+    <p className="small muted">
+      Reviewed by {review.model}{review.at ? ` on ${day(review.at)}` : ""}
+      {skim ? `: skimmed ${skim.entries} roles and read ${skim.chosen} in full` : ""}
+      {review.used_choices ? ", guided by your recent choices" : ""}.
+    </p>
+  );
+}
+
 /** A company the AI named as worth a short email. It isn't an opening, and nothing is sent. */
-function CompanyCard({ result, why, runId }: { result: Result; why: string; runId: string }) {
+function CompanyCard({ result, why, runId, inOutreach, onAdded }: { result: Result; why: string; runId: string; inOutreach: boolean; onAdded?: () => void }) {
   const [note, setNote] = useState<ReactNode>(null);
   const [adding, setAdding] = useState(false);
-  const [added, setAdded] = useState(false);
+  const [addedNow, setAddedNow] = useState(false);
+  const added = addedNow || inOutreach;
   async function add() {
     setAdding(true);
     try {
       const answer = await finder.save(runId, result.id, null);
-      setAdded(true);
+      setAddedNow(true);
+      onAdded?.();
       setNote(<span>Added. <Link to={savedHref(answer.item)}>Open in Outreach</Link></span>);
     } catch (e) {
       setNote((e as Error).message);
@@ -602,7 +625,9 @@ function ResultCard({ result, match, also, starter, runId }: {
   const [reason, setReason] = useState<DismissReason | null>(null);
   const role = result.kind === "role";
   const facts = result.facts;
+  const [savedNow, setSavedNow] = useState(false);
   const links = starter.links[result.id];
+  const saved = savedNow || links?.saved;
   const location = facts?.location ?? result.evidence.location.value;
   const uses = match?.uses ?? [];
 
@@ -610,7 +635,8 @@ function ResultCard({ result, match, also, starter, runId }: {
     setSaving(true);
     try {
       const answer = await finder.save(runId, result.id, null);
-      setNote(<span>Saved. <Link to={savedHref(answer.item)}>{role ? "Open in Opportunities" : "Open in Outreach"}</Link></span>);
+      setSavedNow(true);
+      setNote(<span><Link to={savedHref(answer.item)}>{role ? "Open in Opportunities" : "Open in Outreach"}</Link></span>);
       notify(role ? "Opportunity saved." : "Company saved to Outreach.", { key: `finder-save-${result.id}`, href: savedHref(answer.item) });
     } catch (e) {
       setNote((e as Error).message);
@@ -652,27 +678,27 @@ function ResultCard({ result, match, also, starter, runId }: {
           {[
             location === "unknown" ? null : location,
             facts && role && facts.role_type !== "unknown" ? roleTypeLabels[facts.role_type] : null,
-            facts?.pay,
-            // Where it was seen matters only when that isn't the employer's own site.
-            result.opening === "verified-opening" ? null : `${openingLabels[result.opening]}${result.board ? ` (${result.board})` : ""}`,
+            facts?.pay && shortPay(facts.pay),
+            // Nearly every role is on a hiring board; Details names it. A doubtful opening is said here.
+            result.opening === "verified-opening" || result.opening === "listed" ? null : openingLabels[result.opening],
           ].filter(Boolean).join(" · ")}
+          {posted && <> · <span className={posted.old ? "finder-old" : undefined}>{posted.text}</span></>}
         </span>
       </p>
       {/* The app's own facts sit beside the AI's sentence, so a mismatch shows. */}
-      {posted && <p className={`small ${posted.old ? "finder-old" : "muted"}`}>{posted.text}</p>}
       {(match?.why || also?.why) && <p className="small">{match?.why ?? also?.why}</p>}
       {also?.trade_off && <p className="small muted">Trade-off: {also.trade_off}</p>}
-      {uses.length > 0 && <p className="small">Fits {uses.map((item) => (item === "majors" ? "your major" : item === "interest keywords" ? "your interests" : item)).join(", ")}</p>}
+      {details && uses.length > 0 && <p className="small">Fits {uses.map((item) => (item === "majors" ? "your major" : item === "interest keywords" ? "your interests" : item)).join(", ")}</p>}
       <div className="row">
         {role && (
           <Button size="small" variant="primary" disabled={starter.busy !== null} onClick={() => void starter.start(result)}>
             {links?.application_id ? "Open application" : starter.busy === result.id ? "Starting…" : "Start application"}
           </Button>
         )}
-        <Button size="small" disabled={saving || links?.saved} onClick={() => void save()}>
-          {links?.saved ? "Saved" : "Save"}
+        <Button size="small" disabled={saving || saved} onClick={() => void save()}>
+          {saved ? "Saved" : "Save"}
         </Button>
-        <Button size="small" variant="ghost" onClick={() => void dismiss()}>Dismiss</Button>
+        <Button size="small" variant="ghost" disabled={dismissed} onClick={() => void dismiss()}>{dismissed ? "Dismissed" : "Dismiss"}</Button>
         <Button size="small" variant="ghost" aria-expanded={details} aria-label={`Details for ${title}`} onClick={() => setDetails(!details)}>
           Details
         </Button>
@@ -720,7 +746,6 @@ function AllResults({ run, scope, only, onClearOnly, open, expanded }: {
   expanded: boolean;
 }) {
   const results = only ? run.results.filter((result) => only.includes(result.id)) : scope.results;
-  const leftOut = Object.entries(scope.leftOut);
   if (run.results.length === 0) return null;
   const body = (
     <>
@@ -730,10 +755,8 @@ function AllResults({ run, scope, only, onClearOnly, open, expanded }: {
           <Button size="small" variant="ghost" onClick={onClearOnly}>Show all results</Button>
         </p>
       )}
-      {leftOut.length > 0 && (
-        <p className="small muted">Not above: {leftOut.map(([reason, count]) => `${count} ${reason}`).join(", ")}.</p>
-      )}
-      <Shortlist results={results} open={open} />
+      {/* The ones that agree with the request come first. */}
+      <Shortlist results={[...results].sort((a, b) => (a.disagrees?.length ?? 0) - (b.disagrees?.length ?? 0))} open={open} />
     </>
   );
   if (expanded) return body;
@@ -741,8 +764,8 @@ function AllResults({ run, scope, only, onClearOnly, open, expanded }: {
     <details className="finder-all">
       <summary>
         {scope.kind === "so-far"
-          ? `All ${run.results.length} results found so far, including later searches`
-          : `All ${scope.results.length} results${scope.kind === "earlier" ? " of this earlier result" : ""}`}
+          ? `All ${run.results.length.toLocaleString("en-US")} results found so far, including later searches`
+          : `All ${scope.results.length.toLocaleString("en-US")} results${scope.kind === "earlier" ? " of this earlier result" : ""}`}
       </summary>
       {body}
     </details>
@@ -762,8 +785,8 @@ function Shortlist({ results, open }: { results: Result[]; open: string | null }
           >
             <strong>{result.title ?? result.employer}</strong>
             <span className="small muted">
-              {result.title ? `${result.employer} · ` : "Company · "}
-              {openingLabels[result.opening]}
+              {result.title ? result.employer : "Company"}
+              {result.opening !== "listed" && ` · ${openingLabels[result.opening]}`}
               {result.facts && result.kind === "role" && ` · ${roleTypeLabels[result.facts.role_type]}`}
               {result.new && " · New since last search"}
               {postedLabel(result) && ` · ${postedLabel(result)!.text}`}
@@ -771,7 +794,6 @@ function Shortlist({ results, open }: { results: Result[]; open: string | null }
             {result.disagrees && result.disagrees.length > 0 && (
               <span className="small muted">Differs: {result.disagrees.join(", ")}</span>
             )}
-            {result.fit && <span className="small">{result.fit.summary}</span>}
           </button>
           {open === result.id && <ResultDetail result={result} />}
         </li>

@@ -27,8 +27,10 @@ import hashlib
 import re
 import secrets
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -382,6 +384,7 @@ def role_result(candidate: dict[str, Any], *, origin: str) -> dict[str, Any]:
         "deadline": candidate.get("stated_deadline") or candidate.get("deadline") or "unknown",
         "opening": opening,
         "engagement": candidate.get("engagement_type") or "unknown",
+        "career_stage": candidate.get("career_stage"),
         "requirements_text": candidate.get("requirements_text") or "",
         "stale_since": candidate.get("stale_since"),
         # When it was posted, only from a source that states it; when the app first saw it is
@@ -480,23 +483,36 @@ def _location_terms(location: str) -> list[str]:
     return list(dict.fromkeys(term.lower() for term in terms))
 
 
+# A location that names no place: it doesn't say where the job is.
+_NO_PLACE = re.compile(
+    r"(?:our |company |main |corporate )?(?:hq|headquarters|office|on-?\s?site|in[- ]person|hybrid|flexible"
+    r"|(?:multiple|various|several)(?: us| u\.s\.)? (?:locations|offices|sites)|tbd)",
+)
+
+
+@lru_cache(maxsize=20_000)
 def location_match(location: str | None, text: str) -> str:
     """`match`, `mismatch` or `unknown` for a stated place against the requested one."""
     if not location:
         return "match"
     original = text or ""
     text = (text or "").lower().strip()
-    if not text or text == "unknown":
+    if not text or text == "unknown" or _NO_PLACE.fullmatch(text):
         return "unknown"
     if location.lower() == "remote":
         return "match" if "remote" in text else "mismatch"
-    from .find_facts import _california_parts, metro_of, metros_in
+    from .find_facts import _california_parts, in_region, metro_of, metros_in, remote_elsewhere
+
+    remote = "remote" in text and not remote_elsewhere(original)
+    region = in_region(location, original)
+    if region is not None:
+        return "match" if region or remote else "mismatch"
 
     wanted = metro_of(location)
     if wanted:
         # A California metro: a city in the same metro counts (El Segundo or Long Beach is
         # Greater Los Angeles), and a place in another state never does ("Pasadena, TX").
-        if wanted in metros_in(original) or "remote" in text:
+        if wanted in metros_in(original) or remote:
             return "match"
         here = _california_parts(original).lower()
         southern = wanted != "Bay Area"
@@ -506,9 +522,7 @@ def location_match(location: str | None, text: str) -> str:
         return "mismatch"
     if any(re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", text) for term in _location_terms(location)):
         return "match"
-    if "remote" in text:
-        return "match"
-    return "mismatch"
+    return "match" if remote else "mismatch"
 
 
 def term_match(term: str | None, season: Any) -> str:
@@ -542,6 +556,8 @@ def _role_text(candidate: dict[str, Any]) -> list[Any]:
 # Roles without an interest keyword that may still reach the AI, so a large collection doesn't
 # flood the run; the best of them by fit and recency stay.
 UNMATCHED_ROLES = 150
+# Roles one run saves and lists under All results.
+KEPT_ROLES = 600
 
 
 def local_search(
@@ -557,6 +573,8 @@ def local_search(
     marked `matched.keyword` false, so a role such as "Electronics Test Intern" for a hardware
     request can still reach the AI; keywords then affect only the order.
     """
+    from .find_facts import role_type
+
     dismissed = set(dismissed)
     excluded: dict[str, int] = {}
     results: list[dict[str, Any]] = []
@@ -622,7 +640,11 @@ def local_search(
                 continue
             result["matched"] = {"interests": hits, "location": place, "term": when, "keyword": keyword}
             (results if keyword else unmatched).append(result)
-        results += rank(unmatched)[:UNMATCHED_ROLES]
+        beginner = filters.level == "beginner" or bool(filters.engagement)
+        ordered = spread(rank(unmatched))
+        if beginner:
+            ordered.sort(key=lambda result: role_type(result) == "experienced")
+        results += ordered[:UNMATCHED_ROLES]
         if len(unmatched) > UNMATCHED_ROLES:
             excluded["no match for the interests"] = len(unmatched) - UNMATCHED_ROLES
     if "company" in filters.kinds:
@@ -655,6 +677,11 @@ def local_search(
 
 def explain_empty(filters: Filters, counts: dict[str, int], excluded: dict[str, int]) -> str:
     """What was searched when nothing came back, so an empty list is never a silent answer."""
+    if "role" in filters.kinds and not counts.get("roles"):
+        return (
+            "No roles are collected yet. Open All roles and press Check for new roles; the first check "
+            "takes about 10 minutes."
+        )
     looked = []
     if "role" in filters.kinds:
         looked.append(f"{counts.get('roles', 0)} collected or added roles")
@@ -766,6 +793,18 @@ def read_run(root: Path, run_id: str) -> dict[str, Any]:
     return run
 
 
+def latest_find(root: Path) -> str | None:
+    """The newest Find with a result, so reopening the app shows it again."""
+    folder = state_file(root, FOLDER, "runs")
+    files = sorted(folder.glob("find_*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in files[:5]:
+        run = read_json(path, {})
+        ready = run.get("status") in {"done", "partial"} or run.get("follow_up_pending")
+        if run.get("flow") == "find" and ready:
+            return str(run["id"])
+    return None
+
+
 _CANCELLED: set[str] = set()
 _CANCEL_LOCK = threading.Lock()
 
@@ -822,7 +861,7 @@ def write_run(root: Path, run: dict[str, Any]) -> None:
 
 
 def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[str, Any]]:
-    """Hard conflicts last, then fit and recency together, then verified openings, then ID.
+    """Hard conflicts last, then fit and recency together, then verified openings.
 
     Fit is the number of supported matches; recency adds one for a role posted this week and
     takes two from one posted more than a month ago, so a new poor fit doesn't outrank a strong
@@ -842,10 +881,45 @@ def rank(results: list[dict[str, Any]], today: date | None = None) -> list[dict[
             1 if fit.get("hard_conflicts") else 0,
             -(len(fit.get("supported") or []) + recency),
             opening_order.get(result.get("opening", "unknown"), 3),
-            result["id"],
+            # Equal roles in a fixed order that favors no name: IDs start with the employer's.
+            hashlib.sha256(result["id"].encode()).hexdigest(),
         )
 
     return sorted(results, key=key)
+
+
+def spread(results: list[dict[str, Any]], cap: int = 6) -> list[dict[str, Any]]:
+    """The same order with each employer's first `cap` ahead of everyone's rest, so a company with
+    dozens of openings leaves room for the others when a list is cut."""
+    counts: Counter[str] = Counter()
+    first: list[dict[str, Any]] = []
+    rest: list[dict[str, Any]] = []
+    for result in results:
+        employer = str(result.get("employer") or result["id"]).casefold()
+        counts[employer] += 1
+        (first if counts[employer] <= cap else rest).append(result)
+    return first + rest
+
+
+def _best(results: list[dict[str, Any]], filters: Filters) -> tuple[list[dict[str, Any]], int]:
+    """The results a run keeps, in the order the AI would read them, and how many it leaves out.
+
+    A state-wide search can match thousands of roles, and saving them all made each run tens of
+    megabytes. The AI looks at 300.
+    """
+    from . import find_facts, find_review
+
+    roles = [result for result in results if result["kind"] == "role"]
+    if len(roles) <= KEPT_ROLES:
+        return results, 0
+    for result in roles:
+        result["facts"] = find_facts.facts(result, filters)
+    find_review.annotate(roles, filters)
+    kept = {result["id"] for result in find_review.select_pool(roles, KEPT_ROLES, filters)}
+    return (
+        [result for result in results if result["kind"] != "role" or result["id"] in kept],
+        len(roles) - len(kept),
+    )
 
 
 def search_local(
@@ -867,7 +941,9 @@ def search_local(
     )
     for result in found["results"]:
         result["fit"] = explain(result, request.filters, profile, projects or [])
-    run["results"] = rank(found["results"])
+    run["results"], dropped = _best(rank(found["results"]), request.filters)
+    if dropped:
+        found["excluded"]["lower in the order"] = dropped
     run["excluded"] = found["excluded"]
     run["duplicates"] = found["duplicates"]
     run["sources"]["local"] = {

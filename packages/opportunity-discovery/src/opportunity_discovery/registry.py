@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
 import tomllib
+from collections import Counter
 from datetime import UTC
 from pathlib import Path
 
@@ -103,9 +106,76 @@ def _name_employers(conn) -> None:  # type: ignore[no-untyped-def]
     )
 
 
+def clean_names(conn) -> None:  # type: ignore[no-untyped-def]
+    """Clean roles stored with a list's symbols or run-together places ("Palo Alto, CAIrvine, CA").
+
+    A company named by its address is spelled as another listing or the source list writes it:
+    "Motorolasolutions", or "Gh" where the same job site's other roles say Guardant Health. The
+    postings didn't change, so no change is recorded.
+    """
+    from .adapters.githublist import clean_name
+    from .urlnorm import detect_ats
+
+    def compact(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", name.lower())
+
+    rows = conn.execute(
+        "SELECT opportunity_id, title, organization, location_text, canonical_url FROM opportunities"
+    ).fetchall()
+    names = [row[2] for row in rows] + [row[0] for row in conn.execute("SELECT organization FROM sources")]
+    spelled: dict[str, Counter[str]] = {}
+    for name in map(clean_name, names):
+        if name and re.search(r" |[a-z][A-Z]", name):
+            spelled.setdefault(compact(name), Counter())[name] += 1
+
+    # Employers' own boards on the source list, by the address a posting's link has.
+    boards = {
+        (row[0], compact(str(json.loads(row[1] or "{}").get("board") or ""))): row[2]
+        for row in conn.execute("SELECT adapter, endpoint_config_json, organization FROM sources")
+    }
+
+    # Short job site names that are their company's initials.
+    initialled: dict[str, Counter[str]] = {}
+    for row in rows:
+        site = detect_ats(row[4] or "")
+        words = re.findall(r"[A-Za-z0-9]+", clean_name(row[2]) or "")
+        if site and len(site.org) <= 5 and len(words) > 1:
+            initials = "".join(word[0] for word in words).lower()
+            if initials.startswith(site.org.lower()) or site.org.lower().startswith(initials):
+                initialled.setdefault(site.org.lower(), Counter())[" ".join((row[2] or "").split())] += 1
+
+    def company(name: str | None, url: str | None) -> str | None:
+        name = clean_name(name)
+        site = detect_ats(url or "")
+        if name and site and compact(name) == compact(site.org):
+            name = boards.get((site.provider, compact(name)), name)
+        short = name and len(name) <= 5 and name in (name.lower(), name.capitalize())
+        if name and short and site and site.org.lower() == name.lower() and name.lower() in initialled:
+            return clean_name(initialled[name.lower()].most_common(1)[0][0])
+        if name and re.fullmatch(r"\w[a-z0-9]{4,}", name) and name in (name.lower(), name.capitalize()):
+            return spelled[name.lower()].most_common(1)[0][0] if name.lower() in spelled else name
+        return name
+
+    fixed = [
+        (*clean, row[0])
+        for row in rows
+        if (
+            clean := (
+                clean_name(row[1]) or row[1],
+                company(row[2], row[4]),
+                row[3] and re.sub(r"(, [A-Z]{2}|\b(?:SF|NYC|LA|DC))(?=[A-Z][a-z])", r"\1; ", row[3]),
+            )
+        )
+        != tuple(row[1:4])
+    ]
+    conn.executemany(
+        "UPDATE opportunities SET title = ?, organization = ?, location_text = ? WHERE opportunity_id = ?",
+        fixed,
+    )
+
+
 def sync_sources_to_db(conn, sources: list[SourceSpec]) -> int:  # type: ignore[no-untyped-def]
     """Upsert registry entries into the DB. Returns number of rows written."""
-    import json
     from datetime import datetime
 
     now = datetime.now(UTC).isoformat()
@@ -159,6 +229,7 @@ def sync_sources_to_db(conn, sources: list[SourceSpec]) -> int:  # type: ignore[
         )
         count += 1
     _name_employers(conn)
+    clean_names(conn)
     conn.commit()
     return count
 

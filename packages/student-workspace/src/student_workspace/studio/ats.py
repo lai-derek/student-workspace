@@ -233,7 +233,13 @@ def parse_check(pdf: bytes, data: dict[str, Any], *, margin_in: float | None = N
             f"{counted(len(lost), 'link')} not clickable in the PDF: " + ", ".join(lost[:3]),
         )
         if lost
-        else _finding("ok", "links", f"All {len(expected_links)} links are clickable.")
+        else _finding(
+            "ok",
+            "links",
+            {0: "No links.", 1: "The link is clickable."}.get(
+                len(expected_links), f"All {len(expected_links)} links are clickable."
+            ),
+        )
     )
 
     if margin_in is not None:

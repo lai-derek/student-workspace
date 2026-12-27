@@ -20,7 +20,7 @@ ADDRESS = "47 Synthetic Needle Place"
 
 
 class ScoutModel:
-    """The fake provider: answers the scout's two questions, and the drafting steps with nothing."""
+    """The fake provider: answers the scout about each page, and the drafting steps with nothing."""
 
     def __init__(self, wire, *, picks=()):
         self.wire = wire
@@ -33,13 +33,19 @@ class ScoutModel:
     def reply(self, body):
         name = body["text"]["format"]["name"]
         self.formats.append(name)
-        if name == "scout_control":
-            snapshot = json.loads(body["input"][0]["content"][0]["text"])
-            wanted = self.picks.pop(0) if self.picks else "Join the team"
-            ref = next((c["ref"] for c in snapshot["controls"] if c["name"] == wanted), None)
-            return message({"ref": ref})
-        if name == "scout_navigation":
-            return message({"next": None, "final": None})
+        if name == "scout_page":
+            page = json.loads(body["input"][0]["content"][0]["text"])
+            wanted = "" if page["fields"] else self.picks.pop(0) if self.picks else "Join the team"
+            return message(
+                {
+                    "page": "application" if page["fields"] else "before",
+                    "leave_out": [],
+                    "fills_from_resume": None,
+                    "open": [c["ref"] for c in page["controls"] if c["name"] == wanted],
+                    "next": None,
+                    "submit": None,
+                }
+            )
         if name == "application_answers":
             return message({"answers": [], "warnings": []})
         if name == "form_labels":
@@ -199,11 +205,26 @@ def test_call_cap_pauses_preparation_and_continue_allows_more(root, wire, employ
     post(api, route(app_id, "start"))
     job = finished(api, root, app_id)
     assert job["status"] == "paused" and job["paused"]["reason"] == "call_limit"
-    assert model.formats.count("scout_control") == 1
+    assert model.formats.count("scout_page") == 1
+    monkeypatch.setattr(scout, "CALL_LIMIT", 40)
     post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
     job = finished(api, root, app_id)
     assert step(job, "form_scan")["status"] == "done"
-    assert model.formats.count("scout_control") == 2
+    assert model.formats.count("scout_page") == 3
+
+
+def test_a_job_that_is_gone_ends_preparation_there_and_a_new_link_starts_it_again(root, wire, employer):
+    api = client(root)
+    connect(api)
+    pinned_resume(root)
+    app_id = create(api, employer.url + "/missing")
+    post(api, route(app_id, "start"))
+    job = finished(api, root, app_id)
+    assert job["status"] == "waiting_for_student" and job["error"]["actions"] == ["edit_source", "retry"]
+    later = job["steps"][2:]
+    assert {row["status"] for row in later} == {"skipped"}
+    assert {row["message"] for row in later} == {"Not needed: the job is gone."} and wire.calls == []
+    assert job["resume"]["steps"] == [row["id"] for row in job["steps"]]
 
 
 def test_scout_model_calls_carry_no_private_data(root, wire, employer):
@@ -225,9 +246,9 @@ def test_scout_model_calls_carry_no_private_data(root, wire, employer):
     text = json.dumps(sent)
     for private in (MARKER, ADDRESS, "sample-student", "Sample Applicant"):
         assert private not in text
-    # Only the page's own words and control names were sent.
+    # Only the page's own words and the names of its fields and controls were sent.
     first = json.loads(sent[0]["input"][0]["content"][0]["text"])
-    assert set(first) == {"page", "controls"} and "Join the team" in text
+    assert set(first) == {"page", "fields", "controls"} and "Join the team" in text
     assert scout.public_links(root) == {"linkedin": "https://www.linkedin.com/in/sample-student"}
 
 

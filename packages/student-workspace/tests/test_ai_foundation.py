@@ -958,6 +958,17 @@ def test_application_document_saves_new_revisions_and_renders_the_latest(root, w
         {"title": "Cover letter", "text": "# Cover letter\nLast revision.", "source": revision},
     )["document"]
     post(api, base + "/pdf", {"source": revision}, status=400)
+    note = "[Question for you: which project should this name?]"
+    noted = post(
+        api, base + "/save", {"title": "Cover letter", "text": f"Dear team,\n{note}", "source": revision}
+    )
+    refused = post(api, base + "/pdf", {"source": noted["document"]["source"]}, status=400)
+    assert note in refused["detail"]
+    second = post(
+        api,
+        base + "/save",
+        {"title": "Cover letter", "text": "# Cover letter\nLast revision.", "source": revision},
+    )["document"]
     path = post(api, base + "/pdf", {"source": second["source"]})["path"]
     assert "Last revision." in PdfReader(root / path).pages[0].extract_text()
     assert "Early draft." in (root / revision).read_text(encoding="utf-8")
@@ -995,7 +1006,31 @@ def resume_link(monkeypatch):
             thread.join()
 
 
-def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, resume_link):
+def test_a_reworded_title_keeps_the_original_and_the_rest_of_the_entry(root):
+    from student_workspace.agent.runs import Run
+    from student_workspace.studio import tailoring
+
+    bullet = {"id": "b1", "text": "Built a logger.", "keep_wording": False, "evidence": []}
+    entry = {"id": "e1", "kind": "project", "title": "Sensor Logger", "subtitle": "", "tech": "C"}
+    entry |= {key: "" for key in ("details", "note", "dates", "location")} | {"bullets": [bullet]}
+    source = {"outline": [{"id": "s1", "kind": "project", "title": "Projects"}], "entries": {"e1": entry}}
+    fields = {"title": "Embedded Data Platform", "tech": "C, Python", "note": "[site](https://example.com)"}
+    drafted = {"id": "b1", "text": "Built [it](https://example.com).", "evidence": [], "addresses": []}
+    section = {"id": "s1", "entries": [{"id": "e1", "fields": fields, "bullets": [drafted]}]}
+    run = Run(root, "resume-tailoring", "chatgpt", "synthetic-model")
+    try:
+        plan, errors, _warnings = tailoring._normalize({"sections": [section]}, source, set(), set(), run)
+    finally:
+        run.finish()
+    kept = plan["sections"][0]["entries"][0]
+    assert errors == [] and kept["fields"] == {"tech": "C, Python"}
+    assert kept["bullets"][0]["text"] == "Built a logger." and kept["bullets"][0]["original"]
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, resume_link, monkeypatch, late):
+    from student_workspace.studio import tailoring
+
     api = client(root)
     connect(api)
     app = post(api, "/api/applications", {"title": "Synthetic sensor software role"})
@@ -1060,6 +1095,12 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
             message({"findings": [finding]}),
         ]
     )
+    if late:  # Past the time for revising, a usable draft comes with its open findings.
+        monkeypatch.setattr(tailoring, "REVISE_FOR", -1)
+        proposal = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})["proposal"]
+        assert proposal["reader_rounds"] == 1 and proposal["checks"]["errors"] == []
+        assert [row["id"] for row in proposal["findings"]] == [key]
+        return
     result = post(api, endpoint, {**MODEL, "starting_point": imported["id"]})
     proposal = result["proposal"]
     assert proposal["checks"]["errors"] == []
@@ -1984,7 +2025,7 @@ def test_tailoring_sparse_page_is_readable_in_every_template(root, wire, templat
     post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
 
 
-def test_tailoring_invalid_reference_keeps_inspectable_draft_and_blocks_save(root, wire):
+def test_tailoring_leaves_out_an_invalid_reference_and_the_draft_can_be_saved(root, wire):
     api = client(root)
     connect(api)
     app = applications.start_application(root, title="Sensor Systems Intern")
@@ -2018,13 +2059,19 @@ def test_tailoring_invalid_reference_keeps_inspectable_draft_and_blocks_save(roo
     }
     wire.output.extend([message(plan), message(plan)])
     result = post(api, endpoint, {**MODEL, "starting_point": starter})
-    assert result["proposal"]["preview"] and result["proposal"]["checks"]["errors"]
+    checks = result["proposal"]["checks"]
+    assert result["proposal"]["preview"] and checks["errors"] == []
+    assert any("left out" in warning for warning in checks["warnings"])
     assert result["proposal"]["reader_rounds"] == 0 and not wire.output
     pdf = api.get(endpoint + "/preview")
     assert pdf.status_code == 200
     extracted = PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
     assert text in extracted and "Keep this hidden." not in extracted
-    post(api, endpoint + "/save", {"binding": result["binding"]}, status=400)
+    saved = post(api, endpoint + "/save", {"binding": result["binding"]})
+    assert saved["version"] != starter
+    # The application had no résumé, so it uses the one tailored for it.
+    linked = applications.find_application(root, app["application_id"])["resume"]
+    assert linked["version_id"] == saved["version"]
 
 
 def test_tailoring_rejects_unsafe_link_without_request(root, wire, monkeypatch):

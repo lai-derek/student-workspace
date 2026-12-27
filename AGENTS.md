@@ -104,7 +104,7 @@ has its own `AGENTS.md` with rules for that tool.
     application record), `agent_requests.py` (`requests/`),
     `application_files.py` (the application page's files and suggested next
     action), `submissions.py` (what was sent), `document_review.py` (changes,
-    checks and agent comments), `application_checks.py`,
+    checks and agent comments), `application_checks.py`, `downloads.py` (files saved in Downloads),
     `agent/` (AI runs; `assistant.py` is the chat, `app_actions.py` lets it use the app's own
     API and holds what it may never do or must ask about, `conversations.py` keeps the chats), `migration.py` (data
     versions and the migration step), `workspace_data.py` (the core's data

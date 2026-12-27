@@ -680,7 +680,8 @@ def test_real_browser_fill_mismatch_recheck_and_junction_safety(
 
     def launch(playwright, path):
         profile = form_browser.profile_for(path)
-        context = playwright.chromium.launch_persistent_context(
+        context = form_browser.open_profile(
+            playwright,
             profile,
             channel="chrome",
             headless=True,

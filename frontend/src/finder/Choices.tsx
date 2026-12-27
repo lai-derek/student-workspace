@@ -67,7 +67,7 @@ export default function Choices() {
           }}
         >
           <Field label="In your own words">
-            <textarea rows={4} maxLength={1500} value={editing} onChange={(e) => setEditing(e.target.value)} />
+            <textarea rows={4} maxLength={1500} value={editing} autoFocus onChange={(e) => setEditing(e.target.value)} />
           </Field>
           <div className="row">
             <Button type="submit" size="small" variant="primary">Save</Button>

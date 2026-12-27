@@ -57,3 +57,9 @@ it("puts a card back when the move fails, and asks for the interview date inline
   expect(await screen.findByText(/Role a stayed in its column: Disk is busy\./)).toBeTruthy();
   expect(screen.getByRole("listitem", { name: "Submitted (1)" })).toBeTruthy();
 });
+
+it("says when a closed card is archived", () => {
+  seedPreferencesForTests({});
+  render(<MemoryRouter><TrackerBoard items={[app("a", "interview", { archived: true }), app("b", "rejected")]} onChanged={() => undefined} /></MemoryRouter>);
+  expect(within(screen.getByRole("listitem", { name: "Closed (2)" })).getAllByText("Archived")).toHaveLength(1);
+});

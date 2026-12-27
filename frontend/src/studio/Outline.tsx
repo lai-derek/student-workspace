@@ -17,7 +17,7 @@ interface Props {
   setEditingEntry: (id: string | null) => void;
 }
 
-const KINDS = ["education", "experience", "project", "leadership", "other"];
+const SECTIONS = [["Education", "education"], ["Experience", "experience"], ["Projects", "project"], ["Leadership", "leadership"]];
 
 function Controls({
   onUp,
@@ -54,9 +54,10 @@ function Controls({
 export default function Outline(props: Props) {
   const { version, run } = props;
   const [adding, setAdding] = useState(false);
-  const [title, setTitle] = useState("");
-  const [kind, setKind] = useState("experience");
+  // The name of a section that isn't one of the usual ones.
+  const [title, setTitle] = useState<string | null>(null);
   const sections = version.sections;
+  const add = (name: string, kind: string) => run(() => api.addSection(version.id, name, kind)).then(() => { setAdding(false); setTitle(null); });
 
   return (
     <div>
@@ -69,33 +70,30 @@ export default function Outline(props: Props) {
           onDown={i < sections.length - 1 ? () => run(() => api.move(version.id, "section", section.id, i + 1)) : undefined}
         />
       ))}
-      {adding ? (
+      {adding || !sections.length ? (
         <div className="details">
-          <div className="row">
-            <Field label="Section title">
-              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Experience" />
-            </Field>
-            <Field label="Kind">
-              <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                {KINDS.map((k) => (
-                  <option key={k}>{k}</option>
+          {title === null ? (
+            <>
+              <p>Which section do you want to add?</p>
+              <div className="row">
+                {SECTIONS.filter(([, kind]) => !sections.some((section) => section.kind === kind)).map(([name, kind]) => (
+                  <Button key={kind} size="small" onClick={() => void add(name, kind)}>{name}</Button>
                 ))}
-              </select>
-            </Field>
-          </div>
-          <div className="row">
-            <Button
-              variant="primary"
-              size="small"
-              disabled={!title.trim()}
-              onClick={() => run(() => api.addSection(version.id, title.trim(), kind)).then(() => setAdding(false))}
-            >
-              Add section
-            </Button>
-            <Button size="small" onClick={() => setAdding(false)}>
-              Cancel
-            </Button>
-          </div>
+                <Button size="small" onClick={() => setTitle("")}>Something else</Button>
+                {adding && <Button size="small" variant="ghost" onClick={() => setAdding(false)}>Cancel</Button>}
+              </div>
+            </>
+          ) : (
+            <form onSubmit={(event) => { event.preventDefault(); if (title.trim()) void add(title.trim(), "other"); }}>
+              <Field label="Section title">
+                <input type="text" value={title} autoFocus onChange={(e) => setTitle(e.target.value)} placeholder="Awards" />
+              </Field>
+              <div className="row">
+                <Button type="submit" variant="primary" size="small" disabled={!title.trim()}>Add section</Button>
+                <Button size="small" onClick={() => setTitle(null)}>Cancel</Button>
+              </div>
+            </form>
+          )}
         </div>
       ) : (
         <Button size="small" onClick={() => setAdding(true)}>
@@ -128,6 +126,7 @@ function SectionBlock(props: Props & { section: ResumeSection; onUp?: () => void
       {adding && (
         <EntryForm
           title="New entry"
+          kind={section.kind}
           entry={{ title: "", subtitle: "", location: "", dates: "", tech: "", details: "", note: "", url: null }}
           onCancel={() => setAdding(false)}
           onSave={(fields) =>
@@ -152,13 +151,23 @@ function SectionBlock(props: Props & { section: ResumeSection; onUp?: () => void
 
 type EntryFields = Pick<Entry, "title" | "subtitle" | "location" | "dates" | "tech" | "details" | "note" | "url">;
 
+/** What the first two lines of an entry are called in each kind of section. */
+const NAMES: Record<string, [string, string]> = {
+  education: ["School", "Degree"],
+  experience: ["Role", "Organization"],
+  leadership: ["Role", "Organization"],
+  project: ["Project name", "Subtitle"],
+};
+
 function EntryForm({
   title,
+  kind,
   entry,
   onSave,
   onCancel,
 }: {
   title: string;
+  kind: string;
   entry: EntryFields;
   onSave: (fields: EntryFields) => void;
   onCancel: () => void;
@@ -166,46 +175,50 @@ function EntryForm({
   const [fields, setFields] = useState<EntryFields>(entry);
   const set = (key: keyof EntryFields) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setFields({ ...fields, [key]: key === "url" && !e.target.value ? null : e.target.value });
+  const [name, second] = NAMES[kind] ?? ["Title", "Subtitle"];
   return (
-    <div className="details">
+    <form className="details" onSubmit={(event) => event.preventDefault()}>
       <h3>{title}</h3>
-      <Field label="Title (school, role or project)">
-        <input type="text" value={fields.title} onChange={set("title")} />
+      <Field label={name}>
+        <input type="text" value={fields.title} autoFocus onChange={set("title")} />
       </Field>
       <div className="row">
-        <Field label="Subtitle (degree or organization)">
+        <Field label={second}>
           <input type="text" value={fields.subtitle} onChange={set("subtitle")} />
         </Field>
         <Field label="Dates">
-          <input type="text" value={fields.dates} onChange={set("dates")} placeholder="2025 -- Present" />
+          <input type="text" value={fields.dates} onChange={set("dates")} placeholder="2025 – Present" />
         </Field>
       </div>
       <div className="row">
         <Field label="Location">
           <input type="text" value={fields.location} onChange={set("location")} />
         </Field>
+      </div>
+      <details open={Boolean(entry.tech || entry.details || entry.note || entry.url) || undefined}>
+        <summary className="small">More: technologies, a link, extra text</summary>
         <Field label="Technologies">
           <input type="text" value={fields.tech} onChange={set("tech")} />
         </Field>
-      </div>
-      <Field label="Details after the title" hint="Shown after a | on the title line">
-        <input type="text" value={fields.details} onChange={set("details")} />
-      </Field>
-      <Field label="Extra line">
-        <input type="text" value={fields.note} onChange={set("note")} />
-      </Field>
-      <Field label="Link (https://…)">
-        <input type="text" value={fields.url ?? ""} onChange={set("url")} />
-      </Field>
+        <Field label="Link (https://…)">
+          <input type="text" value={fields.url ?? ""} onChange={set("url")} />
+        </Field>
+        <Field label="Details after the title" hint="Shown after a | on the title line">
+          <input type="text" value={fields.details} onChange={set("details")} />
+        </Field>
+        <Field label="Extra line">
+          <input type="text" value={fields.note} onChange={set("note")} />
+        </Field>
+      </details>
       <div className="row">
-        <Button variant="primary" size="small" disabled={!fields.title.trim()} onClick={() => onSave(fields)}>
+        <Button type="submit" variant="primary" size="small" disabled={!fields.title.trim()} onClick={() => onSave(fields)}>
           Save
         </Button>
         <Button size="small" onClick={onCancel}>
           Cancel
         </Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -231,15 +244,13 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
           hidden={entry.hidden}
           onToggle={() => run(() => api.hide(version.id, "entry", entry.id, !entry.hidden))}
           name={entry.title}
-          extra={
-            <>
-              <button type="button" onClick={() => setAdding(true)}>Add a bullet</button>
-              {entry.kind === "project" && (
-                <button type="button" aria-expanded={evidence} onClick={() => setEvidence(!evidence)}>GitHub evidence</button>
-              )}
-            </>
-          }
+          extra={entry.kind === "project" && (
+            <button type="button" aria-expanded={evidence} onClick={() => setEvidence(!evidence)}>GitHub evidence</button>
+          )}
         >
+          <Button size="small" variant="ghost" onClick={() => setAdding(true)}>
+            + Bullet
+          </Button>
           <Button size="small" variant="ghost" onClick={() => setEditingEntry(entry.id)}>
             Edit
           </Button>
@@ -249,6 +260,7 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
       {editingEntry === entry.id && (
         <EntryForm
           title="Edit entry (changes every résumé that uses it)"
+          kind={entry.kind}
           entry={entry}
           onCancel={() => setEditingEntry(null)}
           onSave={(fields) => run(() => api.updateEntry(version.id, entry.id, fields)).then(() => setEditingEntry(null))}

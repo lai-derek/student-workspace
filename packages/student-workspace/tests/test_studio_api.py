@@ -165,10 +165,14 @@ def test_failed_copy_leaves_destination_available_for_retry(api) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("https://github.com/example-alex/notes", "github.com/example-alex/notes", "url must start with"),
+        (
+            "https://github.com/example-alex/notes",
+            "ftp://github.com/example-alex/notes",
+            "url must start with",
+        ),
         ("Raised ", "x" * 2100, "bullet is longer than 2000 characters"),
     ],
-    ids=["link without https", "bullet too long"],
+    ids=["link that isn't a web or mail address", "bullet too long"],
 )
 def test_failed_import_changes_nothing_and_can_be_retried(api, old: str, new: str, message: str) -> None:
     client, _root = api
@@ -419,3 +423,12 @@ def test_render_cache_covers_all_inputs_and_matches_download_and_attachment(api)
 
     assert preview_pdf == download_pdf == attached_pdf
     assert _pdf_text(preview_pdf) == _pdf_text(download_pdf) == _pdf_text(attached_pdf)
+
+
+def test_a_blank_resume_starts_with_the_latest_contact_line(api) -> None:
+    client, _root = api
+    contact = [{"text": "alex@example.edu", "url": "mailto:alex@example.edu"}]
+    client.post("/resumes", {"resume_name": "First", "name": "Alex Rivera", "contact": contact})
+    client.post("/resumes", {"resume_name": "Empty", "name": "Alex Rivera"})
+    blank = client.post("/resumes", {"resume_name": "Second", "name": "Alex Rivera"})
+    assert blank["header"]["contact"] == contact

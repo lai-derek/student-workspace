@@ -165,9 +165,7 @@ def test_the_application_and_the_board_show_one_status(board):
     app.post(f"/items/{PROMOTED}/actions/restore")
     set_status(root, started["application_id"], "rejected")
     assert app.get(f"/items/{PROMOTED}")["lane"] == "history"
-    again = app.post("", {"opportunity_id": PROMOTED}, status=409, prefix="/api/applications")
-    folder = again["folder_taken"]["alternative"]
-    second = app.post("", {"opportunity_id": PROMOTED, "folder": folder}, prefix="/api/applications")
+    second = app.post("", {"opportunity_id": PROMOTED}, prefix="/api/applications")
     item = app.get(f"/items/{PROMOTED}")
     assert item["application"]["application_id"] == second["application_id"]
     assert [row["application_id"] for row in item["earlier_applications"]] == [started["application_id"]]

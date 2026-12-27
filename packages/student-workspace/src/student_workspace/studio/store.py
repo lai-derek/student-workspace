@@ -21,6 +21,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import date
+from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 
@@ -76,6 +77,11 @@ def _url(value: Any, field: str) -> str | None:
     if value in (None, ""):
         return None
     value = _text(value, field, limit=500)
+    # As people type them: "github.com/sam" and "sam@example.com".
+    if re.fullmatch(r"[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+", value):
+        value = f"mailto:{value}"
+    elif re.fullmatch(r"(?:[\w-]+\.)+[a-zA-Z]{2,}(?:/\S*)?", value):
+        value = f"https://{value}"
     if not _URL.fullmatch(value):
         raise StudioError(f"{field} must start with http://, https:// or mailto:")
     return value
@@ -127,15 +133,20 @@ def _skills(value: Any) -> list[dict[str, str]]:
     ]
 
 
-def version_name(day: date | None = None, taken: Iterable[str] = ()) -> str:
-    base = f"resume-{(day or date.today()).isoformat()}"
+DATED_NAME = re.compile(r"resume-(\d{4}-\d{2}-\d{2})")
+
+
+def version_name(day: date | None = None, taken: Iterable[str] = (), purpose: str = "") -> str:
+    """What the version is for, such as an employer and role, or else today's date."""
+    base = " ".join(purpose.split())[:100].strip() or f"resume-{(day or date.today()).isoformat()}"
     taken = set(taken)
     if base not in taken:
         return base
+    repeat = "{} ({})" if purpose.strip() else "{}-{}"
     n = 2
-    while f"{base}-{n}" in taken:
+    while repeat.format(base, n) in taken:
         n += 1
-    return f"{base}-{n}"
+    return repeat.format(base, n)
 
 
 def recent_resumes(root: Path) -> list[dict[str, str]]:
@@ -406,7 +417,7 @@ class Studio:
         day: date | None = None,
         copy_from: str | None = None,
     ) -> tuple[str, str]:
-        """Create a resume with a blank or copied first version."""
+        """Create a resume with a blank or copied first version. A name that's taken gets a number."""
         resume_name = _text(name, "resume name", limit=120)
         if template not in TEMPLATES:
             raise StudioError(f"template must be one of {', '.join(TEMPLATES)}")
@@ -416,13 +427,16 @@ class Studio:
         now = utc_now()
         first = version_name(day)
         with self.transaction() as c:
-            created = c.execute(
-                "INSERT INTO resumes (id, name, posting_text, created_at, updated_at) VALUES (?,?,'',?,?)"
-                " ON CONFLICT(name) DO NOTHING",
-                (resume_id, resume_name, now, now),
+            taken = {row["name"] for row in c.execute("SELECT name FROM resumes")}
+            free = resume_name
+            for number in count(2):
+                if free not in taken:
+                    break
+                free = f"{resume_name[:110]} {number}"
+            c.execute(
+                "INSERT INTO resumes (id, name, posting_text, created_at, updated_at) VALUES (?,?,'',?,?)",
+                (resume_id, free, now, now),
             )
-            if created.rowcount == 0:
-                raise StudioError(f"there is already a resume named {resume_name}")
             if copy_from:
                 self._copy_version(copy_from, version_id, resume_id, first, now)
             else:
@@ -466,7 +480,7 @@ class Studio:
                 "SELECT 1 FROM resumes WHERE name = ? AND id <> ?", (name, resume_id)
             ).fetchone()
             if taken:
-                raise StudioError(f"there is already a resume named {name}")
+                raise StudioError(f"You already have a résumé named {name}.")
             c.execute(
                 "UPDATE resumes SET name = ?, updated_at = ? WHERE id = ?", (name, utc_now(), resume_id)
             )
@@ -520,15 +534,15 @@ class Studio:
                 raise StudioError(f"this resume already has a version named {name}")
             c.execute("UPDATE versions SET name = ? WHERE id = ?", (name, version_id))
 
-    def new_version(self, version_id: str, *, day: date | None = None) -> str:
-        """Copy a version (order, visibility, overrides, settings) under today's name."""
+    def new_version(self, version_id: str, *, day: date | None = None, purpose: str = "") -> str:
+        """Copy a version (order, visibility, overrides, settings), named for its purpose or today."""
         new_id = _id("ver")
         with self.transaction() as c:
             resume_id = self._one("SELECT resume_id FROM versions WHERE id = ?", [version_id], "version")[0]
             taken = [
                 row[0] for row in c.execute("SELECT name FROM versions WHERE resume_id = ?", (resume_id,))
             ]
-            self._copy_version(version_id, new_id, resume_id, version_name(day, taken), utc_now())
+            self._copy_version(version_id, new_id, resume_id, version_name(day, taken, purpose), utc_now())
         return new_id
 
     def _copy_version(self, source_id: str, target_id: str, resume_id: str, name: str, now: str) -> None:
@@ -1074,6 +1088,7 @@ class Studio:
             "settings": json.loads(row["settings"]),
             "header": json.loads(row["header"]),
             "skills": json.loads(row["skills"]),
+            "date": dated[1] if (dated := DATED_NAME.match(row["name"])) else row["created_at"][:10],
             "updated_at": row["updated_at"],
             "sections": [],
         }
@@ -1175,7 +1190,7 @@ class Studio:
         return {
             "name": version["header"].get("name", ""),
             "contact": version["header"].get("contact", []),
-            "date": version["name"][len("resume-") : len("resume-") + 10],
+            "date": version["date"],
             "settings": version["settings"],
             "sections": sections,
             "skills": version["skills"],

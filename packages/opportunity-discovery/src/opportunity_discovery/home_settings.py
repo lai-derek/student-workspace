@@ -16,7 +16,7 @@ class HomeSettings(BaseModel):
 
     auto_evaluate: bool = True
     daily_cap: int = Field(default=15, ge=1, le=50)
-    shortlist_count: int = Field(default=8, ge=1, le=20)
+    shortlist_count: int = Field(default=5, ge=1, le=20)
     freshness: Window = "3d"
 
 

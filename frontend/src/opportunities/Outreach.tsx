@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError } from "../api";
-import { Button, ErrorNote, Field } from "../kit";
+import { useAskHere } from "../askHere";
+import { useConversation, working } from "../conversation";
+import { Button, ErrorNote, Field, Menu } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
+import { day } from "./parts";
 import FindPanel from "../finder/FindPanel";
 import {
   followUpStatuses,
@@ -112,11 +115,13 @@ export default function Outreach() {
   return (
     <section aria-label="Outreach">
       <div className="row">
-        <h2 className="grow">Outreach</h2>
+        <span className="grow" />
         <Button aria-expanded={finding} onClick={() => setFinding(!finding)}>{finding ? "Close search" : "Find companies"}</Button>
-        <Button variant="primary" disabled={busy || !companies} onClick={() => select("")}>Add company</Button>
+        {active === ""
+          ? <Button disabled={busy} onClick={() => setSelected(undefined)}>Cancel</Button>
+          : <Button variant="primary" disabled={busy || !companies} onClick={() => select("")}>Add company</Button>}
       </div>
-      {finding && <FindPanel companiesOnly />}
+      {finding && <FindPanel companiesOnly onCompanyAdded={() => void outreach.companies().then((result) => setCompanies(result.companies), () => undefined)} />}
       <ErrorNote error={error} />
       {notice && <p className="small" role="status">{notice}</p>}
       <div className="studio">
@@ -135,7 +140,7 @@ export default function Outreach() {
               <strong>{item.name}</strong>
               <span className="small muted">
                 {followUpStatuses[item.status]}{item.watched && " · Watching"}
-                {item.follow_up_on && ` · ${item.follow_up_on < today() ? "Overdue" : "Follow up"} ${item.follow_up_on}`}
+                {item.follow_up_on && ` · ${item.follow_up_on < today() ? "Overdue since" : "Follow up"} ${day(item.follow_up_on)}`}
               </span>
             </button>
           ))}
@@ -166,7 +171,7 @@ function CompanyForm({ company, busy, onSave }: {
       const value = fieldValues(event);
       void onSave({ name: value("name"), website: value("website"), location: value("location"), watched: value("watched") === "on" });
     }}>
-      <Field label="Company name"><input name="name" defaultValue={company?.name} required maxLength={200} /></Field>
+      <Field label="Company name"><input name="name" autoFocus={!company} defaultValue={company?.name} required maxLength={200} /></Field>
       <Field label="Website"><input name="website" type="url" defaultValue={company?.website} maxLength={500} /></Field>
       <Field label="Location"><input name="location" defaultValue={company?.location} maxLength={500} /></Field>
       <label>
@@ -188,10 +193,25 @@ function CompanyPanel({ company, save, busy, refresh }: {
   const [draftEdits, setDraftEdits] = useState<Record<string, Draft>>({});
   const latestMessageOn = history.reduce((latest, message) => message.on > latest ? message.on : latest, "");
   const contact = contacts.find((item) => item.id === contactId) ?? contacts[0];
-  const [prefill, setPrefill] = useState<{ contact: Contact; draft: Draft }>();
   const [addingContact, setAddingContact] = useState(false);
   const [editingMessage, setEditingMessage] = useState<string>();
-  const historyForm = useRef<HTMLDivElement>(null);
+  const askHere = useAskHere();
+  const busyReplies = working(useConversation());
+  const writing = useRef(false);
+  useEffect(() => {
+    if (busyReplies || !writing.current) return;
+    writing.current = false;
+    void save(() => outreach.company(id), "Read the draft before you send it.");
+  }, [busyReplies]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** The Assistant writes the email and saves it as this contact's draft. */
+  function writeForMe(to: Contact) {
+    const ask = `Write a short email to ${to.name}${to.role && `, ${to.role},`} at ${company.name} about working there, `
+      + "using what you know about me and the company, and save it as their draft in Outreach.";
+    if (!askHere(ask)) return;
+    setDraftEdits(({ [to.id]: _typed, ...others }) => others);
+    writing.current = true;
+  }
 
   return (
     <div className="card">
@@ -203,22 +223,8 @@ function CompanyPanel({ company, save, busy, refresh }: {
         <CompanyForm company={company} busy={busy} onSave={(fields) => save(() => outreach.edit(id, fields), "Company saved.")} />
       </details>
       <hr />
-      <h3>Follow-up</h3>
-      <form key={`${company.status}/${company.follow_up_on}`} onSubmit={(event) => {
-        const value = fieldValues(event);
-        const fields = { status: value("status") as FollowUp["status"], follow_up_on: value("on") || null };
-        void save(() => outreach.followUp(id, fields), "Follow-up saved.");
-      }}>
-        <Field label="Follow-up status">
-          <select name="status" defaultValue={company.status}>
-            {Object.entries(followUpStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-        </Field>
-        <Field label="Next follow-up date"><input name="on" type="date" defaultValue={company.follow_up_on ?? ""} /></Field>
-        <Button type="submit" disabled={busy}>Save follow-up</Button>
-      </form>
-      <hr />
       <h3>Contacts</h3>
+      {!contacts.length && !addingContact && <p className="muted">Add who you want to email.</p>}
       {contacts.map((item) => (
         <details key={item.id}>
           <summary>{item.name}{item.role && ` · ${item.role}`}</summary>
@@ -235,12 +241,17 @@ function CompanyPanel({ company, save, busy, refresh }: {
       {contact && (
         <>
           <hr />
-          <h3>Email draft</h3>
-          <Field label="Draft recipient">
-            <select value={contact.id} onChange={(event) => setContactId(event.target.value)}>
-              {contacts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.email && ` (${item.email})`}</option>)}
-            </select>
-          </Field>
+          <div className="row">
+            <h3 className="grow">Email {contact.name}</h3>
+            <Button size="small" onClick={() => writeForMe(contact)}>Write it for me</Button>
+          </div>
+          {contacts.length > 1 && (
+            <Field label="Draft recipient">
+              <select value={contact.id} onChange={(event) => setContactId(event.target.value)}>
+                {contacts.map((item) => <option key={item.id} value={item.id}>{item.name}{item.email && ` (${item.email})`}</option>)}
+              </select>
+            </Field>
+          )}
           <DraftForm
             key={contact.id}
             contact={contact}
@@ -263,24 +274,44 @@ function CompanyPanel({ company, save, busy, refresh }: {
                 });
               }
             }}
-            onRecord={(draft) => {
-              setPrefill({ contact, draft });
-              historyForm.current?.focus();
+            onSent={async (draft) => {
+              const sent = await save(async () => {
+                await outreach.message(id, {
+                  contact_id: contact.id, on: today(), direction: "sent",
+                  subject: draft.subject, text: draft.body, outcome: "", follow_up_on: null,
+                });
+                return outreach.draft(id, contact.id, { subject: "", body: "" }); // it's in the history now
+              }, "Recorded as sent. Home reminds you to follow up in 14 days.");
+              if (sent) setDraftEdits((edits) => ({ ...edits, [contact.id]: { subject: "", body: "" } }));
             }}
           />
           <hr />
-          <div ref={historyForm} tabIndex={-1}>
-            <h3>Contact history</h3>
-            <MessageForm contacts={contacts} prefill={prefill} latestMessageOn={latestMessageOn} busy={busy} onSave={async (fields) => {
-              const saved = await save(() => outreach.message(id, fields), "Message recorded.");
-              if (saved) setPrefill(undefined);
-              return saved;
-            }} />
-          </div>
-          {history.length === 0 && <p className="muted">No messages recorded.</p>}
+          <h3>Follow-up</h3>
+          <form key={`${company.status}/${company.follow_up_on}`} onSubmit={(event) => {
+            const value = fieldValues(event);
+            const fields = { status: value("status") as FollowUp["status"], follow_up_on: value("on") || null };
+            void save(() => outreach.followUp(id, fields), "Follow-up saved.");
+          }}>
+            <div className="row">
+              <Field label="Status">
+                <select name="status" defaultValue={company.status}>
+                  {Object.entries(followUpStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </Field>
+              <Field label="Remind me on"><input name="on" type="date" defaultValue={company.follow_up_on ?? ""} /></Field>
+              <Button type="submit" disabled={busy}>Save</Button>
+            </div>
+          </form>
+          <hr />
+          <h3>Messages</h3>
+          <details>
+            <summary>Add a message you sent or received</summary>
+            <MessageForm contacts={contacts} latestMessageOn={latestMessageOn} busy={busy}
+              onSave={(fields) => save(() => outreach.message(id, fields), "Message recorded.")} />
+          </details>
           {[...history].reverse().sort((a, b) => b.on.localeCompare(a.on)).map((message) => (
             <section key={message.id}>
-              <h4>{message.direction === "sent" ? "Sent to" : "Received from"} {contacts.find((item) => item.id === message.contact_id)?.name ?? "Unknown contact"} · {message.on}</h4>
+              <h4>{message.direction === "sent" ? "Sent to" : "Received from"} {contacts.find((item) => item.id === message.contact_id)?.name ?? "Unknown contact"} · {day(message.on)}</h4>
               {editingMessage === message.id ? (
                 <form aria-label="Edit history entry" onSubmit={async (event) => {
                   const fields = messageContent(fieldValues(event));
@@ -323,7 +354,7 @@ function ContactForm({ contact, busy, onSave, children }: {
       const value = fieldValues(event);
       void onSave({ name: value("name"), role: value("role"), email: value("email"), source: value("source") });
     }}>
-      <Field label="Contact name"><input name="name" defaultValue={contact?.name} required maxLength={200} /></Field>
+      <Field label="Contact name"><input name="name" autoFocus={!contact} defaultValue={contact?.name} required maxLength={200} /></Field>
       <Field label="Role"><input name="role" defaultValue={contact?.role} maxLength={500} /></Field>
       <Field label="Email"><input name="email" type="email" defaultValue={contact?.email} maxLength={254} /></Field>
       <Field label="How you met"><input name="source" defaultValue={contact?.source} maxLength={500} /></Field>
@@ -335,7 +366,7 @@ function ContactForm({ contact, busy, onSave, children }: {
   );
 }
 
-function DraftForm({ contact, busy, draft, onChange, handoff, onRefresh, onSave, onRecord }: {
+function DraftForm({ contact, busy, draft, onChange, handoff, onRefresh, onSave, onSent }: {
   contact: Contact;
   busy: boolean;
   draft: Draft;
@@ -343,7 +374,7 @@ function DraftForm({ contact, busy, draft, onChange, handoff, onRefresh, onSave,
   handoff: (draft: Draft, destination: DraftDestination) => Promise<unknown>;
   onRefresh: () => Promise<boolean>;
   onSave: (draft: Draft) => Promise<void>;
-  onRecord: (draft: Draft) => void;
+  onSent: (draft: Draft) => Promise<void>;
 }) {
   const [copyState, setCopyState] = useState<{ text: string; copied: boolean }>();
   const [opening, setOpening] = useState(false);
@@ -388,17 +419,18 @@ function DraftForm({ contact, busy, draft, onChange, handoff, onRefresh, onSave,
         }} />
       </Field>
       <p className="small muted">
-        Open in Gmail passes the recipient, subject and message to Gmail in a browser URL that may stay in your
-        browser history. Review and send the message in Gmail.
+        Gmail opens with this filled in. Check it and send it there, then press I sent this.
       </p>
       <div className="row">
         <Button variant="primary" disabled={!filled || !contact.email || busy || opening || staleRecipient}
           onClick={() => void open("gmail")}>Open in Gmail</Button>
-        <Button disabled={!filled || !contact.email || busy || opening || staleRecipient}
-          onClick={() => void open("mail-client")}>Open in mail client</Button>
-        <Button disabled={!filled || busy || opening || staleRecipient} onClick={() => void open("copy")}>Copy draft</Button>
+        <Button disabled={!filled || busy || opening} onClick={() => void onSent(draft)}>I sent this</Button>
         <Button type="submit" disabled={busy || opening}>Save draft</Button>
-        <Button disabled={!filled || busy} onClick={() => onRecord(draft)}>Record as sent…</Button>
+        <Menu label="More for this draft">
+          <button type="button" disabled={!filled || busy || opening || staleRecipient} onClick={() => void open("copy")}>Copy draft</button>
+          <button type="button" disabled={!filled || !contact.email || busy || opening || staleRecipient}
+            onClick={() => void open("mail-client")}>Open in mail client</button>
+        </Menu>
       </div>
       <ErrorNote error={openError?.message ?? null} onClose={staleRecipient ? undefined : () => setOpenError(null)} />
       {staleRecipient && (
@@ -432,47 +464,44 @@ function MessageTextFields({ initial }: { initial?: MessageContent }) {
   );
 }
 
-function MessageForm({ contacts, prefill, latestMessageOn, busy, onSave }: {
+function MessageForm({ contacts, latestMessageOn, busy, onSave }: {
   contacts: Contact[];
-  prefill?: { contact: Contact; draft: Draft };
   latestMessageOn: string;
   busy: boolean;
   onSave: (fields: MessageFields & { follow_up_on: string | null }) => Promise<boolean>;
 }) {
-  const form = useRef<HTMLFormElement>(null);
+  // A new key empties the form once its message is saved.
+  const [round, setRound] = useState(0);
   const [on, setOn] = useState(today);
   const backfill = Boolean(on && on < latestMessageOn);
-  function reset() {
-    form.current?.reset();
-    setOn(today());
-  }
-  useEffect(reset, [prefill]);
   return (
-    <form ref={form} onSubmit={(event) => {
+    <form key={round} onSubmit={(event) => {
       const value = fieldValues(event);
       void onSave({
         contact_id: value("contact"), on: value("on"), direction: value("direction") as MessageFields["direction"],
         ...messageContent(value), follow_up_on: value("next") || null,
-      }).then((saved) => { if (saved) reset(); });
+      }).then((saved) => {
+        if (saved) { setRound(round + 1); setOn(today()); }
+      });
     }}>
       <div className="filters">
         <Field label="Contact">
-          <select name="contact" key={prefill?.contact.id} defaultValue={prefill?.contact.id ?? contacts[0]?.id}>
+          <select name="contact" defaultValue={contacts[0]?.id}>
             {contacts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </Field>
         <Field label="Direction">
-          <select name="direction" key={String(!!prefill)} defaultValue={prefill ? "sent" : "received"}>
+          <select name="direction" defaultValue="received">
             <option value="received">Received</option>
             <option value="sent">Sent</option>
           </select>
         </Field>
         <Field label="Message date"><input name="on" type="date" value={on} onChange={(event) => setOn(event.target.value)} required /></Field>
       </div>
-      <MessageTextFields initial={prefill && { subject: prefill.draft.subject, text: prefill.draft.body, outcome: "" }} />
+      <MessageTextFields />
       <Field label="Follow-up after this message" hint={backfill
-        ? "Older messages leave the current status and follow-up as they are. Any date entered here is skipped. Use Save follow-up to change the schedule."
-        : "Sent messages default to a follow-up 14 days later."}>
+        ? "Older messages leave the current status and follow-up as they are."
+        : "14 days after a sent message, unless you pick a date."}>
         <input name="next" type="date" disabled={backfill} />
       </Field>
       <Button type="submit" disabled={busy}>Record message</Button>
@@ -508,7 +537,7 @@ function RecordLinks({ company, save, busy }: { company: Company; save: Save; bu
   const linked = (item: RecordLink) => company.links.some((link) => link.kind === item.kind && link.id === item.id);
   return (
     <>
-      <h3>Linked records</h3>
+      <h3>Related roles and applications</h3>
       {company.links.map((item) => (
         <div className="row" key={`${item.kind}/${item.id}`}>
           <span className="grow">
@@ -523,7 +552,7 @@ function RecordLinks({ company, save, busy }: { company: Company; save: Save; bu
       ))}
       <ErrorNote error={error} />
       <details>
-      <summary>Link an opportunity or application</summary>
+      <summary>Link one</summary>
       <form onSubmit={(event) => { event.preventDefault(); find(search); }}>
         <Field label="Record type">
           <select value={kind} onChange={(event) => { setKind(event.target.value as LinkKind); setSearch(""); find(""); }}>

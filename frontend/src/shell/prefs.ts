@@ -56,6 +56,13 @@ export async function setPreferences(changes: Partial<Omit<UiPreferences, "revis
   emit();
 }
 
+/** Note when an application was opened. The app can start on its page, before the saved times are
+ * read, and saving then would drop every other application's time. */
+export async function recordOpened(id: string): Promise<void> {
+  if (!state.loaded) await loadPreferences();
+  await setPreferences({ tracker_opened: { ...state.prefs.tracker_opened, [id]: new Date().toISOString() } });
+}
+
 /** Tests that look at a non-default layout start with it loaded. */
 export function seedPreferencesForTests(changes: Partial<UiPreferences>) {
   state = { prefs: { ...DEFAULT_PREFERENCES, ...changes }, loaded: true, error: null };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { home, homeWindows, type HomeSettings, type HomeWindow } from "../opportunities/homeClient";
 import { api, type DailyCollection, type DiagnosticsStatus } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
@@ -11,7 +11,7 @@ function formatDiagnosticsSize(bytes: number): string {
 }
 
 /** Settings kept with the workspace: opportunities, applications, and the rarely needed ones. */
-export default function WorkspaceSettings() {
+export default function WorkspaceSettings({ children, advanced }: { children?: ReactNode; advanced?: ReactNode }) {
   const [agentFiles, setAgentFiles] = useState<boolean | null>(null);
   const [autoPrepare, setAutoPrepare] = useState<boolean | null>(null);
   const [daily, setDaily] = useState<DailyCollection | null>(null);
@@ -93,26 +93,29 @@ export default function WorkspaceSettings() {
                   onChange={(event) => change({ ...draft, auto_evaluate: event.target.checked })} />
                 Let AI pick the ones that fit me
               </label>
-              <div className="home-settings-fields">
-                <Field label="AI checks per day" hint="Up to 50. Each Find counts as one.">
-                  <input type="number" min={1} max={50} value={draft.daily_cap || ""}
-                    onChange={(event) => change({ ...draft, daily_cap: Number(event.target.value) }, false)}
-                    onBlur={() => change(draft)} />
-                </Field>
-                <Field label="How many to show on Home" hint="Up to 20.">
-                  <input type="number" min={1} max={20} value={draft.shortlist_count || ""}
-                    onChange={(event) => change({ ...draft, shortlist_count: Number(event.target.value) }, false)}
-                    onBlur={() => change(draft)} />
-                </Field>
-                <Field label="Show roles found in the last">
-                  <select value={draft.freshness} disabled={busy}
-                    onChange={(event) => change({ ...draft, freshness: event.target.value as HomeWindow })}>
-                    {Object.entries(homeWindows).map(([key, label]) => (
-                      <option key={key} value={key}>{key === "visit" ? "since I last looked" : label}</option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
+              <details className="settings-fold">
+                <summary>Limits</summary>
+                <div className="home-settings-fields">
+                  <Field label="AI checks per day" hint="Up to 50. Each Find counts as one.">
+                    <input type="number" min={1} max={50} value={draft.daily_cap || ""}
+                      onChange={(event) => change({ ...draft, daily_cap: Number(event.target.value) }, false)}
+                      onBlur={() => change(draft)} />
+                  </Field>
+                  <Field label="How many to show on Home" hint="Up to 20.">
+                    <input type="number" min={1} max={20} value={draft.shortlist_count || ""}
+                      onChange={(event) => change({ ...draft, shortlist_count: Number(event.target.value) }, false)}
+                      onBlur={() => change(draft)} />
+                  </Field>
+                  <Field label="Show roles found in the last">
+                    <select value={draft.freshness} disabled={busy}
+                      onChange={(event) => change({ ...draft, freshness: event.target.value as HomeWindow })}>
+                      {Object.entries(homeWindows).map(([key, label]) => (
+                        <option key={key} value={key}>{key === "visit" ? "since I last looked" : label}</option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+              </details>
             </>
           )}
         </Card>
@@ -132,6 +135,7 @@ export default function WorkspaceSettings() {
         </label>
         <p className="small muted">A tailored résumé, the documents it asks for and form answers. Nothing is sent without your review.</p>
       </Card>
+      {children}
       <details className="card section">
         <summary className="disclosure-summary">Advanced</summary>
         <div className="section-body">
@@ -174,6 +178,7 @@ export default function WorkspaceSettings() {
             </Button>
           )}
           {diagNotice && <span className="small" role="status">{diagNotice}</span>}
+          {advanced}
         </div>
       </details>
     </>

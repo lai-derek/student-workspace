@@ -145,7 +145,7 @@ describe("Studio", () => {
     expect((await screen.findByTestId("pdf-preview")).getAttribute("data-pdf")).toBe("PDF_OLD");
     const entryRow = document.querySelector('[data-entry="ent_edu"]')!;
     fireEvent.click(within(entryRow as HTMLElement).getAllByRole("button", { name: /^Edit/ })[0]);
-    const titleInput = screen.getByLabelText("Title (school, role or project)") as HTMLInputElement;
+    const titleInput = screen.getByLabelText("School") as HTMLInputElement;
     fireEvent.change(titleInput, { target: { value: "New College" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -292,6 +292,28 @@ describe("Studio", () => {
     // Switching back to Header & skills also preserves its unsaved draft.
     fireEvent.click(screen.getByRole("tab", { name: "Contact & skills" }));
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Unsaved Header Name");
+  });
+
+  it("saves contact and skills together, and shows what changed elsewhere", async () => {
+    const initial = makeVersion();
+    vi.spyOn(api, "version").mockResolvedValue(initial);
+    vi.spyOn(api, "preview").mockResolvedValue(makePreview("PDF_1"));
+    const saveHeader = vi.spyOn(api, "setHeader");
+    const skills = [{ label: "Languages", value: "Python, Rust" }];
+    const saveSkills = vi.spyOn(api, "setSkills").mockResolvedValue(makeVersion({ skills }));
+    renderStudio();
+    await screen.findByTestId("pdf-preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Contact & skills" }));
+    const save = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save().disabled).toBe(true);
+    fireEvent.change(screen.getByDisplayValue("Python, TypeScript"), { target: { value: "Python, Rust" } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Contact item" })); // left empty, so it isn't saved
+    fireEvent.click(save());
+    await waitFor(() => expect(saveSkills).toHaveBeenCalledWith(initial.id, skills));
+    expect(saveHeader).not.toHaveBeenCalled();
+    // The saved version replaces the form, so an old value can't be saved over it later.
+    await waitFor(() => expect(screen.queryByPlaceholderText("Email, phone or website")).toHaveProperty("value", "alex@example.edu"));
+    expect(save().disabled).toBe(true);
   });
 
   it("labels the template options Technical, Classic (Harvard-style) and Modern", async () => {

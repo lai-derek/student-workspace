@@ -105,7 +105,6 @@ export interface Scope {
   results: Result[];
   /** The total to show, or null when an earlier result didn't keep one. */
   count: number | null;
-  leftOut: Record<string, number>;
   duplicates: number;
   /** "earlier": an earlier result's own list; "so-far": everything found, including later searches. */
   kind: "latest" | "earlier" | "so-far";
@@ -114,13 +113,13 @@ export interface Scope {
 export function scopeShown(run: Run, viewing: number | null): Scope {
   const round = viewing === null ? undefined : run.rounds?.[viewing];
   if (!round) {
-    return { results: run.results, count: run.results.length, leftOut: run.left_out ?? {}, duplicates: run.duplicates ?? 0, kind: "latest" };
+    return { results: run.results, count: run.results.length, duplicates: run.duplicates ?? 0, kind: "latest" };
   }
   if (!round.result_ids) {
     // An earlier result kept before its list was: its shortlist shows, its total doesn't.
-    return { results: run.results, count: null, leftOut: {}, duplicates: 0, kind: "so-far" };
+    return { results: run.results, count: null, duplicates: 0, kind: "so-far" };
   }
   const byId = new Map(run.results.map((result) => [result.id, result]));
   const results = round.result_ids.flatMap((id) => byId.get(id) ?? []);
-  return { results, count: round.count ?? results.length, leftOut: round.left_out ?? {}, duplicates: round.duplicates ?? 0, kind: "earlier" };
+  return { results, count: round.count ?? results.length, duplicates: round.duplicates ?? 0, kind: "earlier" };
 }

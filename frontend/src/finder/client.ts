@@ -421,6 +421,7 @@ export const finder = {
   start: (body: { text: string; filters: Filters; mode?: Mode; client_key: string; edited?: FieldName[]; notice_seen?: boolean }) =>
     request<Run>("POST", `${base}/runs`, body),
   run: (id: string, signal?: AbortSignal) => request<Run>("GET", `${base}/runs/${id}`, undefined, signal),
+  latest: () => request<{ run: Run | null }>("GET", `${base}/latest`),
   cancel: (id: string) => request<Run>("POST", `${base}/runs/${id}/cancel`),
   dismiss: (id: string, dismissed = true, reason?: DismissReason | null) =>
     request<{ id: string; dismissed: boolean; reason: DismissReason | null }>(
@@ -467,8 +468,8 @@ export function postedLabel(result: Result): { text: string; old: boolean } | nu
   const age = result.facts?.age_days;
   if (age === null || age === undefined) {
     const seen = result.facts?.first_seen ?? result.first_seen;
-    return { text: `Posting date unknown${seen ? ` · first seen ${seen.slice(0, 10)}` : ""}`, old: false };
+    return { text: `Posting date unknown${seen ? ` · first seen ${new Date(seen.length === 10 ? `${seen}T12:00:00` : seen).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""}`, old: false };
   }
   const when = age === 0 ? "today" : age === 1 ? "1 day ago" : `${age} days ago`;
-  return age > 30 ? { text: `Posted ${when} · over a month old`, old: true } : { text: `Posted ${when}`, old: false };
+  return age > 30 ? { text: `Posted ${when}`, old: true } : { text: `Posted ${when}`, old: false };
 }

@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
 import { saveFile } from "../download";
+import { profileFacts } from "../profileFacts";
 import Resumes from "./Resumes";
 
 vi.mock("../download", () => ({ saveFile: vi.fn(async () => undefined) }));
@@ -158,6 +159,8 @@ it("draws the New resume form and the preview frame from theme colors, leaving o
   vi.spyOn(api, "resumes").mockResolvedValue([]);
   render(<MemoryRouter><Resumes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "New résumé" }));
+  // Typing goes into the name, and Enter creates instead of pressing Cancel.
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: /^Résumé name/ }));
   const form = screen.getByRole("form", { name: "New résumé" });
   // No fixed light background: the inset panel takes the theme's surface.
   expect(form.getAttribute("style")).toBeNull();
@@ -172,4 +175,15 @@ it("draws the New resume form and the preview frame from theme colors, leaving o
   expect(frames.at(-1)).toMatch(/background: var\(--preview-frame\)/);
   expect(css).toMatch(/:root\[data-theme="dark"\] \{ --preview-frame: [^;]+; \}/);
   expect(rule(".preview-page")).toMatch(/background: var\(--paper\)/);
+});
+
+it("starts a new résumé with the name saved in Profile", async () => {
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+  vi.spyOn(profileFacts, "read").mockResolvedValue({ facts: [
+    { key: "given_name", label: "Given name", value: "Ada Example", source: "student" },
+    { key: "family_name", label: "Family name", value: "Example", source: "student" },
+  ] });
+  render(<MemoryRouter><Resumes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "New résumé" }));
+  expect(await screen.findByDisplayValue("Ada Example")).toBeTruthy();
 });

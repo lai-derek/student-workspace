@@ -19,7 +19,7 @@ written atomically, and preparation's form step reads it back as the form's fiel
       "saves_each_step": false,                  # advancing needs a request the scout blocks
       "final_submit": {"label": "Submit application", "step": 3} | null,
       "autofill": null | {"offered": true, "uploaded": true, "fields": ["Name", …]},
-      "autofill_identity": null | "…",          # that upload box, which is no question of the form
+      "left_out": ["…", …],                     # fields on the pages that are not the application's
       "listing": {"title", "location", "pay", "deadline"},
       "model_calls": 0,
       "steps": [{"index": 1, "title": "…" | null, "url": "https://…",
@@ -42,7 +42,6 @@ from . import applications, ashby
 from .state import (
     WorkspaceStateError,
     atomic_json,
-    counted,
     read_json,
     secure_workspace_path,
     utc_now,
@@ -97,7 +96,7 @@ def new_map(application_id: str, listing_url: str) -> dict[str, Any]:
         "saves_each_step": False,
         "final_submit": None,
         "autofill": None,
-        "autofill_identity": None,
+        "left_out": [],
         "listing": {},
         "model_calls": 0,
         "steps": [],
@@ -157,9 +156,10 @@ def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
 
     `apply` holds the controls the scout pressed to reach the form (by label), `pages` the form's
     pages in order. A form that keeps all its steps in one page (`staged`) is one page here. `next`
-    is the label of the control that leaves the page, or null where the map ends. `skip` is the
-    site's own "autofill from résumé" box, which the app leaves alone. A form with a single step,
-    no such box and no click to reach it needs no route.
+    is the label of the control that leaves the page, or null where the map ends. `skip` lists
+    the page's fields that are not the application's (the site's own "autofill from résumé" box, a
+    newsletter), which the app leaves alone. A form with a single step, no such field and no click
+    to reach it needs no route.
     """
     steps = form_map["steps"]
     clicks = [
@@ -168,7 +168,7 @@ def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
         if item["action"] != "open"
     ]
     saves = any(ashby.hosts(step["url"]) for step in steps)
-    plain = len(steps) <= 1 and not clicks and not form_map["stopped"] and not form_map["autofill_identity"]
+    plain = len(steps) <= 1 and not clicks and not form_map["stopped"] and not form_map["left_out"]
     if plain and not saves:
         return None
     pages: list[dict[str, Any]] = []
@@ -190,7 +190,7 @@ def route_of(form_map: dict[str, Any]) -> dict[str, Any] | None:
         "complete": form_map["status"] == "complete" and not form_map["stopped"],
         "saves_each_step": bool(form_map["saves_each_step"]),
         "saves_as_filled": saves,
-        "skip": form_map["autofill_identity"],
+        "skip": form_map["left_out"],
         "final": {"label": final["label"]} if final else None,
     }
 
@@ -214,8 +214,8 @@ def notes(route: dict[str, Any] | None) -> list[str]:
         result.append(ashby.NOTICE)
     if not route["complete"]:
         result.append(
-            f"Only the first {counted(pages, 'step')} could be read, so the app stops after "
-            f"{'them' if pages > 1 else 'it'} and leaves the rest of the form to you."
+            f"The app can read only the first {f'{pages} steps' if pages > 1 else 'step'} of this form. It "
+            f"fills {'those' if pages > 1 else 'that'} in, then you finish the rest in the browser it opens."
         )
     return result
 

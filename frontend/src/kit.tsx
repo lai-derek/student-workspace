@@ -90,8 +90,14 @@ const statusTone = { offered: "ok", interview: "ok", rejected: "neutral", withdr
 
 /** A status or state in plain words, such as "in progress". */
 export function words(value: string) {
-  return value.replace(/[-_]/g, " ");
+  return value.replace(/[-_]/g, " ").replace(/\bco op\b/g, "co-op");
 }
+
+/** Today as YYYY-MM-DD in local time. */
+export const today = () => new Date().toLocaleDateString("en-CA");
+
+/** The same text starting with a capital. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const preparationLabels: Record<string, string> = {
   running: "Preparing",
@@ -119,7 +125,7 @@ export function StatusBadge({ status, archived }: { status: string; archived?: b
   const tone = statusTone[status as keyof typeof statusTone] ?? "neutral";
   return (
     <Badge tone={tone}>
-      {words(status)}
+      {sentence(words(status))}
       {archived ? ", archived" : ""}
     </Badge>
   );
@@ -179,9 +185,10 @@ export function NameForm({ label, initial, onSave, onCancel }: {
   );
 }
 
-/** A version's name for reading: the automatic "resume-2026-12-24-2" becomes "Dec 24, 2026 (2)". */
+/** A version's name for reading: the automatic "resume-2026-12-24-2" becomes "Dec 24, 2026 (2)".
+    After the résumé's own name it reads as when that version was saved. */
 export function versionLabel(name: string): string {
-  return name.replace(/\bresume-(\d{4})-(\d{2})-(\d{2})(?:-(\d+))?\b/g, (_all, year, month, day, copy) =>
+  return name.replace(/ · (?=resume-\d{4}-\d{2}-\d{2})/, ", saved ").replace(/\bresume-(\d{4})-(\d{2})-(\d{2})(?:-(\d+))?\b/g, (_all, year, month, day, copy) =>
     new Date(+year, +month - 1, +day).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
     + (copy ? ` (${copy})` : ""));
 }

@@ -235,6 +235,18 @@ def test_check_combines_tool_exit_codes(tmp_path, capsys, code, expected):
     assert main(["check", str(root)]) == expected[1]
 
 
+def test_a_moved_folder_is_noted_in_the_check_but_not_shown_to_the_student(tmp_path):
+    root = tmp_path / "workspace"
+    initialize_workspace(root)
+    metadata_path = root / STATE_DIR / "workspace.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["private_state_root"] = str(tmp_path / "before")
+    metadata_path.write_text(json.dumps(metadata))
+    audit = check_workspace(root)["results"][0]
+    assert any("moved-workspace" in line for line in audit["detail"])
+    assert not any("private_state_root" in line for line in audit["messages"])
+
+
 def test_check_reports_data_versions_and_a_missing_package(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
     initialize_workspace(root)

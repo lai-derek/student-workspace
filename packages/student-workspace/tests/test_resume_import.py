@@ -15,6 +15,7 @@ import typst
 from pypdf import PdfReader, PdfWriter
 
 import test_ai_foundation as foundation
+from student_workspace import personal_details
 from student_workspace.cli import main as cli_main
 from student_workspace.sources import read_source_manifest
 from student_workspace.studio import resume_import, resume_text
@@ -331,10 +332,12 @@ def test_a_file_over_the_size_limit_is_refused_before_it_is_read(root, monkeypat
     nothing_saved(root)
 
 
-def test_a_taken_name_or_unknown_template_changes_nothing(root):
+def test_a_taken_name_gets_a_number_and_an_unknown_template_changes_nothing(root):
     api = client(root)
     upload(api, TEXT.encode(), "one.txt", name="First")
-    assert "already a resume" in upload(api, pdf(), "two.pdf", name="First", status=400)["detail"]
+    upload(api, TEXT.encode(), "one.txt", name="First")
+    with Studio(root) as studio:
+        assert {resume["name"] for resume in studio.resumes()} == {"First", "First 2"}
     assert "template" in upload(api, pdf(), "two.pdf", template="fancy", status=400)["detail"]
     assert len(list((root / "sources" / "resumes").iterdir())) == 1
 
@@ -367,7 +370,10 @@ def test_the_model_sorts_the_text_without_seeing_name_or_contact(root, wire):
     wire.output.append(message(mapped()))
     result = upload(api, pdf(), "resume.pdf")
     assert result["method"] == "ai"
-    assert result["notes"] == []
+    # The résumé's email is ready for application forms; one saved already is never replaced.
+    assert result["notes"] == ["Saved your email to Profile, to fill in application forms."]
+    assert personal_details.load(root).authorized() == {"email": "alex@example.edu"}
+    assert personal_details.save_from_resume(root, [{"text": "other@example.edu"}]) == []
     assert result["omitted"] == []
     check_imported(version(api, result))
 

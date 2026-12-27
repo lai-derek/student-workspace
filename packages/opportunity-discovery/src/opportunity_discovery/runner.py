@@ -8,6 +8,8 @@ import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from student_workspace.state import replace_file
+
 from . import db as dbm
 from . import paused_run
 from .config import EngineConfig
@@ -16,7 +18,7 @@ from .http_client import Fetcher
 from .models import RunSummary
 from .paused_run import PausedRun
 from .pipeline import Pipeline, expected_opportunities_from_sources
-from .registry import collectable, due_sources, load_sources, sync_sources_to_db
+from .registry import clean_names, collectable, due_sources, load_sources, sync_sources_to_db
 
 log = logging.getLogger(__name__)
 
@@ -158,6 +160,8 @@ def run_collect(
 
 def finalize_run(conn: sqlite3.Connection, cfg: EngineConfig, run_id: str, summary: RunSummary) -> None:
     """Write exports + run summary atomically; persist run row."""
+    clean_names(conn)  # The roles this run added can also spell one another's company.
+    conn.commit()
     artifacts = export_all(conn, cfg, run_id, run_summary=summary)
     summary.review_queue_count = artifacts.get("review_queue", {}).get("count", 0)
     summary.finished_at = _now()
@@ -218,9 +222,7 @@ def finalize_run(conn: sqlite3.Connection, cfg: EngineConfig, run_id: str, summa
     tmp = out_path.with_suffix(".json.tmp")
     doc = {"schema_version": "1.0", **summary.to_dict(), "artifacts": {k: v for k, v in artifacts.items()}}
     tmp.write_text(json.dumps(doc, sort_keys=True, indent=2), encoding="utf-8")
-    import os
-
-    os.replace(tmp, out_path)
+    replace_file(tmp, out_path)
     conn.commit()
 
 

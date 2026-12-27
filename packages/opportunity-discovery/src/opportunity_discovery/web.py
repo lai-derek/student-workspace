@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 from typing import Any
 
 from anyio import CapacityLimiter, to_thread
@@ -259,6 +259,7 @@ def router(root: Path) -> APIRouter:
     rec_in_flight: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
     counts_in_flight: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
     cache_lock = Lock()
+    prepared = Event()
     _CACHE_TTL_SECONDS = 60.0
     _CACHE_MAX_ENTRIES = 4
 
@@ -414,6 +415,10 @@ def router(root: Path) -> APIRouter:
             return dashboard(root, window)
         limit = settings(root).shortlist_count
         page = _slice_recommendations(cached_recommendations(window), 0, limit)
+        if not prepared.is_set():
+            # Home is up, so All roles gets ready behind it instead of when it's first opened.
+            prepared.set()
+            Thread(target=read_summary, name="all-roles", daemon=True).start()
         return {key: page[key] for key in _DASHBOARD_KEYS}
 
     @api.get("/home")

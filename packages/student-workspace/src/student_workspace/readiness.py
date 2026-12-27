@@ -89,6 +89,7 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
     A required question is settled once it holds an answer, including "fill this in myself".
     Agreements and student-only questions are settled in the application browser.
     """
+    from .application_checks import notes_to_student
     from .drafting import STUDENT, student_entry
 
     issues: list[dict[str, Any]] = []
@@ -112,6 +113,17 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
                     field=field["id"],
                 )
             )
+        if notes := notes_to_student(str(answers.get(field["id"]) or "")):
+            issues.append(
+                _issue(
+                    f"field:{_identity(field)}",
+                    "blocking",
+                    f"Your answer to {field['label']} still has a question for you: {notes[0]}",
+                    "answer",
+                    field=field["id"],
+                )
+            )
+            continue
         if field["id"] in later:
             continue  # a "select all that apply" group is one question, settled at its first box
         if (members := groups.get((field.get("group") or {}).get("key", ""))) is not None:
@@ -141,7 +153,7 @@ def package_issues(package: dict[str, Any]) -> list[dict[str, Any]]:
                     _issue(
                         f"file:{field['id']}",
                         "blocking",
-                        f"Attach a file for {field['label']}.",
+                        f"Attach a file for {field['label'].rstrip(' *.')}.",
                         "upload",
                         field=field["id"],
                     )

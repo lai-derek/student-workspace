@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from student_workspace import applications, drafting, readiness
+from student_workspace.readiness import package_issues
 from student_workspace.state import WorkspaceStateError, atomic_json, utc_now
 from student_workspace.workspace import initialize_workspace
 
@@ -133,3 +134,13 @@ def test_a_paused_preparation_is_the_first_thing_to_do(app):
     result = readiness.compute(root, app_id, job=job)
     assert result["next_action"]["key"] == "preparation_paused"
     assert "Choose an AI model" in result["next_action"]["message"]
+
+
+def test_an_answer_with_a_question_left_for_the_student_blocks_confirming():
+    field = {"id": "why", "label": "Why us?", "kind": "textarea", "required": False}
+    package = {"fields": [field], "answers": {"why": "I like radios. [Which product drew you in?]"}}
+    [issue] = package_issues(package)
+    assert issue["severity"] == "blocking" and "[Which product drew you in?]" in issue["message"]
+    # A link with a question mark in its text is not a note.
+    package["answers"]["why"] = "See [what is a radio?](https://example.org/radio) and [1]."
+    assert package_issues(package) == []

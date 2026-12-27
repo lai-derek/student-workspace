@@ -10,6 +10,7 @@ from typing import Any
 from student_workspace.state import (
     STATE_DIR,
     WorkspaceStateError,
+    read_bytes,
     require_object,
     require_workspace,
     secure_workspace_path,
@@ -22,6 +23,7 @@ from .review import (
     OPPORTUNITY_ID,
     _validated_board,
 )
+from .text_search import TextSearch
 
 _IMPORTED_DISPOSITIONS = {"promote", "defer", "dismiss", "duplicate"}
 ENGAGEMENT_TYPES = (
@@ -126,7 +128,7 @@ def load_current_queue(
     if filename not in {"review_queue.jsonl", "candidates.jsonl"}:
         raise WorkspaceStateError("unsupported public candidate artifact")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(read_bytes(manifest_path).decode("utf-8"))
     except FileNotFoundError as exc:
         raise WorkspaceStateError(NO_COLLECTION) from exc
     except (OSError, json.JSONDecodeError) as exc:
@@ -149,7 +151,7 @@ def load_current_queue(
     if not isinstance(expected, str) or len(expected) != 64:
         raise WorkspaceStateError("review queue manifest hash is invalid")
     try:
-        payload = (manifest_path.parent / filename).read_bytes()
+        payload = read_bytes(manifest_path.parent / filename)
     except OSError as exc:
         raise WorkspaceStateError(f"current review queue unavailable: {exc}") from exc
     if hashlib.sha256(payload).hexdigest() != expected:
@@ -169,15 +171,20 @@ def load_current_queue(
     return manifest, candidates
 
 
+def still_listed(candidate: dict[str, Any]) -> bool:
+    """Whether the role is open as far as its sources say. All roles leaves out the rest."""
+    return candidate.get("active") is not False and candidate.get("application_state") != "closed"
+
+
 def explore_count(root: Path, manifest_path: Path) -> int | None:
     """Return the current Explore queue count without running personal screening."""
     from .adding import with_added
-    from .screening import screening_profile_exists
+    from .screening import collection, screening_profile_exists
 
     try:
-        filename = "candidates.jsonl" if screening_profile_exists(root) else "review_queue.jsonl"
-        _manifest, queue = load_current_queue(manifest_path, filename=filename)
-        return len(with_added(root, queue))
+        personal = screening_profile_exists(root)
+        _manifest, queue = collection(manifest_path) if personal else load_current_queue(manifest_path)
+        return sum(map(still_listed, with_added(root, queue)))
     except WorkspaceStateError:
         return None
 
@@ -235,7 +242,7 @@ def list_explore(
         for identifier, record in records.items()
         if isinstance(record, dict) and _has_imported_decision(record)
     }
-    needle = search.strip().casefold() if search else ""
+    wanted = TextSearch(search)
     items: list[dict[str, Any]] = []
     reviewed_count = 0
     for candidate in queue:
@@ -247,20 +254,23 @@ def list_explore(
         if fit["excluded_by"]:
             excluded += 1
             continue
+        if not still_listed(candidate):
+            continue
         if route and candidate.get("routing_state") != route:
             continue
         if engagement_type and candidate.get("engagement_type") != engagement_type:
             continue
         if review_status and status != review_status:
             continue
-        if needle and not any(
-            needle in str(candidate.get(field) or "").casefold()
+        if not wanted.matches(
+            candidate.get(field)
             for field in ("opportunity_id", "title", "organization", "location_text", "description_excerpt")
         ):
             continue
         items.append({**candidate, "review_status": status, "on_board": identifier in records, **fit})
     items.sort(key=lambda item: item["opportunity_id"])
     items.sort(key=lambda item: str(item.get("first_seen") or ""), reverse=True)
+    items.sort(key=lambda item: wanted.missing(item.get("title")))
     return {
         **_page(items, offset, limit),
         "queue_count": len(queue),

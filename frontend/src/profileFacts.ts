@@ -5,7 +5,7 @@ export interface Fact {
   key: string;
   label: string;
   value: string;
-  source: "student" | "import" | "profile_links" | null;
+  source: "student" | "profile_links" | "resume" | null;
   updated_at?: string | null;
 }
 export interface FactsView {
@@ -24,3 +24,11 @@ export const profileFacts = {
     request<RememberResult>("POST", base + "/remember", body),
   undo: (key: string, token: string) => request<FactsView>("POST", base + "/undo", { key, token }),
 };
+
+/** The student's name as Profile has it. Some people keep their whole name in the first field. */
+export async function savedName(): Promise<string> {
+  const { facts } = await profileFacts.read();
+  const value = (key: string) => facts.find((fact) => fact.key === key)?.value.trim() ?? "";
+  const [given, family] = [value("given_name"), value("family_name")];
+  return given.toLowerCase().endsWith(` ${family.toLowerCase()}`) ? given : `${given} ${family}`.trim();
+}

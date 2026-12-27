@@ -37,6 +37,7 @@ from urllib.parse import urljoin, urlsplit
 from student_workspace.state import WorkspaceStateError, atomic_json, read_json, utc_now, valid_url
 
 from . import finder
+from .adapters.githublist import clean_name
 from .find_facts import metro_of, role_type, stated_location
 from .finder import Filters, Limits, company_id, domain_of, gated
 from .posting_dates import stated_posted_date
@@ -484,7 +485,7 @@ def _job_posting(blocks: list[str]) -> dict[str, str | None] | None:
     name = organization.get("name") if isinstance(organization, dict) else organization
     title = posting.get("title")
     return {
-        "title": " ".join(title.split())[:120] if isinstance(title, str) and title.strip() else None,
+        "title": (clean_name(title) or "")[:120] or None if isinstance(title, str) else None,
         "employer": _employer(name) if isinstance(name, str) else None,
     }
 
@@ -658,6 +659,7 @@ def _employer(text: str | None) -> str | None:
     """An employer's name as a page states it, or None when what's there isn't one."""
     name = " ".join(str(text or "").split()).strip(" #|·–—-")
     name = re.sub(r"\s*\((?:confidential|stealth)\)$", "", _CAREERS_WORDS.sub("", name), flags=re.I).strip()
+    name = re.sub(r"^About\s+(?=\S)", "", name)  # "About Acme" titles Acme's own page.
     if "…" in name or _LISTING_SITE.search(name):
         return None
     if not 2 <= len(name) <= 60 or _GENERIC_SEGMENT.match(name) or role_shaped(name):
@@ -666,6 +668,9 @@ def _employer(text: str | None) -> str | None:
         return None
     if name.lower() in {label.lower() for label in BOARD_LABELS.values()}:
         return None
+    if re.fullmatch(r"[A-Za-z0-9]+(?:-[a-z0-9]+){2,}", name):
+        # A web address's spelling ("acme-robotics-inc"), which some job sites state as the name.
+        return " ".join(word.capitalize() for word in name.split("-"))
     return name
 
 
@@ -888,7 +893,7 @@ def roles_on(page: Page) -> list[dict[str, Any]]:
             continue
         title, stated = branded(line) if _APPLICATION_FRAME.match(line) else role_at(line) or (line, None)
         found[key] = {
-            "title": title or line,
+            "title": clean_name(title) or line,
             "employer": stated,
             "url": url,
             "page": page.url,

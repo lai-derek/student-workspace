@@ -4,16 +4,26 @@ import { reliablePay, workSummary } from "./cardFormat";
 import { day, FitNotes } from "./parts";
 
 type Item = BoardItem | ExploreItem | RecommendedItem;
-type Column = "role" | "company" | "pay" | "location" | "deadline" | "fit";
+type Column = "role" | "company" | "pay" | "location" | "date" | "deadline" | "fit";
 
 const COLUMNS: [Column, string][] = [
-  ["role", "Role"], ["company", "Company"], ["pay", "Pay"], ["location", "Location"], ["deadline", "Deadline"], ["fit", "Fit"],
+  ["role", "Role"], ["company", "Company"], ["pay", "Pay"], ["location", "Location"], ["date", "Posted"], ["deadline", "Deadline"], ["fit", "Fit"],
 ];
 
 function deadlineOf(item: Item): { date: string } | null {
   const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
   const date = any.deadline?.date ?? any.stated_deadline ?? any.exact_deadline;
   return date ? { date } : null;
+}
+
+/** When it was posted, or else when a check first found it. */
+function dateOf(item: Item): string | null {
+  const any = item as Partial<BoardItem & ExploreItem & RecommendedItem>;
+  return any.posted_on ?? any.found_at ?? any.first_seen ?? null;
+}
+
+function shortDay(value: string | null): string {
+  return (day(value) ?? "").replace(`, ${new Date().getFullYear()}`, "");
 }
 
 function cell(item: Item, column: Column): string {
@@ -23,13 +33,12 @@ function cell(item: Item, column: Column): string {
     case "company": return item.organization ?? "";
     case "pay": return reliablePay(any.card_pay ?? any.compensation_text) ?? "";
     case "location": return any.card_location ?? any.location_text ?? "";
+    case "date": return dateOf(item) ? `${any.posted_on ? "" : "Found "}${shortDay(dateOf(item))}` : "";
     case "deadline": return day(deadlineOf(item)?.date) ?? "";
     case "fit": {
-      if (any.assessment) return `${any.assessment.assessment[0].toUpperCase()}${any.assessment.assessment.slice(1)}`;
-      if (any.eligibility?.conclusion) return any.eligibility.conclusion.replace(/_/g, " ");
-      // "Matches software, AI." reads as "Software, AI" under the column's heading.
-      const why = (any.why ?? "").replace(/^Matches (.*)\.$/, "$1");
-      return why && why[0].toUpperCase() + why.slice(1);
+      // "Uncertain" and matched words say little here; the open role gives the reasons.
+      if (any.assessment) return any.assessment.assessment === "uncertain" ? "" : `${any.assessment.assessment[0].toUpperCase()}${any.assessment.assessment.slice(1)}`;
+      return any.eligibility?.conclusion?.replace(/_/g, " ") ?? "";
     }
   }
 }
@@ -61,14 +70,14 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
     if (!sort) return items;
     const blank = (value: string) => (value ? 0 : 1);
     return [...items].sort((a, b) => {
-      const value = (item: Item) => (sort.column === "deadline" ? deadlineOf(item)?.date ?? "" : cell(item, sort.column));
+      const value = (item: Item) => (sort.column === "deadline" ? deadlineOf(item)?.date ?? "" : sort.column === "date" ? dateOf(item) ?? "" : cell(item, sort.column));
       const x = value(a), y = value(b);
       // Missing values stay last in either direction.
       return blank(x) - blank(y) || (sort.ascending ? 1 : -1) * x.localeCompare(y, undefined, { numeric: true });
     });
   }, [items, sort]);
   return (
-    <div className="table-wrap">
+    <div className="table-wrap opps-table">
       {sort && total > items.length && (
         <p className="small muted" role="status">Sorted within this page ({items.length} of {total}). Other pages keep their order.</p>
       )}
@@ -76,7 +85,7 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
         <thead>
           <tr>
             {columns.map(([column, label]) => (
-              <th key={column} scope="col" aria-sort={sort?.column === column ? (sort.ascending ? "ascending" : "descending") : "none"}>
+              <th key={column} scope="col" data-col={column} aria-sort={sort?.column === column ? (sort.ascending ? "ascending" : "descending") : "none"}>
                 <button type="button" className="th-sort" onClick={() => setSort(
                   sort?.column === column ? (sort.ascending ? { column, ascending: false } : null) : { column, ascending: true },
                 )}>{label}{sort?.column === column ? (sort.ascending ? " ▲" : " ▼") : ""}</button>
@@ -97,7 +106,7 @@ export default function OpportunityTable({ items, selected, total, onSelect }: {
                 {summary(item) && <div className="small muted card-work">{summary(item)}</div>}
               </td>
               {columns.slice(1).map(([column]) => (
-                <td key={column}>
+                <td key={column} data-col={column} className={column === "company" ? "company-cell" : undefined}>
                   {cell(item, column)}
                   {/* Plan overlaps and exclusion rules stay visible in the list. */}
                   {column === "fit" && <div className="fit-notes"><FitNotes item={item} /></div>}

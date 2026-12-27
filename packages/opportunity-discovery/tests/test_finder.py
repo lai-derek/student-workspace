@@ -149,9 +149,13 @@ def test_assistant_tools_search_locally_and_read_a_shared_run(tmp_path):
     )
     # Fields the Assistant names count as set by hand.
     assert found["filters"]["location"] == "Boston" and found["filter_sources"]["location"] == "you"
-    assert found["results"] == [] and found["explanation"].startswith("I searched")
+    assert found["results"] == [] and "No roles are collected yet" in found["explanation"]
     started = finder.run_local(root, SearchRequest(filters=Filters(location="Los Angeles")), corpus=corpus())
     shared = tools["read_search_run"].invoke(context, {"run_id": started["id"]})
     assert shared["run_id"] == started["id"] and shared["results"]
     assert marked
     assert "opportunity_find" in {task.kind for task in agent.declare().tasks}
+
+
+def test_an_empty_find_says_the_roles_are_not_collected_yet():
+    assert "Check for new roles" in finder.explain_empty(Filters(kinds=("role",)), {"roles": 0}, {})

@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
+import { shortPay } from "../opportunities/cardFormat";
 import { notify } from "../notifications";
+import { day } from "../opportunities/parts";
 import { finder, openingLabels, type Answers, type FitItem, type Result, type SavedItem } from "./client";
 import { useStartFromResults } from "./startApplication";
 import { useFinder } from "./store";
@@ -27,6 +29,24 @@ export function savedHref(item: SavedItem) {
     return `/opportunities?view=outreach&company=${encodeURIComponent(item.links.outreach_id)}`;
   }
   return `/opportunities?view=all&item=${encodeURIComponent(item.links.board_id ?? item.id)}`;
+}
+
+/** "- Design boards - Test them - Co" as "Design boards · Test them …", without the part that was cut. */
+export function workLine(text: string | null | undefined): string | null {
+  const parts = (text ?? "").split(/(?:^|\s)[-•*]\s+/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) {
+    // A long excerpt is cut at a fixed length, often inside a word.
+    const whole = text?.trim() ?? "";
+    return whole.length > 200 && !/[.!?)]$/.test(whole) ? whole.replace(/\s+\S*$/, " …") : whole || null;
+  }
+  const cut = !/[.!?]$/.test(parts[parts.length - 1]);
+  return parts.slice(0, cut ? -1 : undefined).join(" · ") + (cut ? " …" : "");
+}
+
+/** "summer-2027" as "Summer 2027". */
+function termLabel(term: string | null | undefined): string | null {
+  if (!term || term === "not-specified") return null;
+  return term[0].toUpperCase() + term.slice(1).replace(/-/g, " ");
 }
 
 /** One result with its sources, the evidence it was matched on and the save actions. */
@@ -91,33 +111,30 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
             <External href={result.source_url}>Source</External>
           </>
         )}
-        {result.observed_at && ` · Read ${result.observed_at.slice(0, 10)}`}
-        {" · "}
-        {openingLabels[result.opening]}
+        {result.observed_at && ` · Checked ${day(result.observed_at)}`}
+        {result.opening !== "listed" && ` · ${openingLabels[result.opening]}`}
         {result.stale_since && (
           <span className="muted">
             {" · "}The latest read failed, so this is from the read on{" "}
-            {(result.last_success ?? result.stale_since).slice(0, 10)}
+            {day((result.last_success ?? result.stale_since))}
           </span>
         )}
       </p>
       <dl className="finder-facts small">
-        <dt>Location</dt>
-        <dd>{result.evidence.location.value}</dd>
-        <dt>Size</dt>
-        <dd>{result.evidence.size.value}</dd>
-        <dt>Work</dt>
-        <dd>{result.evidence.work.value}</dd>
-        {!company && (
-          <>
-            <dt>Term</dt>
-            <dd>{result.term ?? "unknown"}</dd>
-            <dt>Pay</dt>
-            <dd>{result.pay ? result.pay.text : "unknown"}</dd>
-            <dt>Deadline</dt>
-            <dd>{result.deadline ?? "unknown"}</dd>
-          </>
-        )}
+        {/* Only what the posting says; a list of "unknown" says nothing. */}
+        {([
+          ["Location", result.evidence.location.value],
+          ["Work", workLine(result.evidence.work.value)],
+          ["Company size", result.evidence.size.value],
+          ["Term", company ? null : termLabel(result.term)],
+          ["Pay", company ? null : result.pay?.text && shortPay(result.pay.text)],
+          ["Deadline", company ? null : day(result.deadline)],
+        ] as const).filter(([, value]) => value && value !== "unknown").map(([label, value]) => (
+          <Fragment key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </Fragment>
+        ))}
         {result.contact && (
           <>
             <dt>Public contact</dt>
@@ -162,7 +179,6 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
           <Button variant="ghost" disabled={busy} onClick={() => void dismiss()}>Not interested</Button>
         </div>
       )}
-      {starter.dialog}
       {starter.tried === result.id && starter.error && starter.busy === null && (
         <div className="error-note" role="alert">
           <span>{starter.error}{links?.saved ? " The role is saved." : ""}</span>
@@ -181,13 +197,11 @@ function brief(items: string[], size = 3) {
   return items.slice(0, size).map((item) => item.replace(/[.;\s]+$/, "")).join("; ") + (more > 0 ? `; and ${more} more.` : ".");
 }
 
-/** The five questions a student asks about a result, each answered from what was read. */
+/** How the posting compares with what the student has shown. */
 export function WhyThisResult({ answers }: { answers: Answers }) {
   const { confirmed, uncertain } = answers.disqualifiers;
   return (
     <dl className="finder-why small" aria-label="About this result">
-      <dt>Why it's here</dt>
-      <dd>{answers.why.slice(0, 3).map((row) => row.reason).join(". ")}.</dd>
       <dt>What matches your records</dt>
       <dd>
         {answers.matches.length === 0
@@ -202,20 +216,12 @@ export function WhyThisResult({ answers }: { answers: Answers }) {
           <span className="block">Not shown in your records: {brief(uncertain.map((row) => row.requirement))}</span>
         )}
       </dd>
-      <dt>{answers.verified.reference_only ? "Saved reference" : "Last verified"}</dt>
-      <dd>
-        {answers.verified.statement}
-        {answers.verified.source_url && !answers.verified.reference_only && (
-          <>
-            {" "}
-            <a href={answers.verified.source_url} target="_blank" rel="noreferrer noopener">
-              Source
-            </a>
-          </>
-        )}
-      </dd>
-      <dt>Still unknown</dt>
-      <dd>{answers.unknown.length === 0 ? "Nothing listed." : answers.unknown.join(", ")}</dd>
+      {answers.verified.reference_only && (
+        <>
+          <dt>Saved reference</dt>
+          <dd>{answers.verified.statement}</dd>
+        </>
+      )}
     </dl>
   );
 }
@@ -233,7 +239,7 @@ export function SavedView({ item, busy, onUndo }: { item: SavedItem; busy?: bool
         <dt>Source</dt>
         <dd>
           <External href={item.target.source_url}>{item.target.source}</External>
-          {item.target.observed_at && ` · read ${item.target.observed_at.slice(0, 10)}`}
+          {item.target.observed_at && ` · read ${day(item.target.observed_at)}`}
         </dd>
         {item.idea.skill && (
           <>

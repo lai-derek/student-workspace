@@ -100,7 +100,7 @@ else:
         assert control.recv(1) == b"+"
         return {
             "workspace": str(root), "version": "test", "status": "current",
-            "results": [{"detail": ["check completed"]}],
+            "results": [{"messages": ["check completed"]}],
         }
 
     app_module.check_workspace = check_workspace

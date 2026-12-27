@@ -597,6 +597,53 @@ def test_saved_details_fill_the_form_as_soon_as_it_is_read(tmp_path: Path) -> No
     assert view["private_values"] == {"f-email": "alex@example.edu", "f-visa": "No"}
 
 
+def test_a_detail_saved_later_answers_what_was_left_to_the_student_for_want_of_it(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from student_workspace.web.personal_details_api import personal_details_router
+
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    rows = [_field("f-email", "id-email", "Email", kind="email", required=True)]
+    drafting.snapshot(root, app_id, url, scanned=lambda: (rows, False))
+    drafting.edit(root, app_id, drafting.read(root, app_id)["hash"], {"f-email": drafting.STUDENT}, [])
+    app = FastAPI()
+    app.include_router(personal_details_router(root))
+    client = TestClient(app)
+
+    def save(value: str) -> str:
+        body = {"revision": personal_details.load(root).revision, "value": value, "may_include": True}
+        answer = client.post("/api/personal-details/email", json=body)
+        assert answer.status_code == 200, answer.text
+        return drafting.read(root, app_id)["package"]["answers"]["f-email"]
+
+    assert save("alex@example.edu") == "{{email}}"
+    # With a value saved, leaving it to themselves is the student's own choice and stays.
+    drafting.edit(root, app_id, drafting.read(root, app_id)["hash"], {"f-email": drafting.STUDENT}, [])
+    assert save("sam@example.edu") == drafting.STUDENT
+
+
+def test_someone_elses_email_or_phone_in_an_answer_stays_as_written(tmp_path: Path) -> None:
+    url = "https://company.example/apply"
+    root, app_id, _folder = _setup_app(tmp_path, url)
+    saved = {
+        "revision": personal_details.load(root).revision,
+        "value": "alex@example.edu",
+        "may_include": True,
+    }
+    personal_details.save(root, "email", saved)
+    rows = [_field("f-ref", "id-ref", "Referee", kind="textarea"), _field("f-email", "id-email", "Email")]
+    drafting.snapshot(root, app_id, url, scanned=lambda: (rows, False))
+    answer = "Dr. Rowe, rowe@lab.example, 555-010-4477. Copy alex@example.edu."
+    view = drafting.edit(root, app_id, drafting.read(root, app_id)["hash"], {"f-ref": answer}, [])
+    kept = view["package"]["answers"]["f-ref"]
+    assert kept == "Dr. Rowe, rowe@lab.example, 555-010-4477. Copy {{email}}."
+    # A question for the student's own email takes the saved one, or is left to them.
+    with pytest.raises(WorkspaceStateError, match="fill it in yourself"):
+        drafting.edit(root, app_id, view["hash"], {"f-email": "other@example.edu"}, [])
+
+
 def test_a_name_described_by_an_id_is_filled_and_a_blank_only_field_is_not(tmp_path: Path) -> None:
     root, app_id, _folder = _setup_app(tmp_path)
     reusable_facts.correct(root, "family_name", "Example")

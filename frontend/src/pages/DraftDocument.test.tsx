@@ -18,12 +18,34 @@ it("attaches a drafted cover letter to the form in one step", async () => {
   const onDraft = vi.fn();
   render(
     <MemoryRouter>
-      <DraftDocument endpoint="/document" model="" onFilesChanged={vi.fn()} onDraft={onDraft} onAttach={onAttach} />
+      <DraftDocument endpoint="/document" model="" onFilesChanged={vi.fn()} due onDraft={onDraft} onAttach={onAttach} />
     </MemoryRouter>,
   );
   await waitFor(() => expect(onDraft).toHaveBeenCalledWith(true));
+  // A letter the form needs shows at once, without opening the section.
+  expect(screen.getByText("Read it, then attach it").closest("details")!.open).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Attach to the form", hidden: true }));
   await waitFor(() => expect(onAttach).toHaveBeenCalledWith("applications/a/Cover letter.pdf"));
   expect(calls).toEqual(["/document/save", "/document/pdf"]);
   expect(screen.getByText("Attached to the form as Cover letter.pdf.")).toBeTruthy();
+});
+
+it("shows a letter the preparation drafts while the page is open, and keeps typed text", async () => {
+  let document: object | null = null;
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ document, files: [] })));
+  const page = (revision: string) => (
+    <MemoryRouter><DraftDocument endpoint="/document" model="" revision={revision} onFilesChanged={vi.fn()} /></MemoryRouter>
+  );
+  const shown = render(page("running"));
+  const text = screen.getByLabelText("Text") as HTMLTextAreaElement;
+  document = { title: "Cover letter", text: "Dear team,", source: null, origin: "ai" };
+  shown.rerender(page("done"));
+  await waitFor(() => expect(text.value).toBe("Dear team,"));
+
+  fireEvent.change(text, { target: { value: "My own words" } });
+  document = { title: "Cover letter", text: "Another draft", source: null, origin: "ai" };
+  shown.rerender(page("stale"));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(text.value).toBe("My own words");
 });

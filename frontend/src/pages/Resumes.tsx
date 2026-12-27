@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, type ResumeImport, type ResumeSummary } from "../api";
+import { savedName } from "../profileFacts";
 import { saveFile } from "../download";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, NameForm, versionLabel } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
@@ -71,6 +72,10 @@ export default function Resumes() {
     void load();
   }, [load]);
   useOnSectionReturn(() => void load());
+  useEffect(() => {
+    // Without a saved name the field just starts empty.
+    if (creating) savedName().then((saved) => setName((typed) => typed || saved), () => undefined);
+  }, [creating]);
 
   const copySources =
     resumes?.flatMap((resume) =>
@@ -219,7 +224,7 @@ export default function Resumes() {
               label="Résumé name"
               hint={forApplication ? "It will be linked to the application you came from." : "For example, Research or Hardware"}
             >
-              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} required />
+              <input type="text" value={title} autoFocus onChange={(e) => setTitle(e.target.value)} required />
             </Field>
             <div className="row">
               <Field label="Start from">
@@ -250,7 +255,7 @@ export default function Resumes() {
             {start === "tex" && (
               <Field
                 label=".tex file"
-                hint="Studio uses this file to import your resume content. Previews and downloads use Typst."
+                hint="Studio uses this file to import your résumé content. Previews and downloads use Typst."
               >
                 <input type="file" accept=".tex,text/plain" required onChange={(e) => readFile(e.currentTarget)} />
               </Field>
@@ -289,7 +294,7 @@ export default function Resumes() {
             </Button>
           </form>
         )}
-        {loadError && <ErrorNote error={`Could not load resumes. ${loadError}`} />}
+        {loadError && <ErrorNote error={`Could not load résumés. ${loadError}`} />}
         {resumes === null ? (
           !loadError && <p className="muted">Loading résumés…</p>
         ) : resumes.length === 0 ? (

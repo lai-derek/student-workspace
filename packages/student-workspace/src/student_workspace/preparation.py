@@ -164,7 +164,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, cast
 
-from . import application_drafts, applications, changes, drafting, form_map, scout
+from . import application_drafts, applications, changes, drafting, form_map, form_scan, readiness, scout
 from .agent import model_choice
 from .agent import posting as posting_reader
 from .agent.failures import (
@@ -235,8 +235,7 @@ _DOCUMENT = re.compile(
     r"\b(?:cover\s*letter|letter of (?:interest|motivation|intent)|motivation letter)\b", re.I
 )
 DOCUMENT_INSTRUCTION = (
-    "Write a one-page cover letter for this application from supported facts in the workspace. "
-    "Leave a clear question for the student wherever evidence is missing."
+    "Write a one-page cover letter for this application from supported facts in the workspace."
 )
 PROVIDER_TIMEOUT = 90.0
 UNKNOWN_ANSWERS = (
@@ -361,6 +360,16 @@ def _form_unread(root: Path, job: dict[str, Any]) -> bool:
         return False
 
 
+def _is_confirmed(root: Path, job: dict[str, Any]) -> bool:
+    """Whether the student confirmed the package, so filling in the form is what's left."""
+    if job["status"] != "ready_for_review":
+        return False
+    try:
+        return bool(drafting.read(root, job["application_id"])["confirmed"])
+    except WorkspaceStateError:
+        return False
+
+
 def _settled(root: Path, job: dict[str, Any]) -> dict[str, Any]:
     """The job as it stands once the student has answered everything on the page itself.
 
@@ -389,11 +398,14 @@ def summary(root: Path, application: dict[str, Any]) -> dict[str, Any] | None:
     if job is None:
         return None
     job = _settled(root, job)
+    if job["status"] != "running" and application.get("status") not in {"not-started", "in-progress"}:
+        return None  # Sent or closed: whatever its preparation still asked no longer needs the student.
     files = _missing_files(root, job)
     return {
         "job_id": job["job_id"],
         "status": "waiting_for_student" if files or _form_unread(root, job) else job["status"],
         "files": len(files),
+        "confirmed": _is_confirmed(root, job),
         "progress": _progress(job),
         "questions": sum(
             1 for row in job.get("blockers", []) if row["kind"] == "question" and not row.get("resolved")
@@ -459,6 +471,15 @@ def _step(job: dict[str, Any], identifier: str) -> dict[str, Any]:
     return next(step for step in job["steps"] if step["id"] == identifier)
 
 
+def _open_questions(package: dict[str, Any]) -> set[str]:
+    """Fields the student still has to answer, by the same rule that decides if the package may be sent."""
+    return {
+        issue["field"]
+        for issue in readiness.package_issues(package)
+        if issue["severity"] == "blocking" and issue["action"] == "answer"
+    }
+
+
 def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool = False) -> None:
     """Mark question blockers answered when the package now holds an answer. Reads only."""
     questions = [row for row in job["blockers"] if row["kind"] == "question"]
@@ -468,12 +489,12 @@ def _resolve_blockers(root: Path, job: dict[str, Any], *, include_options: bool 
         package = drafting.read(root, job["application_id"])["package"] or {}
     except WorkspaceStateError:
         return
-    answers = package.get("answers", {})
+    still_open = _open_questions(package)
     fields = {field["id"]: field for field in package.get("fields", [])} if include_options else {}
     for row in questions:
-        if answers.get(row["field_id"]) and not row["resolved"]:
+        if row["field_id"] not in still_open and not row["resolved"]:
             row.update(resolved=True, resolution="answered")
-        elif not answers.get(row["field_id"]) and row["resolved"]:
+        elif row["field_id"] in still_open and row["resolved"]:
             row.update(resolved=False, resolution=None)
         field = fields.get(row["field_id"])
         if field and field.get("options"):
@@ -650,6 +671,8 @@ def _changed(inputs: _Inputs, step: dict[str, Any]) -> bool:
             or bool(before["answers"].keys() - now["answers"].keys())
             or (before["posting_sha256"] != now["posting_sha256"] and _answer_call_needed(inputs.package))
         )
+    if identifier == "documents" and inputs.document:
+        return False  # A letter that's here is kept, also after the student edits or attaches it.
     if identifier == "attach":
         path = step["produced"].get("path")
         if (
@@ -694,6 +717,10 @@ def _with_dependents(steps: set[str]) -> set[str]:
     return result
 
 
+def _job_gone(job: dict[str, Any]) -> bool:
+    return bool(_step(job, "form_scan")["produced"].get("gone"))
+
+
 def _resume_plan(
     inputs: _Inputs, *, active: bool = False, reset: tuple[str, ...] = (), include_stale: bool = True
 ) -> tuple[dict[str, Any], set[str]]:
@@ -713,6 +740,8 @@ def _resume_plan(
     # A retry of a failed posting read may produce a posting where there was none.
     if "posting" in source_failures:
         again.update(("tailor", "documents", "answers"))
+    if _job_gone(job):  # Nothing after the form was done.
+        again.add("resume_choice")
     again = _with_dependents(again)
     steps = [identifier for identifier, _title, _ai in STEPS if identifier in again]
     # Only the student can move these on. A form or posting that couldn't be read can be read again,
@@ -1428,6 +1457,10 @@ class _Worker:
     def _change(self, change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         return self.manager._change(self._application(), change, attempt=self.attempt)
 
+    def _note(self, step: str, text: str) -> None:
+        """What a running step is doing, for the page."""
+        self._change(lambda current: _step(current, step).update(message=text))
+
     # ----- running -----
 
     def run(self) -> None:
@@ -1491,6 +1524,8 @@ class _Worker:
 
         self._change(started)
         handler: Callable[[dict[str, Any]], Outcome] = getattr(self, "_" + identifier)
+        if identifier not in {"posting", "form_scan"} and _job_gone(job):
+            handler = lambda _job: Outcome("skipped", "Not needed: the job is gone.")  # noqa: E731
         try:
             outcome = handler(self._job())
         except PreparationStopped:
@@ -1743,7 +1778,7 @@ class _Worker:
         if not application["link"]:
             return Outcome(
                 "skipped",
-                "Unscanned: there is no application link. Preparation continued without the form.",
+                "There is no application link, so the form wasn't read.",
                 {"unscanned": True},
             )
         self.guard()
@@ -1782,20 +1817,19 @@ class _Worker:
             waiting = failure(cast(Reason, exc.reason))
             return Outcome("paused", waiting["message"], failure=waiting)
         except Exception as exc:  # Any failure to read the form leaves it unscanned.
+            gone = isinstance(exc, form_scan.JobGone)
             if "model" in holder:
                 holder["model"].finish(error="The form scout stopped.")
-            reason = str(exc) if isinstance(exc, WorkspaceStateError) else "the page couldn't be read"
-            return Outcome(
-                "skipped",
-                f"Unscanned: the form couldn't be read automatically ({reason[:300]}). "
-                "Preparation continued; you can scan it from the application page.",
-                {"unscanned": True},
-                failure={
-                    **failure("bad_source"),
-                    "message": "The application form couldn't be read. Check that the link opens the form, "
-                    "or fill it in yourself.",
-                },
+            reason = (
+                str(exc)[:300]
+                if isinstance(exc, WorkspaceStateError)
+                else "The application form couldn't be read. Check that the link opens the form, "
+                "or apply on the site yourself."
             )
+            problem: Failure = {**failure("bad_source"), "message": reason}
+            if gone:
+                problem["actions"] = ["edit_source", "retry"]
+            return Outcome("skipped", reason, {"unscanned": True, "gone": gone}, failure=problem)
         if "model" in holder:
             holder["model"].finish()
         fields = scanned["package"]["fields"]
@@ -1830,11 +1864,8 @@ class _Worker:
                 holder["model"] = scout.ModelAsk(self.root, self.provider, self.ai)
             return holder["model"](instructions, name, output, content)
 
-        def progress(text: str) -> None:
-            self._change(lambda current: _step(current, "form_scan").update(message=text))
-
         return scout.ScoutJob(
-            progress=progress,
+            progress=lambda text: self._note("form_scan", text),
             check=self.guard,
             ask=ask if status["chatgpt"] or status["api_key"] else None,
             resume=lambda: scout.starting_resume(self.root, self._starting_version(job)),
@@ -1944,6 +1975,7 @@ class _Worker:
                     guard=partial(self._guard_inputs, inputs),
                     keep_newer=True,
                     expected=current["binding"],
+                    progress=lambda text: self._note("tailor", text),
                 )
             except tailoring.ProposalChanged as exc:
                 run.finish(output="The student's newer résumé proposal was kept.")
@@ -1976,7 +2008,7 @@ class _Worker:
             problem = (proposal["checks"]["errors"] or ["The proposal can't be previewed."])[0]
             return Outcome(
                 "done",
-                f"The tailored résumé needs your review before it can be saved: {problem}",
+                f"The tailored résumé isn't ready to use: {problem}",
                 produced,
                 needs_review=True,
             )
@@ -2154,7 +2186,7 @@ class _Worker:
                 "resolution": None,
             }
             for row in package["fields"]
-            if row.get("required") and drafting._draftable(row) and not package["answers"].get(row["id"])
+            if row["id"] in _open_questions(package)
         ]
         produced.update(answered=answered, questions=len(blockers))
         message += f"{counted(answered, 'answer')} filled in."

@@ -1,4 +1,5 @@
 import { savedPosting } from "../opportunities/cardFormat";
+import { PostingText } from "../opportunities/parts";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, request, type FullApplication, type ReadinessIssue } from "../api";
 import { versionLabel } from "../kit";
@@ -59,7 +60,7 @@ export function ReferencePane({ application }: { application: FullApplication })
         </Suspense>
       ) : <p className="muted">No résumé is linked yet.</p>)}
       {tab === "posting" && (application.posting
-        ? <div className="prewrap small">{savedPosting(application.posting.text)}</div>
+        ? <div className="prewrap small"><PostingText text={savedPosting(application.posting.text)} /></div>
         : <p className="muted">No posting text is saved.</p>)}
     </section>
   );

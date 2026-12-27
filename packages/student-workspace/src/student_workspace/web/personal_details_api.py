@@ -49,9 +49,14 @@ def personal_details_router(root: Path) -> APIRouter:
         `may_include` (whether applications may use it) and `revision` from the current details."""
         limit = 4 * ((personal_details.MAX_TRANSCRIPT_BYTES + 2) // 3) + 4096
         payload = await _body(request, limit if field == "transcript" else 12_000)
+        earlier = await run_in_threadpool(personal_details.load, root)
         updated = await run_in_threadpool(personal_details.save, root, field, payload)
+        usable = [
+            field in saved.values and saved.values[field]["may_include"] for saved in (earlier, updated)
+        ]
+        added = field if usable == [False, True] else None
         with suppress(WorkspaceStateError, OSError):  # It is saved; each application's page fills it in too.
-            await run_in_threadpool(drafting.apply_profile, root)
+            await run_in_threadpool(drafting.apply_profile, root, added=added)
         return personal_details.view(updated)
 
     return router

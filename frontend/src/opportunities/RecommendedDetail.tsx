@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "../api";
-import { Badge, Button, ErrorNote, words } from "../kit";
-import { useFolderChoice } from "../pages/Applications";
+import { Badge, Button, ErrorNote, sentence, words } from "../kit";
+import { useStart } from "../pages/Applications";
 import { reliablePay } from "./cardFormat";
 import { discovery, type RecommendedItem } from "./client";
 import { day, deadlineText, Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
@@ -18,12 +18,12 @@ export default function RecommendedDetail({
   locationNote?: string;
   locationTarget?: { location: string; label: string };
   onOpenLocation?: (location: string, id: string) => void;
-  onChanged: (nextSelected?: string | null) => void;
+  onChanged: (nextSelected?: string | null, dismissed?: string) => void;
 }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
+  const { start, error: startError, setError: setStartError } = useStart((application) =>
     navigate(`/applications/${application.application_id}`),
   );
 
@@ -35,7 +35,7 @@ export default function RecommendedDetail({
       const id = added.opportunity_id ?? item.opportunity_id;
       if (action === "dismiss") {
         await discovery.act(id, "delete");
-        onChanged(null);
+        onChanged(null, id);
       } else {
         onChanged(id);
       }
@@ -52,7 +52,7 @@ export default function RecommendedDetail({
     try {
       const added = await discovery.addCollected(item.opportunity_id);
       const id = added.opportunity_id ?? item.opportunity_id;
-      await start((folder) => api.startApplication({ opportunity_id: id, folder }));
+      await start(() => api.startApplication({ opportunity_id: id }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -78,7 +78,6 @@ export default function RecommendedDetail({
       </div>
       <p>{item.organization ?? <span className="muted">Employer unknown</span>}</p>
       <ErrorNote error={error ?? startError} onClose={() => (setError(null), setStartError(null))} />
-      {dialog}
       <FitNotes item={item} />
       {/* Without an AI reason, "Why it could fit" below says it. */}
       {(item.assessment?.reason || (!item.screening && item.why)) && <p>{item.assessment?.reason || item.why}</p>}
@@ -100,8 +99,8 @@ export default function RecommendedDetail({
           ["Pay", reliablePay(item.compensation_text)],
           ["Deadline", deadlineText(item.deadline, item.stated_deadline)],
           ["Found", day(item.found_at ?? item.first_seen)],
-          ["Availability", item.availability && words(item.availability)],
-          ["Eligibility", item.eligibility?.conclusion && words(item.eligibility.conclusion)],
+          ["Availability", item.availability && sentence(words(item.availability))],
+          ["Eligibility", item.eligibility?.conclusion && sentence(words(item.eligibility.conclusion))],
         ]}
       />
       {item.screening && <ScreeningDetails screening={item.screening} />}

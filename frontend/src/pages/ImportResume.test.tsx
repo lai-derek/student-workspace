@@ -59,12 +59,12 @@ it("imports a chosen file with the Technical template by default and opens the n
   await openDialog();
   const options = screen.getAllByRole("option").map((option) => [option.textContent, (option as HTMLOptionElement).value]);
   expect(options).toContainEqual(["Technical", "jake"]);
-  expect((screen.getByRole("button", { name: "Import resume" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Import résumé" }) as HTMLButtonElement).disabled).toBe(true);
 
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [pdf()] } });
-  expect((screen.getByLabelText("Resume name") as HTMLInputElement).value).toBe("Lab Resume");
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+  expect((screen.getByLabelText("Résumé name") as HTMLInputElement).value).toBe("Lab Resume");
   expect(screen.getByText(/AI mapping is better when connected/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
 
   expect(await screen.findByText(/Opened with/)).toBeTruthy();
   const [options2, content] = importing.mock.calls[0];
@@ -79,7 +79,7 @@ it("accepts a file dropped on the dialog and shows its name", async () => {
   const file = new File(["text"], "resume.docx");
   fireEvent.drop(dialog, { dataTransfer: { files: [file] } });
   expect(screen.getByText("resume.docx")).toBeTruthy();
-  expect((screen.getByLabelText("Resume name") as HTMLInputElement).value).toBe("resume");
+  expect((screen.getByLabelText("Résumé name") as HTMLInputElement).value).toBe("resume");
 
   fireEvent.drop(dialog, { dataTransfer: { files: [file, pdf()] } });
   expect(screen.getByRole("alert").textContent).toContain("Drop one résumé file");
@@ -90,10 +90,10 @@ it("imports pasted text under the name the student typed", async () => {
   show();
   await openDialog();
   fireEvent.click(screen.getByRole("radio", { name: "Paste text" }));
-  fireEvent.change(screen.getByLabelText("Resume text"), { target: { value: "Alex Rivera\nEducation\nExample University" } });
-  fireEvent.change(screen.getByLabelText("Resume name"), { target: { value: "Pasted" } });
+  fireEvent.change(screen.getByLabelText("Résumé text"), { target: { value: "Alex Rivera\nEducation\nExample University" } });
+  fireEvent.change(screen.getByLabelText("Résumé name"), { target: { value: "Pasted" } });
   fireEvent.change(screen.getByRole("combobox", { name: "Template" }), { target: { value: "modern" } });
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
 
   await waitFor(() => expect(importing).toHaveBeenCalled());
   const [options, content] = importing.mock.calls[0];
@@ -106,15 +106,15 @@ it("shows progress, then the server's reason, and lets the student try again", a
   vi.spyOn(api, "importResume").mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
   show();
   await openDialog();
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [pdf()] } });
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
 
   expect((await screen.findByRole("status")).textContent).toContain("Importing");
   expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
   fail(new ApiError(400, "This PDF is password-protected. Save a copy without a password and try again."));
 
   expect((await screen.findByRole("alert")).textContent).toContain("password-protected");
-  expect((screen.getByRole("button", { name: "Import resume" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "Import résumé" }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByRole("status")).toBeNull();
 });
 
@@ -125,8 +125,8 @@ it("tells a scanned file or picture to paste, using the server's words", async (
   show();
   await openDialog();
   expect(screen.getByText("Scanned pages and pictures aren't supported yet.")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [new File(["x"], "scan.png")] } });
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [new File(["x"], "scan.png")] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Paste the résumé's text instead");
 });
 
@@ -136,8 +136,8 @@ it("refuses a file over the size limit without sending it", async () => {
   await openDialog();
   const big = new File(["x"], "big.pdf");
   Object.defineProperty(big, "size", { value: 26_000_000 });
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [big] } });
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [big] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
   expect((await screen.findByRole("alert")).textContent).toContain("too large");
   expect(importing).not.toHaveBeenCalled();
 });
@@ -149,11 +149,11 @@ it("offers AI when it is connected, says what is sent, and lets the student turn
   const box = await screen.findByRole("checkbox", { name: /Sort into sections with AI/ });
   expect((box as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/name and contact lines are read on this computer/)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [pdf()] } });
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
   fireEvent.click(box);
   expect(screen.getByText(/Nothing is sent/)).toBeTruthy();
   fireEvent.click(box);
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
   await waitFor(() => expect(importing).toHaveBeenCalled());
   expect(importing.mock.calls[0][0].use_ai).toBe(true);
 });
@@ -162,7 +162,7 @@ it("reads a LaTeX file on this computer even when AI is connected", async () => 
   show(true);
   await openDialog();
   await screen.findByRole("checkbox", { name: /Sort into sections with AI/ });
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [new File(["x"], "cv.tex")] } });
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [new File(["x"], "cv.tex")] } });
   expect(screen.queryByRole("checkbox", { name: /Sort into sections with AI/ })).toBeNull();
   expect(screen.getByText("LaTeX files are read on this computer.")).toBeTruthy();
 });
@@ -172,9 +172,9 @@ it("links an import made for an application and keeps the resume if linking fail
   const link = vi.spyOn(api, "linkResume").mockRejectedValue(new Error("That application is archived."));
   show(false, "/resumes?application=app_1&name=Research");
   fireEvent.click(await screen.findByRole("button", { name: "Import" }));
-  expect((screen.getByLabelText("Resume name") as HTMLInputElement).value).toBe("Research");
-  fireEvent.change(screen.getByLabelText("Resume file"), { target: { files: [pdf()] } });
-  fireEvent.click(screen.getByRole("button", { name: "Import resume" }));
+  expect((screen.getByLabelText("Résumé name") as HTMLInputElement).value).toBe("Research");
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
   expect(await screen.findByText(/couldn't be linked to the application: That application is archived/)).toBeTruthy();
   expect(link).toHaveBeenCalledWith("app_1", "ver_new");
 });

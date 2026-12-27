@@ -30,6 +30,12 @@ def check_workspace(root: Path) -> dict[str, Any]:
             "name": "workspace",
             "status": ERROR if audit.errors else OK,
             "detail": [f"[{f.severity}] {f.rule}: {f.path} {f.detail}" for f in audit.findings],
+            # The same for the app, without what a student can't act on: a moved folder works as it is.
+            "messages": [
+                f"{f.detail[:1].upper()}{f.detail[1:]}" + ("" if f.path == "." else f" ({f.path})")
+                for f in audit.findings
+                if f.rule != "moved-workspace"
+            ],
         }
     )
 

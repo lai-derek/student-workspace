@@ -1,8 +1,8 @@
 // Application tracker: every application, whether or not it has a resume or an opportunity.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, ApiError, type Application, type ApplicationList, type FolderTaken, type FullApplication } from "../api";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, StatusBadge, preparationLabel, preparationNeeds, words } from "../kit";
+import { api, type Application, type ApplicationList, type FullApplication } from "../api";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, StatusBadge, preparationLabel, preparationNeeds, today, words } from "../kit";
 import { day } from "../opportunities/parts";
 import { setPreparationRecord, syncPreparationsFromList } from "../preparationStore";
 import { useOnSectionReturn } from "../sectionVisibility";
@@ -12,51 +12,22 @@ import TrackerBoard from "./TrackerBoard";
 type TrackerView = "open" | "follow-up" | "history";
 type MoreForm = "manual" | "folder" | null;
 
-/** Runs a start; if its folder exists, asks which folder to use instead of choosing one. */
-export function useFolderChoice(onStarted: (application: FullApplication) => void) {
-  const [taken, setTaken] = useState<FolderTaken | null>(null);
-  const [retry, setRetry] = useState<((folder?: string) => Promise<FullApplication>) | null>(null);
+/** Starts an application and says so when it can't. */
+export function useStart(onStarted: (application: FullApplication) => void) {
   const [error, setError] = useState<string | null>(null);
-
-  const start = async (action: (folder?: string) => Promise<FullApplication>, folder?: string) => {
+  const start = async (action: () => Promise<FullApplication>) => {
     setError(null);
     try {
-      const application = await action(folder);
-      setTaken(null);
+      const application = await action();
       if (application.preparation !== undefined) {
         setPreparationRecord(application.application_id, application.title, application.preparation);
       }
       onStarted(application);
     } catch (e) {
-      const choice = e instanceof ApiError ? e.data.folder_taken : undefined;
-      if (!choice) return setError((e as Error).message);
-      setTaken(choice);
-      setRetry(() => action);
+      setError((e as Error).message);
     }
   };
-
-  const dialog = taken && retry && (
-    <div className="card" role="alert">
-      <p>
-        <code>{taken.folder}</code> already exists{taken.usable ? "." : " and is another application."} Which folder
-        should this application use?
-      </p>
-      <div className="row">
-        {taken.usable && (
-          <Button size="small" variant="primary" onClick={() => start(retry, taken.folder)}>
-            Use that folder
-          </Button>
-        )}
-        <Button size="small" onClick={() => start(retry, taken.alternative)}>
-          Create {taken.alternative}
-        </Button>
-        <Button size="small" variant="ghost" onClick={() => setTaken(null)}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-  return { start, dialog, error, setError };
+  return { start, error, setError };
 }
 
 function isValidRoleLink(value: string): boolean {
@@ -97,6 +68,7 @@ function trackerNextAction(a: Application): string {
 }
 
 function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>): { text: string; tone: "ok" | "warning" | "error" | "neutral" } {
+  if (prep.confirmed && prep.status === "ready_for_review") return { text: "Ready to submit", tone: "ok" };
   const label = preparationLabel(prep.status);
   if (prep.status === "running") return { text: `${label} ${prep.progress.done}/${prep.progress.total}`, tone: "neutral" };
   if (prep.status === "waiting_for_student") {
@@ -188,7 +160,7 @@ export default function Applications() {
   const [moreForm, setMoreForm] = useState<MoreForm>(null);
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
-  const [appliedOn, setAppliedOn] = useState("");
+  const [appliedOn, setAppliedOn] = useState(today);
   const [folder, setFolder] = useState("");
   const [view, setView] = useState<TrackerView>("open");
   const [search, setSearch] = useState("");
@@ -212,14 +184,14 @@ export default function Applications() {
   }, [load]);
   useOnSectionReturn(() => void load());
 
-  const { start, dialog, error, setError } = useFolderChoice((a) => {
+  const { start, error, setError } = useStart((a) => {
     // The page stays mounted: don't leave a sent form to be sent again.
     setShowNew(false);
     setRoleLink("");
     setMoreForm(null);
     setTitle("");
     setLink("");
-    setAppliedOn("");
+    setAppliedOn(today());
     setFolder("");
     navigate(`/applications/${a.application_id}`);
   });
@@ -227,10 +199,9 @@ export default function Applications() {
   function submitRoleLink(event: FormEvent) {
     event.preventDefault();
     if (!isValidRoleLink(roleLink)) return;
-    void start((chosen) =>
+    void start(() =>
       api.startApplication({
         link: roleLink.trim(),
-        folder: chosen,
       }),
     );
   }
@@ -240,12 +211,11 @@ export default function Applications() {
     if (moreForm === "folder") {
       void start(() => api.addFolder({ folder, title: title.trim() || undefined, link: link.trim() || undefined }));
     } else if (moreForm === "manual") {
-      void start((chosen) =>
+      void start(() =>
         api.startApplication({
           title: title.trim(),
           link: link.trim() || undefined,
-          applied_on: appliedOn || undefined,
-          folder: chosen,
+          applied_on: appliedOn,
         }),
       );
     }
@@ -281,7 +251,6 @@ export default function Applications() {
         </Menu>
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />
-      {dialog}
       {list?.problems.map((problem) => (
         <ErrorNote key={problem.path} error={`${problem.path}: ${problem.error}`} />
       ))}
@@ -309,6 +278,7 @@ export default function Applications() {
           >
             <input
               type="text"
+              autoFocus
               value={roleLink}
               onChange={(e) => setRoleLink(e.target.value)}
               placeholder="https://"
@@ -333,7 +303,7 @@ export default function Applications() {
                   : "Every folder in applications/ is already an application."
               }
             >
-              <select value={folder} onChange={(e) => setFolder(e.target.value)} required>
+              <select value={folder} autoFocus onChange={(e) => setFolder(e.target.value)} required>
                 {list?.folders.map((name) => (
                   <option key={name} value={name}>
                     {name}
@@ -348,6 +318,7 @@ export default function Applications() {
           >
             <input
               type="text"
+              autoFocus={moreForm === "manual"}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required={moreForm === "manual"}
@@ -357,8 +328,8 @@ export default function Applications() {
             <input type="text" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" />
           </Field>
           {moreForm === "manual" && (
-            <Field label="Applied on (optional)">
-              <input type="date" value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
+            <Field label="Applied on">
+              <input type="date" required max={today()} value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
             </Field>
           )}
           <Button variant="primary" type="submit" disabled={moreForm === "manual" ? !title.trim() : !folder}>

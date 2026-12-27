@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
+import { day } from "../opportunities/parts";
 
 const base = "/api/studio/projects";
 const MAX_FILES = 8;
@@ -301,7 +302,7 @@ export default function ProjectEvidence({ projectId }: { projectId: string }) {
         <>
           <p>
             {evidence.repository} ·{" "}
-            {evidence.snapshots.map((row) => `${row.path} (read ${row.retrieved_at.slice(0, 10)})`).join(", ") || "no documents"}
+            {evidence.snapshots.map((row) => `${row.path} (read ${day(row.retrieved_at)})`).join(", ") || "no documents"}
           </p>
           {evidence.refresh?.status === "failed" && (
             <p role="status">The last check failed: {evidence.refresh.detail} The earlier copies are kept.</p>
@@ -326,7 +327,7 @@ export default function ProjectEvidence({ projectId }: { projectId: string }) {
                   {kept && (
                     <>
                       {" "}
-                      The copy you read on {kept.retrieved_at.slice(0, 10)} is kept:{" "}
+                      The copy you read on {day(kept.retrieved_at)} is kept:{" "}
                       <a href={blob(evidence.repository ?? "", kept.commit, path)} target="_blank" rel="noreferrer noopener">
                         view it at {kept.commit.slice(0, 7)}
                       </a>

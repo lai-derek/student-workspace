@@ -4162,3 +4162,63 @@ official_source = true
 validation_status = "validated"
 last_validated = "2026-12-09"
 provenance_note = "replaces a board that returned HTTP 404; live probe returned 24 postings (2026-12-09)"
+
+[[sources]]
+source_id = "greenhouse-stokespacetechnologies"
+display_name = "Stoke Space"
+organization = "Stoke Space"
+adapter = "greenhouse"
+landing_url = "https://boards.greenhouse.io/stokespacetechnologies"
+endpoint_config = { board = "stokespacetechnologies", max_response_bytes = 40000000 }
+categories = ["internship", "early-career"]
+tags = ["ats", "official-board"]
+cadence_hours = 24
+official_source = true
+validation_status = "validated"
+last_validated = "2026-12-26"
+provenance_note = "listed by the community feeds under its address; live probe returned 79 postings (2026-12-26)"
+
+[[sources]]
+source_id = "greenhouse-formlabsinternships"
+display_name = "Formlabs"
+organization = "Formlabs"
+adapter = "greenhouse"
+landing_url = "https://boards.greenhouse.io/formlabsinternships"
+endpoint_config = { board = "formlabsinternships", max_response_bytes = 40000000 }
+categories = ["internship", "early-career"]
+tags = ["ats", "official-board"]
+cadence_hours = 24
+official_source = true
+validation_status = "validated"
+last_validated = "2026-12-26"
+provenance_note = "listed by the community feeds under its address; live probe returned 11 postings (2026-12-26)"
+
+[[sources]]
+source_id = "ashby-rivianvw-tech"
+display_name = "Rivian and Volkswagen Group Technologies"
+organization = "Rivian and Volkswagen Group Technologies"
+adapter = "ashby"
+landing_url = "https://jobs.ashbyhq.com/rivianvw.tech"
+endpoint_config = { board = "rivianvw.tech" }
+categories = ["internship", "early-career"]
+tags = ["ats", "official-board"]
+cadence_hours = 24
+official_source = true
+validation_status = "validated"
+last_validated = "2026-12-26"
+provenance_note = "listed by the community feeds under its address; live probe returned 163 postings (2026-12-26)"
+
+[[sources]]
+source_id = "bamboohr-mariastechnology"
+display_name = "Marias Technology"
+organization = "Marias Technology"
+adapter = "jsonfeed"
+landing_url = "https://mariastechnology.bamboohr.com/careers"
+endpoint_config = { url = "https://mariastechnology.bamboohr.com/careers/list" }
+tags = ["quarantine-record"]
+cadence_hours = 24
+enabled = false
+validation_status = "quarantined"
+last_validated = "2026-12-26"
+provenance_note = "BambooHR lists roles without links, so it isn't collected; kept for the company's name (2026-12-26)"
+quarantine_reason = "BambooHR lists roles without links, so it isn't collected; kept for the company's name (2026-12-26)"

@@ -299,12 +299,12 @@ def test_suggested_next_action_follows_the_facts(root: Path) -> None:
     application = records.set_posting(root, application["application_id"], "A synthetic posting. " * 20)
     assert suggest(application, [], []) == "Choose a resume"
     application = {**application, "resume": {"version_id": "ver_x", "label": "Lab"}}
-    assert suggest(application, [], []) == "Record submission"
+    assert suggest(application, [], []) == "Review and send"
     waiting = {"path": "requests/req_x", "response_status": "awaiting-response", "target": {}}
     assert suggest(application, [waiting], []).startswith("Give HANDOFF.md")
     drafted = {"path": "requests/req_y", "response_status": "drafted", "target": {"kind": "studio-section"}}
     assert suggest(application, [drafted], []) == "Review the suggested wording"
-    assert suggest(application, [drafted], [], reviewed={"requests/req_y"}) == "Record submission"
+    assert suggest(application, [drafted], [], reviewed={"requests/req_y"}) == "Review and send"
     assert suggest({**application, "archived": True}, [], []).startswith("Nothing")
 
 
@@ -377,7 +377,7 @@ def test_recall_uses_the_chosen_submission_after_studio_edits(
 def test_recall_uses_corrected_external_lines_with_extracted_and_empty_fallbacks(root: Path) -> None:
     application = records.start_application(root, title="Example Lab")
     app_id = application["application_id"]
-    source = f"{application['path']}/external (2).PDF"
+    source = f"{application['path']}/external [2].PDF"
     same_archive_name = f"{application['path']}/external -2-.pdf"
     same_structure_name = f"{application['path']}/RESUME-STRUCTURE.JSON"
     (root / source).write_bytes(typst.compile(b"Original extracted text"))
@@ -553,3 +553,12 @@ def test_submissions_from_the_command_line(root: Path, capsys: pytest.CaptureFix
     assert rows[0]["note"] == "Reported by an agent. The student said: I sent the letter"
     (root / rows[0]["path"] / "letter.txt").write_text("changed", encoding="utf-8")
     assert cli_main(["application", "submissions", workspace, identifier]) == 1
+
+
+def test_the_number_that_keeps_copies_apart_is_not_sent():
+    assert application_files.sent_names(["a/Resume (2).pdf", "a/Essay (2027).pdf"]) == {
+        "a/Resume (2).pdf": "Resume.pdf",
+        "a/Essay (2027).pdf": "Essay (2027).pdf",
+    }
+    both = ["a/Notes.pdf", "a/Notes (2).pdf"]
+    assert application_files.sent_names(both) == {path: path[2:] for path in both}

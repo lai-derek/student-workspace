@@ -83,6 +83,16 @@ def test_check_reports_missing_current_stale_and_broken_state(tmp_path, capsys):
     code, messages = check_workspace(root, now=now)
     assert code == 2
     assert "5 days ago" in messages[-1]
+    # A paused check exports too, but only a finished one counts, as on Home.
+    manifest.write_text(json.dumps({"generated_at": now.isoformat()}), encoding="utf-8")
+    summary = {
+        "exit_code": 0,
+        "sources_succeeded": 3,
+        "finished_at": (now - timedelta(days=9)).isoformat(),
+    }
+    (manifest.parent / "run_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    code, messages = check_workspace(root, now=now)
+    assert code == 2 and "9 days ago" in messages[-1]
     (root / ".student-workspace" / "board.json").write_text("{broken", encoding="utf-8")
     assert check_workspace(root)[0] == 1
     assert main(["check", str(root)]) == 1
@@ -170,3 +180,24 @@ def test_task_arguments_are_read_back():
     assert match is not None
     assert match["workspace"] == "D:\\Mi Espacio"
     assert match["python"] == "C:\\App\\python\\python.exe"
+
+
+def test_unread_sites_are_named_with_a_plain_reason():
+    from opportunity_discovery import collection
+    from opportunity_discovery.models import RunSummary
+
+    summary = RunSummary(run_id="r", started_at="2026-12-26T00:00:00+00:00")
+    summary.sources_succeeded, summary.sources_failed = 1, 2
+    summary.detail = {
+        "due_sources": 3,
+        "sources": {
+            "greenhouse-acme": {"name": "Acme", "state": "check-failed"},
+            "lever-example": {"name": "Example", "state": "rate-limited"},
+            "ashby-fine": {"name": "Fine", "state": "healthy"},
+        },
+        "failures": {"greenhouse-acme": "timeout"},
+    }
+    assert collection._progress(summary, "completed")["failures"] == {
+        "Acme": "didn't answer",
+        "Example": "asked the app to try later",
+    }

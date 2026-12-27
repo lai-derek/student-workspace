@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "../api";
 import { Button, ErrorNote, Field, Section } from "../kit";
 
@@ -7,9 +7,14 @@ interface DocumentView {
   files: { path: string }[];
 }
 
-export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft, onAttach }: {
+export default function DraftDocument({ endpoint, model, hidden, due, revision, onFilesChanged, onDraft, onAttach }: {
   endpoint: string;
   model: string;
+  hidden?: boolean;
+  /** The form needs a letter that isn't attached yet. */
+  due?: boolean;
+  /** Changes when the preparation may have drafted a letter. */
+  revision?: string;
   onFilesChanged: () => void;
   /** Whether a draft is saved here. */
   onDraft?: (saved: boolean) => void;
@@ -24,6 +29,8 @@ export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  // Results show beside the button that was pressed: the text between them can be a page long.
+  const [below, setBelow] = useState(false);
 
   function show(value: DocumentView) {
     setView(value);
@@ -33,11 +40,15 @@ export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft
     setOriginal(value.document?.source ?? null);
   }
 
+  // A letter drafted meanwhile shows at once, but never replaces what the student has typed here.
+  const typing = useRef(false);
+  typing.current = text !== (view?.document?.text ?? "");
   useEffect(() => {
-    request<DocumentView>("GET", endpoint).then(show, (reason: Error) => setError(reason.message));
-  }, [endpoint]);
+    request<DocumentView>("GET", endpoint).then((value) => { if (!typing.current) show(value); }, (reason: Error) => setError(reason.message));
+  }, [endpoint, revision]);
 
-  async function perform(work: () => Promise<void>) {
+  async function perform(work: () => Promise<void>, atEnd = false) {
+    setBelow(atEnd);
     setBusy(true);
     setError(null);
     setNotice("");
@@ -48,11 +59,30 @@ export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft
 
   const saved = !!original && view?.document?.origin === "student" && view.document.text === text;
 
-  return (
-    <Section id="documents" title="Cover letter or other document" note={view?.document ? "Draft saved" : undefined} done>
+  const result = (
+    <>
       <ErrorNote error={error} />
       {notice && <p role="status">{notice}</p>}
-      <Field label="Document">
+    </>
+  );
+
+  const withAi = (
+    <>
+      <Field label="What should AI write?">
+        <textarea rows={2} maxLength={1500} value={instruction} onChange={(event) => setInstruction(event.target.value)} />
+      </Field>
+      <Button disabled={!model || !instruction.trim() || busy} onClick={() => void perform(async () => {
+        show(await request<DocumentView>("POST", endpoint + "/draft", { instruction }));
+        setNotice("AI draft ready to edit.");
+      })}>Draft with AI</Button>
+    </>
+  );
+
+  return (
+    <div hidden={hidden}>
+    <Section id="documents" title="Cover letter or other document" note={view?.document ? (due ? "Read it, then attach it" : "Draft saved") : undefined} done={!due}>
+      {!below && result}
+      {!!view?.files?.length && <Field label="Document">
         <select disabled={busy} value={original ?? ""} onChange={(event) => {
           const path = event.target.value;
           if (!path) {
@@ -64,27 +94,22 @@ export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft
           void perform(async () => show(await request<DocumentView>("GET", endpoint + "?source=" + encodeURIComponent(path))));
         }}>
           <option value="">New document</option>
-          {view?.files?.map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}
+          {view?.files?.map((item) => <option key={item.path} value={item.path}>{item.path.split("/").pop()}</option>)}
         </select>
-      </Field>
-      <Field label="What should AI write?">
-        <textarea rows={2} maxLength={1500} value={instruction} onChange={(event) => setInstruction(event.target.value)} />
-      </Field>
-      <Button disabled={!model || !instruction.trim() || busy} onClick={() => void perform(async () => {
-        show(await request<DocumentView>("POST", endpoint + "/draft", { instruction }));
-        setNotice("AI draft ready to edit.");
-      })}>Draft with AI</Button>
+      </Field>}
+      {view?.document ? <details className="field"><summary>Draft it again with AI</summary>{withAi}</details> : withAi}
       <Field label="Title">
         <input value={title} maxLength={160} onChange={(event) => setTitle(event.target.value)} />
       </Field>
       <Field label="Text">
         <textarea value={text} rows={10} maxLength={100000} onChange={(event) => setText(event.target.value)} />
       </Field>
+      <div className="row">
       <Button disabled={busy || !title.trim() || !text.trim()} onClick={() => void perform(async () => {
         show(await request<DocumentView>("POST", endpoint + "/save", { title, text, source: original }));
         onFilesChanged();
         setNotice("Saved.");
-      })}>Save</Button>
+      }, true)}>Save</Button>
       <Button variant={onAttach ? "primary" : undefined} disabled={busy || !title.trim() || !text.trim()} onClick={() => void perform(async () => {
         let source = original;
         if (!saved) {
@@ -97,7 +122,10 @@ export default function DraftDocument({ endpoint, model, onFilesChanged, onDraft
         onAttach?.(pdf.path);
         const name = pdf.path.split("/").pop();
         setNotice(onAttach ? `Attached to the form as ${name}.` : `Saved ${name} in the application's folder.`);
-      })}>{onAttach ? "Attach to the form" : "Make a PDF"}</Button>
+      }, true)}>{onAttach ? "Attach to the form" : "Make a PDF"}</Button>
+      </div>
+      {below && result}
     </Section>
+    </div>
   );
 }

@@ -79,7 +79,7 @@ it("allows preview inspection when blocking errors exist, while disabling save",
   );
 
   expect(await screen.findByText("The résumé must fit on one page.")).toBeTruthy();
-  expect(screen.getByText("Blocked")).toBeTruthy();
+  expect(screen.getByText("This draft can’t be saved. Tailor again to get a new one.")).toBeTruthy();
   expect(screen.getByText(/^Review comments/)).toBeTruthy();
   expect(screen.queryByText(/save still allowed/i)).toBeNull();
   expect(screen.getByText("Excess whitespace below skills.")).toBeTruthy();

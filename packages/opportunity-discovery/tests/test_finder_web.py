@@ -31,6 +31,8 @@ def test_interpret_start_poll_and_repeat(tmp_path, monkeypatch):
     # The run stays open while the review runs, then finishes with a result.
     assert run["status"] == "running"
     assert app.post("/finder/runs", body)["id"] == run["id"]  # a repeated click starts nothing new
+    _wait(app, run["id"])
+    assert app.get("/finder/latest")["run"]["id"] == run["id"]  # shown again when the app reopens
     done = _wait(app, run["id"])
     assert done["status"] == "done" and done["review"]["mode"] == "no-ai"
     assert any(step["text"].startswith("Searched what's collected") for step in done["progress"])

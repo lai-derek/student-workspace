@@ -347,3 +347,19 @@ def test_the_saved_gpa_answers_only_its_own_program(label, options, expected):
     from student_workspace import drafting
 
     assert drafting.private_answer(_question(label, options), "gpa", "3.9") == expected
+
+
+@pytest.mark.parametrize(
+    ("label", "address", "fits"),
+    [
+        ("Address (include city, state, and zip code)", "12 Example Dr", False),
+        ("Address (include city, state, and zip code)", "12345 Example Dr", False),
+        ("Address (include city, state, and zip code)", "12 Example Dr, Springfield, IL 62701", True),
+        ("Street address", "12 Example Dr", True),
+    ],
+)
+def test_a_street_alone_does_not_answer_a_full_address(label, address, fits):
+    from student_workspace import drafting
+
+    answer = drafting.private_answer(_question(label), "home_address", address)
+    assert answer == (address if fits else None)

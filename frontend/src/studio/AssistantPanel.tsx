@@ -349,7 +349,9 @@ function ChatChangeRow({ change }: { change: ChatChange }) {
   const added =
     change.op !== "add"
       ? ""
-      : typeof change.after === "number"
+      : change.after === 0
+        ? " from your library"
+        : typeof change.after === "number"
         ? ` with ${change.after} ${change.after === 1 ? "bullet" : "bullets"} from your library`
         : " from your library";
   return (
@@ -509,7 +511,7 @@ function Conversation({
           {note}
         </p>
       )}
-      {chat?.can_undo && (
+      {chat?.can_undo && chat.turns.filter((turn) => turn.can_undo).length > 1 && (
         <Button size="small" disabled={undoing || Boolean(pending)} onClick={() => void undo(null)}>
           {undoing ? "Undoing…" : "Undo all"}
         </Button>

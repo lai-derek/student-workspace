@@ -106,7 +106,7 @@ export default function ImportResume({
       onDragLeave={() => setOver(false)}
       onDrop={drop}
     >
-      <h2 id="import-resume-title">Import a resume</h2>
+      <h2 id="import-resume-title">Import a résumé</h2>
       <form onSubmit={submit}>
         <div className="row" role="radiogroup" aria-label="Import from" style={{ marginBottom: 10 }}>
           {(["file", "paste"] as const).map((value) => (
@@ -130,7 +130,7 @@ export default function ImportResume({
             <span>{file ? file.name : "Drop a PDF, Word, text, Markdown or LaTeX file here, or choose one."}</span>
             <input
               type="file"
-              aria-label="Resume file"
+              aria-label="Résumé file"
               accept={ACCEPT}
               disabled={busy}
               onChange={(e) => choose(e.target.files?.[0] ?? null)}
@@ -138,11 +138,11 @@ export default function ImportResume({
             <span className="field-hint">Scanned pages and pictures aren't supported yet.</span>
           </label>
         ) : (
-          <Field label="Resume text">
+          <Field label="Résumé text">
             <textarea rows={10} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
           </Field>
         )}
-        <Field label="Resume name">
+        <Field label="Résumé name">
           <input
             type="text"
             value={name}
@@ -189,7 +189,7 @@ export default function ImportResume({
         )}
         <div className="row">
           <Button variant="primary" type="submit" disabled={busy || !ready}>
-            Import resume
+            Import résumé
           </Button>
           <Button disabled={busy} onClick={onClose}>
             Cancel

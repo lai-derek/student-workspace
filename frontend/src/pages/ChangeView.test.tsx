@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import ChangeView, { wordDiff } from "./ChangeView";
+import ChangeView, { phrases, wordDiff } from "./ChangeView";
 
 afterEach(cleanup);
 
@@ -42,4 +42,16 @@ it("diffs two texts word by word and reads back as either text", () => {
   expect(parts.some((p) => p.change === "removed" && p.text.includes("bigger"))).toBe(true);
   expect(wordDiff("same", "same")).toEqual([{ change: "same", text: "same" }]);
   expect(wordDiff("", "new")).toEqual([{ change: "added", text: "new" }]);
+});
+
+it("shows a rewritten phrase as old then new, not alternating words", () => {
+  const parts = phrases(wordDiff("Raised money at a tournament and ran the whole event for relief", "Raised money by hosting a golf tournament for the relief"));
+  expect(parts.map((part) => part.change)).toEqual(["same", "removed", "added", "same"]);
+  expect(parts[1].text.trim()).toBe("at a tournament and ran the whole event for");
+  expect(parts[2].text.trim()).toBe("by hosting a golf tournament for the");
+});
+
+it("marks a small edit word by word", () => {
+  const small = wordDiff("Built a bigger rig.", "Built a small rig.");
+  expect(phrases(small)).toEqual(small);
 });

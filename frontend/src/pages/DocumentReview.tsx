@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { api, type ChangeRow, type DocumentReview as Review, type ReviewComment } from "../api";
-import { Badge, Button, Card, ErrorNote, Field, words } from "../kit";
+import { Badge, Button, Card, ErrorNote, Field, sentence, words } from "../kit";
 import { requestStatus } from "./ApplicationPage";
 import { ChoiceButtons } from "./WordingReview";
 import ChangeView, { Diff } from "./ChangeView";
@@ -219,7 +219,7 @@ export default function DocumentReview() {
             {review.comments.map((comment) => (
               <div key={comment.key} className="comment">
                 <div className="row">
-                  <Badge tone="neutral">{words(comment.kind)}</Badge>
+                  <Badge tone="neutral">{sentence(words(comment.kind))}</Badge>
                   {!comment.decision && STATE[comment.state] && <Badge tone="warning">{STATE[comment.state]}</Badge>}
                   {comment.decision && <Badge tone="ok">{comment.decision.choice}</Badge>}
                 </div>

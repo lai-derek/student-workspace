@@ -151,9 +151,22 @@ export function showRun(run: Run) {
   schedule();
 }
 
-/** Load the remembered run once when a view opens; nothing is started. */
+let askedForLatest = false;
+/**
+ * Load the remembered run once when a view opens; nothing is started. The app opens at a new address
+ * each time, where the browser remembers nothing, so then the workspace's last finished Find is shown.
+ */
 export function ensureLoaded() {
-  if (state.runId && !state.run) void refresh();
+  if (state.runId) {
+    if (!state.run) void refresh();
+    return;
+  }
+  if (askedForLatest) return;
+  askedForLatest = true;
+  finder.latest().then(({ run }) => {
+    if (!run || state.runId || state.starting || state.text) return;
+    set({ runId: run.id, run, text: run.request_text ?? "", filters: state.filters ?? run.filters });
+  }, () => undefined);
 }
 
 export function useFinder() {
@@ -171,6 +184,7 @@ export function resetFinderForTests(delay = 1000) {
   pollDelay = delay;
   seq = 0;
   localStorage.removeItem(KEY);
+  askedForLatest = false;
   state = load();
   listeners.forEach((listener) => listener());
 }

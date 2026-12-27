@@ -63,10 +63,20 @@ function view(node: React.ReactNode) {
   return render(<MemoryRouter>{node}</MemoryRouter>);
 }
 
+it("shows the last finished Find again when the app is reopened", async () => {
+  stub({
+    "/finder/settings": () => settings,
+    "/finder/latest": () => ({ run: { ...run("done", [role]), request_text: "analog internships" } }),
+  });
+  view(<FindPanel />);
+  expect(await screen.findByDisplayValue("analog internships")).toBeTruthy();
+  expect(screen.getByText(/Finished\. 1 found/)).toBeTruthy();
+});
+
 it("keeps one run across Outreach and Opportunities, with no repeated start and no preflight", async () => {
   let polls = 0;
   const running = (): Run => ({ ...run("running", []), progress: [{ at: "", text: "Searching the web for “analog company Los Angeles”" }], trail: [{ at: "t1", action: "search", target: "analog company Los Angeles", status: "ok" }] });
-  const read = { ...filters, other_wants: ["small teams"] };
+  const read = { ...filters, kinds: ["company"], other_wants: ["small teams"] };
   stub({
     "/finder/settings": () => settings,
     "/finder/runs": () => running(),
@@ -98,6 +108,11 @@ it("keeps one run across Outreach and Opportunities, with no repeated start and 
   const list = await screen.findByRole("list", { name: "Shortlist" });
   expect(within(list).getByText("Analog Hardware Intern")).toBeTruthy();
   expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(1);
+  // The next search here is for roles again, though the last one was for companies.
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  await waitFor(() => expect(calls.filter((call) => call.url.endsWith("/finder/runs"))).toHaveLength(2));
+  const last = calls.filter((call) => call.url.endsWith("/finder/runs"))[1];
+  expect((last.body as { filters: Filters }).filters.kinds).toEqual(["role", "company"]);
 });
 
 it("asks one question, and a Location typed by hand wins and survives a new request", async () => {
@@ -112,6 +127,7 @@ it("asks one question, and a Location typed by hand wins and survives a new requ
   fireEvent.change(screen.getByLabelText("What are you looking for?"), { target: { value: "analog internships in California" } });
   fireEvent.click(screen.getByRole("button", { name: "Find" }));
   expect(await screen.findByText(/Which part of California, or anywhere\?/)).toBeTruthy();
+  expect(screen.queryByText(/Finished|searching/)).toBeNull(); // nothing was searched yet
   // The student types a Location; it's theirs now, and a changed request doesn't erase it.
   fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "Pasadena" } });
   expect(screen.getByText(/set by you/)).toBeTruthy();
@@ -202,8 +218,7 @@ it("shows recurring skills with their denominator, filters to their roles and tr
   view(<FindPanel />);
   fireEvent.click(screen.getByRole("button", { name: "Find" }));
   fireEvent.click(await screen.findByRole("button", { name: "Python · 2 of 3 roles" }));
-  expect(screen.getByText(/3 of 3 roles state their requirements/)).toBeTruthy();
-  expect(screen.getByText(/1 companies without a posting/)).toBeTruthy();
+  expect(screen.getByText(/Counted in the 3 roles from this search/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View related opportunities" }));
   expect(screen.queryByRole("button", { name: /Quiet Oscillator Works/ })).toBeNull();
   expect(screen.getByText("Showing 2 related roles.", { exact: false })).toBeTruthy();

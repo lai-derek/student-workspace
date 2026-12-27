@@ -11,17 +11,23 @@ Native Windows 11, Python 3.14.
 | Command | Result |
 | --- | --- |
 | `ruff format --check .`, `ruff check .`, `mypy` | Pass |
-| `python -m pytest` | 1096 passed |
-| `npx tsc --noEmit`, `npx vitest run` (frontend) | 281 passed |
+| `python -m pytest` | 1150 passed |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 318 passed |
 
 - Résumé wording follows standard résumé form (accomplished X, measured by Y, by doing Z). The essay and
   answer guidance no longer reaches the résumé writer, its readers, the bullet editor or the résumé chat.
 - Tailored with a real model for a hardware posting and an inference posting: the lead project and the
   skills changed places between them, and the page is filled.
 - A line that breaks after a hyphen is no longer reported as text the PDF lost.
-
-**Not verified:** a complete hardware run with the last rules. The AI usage limit stopped it after the
-résumé draft, before the readers and the form answers.
+- A letter or answer that still holds a bracketed question for the student can't be attached or confirmed.
+  Seen with a saved draft in the app.
+- A complete run for a hardware posting with a real model: 90% of the page filled, the circuit project
+  first, both written answers finished. The reviewers stopped at their round limit.
+- A cover letter from a real model came out finished and signed, with no notes left in it.
+- A pasted posting and a picture of one were read by a real model in 4 and 5 seconds, with the name,
+  employer, place, deadline and type filled in.
+- A saved street alone no longer answers a question that asks for the city, state and ZIP. Seen in a
+  prepared application, where it had counted as complete.
 
 ## 2026-12-24 (final): polish from using the installed app
 

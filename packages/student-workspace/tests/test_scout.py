@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 import test_ai_foundation as foundation
 from scout_sites import site
 from student_workspace import applications, form_map, scout
+from student_workspace.state import WorkspaceStateError
 from test_ai_foundation import client, post
 
 root = foundation.root
@@ -317,44 +320,51 @@ def test_a_page_with_only_hidden_fields_is_not_a_form(root, employer):
         run_scout(root, employer.url + "/hidden-only")
 
 
-def listing_picker(refs):
-    """A fake model that answers the scout's questions from a list of replies and keeps what it was sent."""
-    seen = []
+def reader(*answers):
+    """A fake model that reads one page after another; each answer names things by their visible text.
+    After the last one, a page with fields is the application and its own names say the rest."""
+    left, seen = list(answers), []
 
     def ask(instructions, name, output, content):
-        seen.append({"name": name, "instructions": instructions, "content": content})
-        answer = refs.pop(0)
-        if callable(answer):
-            answer = answer(json.loads(content[0]["text"]))
-        return {"ref": answer}
+        page = json.loads(content[0]["text"])
+        seen.append({"name": name, "page": page, "kinds": [item["type"] for item in content]})
+        said = left.pop(0) if left else {"page": "application" if page["fields"] else "before"}
+        fields = {row["label"]: row["id"] for row in page["fields"]}
+        controls = {row["name"]: row["ref"] for row in page["controls"]}
+        return {
+            "page": said["page"],
+            "leave_out": [fields[label] for label in said.get("leave_out", [])],
+            "fills_from_resume": fields.get(said.get("fills_from_resume")),
+            "open": [controls[label] for label in said.get("open", [])],
+            "next": controls.get(said.get("next")),
+            "submit": controls.get(said.get("submit")),
+        }
 
     ask.seen = seen
     return ask
 
 
-def ref_named(name):
-    return lambda snapshot: next(c["ref"] for c in snapshot["controls"] if c["name"] == name)
-
-
-def test_model_finds_an_unlabelled_apply_control_from_the_accessibility_snapshot(root, employer):
-    ask = listing_picker([ref_named("Join the team")])
+def test_the_model_opens_an_application_no_rule_would_recognise(root, employer):
+    ask = reader({"page": "before", "open": ["Join the team"]})
     _identifier, result = run_scout(root, employer.url + "/listing-icon", ask=ask)
     assert labels(result)[:2] == ["Full name", "Email"]
-    assert len(ask.seen) == 1 and ask.seen[0]["name"] == "scout_control"
-    assert all(item["type"] == "input_text" for item in ask.seen[0]["content"])
+    assert [call["name"] for call in ask.seen] == ["scout_page"] * 2
+    assert all(call["kinds"] == ["input_text"] for call in ask.seen)
+    assert result.form_map["model_calls"] == 2
 
 
-def test_picture_is_the_second_fallback_and_the_call_cap_pauses_then_continues(root, employer, monkeypatch):
+def test_a_picture_is_the_second_look_and_the_call_cap_pauses_then_continues(root, employer, monkeypatch):
     monkeypatch.setattr(scout, "CALL_LIMIT", 1)
     url = employer.url + "/listing-icon"
     _api, identifier = start(root, url)
-    ask = listing_picker([None, ref_named("Join the team")])
-    with pytest.raises(scout.ScoutPaused) as paused:
-        scout.scan_application(root, identifier, url, scout.ScoutJob(ask=ask))
-    assert paused.value.reason == "call_limit" and len(ask.seen) == 1
+    ask = reader({"page": "other"}, {"page": "before", "open": ["Join the team"]})
+    for calls in (1, 2):
+        with pytest.raises(scout.ScoutPaused) as paused:
+            scout.scan_application(root, identifier, url, scout.ScoutJob(ask=ask))
+        assert paused.value.reason == "call_limit" and len(ask.seen) == calls
     result = scout.scan_application(root, identifier, url, scout.ScoutJob(ask=ask))
-    assert labels(result)[:2] == ["Full name", "Email"] and result.form_map["model_calls"] == 2
-    assert [item["type"] for item in ask.seen[1]["content"]] == ["input_text", "input_image"]
+    assert labels(result)[:2] == ["Full name", "Email"] and result.form_map["model_calls"] == 3
+    assert [call["kinds"] for call in ask.seen[:2]] == [["input_text"], ["input_text", "input_image"]]
 
 
 def test_model_trouble_leaves_the_scout_to_its_own_rules(root, employer):
@@ -367,11 +377,36 @@ def test_model_trouble_leaves_the_scout_to_its_own_rules(root, employer):
         run_scout(root, employer.url + "/listing-icon", ask=broken)
 
 
-def test_model_can_never_pick_a_submit_control(root, employer):
-    ask = listing_picker([ref_named("Submit application")] * 2)
+def test_the_model_can_never_have_a_submit_control_pressed(root, employer):
+    ask = reader(*[{"page": "before", "open": ["Submit application"]}] * 2)
     with pytest.raises(Exception, match="couldn't find the application form"):
         run_scout(root, employer.url + "/listing-submit", ask=ask)
     assert len(ask.seen) == 2 and employer.posts() == []
+
+
+def test_a_next_that_reads_as_a_submit_is_the_submit(root, employer):
+    ask = reader({"page": "application", "next": "Submit application"})
+    _identifier, result = run_scout(root, employer.url + "/form-basic", ask=ask)
+    assert result.form_map["steps"][0]["next"] is None and employer.posts() == []
+    assert result.form_map["final_submit"]["label"] == "Submit application"
+
+
+def test_what_the_model_calls_the_submit_is_not_pressed_whatever_its_name(root, employer):
+    ask = reader({"page": "application", "submit": "Next"})
+    _identifier, result = run_scout(root, employer.url + "/wizard", ask=ask)
+    assert len(result.form_map["steps"]) == 1 and result.form_map["final_submit"]["label"] == "Next"
+
+
+def test_the_model_reads_every_step_without_page_text_once_placeholders_are_in(root, employer):
+    ask = reader({"page": "application", "next": "Next"}, {"page": "application", "next": "Continue"})
+    _identifier, result = run_scout(root, employer.url + "/wizard", ask=ask)
+    assert [len(step["fields"]) for step in result.form_map["steps"]] == [2, 3, 2]
+    assert result.form_map["final_submit"] == {"label": "Submit application", "step": 3}
+    first, *later = [call["page"] for call in ask.seen]
+    assert "Your details" in first["page"]["text"]
+    assert len(later) == 2 and all(set(page["page"]) == {"address"} for page in later)
+    assert not any("around" in field for page in later for field in page["fields"])
+    assert "Placeholder" not in json.dumps(ask.seen) and employer.posts() == []
 
 
 def test_form_that_keeps_all_its_pages_in_the_page_is_read_at_once(root, employer):
@@ -417,7 +452,6 @@ def test_the_scout_refuses_to_click_a_final_control(root, employer):
 
 def test_a_busy_app_browser_falls_back_to_reading_the_saved_links_own_page(root, employer, monkeypatch):
     from student_workspace import form_browser
-    from student_workspace.state import WorkspaceStateError
 
     def busy(playwright, folder):
         raise WorkspaceStateError("Chrome and Edge could not open the app's application browser.")
@@ -434,3 +468,188 @@ def test_single_page_form_rows_are_the_scans_own_rows(root, employer):
     _identifier, result = run_scout(root, url)
     classic, fee = form_scan.scan(url)
     assert result.rows == classic and result.fee == fee
+
+
+def test_two_applications_are_read_one_after_the_other(root, employer):
+    said: list[str] = []
+
+    def read(title, page, **hooks):
+        identifier = applications.start_application(root, title=title)["application_id"]
+        return scout.scan_application(root, identifier, employer.url + page, scout.ScoutJob(**hooks))
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(read, "First role", "/wizard")
+        while not scout._HANDLES and not first.done():
+            time.sleep(0.01)
+        second = pool.submit(read, "Second role", "/listing-modal", progress=said.append)
+        assert len(first.result(60).form_map["steps"]) == 3
+        assert labels(second.result(60)) == ["Full name", "Email", "Why this role?"]
+    assert "Waiting for another form to be read" in said and not scout._HANDLES
+
+
+def test_a_scan_closed_before_it_began_does_not_break_the_next_one(root, employer):
+    identifier = applications.start_application(root, title="Synthetic role")["application_id"]
+    url = employer.url + "/listing-modal"
+    unstarted = scout._Handle(root.resolve(), identifier, url, scout.ScoutJob())
+    scout._HANDLES[root.resolve()] = unstarted
+    assert labels(scout.scan_application(root, identifier, url, scout.ScoutJob()))[0] == "Full name"
+    unstarted.thread.start()
+    assert unstarted.events.get(timeout=5) == ("stopped", None)
+
+
+MATCH = "See how well you match"
+
+
+def test_an_upload_that_only_compares_a_resume_is_not_the_application(root, employer):
+    ask = reader({"page": "before", "open": ["Apply now"]})
+    _identifier, result = run_scout(root, employer.url + "/listing-match", ask=ask)
+    assert labels(result)[:3] == ["Full name", "Email", "Resume"]
+
+
+def test_nor_when_apply_leads_nowhere(root, employer):
+    ask = reader(*[{"page": "before", "open": ["Apply now"]}] * 9)
+    with pytest.raises(WorkspaceStateError, match="couldn't find the application form"):
+        run_scout(root, employer.url + "/listing-lead", ask=ask)
+
+
+def test_that_upload_is_not_part_of_a_form_that_opens_beside_it(root, employer):
+    ask = reader(
+        {"page": "before", "open": ["Apply to job"]},
+        {"page": "application", "leave_out": [MATCH], "next": "Continue"},
+    )
+    _identifier, result = run_scout(root, employer.url + "/listing-bar", ask=ask)
+    assert labels(result) == ["First name", "Last name", "Email"]
+    # The button shows "Continue", whatever it tells a screen reader: there is more after it.
+    assert result.form_map["steps"][0]["next"] == "Continue" and result.form_map["final_submit"] is None
+    assert len(result.form_map["left_out"]) == 1
+    assert form_map.route_of(result.form_map)["skip"] == result.form_map["left_out"]
+
+
+def test_a_step_that_refuses_the_stand_ins_gets_made_up_values_that_fit(root, employer):
+    employer.state.pages[
+        "/picky"
+    ] = b"""<title>Apply</title><div id="app"><label>Nickname (required) <input id="nick"></label>
+      <label>ZIP code * <input id="zip"></label><button id="go">Next</button></div><script>
+      go.onclick = () => { if (nick.value && /^[0-9]{5}$/.test(zip.value)) app.innerHTML =
+        '<label>Why us? <textarea></textarea></label><label>Notes <input></label><button>Submit</button>'; };
+      </script>"""
+    judge = reader({"page": "application", "next": "Next"})
+    asked = []
+
+    def ask(instructions, name, output, content):
+        if name == "scout_page":
+            return judge(instructions, name, output, content)
+        asked.append(json.loads(content[0]["text"]))
+        return {"values": [{"id": row["id"], "value": "90001"} for row in asked[-1]["fields"][1:]]}
+
+    _identifier, result = run_scout(root, employer.url + "/picky", ask=ask)
+    assert [len(step["fields"]) for step in result.form_map["steps"]] == [2, 2]
+    assert [row["label"] for row in asked[0]["fields"]] == ["Nickname (required)", "ZIP code *"]
+    assert "90001" not in json.dumps(result.form_map) and employer.posts() == []
+
+
+def test_a_list_that_opens_slowly_and_redraws_the_page_is_still_chosen_from(root, employer):
+    employer.state.pages["/slow-list"] = b"""<title>Apply</title><div id="app"><label>Texts (required)
+      <input id="ok" role="combobox" readonly></label><div id="list"></div>
+      <label>Name (required) <input id="who"></label>
+      <button id="go">Next</button></div><script>
+      ok.onclick = () => setTimeout(() => { list.innerHTML =
+        '<input><div role="option">--</div><div role="option">Yes</div>';
+        list.lastChild.onclick = () => { ok.value = 'Yes'; list.innerHTML = '<input>'; }; }, 600);
+      go.onclick = () => { if (ok.value === 'Yes' && who.value) app.innerHTML =
+        '<label>Why us? <textarea></textarea></label><label>Notes <input></label><button>Submit</button>'; };
+      </script>"""
+    _identifier, result = run_scout(root, employer.url + "/slow-list")
+    assert len(result.form_map["steps"]) == 2 and employer.posts() == []
+
+
+def test_a_field_of_the_applications_own_form_is_never_left_out(root, employer):
+    ask = reader({"page": "application", "leave_out": ["Email", "Why this role?"]})
+    _identifier, result = run_scout(root, employer.url + "/form-basic", ask=ask)
+    assert labels(result) == ["Full name", "Email", "Resume", "Why this role?"]
+
+
+def test_a_page_that_draws_its_way_on_late_gets_a_second_look(root, employer):
+    employer.state.pages[
+        "/listing-slow"
+    ] = b"""<title>Role</title><h1>Role</h1><label>Join <input></label><script>setTimeout(() => {
+        document.body.innerHTML = '<a href="/form-basic">Come aboard</a>'; }, 2500);</script>"""
+    ask = reader({"page": "other"}, {"page": "before", "open": ["Come aboard"]})
+    _identifier, result = run_scout(root, employer.url + "/listing-slow", ask=ask)
+    assert labels(result)[:2] == ["Full name", "Email"] and len(ask.seen) == 3
+
+
+def test_a_button_inside_a_web_component_is_pressed(root, employer):
+    employer.state.pages[
+        "/listing-component"
+    ] = b"""<title>Role</title><h1>Role</h1><fancy-button>Apply now</fancy-button><script>
+        customElements.define('fancy-button', class extends HTMLElement { connectedCallback() {
+          this.attachShadow({mode: 'open'}).innerHTML = '<button><slot></slot></button>';
+          this.shadowRoot.firstChild.onclick = () => location = '/form-basic'; }});</script>"""
+    _identifier, result = run_scout(root, employer.url + "/listing-component")
+    assert labels(result)[:2] == ["Full name", "Email"]
+    assert result.form_map["route"][-1]["label"] == "Apply now"
+
+
+def test_closed_dialogs_are_not_pages_of_the_form(root, employer):
+    dialog = "<div role='dialog' hidden><input type='file'><textarea></textarea></div>"
+    page = (
+        "<title>Apply</title><form><div><label>Full name <input></label><label>Email <input></label>"
+        f"</div>{dialog}{dialog}<button type='button'>Next</button></form>"
+    )
+    employer.state.pages["/dialogs"] = page.encode()
+    _identifier, result = run_scout(root, employer.url + "/dialogs")
+    assert [row["label"] for row in result.rows if not row["hidden"]] == ["Full name", "Email"]
+    assert not any(row["step"] for row in result.rows)
+
+
+def test_a_job_that_is_gone_is_said_to_be_gone(root, employer):
+    ask = reader(*[{"page": "gone", "open": ["Apply now"]}] * 2)
+    with pytest.raises(WorkspaceStateError, match="no longer shows the job"):
+        run_scout(root, employer.url + "/listing-basic", ask=ask)
+    assert ask.seen[0]["page"]["page"]["looking_for"][0] == "Synthetic role"
+
+
+def test_a_newsletter_beside_the_application_is_left_out_with_its_hidden_fields(root, employer):
+    employer.state.pages["/form-news"] = (
+        employer.state.pages["/form-basic"]
+        + b"""<form action="/news"><input type="hidden" name="token" value="x">
+        <label>Your e-mail for our newsletter <input name="news" required></label>
+        <button>Join</button></form>"""
+    )
+    ask = reader({"page": "application", "leave_out": ["Your e-mail for our newsletter"]})
+    _identifier, result = run_scout(root, employer.url + "/form-news", ask=ask)
+    assert labels(result) == ["Full name", "Email", "Resume", "Why this role?"]
+    assert len(result.form_map["left_out"]) == 2
+
+
+def test_the_model_can_say_a_page_wants_a_sign_in_first(root, employer):
+    url = employer.url + "/listing-icon"
+    _api, identifier = start(root, url)
+    ask = reader({"page": "sign_in"}, {"page": "before", "open": ["Join the team"]})
+    with pytest.raises(scout.ScoutPaused) as paused:
+        scout.scan_application(root, identifier, url, scout.ScoutJob(ask=ask))
+    assert paused.value.reason == "needs_sign_in"
+    result = scout.scan_application(root, identifier, url, scout.ScoutJob(ask=ask))
+    assert labels(result)[:2] == ["Full name", "Email"]
+
+
+def test_a_page_that_only_offers_an_account_needs_a_sign_in(root, employer):
+    with pytest.raises(scout.ScoutPaused) as paused:
+        run_scout(root, employer.url + "/listing-account")
+    assert paused.value.reason == "needs_sign_in"
+
+
+def test_a_frame_the_page_took_away_does_not_hide_the_form(monkeypatch, root, employer):
+    from playwright.sync_api import Error, Frame
+
+    original = Frame.evaluate
+
+    def evaluate(self, expression, arg=None):
+        if self.name == "advert" and expression is scout.form_scan.READ_FIELDS:
+            raise Error("Frame.evaluate: Frame has been detached.")
+        return original(self, expression, arg)
+
+    monkeypatch.setattr(Frame, "evaluate", evaluate)
+    _identifier, result = run_scout(root, employer.url + "/form-advert")
+    assert labels(result)[:2] == ["Full name", "Email"]

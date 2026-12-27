@@ -7,8 +7,11 @@ anything else opens with the student's own programs through Open folder.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -19,6 +22,14 @@ from .state import secure_workspace_path
 PREVIEW_LIMIT = 25_000_000
 KINDS = {".pdf": "pdf", ".md": "markdown", ".markdown": "markdown", ".txt": "text", ".docx": "word"}
 _SKIPPED = frozenset({"submissions", "requests"})
+
+
+def sent_names(paths: Iterable[str]) -> dict[str, str]:
+    """The name each file is sent under. The "(2)" that keeps copies apart here is not for the employer."""
+    names = {path: PurePosixPath(path).name for path in paths}
+    clean = {path: re.sub(r" \(\d{1,2}\)(?=\.[^.]+$)", "", name) for path, name in names.items()}
+    count = Counter(name.casefold() for name in clean.values())
+    return {path: name if count[name.casefold()] == 1 else names[path] for path, name in clean.items()}
 
 
 def kind_of(path: str) -> str:
@@ -150,12 +161,11 @@ def suggested_next_action(
         waiting = [request for request in requests if request["response_status"] == "awaiting-response"]
         if waiting:
             return "Give HANDOFF.md to your agent: " + waiting[0]["path"]
-        return "Record submission"
+        return "Review and send"
     if status == "submitted":
         return "Add a copy of what you sent" if not submissions else "Wait for a reply"
     if status == "interview":
-        when = application.get("interview_on")
-        return f"Prepare for the interview on {when}" if when else "Prepare for the interview"
+        return "Prepare for the interview"
     if status == "offered":
         return "Accept, decline or negotiate the offer"
     return "Nothing: this application is closed."

@@ -25,6 +25,9 @@ const PAGES: [string, string][] = [
   ["Profile", "/profile"], ["Settings", "/settings"],
 ];
 
+/** Lower case without accents, so "resume" finds "Résumés". */
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+
 export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const { prefs } = usePreferences();
@@ -34,11 +37,11 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
-  const opened = useRef<{ apps: { id: string; title: string; company: string; status: string }[]; resumes: { id: string; name: string }[] } | null>(null);
+  const opened = useRef<{ apps: { id: string; title: string; company: string; status: string; path: string }[]; resumes: { id: string; name: string }[] } | null>(null);
 
   const go = (to: string) => () => { onClose(); navigate(to); };
 
-  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => { input.current?.select(); }, []); // typing replaces the last query
   // Records the app already lists are read once per opening and filtered here.
   useEffect(() => {
     let active = true;
@@ -46,7 +49,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
       if (!active) return;
       opened.current = {
         apps: apps.status === "fulfilled" && Array.isArray(apps.value?.applications)
-          ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, company: app.opportunity?.organization ?? "", status: app.status }))
+          ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, company: app.opportunity?.organization ?? "", status: app.status, path: app.path }))
           : [],
         resumes: resumes.status === "fulfilled" && Array.isArray(resumes.value)
           ? resumes.value.flatMap((resume) => (resume.versions ?? []).map((version) => ({
@@ -60,8 +63,8 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function filterLocal(text: string) {
-    const typed = text.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const matches = (value: string) => typed.every((word) => value.toLocaleLowerCase().includes(word));
+    const typed = plain(text).split(/\s+/).filter(Boolean);
+    const matches = (value: string) => typed.every((word) => plain(value).includes(word));
     const lists = opened.current;
     if (!lists || !typed.length) { setRecords([]); return; }
     setRecords([
@@ -88,17 +91,25 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         "GET", "/api/search?" + new URLSearchParams({ q: query, limit: "6" }),
       ).then((found) => {
         if (current !== seq.current) return;
-        setFiles((found.files ?? []).map((file): Item => ({
-          id: "file:" + file.path, group: "Files", label: file.path.split("/").pop() ?? file.path, detail: file.path,
-          run: go("/assistant?" + new URLSearchParams({ ask: `What does ${file.path} say?` })),
-        })));
+        setFiles((found.files ?? []).flatMap((file): Item[] => {
+          const name = file.path.split("/").pop() ?? file.path;
+          // An application's own record, matched on its posting, opens that application.
+          if (name === "application.json") {
+            const app = opened.current?.apps.find((item) => file.path === `${item.path}/application.json`);
+            return app ? [{ id: "app:" + app.id, group: "Files", label: app.title, detail: "Mentioned in this application",
+              run: go("/applications/" + encodeURIComponent(app.id)) }] : [];
+          }
+          return [{ id: "file:" + file.path, group: "Files", label: name.replace(/^[0-9a-f]{12,}-/, ""), detail: file.path,
+            run: go("/assistant?" + new URLSearchParams({ ask: `What does ${file.path} say?` })) }];
+        }));
       }, () => { if (current === seq.current) setFiles([]); });
     }, 250);
     return () => window.clearTimeout(timer);
   }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const commands = useMemo((): Item[] => {
-    const typed = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const text = query.trim();
+    const typed = plain(text).split(/\s+/).filter(Boolean);
     const all: Item[] = [
       ...PAGES.map(([label, to]): Item => ({ id: "go:" + to, group: "Commands", label: `Go to ${label}`, run: go(to) })),
       {
@@ -106,10 +117,23 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         run: () => { onClose(); void setPreferences({ theme: prefs.theme === "dark" ? "light" : "dark" }); },
       },
     ];
-    return all.filter((item) => typed.every((word) => item.label.toLocaleLowerCase().includes(word))).slice(0, 8);
+    const matching = all.filter((item) => typed.every((word) => plain(item.label).includes(word))).slice(0, 8);
+    if (!text) return matching;
+    // Whatever was typed can also be looked up in every role, or asked.
+    return [
+      ...matching,
+      {
+        id: "roles", group: "Commands", label: `Search all roles for “${text}”`,
+        run: go("/opportunities?" + new URLSearchParams({ view: "explore", search: text })),
+      },
+      {
+        id: "ask", group: "Commands", label: `Ask the Assistant “${text}”`,
+        run: () => { onClose(); navigate("/assistant?" + new URLSearchParams({ ask: text }), { state: { send: true } }); },
+      },
+    ];
   }, [query, prefs.theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const items = [...records, ...files, ...commands];
+  const items = [...records, ...files.filter((file) => !records.some((record) => record.id === file.id)), ...commands];
   const selected = items[Math.min(index, items.length - 1)];
 
   function onKey(event: React.KeyboardEvent) {
@@ -141,7 +165,6 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
               </li>
             );
           })}
-          {!items.length && <li className="palette-item muted">No matches</li>}
         </ul>
       </div>
     </div>

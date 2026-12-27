@@ -1,7 +1,7 @@
 """Skill names the AI reads from posting requirements, merged, and counted across recent searches.
 
 With AI connected, a Find asks the AI once (in the same Find, which counts once toward the daily
-limit) which skills each new posting's requirements name. The app keeps a name only when the
+limit) which skills the requirements of the roles it chose name. The app keeps a name only when the
 words the AI quotes are in that posting's requirements, and not negated ("no Python needed"),
 and takes required or preferred from the posting's own line. Names are merged: one the app's
 fixed list knows ("cpp" is C++) takes that list's name, and two that differ only in case or
@@ -39,7 +39,7 @@ from .fit import requirements
 
 FILE = "role-skills.json"
 RECENT_DAYS = 30
-PER_CALL = 40
+PER_CALL = 8  # forty postings take the AI longer than any call may run
 KEPT_ROLES = 2000
 MAX_SKILLS = 15
 _NEGATION = re.compile(

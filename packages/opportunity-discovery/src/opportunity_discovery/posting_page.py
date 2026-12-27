@@ -148,6 +148,13 @@ def _spelled(name: str, body: str) -> str:
     return signed.group(1).strip() if signed else name
 
 
+def _prose(body: str) -> str:
+    """The sentences that describe the work, without headings and one-word facts ("Posted", "7d ago")."""
+    lines = [line for line in body.splitlines() if line and not line.startswith("#")]
+    sentences = [line for line in lines if len(line.split()) >= 7 or line[0] in "-*•" or line[-1] in ".!?"]
+    return "\n".join(sentences).strip()
+
+
 def _place(text: str | None) -> str | None:
     """A stated place as a person writes it: Workday's "US-CA-EL SEGUNDO-E01 ~ ..." is El Segundo, CA."""
     if not text:
@@ -250,6 +257,10 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
         if name:
             employer, outright = name, True
             break
+    # A browser title ends with its site's name: "Acme — JobSite" on jobsite.dev is Acme.
+    named, _dash, site = re.sub(r"\s+[|·–—-]\s+", "\n", employer or "").rpartition("\n")
+    if named and _compact(site) == _compact(domain_of(url).split(".")[0]):
+        employer = named.replace("\n", " - ")
     block = "\n".join(top)[:TOP_CHARS]
     third_party = web.board_of(url) is None and (
         listing_site or bool(employer and not belongs_to(url, employer))
@@ -279,5 +290,5 @@ def read(title: str, url: str, text: str, today: date | None = None) -> Posting 
         closed=any(web._closed(line) for line in top[:12]) or bool(ended and ended < today),
         requisition=requisition.group(1) if requisition else None,
         stated=bool(web._DETAILS.search(block) or posted),
-        work=body[start.end() if start else 0 :].strip()[:600],
+        work=_prose(body[start.end() :] if start else body)[:600],
     )

@@ -484,10 +484,6 @@ def import_resume(
     file_name = PurePosixPath(file_name.replace("\\", "/")).name
     if not file_name or len(file_name) > 200 or any(ord(ch) < 32 for ch in file_name):
         raise StudioError("The file needs a shorter, ordinary name.")
-    # Checked before the model is asked; creating the résumé checks again.
-    with Studio(root) as studio:
-        if any(resume["name"] == name for resume in studio.resumes()):
-            raise StudioError(f"there is already a resume named {name}")
     text, links = read_resume(file_name, content)
 
     notes: list[str] = []

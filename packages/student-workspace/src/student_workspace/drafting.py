@@ -247,7 +247,17 @@ def read(root: Path, identifier: str) -> dict[str, Any]:
         for field in stored["package"].get("fields", []):
             value = stored["package"].get("answers", {}).get(field["id"], "")
             alone = _PLACEHOLDERS.fullmatch(value)
-            if field.get("private") and not saved.unreadable and field["private"] not in saved.values:
+            private = field.get("private")
+            if (
+                private
+                and not saved.unreadable
+                and private not in saved.values
+                or (
+                    private == "home_address"
+                    and private in authorized
+                    and _short_address(field, authorized[private])
+                )
+            ):
                 unsaved.append(field["id"])
             if alone and alone[1] in authorized:
                 with suppress(WorkspaceStateError):
@@ -1249,6 +1259,15 @@ def _available(field: dict[str, Any]) -> bool:
     return not any(field[key] for key in forbidden) and field["kind"] not in {"password", "file"}
 
 
+def browser_files(package: dict[str, Any]) -> list[dict[str, Any]]:
+    """The files the browser sends: none when the form has no place for one."""
+    unusable = ("never_held", "hidden", "offscreen", "disabled")
+    places = any(
+        field["kind"] == "file" and not any(field[key] for key in unusable) for field in package["fields"]
+    )
+    return package["files"] if places or package.get("uploads") else []
+
+
 def student_entry(field: dict[str, Any]) -> bool:
     """The student answers this in the application browser; the app neither drafts nor fills it."""
     return bool(field.get("student_only") or field.get("agreement"))
@@ -1576,11 +1595,13 @@ def _fill_saved(
             package["answers"][field["id"]] = "{{" + key + "}}"
 
 
-def apply_profile(root: Path, before: dict[str, str] | None = None) -> None:
+def apply_profile(root: Path, before: dict[str, str] | None = None, *, added: str | None = None) -> None:
     """Carry what Profile holds into every open application the student hasn't confirmed.
 
     `before` holds the reusable facts as they were before a change in Profile: an answer the app
     filled in from one of them follows it. An answer the student wrote stays as it is.
+    `added` is a personal detail saved just now for the first time: a question left to the student
+    because nothing was saved for it is filled in.
     """
     details = personal_details.load(root)
     facts = reusable_facts.lookup(root)
@@ -1599,6 +1620,13 @@ def apply_profile(root: Path, before: dict[str, str] | None = None) -> None:
                 continue
             unchanged = digest(package)
             answers = package["answers"]
+            left = [
+                field["id"]
+                for field in package["fields"]
+                if added and field["private"] == added and answers.get(field["id"]) == STUDENT
+            ]
+            for field_id in left:
+                del answers[field_id]
             for field in package["fields"]:
                 old = changed.get(package.get("reusable", {}).get(field["id"], ""))
                 options = field.get("options")
@@ -1610,6 +1638,8 @@ def apply_profile(root: Path, before: dict[str, str] | None = None) -> None:
                 root, row["application_id"], [item["path"] for item in package["files"]], details
             )
             _fill_saved(root, package, details, {})
+            for field_id in left:
+                answers.setdefault(field_id, STUDENT)  # The saved value doesn't fit this form.
             package["details_revision"] = details.revision
             if digest(package) != unchanged:
                 current.pop("confirmed", None)
@@ -1780,7 +1810,7 @@ def _answer(field: dict[str, Any], value: Any, redactor: Redactor) -> str:
         raise WorkspaceStateError("Remove the sensitive numbers or shorten the answer before saving.")
     if not _available(field):
         raise WorkspaceStateError("This field stays empty in the application package.")
-    value = value.strip() if numbers else redactor.text(value.strip())
+    value = value.strip() if numbers else redactor.known(value.strip())
     if field.get("agreement") and value not in {"", STUDENT}:
         raise WorkspaceStateError("Check this agreement yourself in the application browser.")
     if field["private"] and value not in {"", STUDENT, "{{" + field["private"] + "}}"}:
@@ -1813,6 +1843,7 @@ def _files(
     if len(names) > 30:
         raise WorkspaceStateError("Choose at most 30 attachments.")
     rows = []
+    sent = application_files.sent_names(name for name in names if name != TRANSCRIPT)
     for name in dict.fromkeys(names):
         if name == TRANSCRIPT:
             encoded = details.authorized().get("transcript")
@@ -1831,7 +1862,7 @@ def _files(
         path = application_files.application_file(root, identifier, name)
         with path.open("rb") as handle:
             sha = hashlib.file_digest(handle, "sha256").hexdigest()
-        rows.append({"path": name, "name": path.name, "sha256": sha, "bytes": path.stat().st_size})
+        rows.append({"path": name, "name": sent[name], "sha256": sha, "bytes": path.stat().st_size})
     return rows
 
 
@@ -2020,6 +2051,7 @@ def _designate(
     """
     paths = [item["path"] for item in package["files"] if item["path"] != TRANSCRIPT]
     hashes = {item["path"]: item["sha256"] for item in package["files"]}
+    sent = application_files.sent_names(paths)
     frozen = read_json(_studio_pdfs_path(root, identifier), {})
 
     def studio(path: str) -> bool:
@@ -2029,7 +2061,7 @@ def _designate(
         row = frozen.get(path) or {}
         return {
             "path": path,
-            "name": PurePosixPath(path).name,
+            "name": sent[path],
             **({"version_id": row["version_id"], "label": row["label"]} if studio(path) else {}),
             "marked": marked,
         }
@@ -2296,12 +2328,21 @@ def _same_number(label: str, value: str) -> bool:
         return False
 
 
+def _short_address(field: dict[str, Any], value: str) -> bool:
+    """The question asks for a ZIP code and the saved address has none, such as a street alone."""
+    return bool(re.search(r"\b(?:zip|postal)\b", str(field.get("label") or ""), re.I)) and not re.search(
+        r"\b\d{5}(?:-\d{4})?\s*(?:,?\s*(?:USA?|United States))?\s*$", value.strip()
+    )
+
+
 def private_answer(field: dict[str, Any], key: str, value: str) -> str | None:
     """A saved detail as this question takes it: as written, or the choice it means.
 
     None when the question has choices and none is certainly the saved detail, so the student answers.
     """
     if key == "gpa" and _OTHER_GPA.search(str(field.get("label") or "")):
+        return None
+    if key == "home_address" and _short_address(field, value):
         return None
     if not field.get("options"):
         structured_value = value in personal_details.FIELDS[key].choices
@@ -2423,11 +2464,15 @@ def record_confirmed(
         return existing
     answers = package["answers"]
     private = {key: authorized[key] for text in answers.values() for key in _PLACEHOLDERS.findall(text)}
-    paths = [item["path"] for item in package["files"]]
+    # By hand, the student may have sent any of them. The browser sent what the form had a place for.
+    files = package["files"] if file_contents is None else browser_files(package)
+    paths = [item["path"] for item in files]
     if TRANSCRIPT in paths:
         private["transcript"] = authorized["transcript"]
         paths.remove(TRANSCRIPT)
     designated = (package.get("resume") or {}).get("path")
+    if designated not in paths:
+        designated = None
     return submissions.record_submission(
         root,
         identifier,
@@ -2443,8 +2488,8 @@ def record_confirmed(
             "hash": expected,
             "url": package["url"],
             **({"submit_url": package["submit_url"]} if "submit_url" in package else {}),
-            "file_hashes": {item["path"]: item["sha256"] for item in package["files"]},
-            **({"resume": package["resume"]} if package.get("resume") else {}),
+            "file_hashes": {item["path"]: item["sha256"] for item in files},
+            **({"resume": package["resume"]} if designated else {}),
             "form": package["fields"],
             "answers": answers,
             **({"observed": observed, "uploads": package.get("uploads", {})} if observed is not None else {}),

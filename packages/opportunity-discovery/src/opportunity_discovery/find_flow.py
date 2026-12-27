@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -38,6 +39,7 @@ from .find_facts import facts as compute_facts
 from .find_review import NOTHING_LINE, Reviewer, annotate, left_out, review, without_ai
 from .finder import Corpus, Filters, SearchRequest
 
+log = logging.getLogger(__name__)
 EXPLORE_LOCAL = 20
 MAX_SEARCHES = 8
 QUESTIONS_KEPT = timedelta(days=1)
@@ -358,7 +360,7 @@ def run(
     is read with the app's patterns.
     `ask` is False when nobody is there to answer, as in a weekly run: it searches with what the
     request does say instead of stopping at a question.
-    `read_skills` has the AI name each new role's skills after the review, which only labels them.
+    `read_skills` has the AI name the chosen roles' skills once the result is shown.
     `watch` sees the run each time its progress is saved.
     """
     from student_workspace.agent.opportunity_evaluation import OpportunityEvaluator
@@ -482,11 +484,6 @@ def run(
         ai["steps"].append(
             {"step": "review", "model": state["review"].get("model"), "ok": state["review"]["mode"] == "ai"}
         )
-    if read_skills and status == "ok" and state["review"]["mode"] == "ai":
-        try:
-            _read_skills(root, state, ai_reviewer, ai)
-        except Cancelled:
-            return _finish_cancelled(root, state, request.filters, ai, record_find_review)
     _record_once(root, ai, stored, record_find_review)
     shown = {row["result_id"] for row in state["review"]["matches"]} | {
         row["result_id"] for row in state["review"]["also_consider"]
@@ -507,38 +504,30 @@ def run(
     )
     _say(state, "Done.", None)
     finder.write_run(root, state)
+    if read_skills and status == "ok" and state["review"]["mode"] == "ai":
+        _read_skills(root, [result for result in state["results"] if result["id"] in shown], ai_reviewer)
     return state
 
 
-def _read_skills(root: Path, state: dict[str, Any], reviewer: Any, ai: dict[str, Any]) -> None:
-    """Have the AI read the skills of new postings, in the same Find. A failure changes nothing
-    but the skill names: the fixed list is used for those roles."""
+def _read_skills(root: Path, chosen: list[dict[str, Any]], reviewer: Any) -> threading.Thread | None:
+    """Have the AI read the skills of the chosen postings, in the same Find. It takes a minute or
+    more and only labels them, so it goes on after the result is shown. A failure changes nothing:
+    the fixed list is used for those roles."""
     from . import skill_names
 
     call = getattr(reviewer, "skills", None)
-    if not callable(call) or not skill_names.unread(root, state["results"]):
-        return
-    try:
-        read = _wait(state["id"], lambda: skill_names.extract(root, state["results"], call))
-    except Cancelled:
-        ai["calls"] += 1
-        raise
-    except Exception:  # noqa: BLE001 - skill names fall back to the fixed list
-        ai["calls"] += 1
-        ai["steps"].append({"step": "read skills", "model": None, "ok": False})
-        return
-    ai["calls"] += read["calls"]
-    ai["tokens"]["input"] += read.get("input_tokens") or 0
-    ai["tokens"]["output"] += read.get("output_tokens") or 0
-    ai["steps"].append(
-        {
-            "step": "read skills",
-            "model": read.get("model"),
-            "ok": True,
-            "kept": read["kept"],
-            "refused": read["refused"],
-        }
-    )
+    if not callable(call) or not skill_names.unread(root, chosen):
+        return None
+
+    def read() -> None:
+        try:
+            skill_names.extract(root, chosen, call)
+        except Exception as exc:  # noqa: BLE001 - the names are optional
+            log.info("skills not read: %s", exc)
+
+    worker = threading.Thread(target=read, name="find-skills", daemon=True)
+    worker.start()
+    return worker
 
 
 def _record_once(

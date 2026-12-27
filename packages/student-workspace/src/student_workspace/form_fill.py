@@ -33,7 +33,7 @@ from . import applications, ashby, diagnostics, drafting, form_map, form_scan, g
 from .agent.privacy import Redactor
 from .agent.provider import OpenAI
 from .agent.runner import Source
-from .application_files import application_file
+from .application_files import application_file, sent_names
 from .form_browser import (
     MAX_PAYLOAD,
     Gate,
@@ -336,6 +336,9 @@ class ApplicationForm:
         self.filled_loads = -1
         self.notes: list[str] = []
         self.set_by_app: set[str] = set()
+        # Whether the form itself already reads like a receipt, before the student submits it.
+        self.receipt_before = False
+        self._student_clicked = False
         # What a dropdown shows for the option the app chose, when it isn't the option's own words.
         self.shown: dict[str, str] = {}
         # Hidden values the page set itself when the app chose one of its places.
@@ -347,6 +350,11 @@ class ApplicationForm:
         # A form reached by more than the saved link: the route the scout found, replayed page by page.
         self.route: dict[str, Any] | None = None if self.hosted else self.package.get("route")
         self.pages: list[dict[str, Any]] = self.route["pages"] if self.route else []
+        # What the form calls its submit button, as the scout read it: rarely just "Submit".
+        self.submit_label = ""
+        with suppress(WorkspaceStateError):
+            read = None if self.hosted else form_map.read(root, identifier)
+            self.submit_label = ((read or {}).get("final_submit") or {}).get("label") or ""
         self.page_no = 1
         self.active = self.fields
         self._fresh = False
@@ -427,7 +435,7 @@ class ApplicationForm:
 
     def _attachments(self) -> dict[str, dict[str, Any]]:
         paths = self.package.get("uploads", {})
-        expected = {file["path"]: file for file in self.package["files"]}
+        expected = {file["path"]: file for file in drafting.browser_files(self.package)}
         assignments = [name for names in paths.values() for name in names]
         if assignments and (len(set(assignments)) != len(assignments) or set(assignments) != expected.keys()):
             raise WorkspaceStateError("Assign each attachment to its confirmed upload field.")
@@ -436,6 +444,7 @@ class ApplicationForm:
         if sum(int(item["bytes"]) for item in expected.values()) > MAX_PAYLOAD - 1_000_000:
             raise WorkspaceStateError("Attachments are too large for browser submission. Use the copy sheet.")
         result = {}
+        sent = sent_names(name for name in expected if name != drafting.TRANSCRIPT)
         for name, item in expected.items():
             if name == drafting.TRANSCRIPT:
                 data = base64.b64decode(self.authorized["transcript"])
@@ -444,7 +453,7 @@ class ApplicationForm:
                 path = application_file(self.root, self.identifier, name)
                 with path.open("rb") as stream:
                     data = stream.read(MAX_PAYLOAD)
-                filename = path.name
+                filename = sent[name]
             if hashlib.sha256(data).hexdigest() != item["sha256"]:
                 raise WorkspaceStateError("An attachment changed. Review the package again.")
             result[name] = {
@@ -536,8 +545,11 @@ class ApplicationForm:
             if self.state["state"] == "manual_submit" and submits or self._handed is not None:
                 self.manual_observed = self.manual_observed or self._handed
                 self.gate.student_control = True
+                self._student_clicked = True
                 self._status(
-                    "student_control", "Confirm receipt here after the site accepts your application."
+                    "student_control",
+                    "Waiting for the site to say it received your application. "
+                    "If it already did, say so here.",
                 )
 
         cdp.on("Runtime.bindingCalled", click)
@@ -545,12 +557,19 @@ class ApplicationForm:
             (() => {{
               const grant = globalThis.{name};
               const finalish = FINAL_LOOK;
+              const submit = SUBMIT_LABEL;
+              const plain = text => (text || '').replace(/\\s+/g, ' ').trim();
               // Moving between pages or reviewing answers is not submitting the application.
               const moving = new RegExp('^(?:[\\\\u2039\\\\u00ab\\\\u2190<]\\\\s*)?'
                 + '(?:next|continue|back|previous|review|preview|save|edit)\\\\b', 'i');
               document.addEventListener('click', event => {{
                 const target = event.target.closest?.('button,input[type=submit],[role=button]');
                 if (!event.isTrusted || !target) return;
+                const names = [target.getAttribute('aria-label'), target.value, target.innerText];
+                if (submit && names.some(name => plain(name) === submit)) {{
+                  grant('student');
+                  return;
+                }}
                 const label = (target.getAttribute('aria-label') ||
                                target.value || target.innerText || '').trim();
                 if (moving.test(label)) {{
@@ -566,6 +585,7 @@ class ApplicationForm:
             }})();
         """
         source = source.replace("FINAL_LOOK", _FINAL_LOOK)
+        source = source.replace("SUBMIT_LABEL", json.dumps(" ".join(self.submit_label.split())))
         cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source, "worldName": world})
         trees = [cdp.send("Page.getFrameTree")["frameTree"]]
         while trees:
@@ -1531,11 +1551,17 @@ class ApplicationForm:
         if greenhouse.posting(self.url) is None:
             self.manual_observed = observed
             self.selection = None
+            self.receipt_before = self._receipt_shown()
             self._watch_frames()
-            button = f"The {ends_with!r} button submits: click it" if ends_with else "Click Submit"
+            button = (
+                f"The {ends_with!r} button submits: click it"
+                if ends_with
+                else (f"Click “{self.submit_label or 'Submit'}”")
+            )
             return self._status(
                 "manual_submit",
-                f"The live form matches. {self._unseen()}{button} yourself in the application browser.",
+                f"The form is filled in and matches what you confirmed. {self._unseen()}{button} yourself "
+                "in the application browser.",
             )
         try:
             self._submit_plan(rows, observed)
@@ -1576,8 +1602,8 @@ class ApplicationForm:
                 return [], False
             raise
         assert self.route is not None
-        skip = self.route["skip"]
-        return [row for row in scout._scoped(rows) if row["identity"] != skip], fee
+        skip = self.route["skip"] or ()
+        return [row for row in scout._scoped(rows) if row["identity"] not in skip], fee
 
     @staticmethod
     def _normalised(rows: list[dict[str, Any]], first: int) -> dict[str, dict[str, Any]]:
@@ -1690,6 +1716,7 @@ class ApplicationForm:
         """Leave the rest of the form to the student: their next click on one of its buttons opens
         the way out, and the app itself presses and sends nothing more."""
         self._handed = dict(self._seen)
+        self.receipt_before = self._receipt_shown()
         self._watch_frames()
         return self._status("handoff", f"{message} {self._unseen()}".strip())
 
@@ -1904,6 +1931,14 @@ class ApplicationForm:
             return receipt_text(self.page.locator("body").inner_text(timeout=800)[:100_000])
         return False
 
+    def _receipt_shown(self) -> bool:
+        """Whether the page, or a form embedded in it, says it received the application."""
+        for frame in self.page.frames:
+            with suppress(Error):
+                if receipt_text(frame.locator("body").inner_text(timeout=800)[:100_000]):
+                    return True
+        return False
+
     def _sendable(self, upto: int) -> tuple[set[str], set[tuple[str, str]]]:
         """The text values and files of the confirmed package for the steps up to this one."""
         values = set(_NOT_A_VALUE)
@@ -2050,11 +2085,16 @@ class ApplicationForm:
         return self.tick(wait=True)
 
     def tick(self, *, wait: bool = False) -> dict[str, Any]:
-        if self.page.is_closed():
-            return self._status("closed", "The application browser was closed.")
         if self.state["state"] == "submitted":
             return dict(self.state)
+        if self.page.is_closed():
+            if self.gate.student_control and self.manual_observed is not None:
+                return dict(self.state)  # Submitted, then closed: whether it arrived is still open.
+            return self._status("closed", "The application browser was closed.")
         if self.manual_observed is not None:
+            # The student clicked Submit and the site answered: nothing is left for them to confirm.
+            if self._student_clicked and not self.receipt_before and self._receipt_shown():
+                return self.record_student("The site says it received your application. It is recorded here.")
             return dict(self.state)
         if wait:
             # A site may run its own check on the applicant before it sends anything.
@@ -2110,7 +2150,9 @@ class ApplicationForm:
             )
         return dict(self.state)
 
-    def record_student(self) -> dict[str, Any]:
+    def record_student(
+        self, message: str = "You said the site received your application. It is recorded here."
+    ) -> dict[str, Any]:
         if self.state["state"] == "submitted":
             return dict(self.state)
         if not self.gate.student_control or self.manual_observed is None:
@@ -2128,4 +2170,4 @@ class ApplicationForm:
                 },
             )
         self.state["submission"] = {"method": "student", "submission_id": record["submission_id"]}
-        return self._status("submitted", "The student confirmed receipt. The application was recorded.")
+        return self._status("submitted", message)

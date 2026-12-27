@@ -4,15 +4,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Button, ErrorNote } from "../kit";
+import { day } from "../opportunities/parts";
 import { finder, type SkillCount, type SkillsSummary, type TrackedSkill } from "./client";
-
-const EXCLUDED: Record<string, string> = {
-  prospect: "companies without a posting",
-  closed: "closed",
-  stale: "from an earlier read",
-  duplicate: "duplicates",
-  "no-requirements": "no stated requirements",
-};
 
 let tracked: TrackedSkill[] | null = null;
 const listeners = new Set<(list: TrackedSkill[]) => void>();
@@ -52,7 +45,6 @@ export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string
   }, [runId, viewing, scope]);
 
   if (!summary?.excluded || summary.roles === 0) return null;
-  const excluded = Object.entries(summary.excluded).filter(([, count]) => count > 0);
 
   async function track(entry: SkillCount) {
     setError(null);
@@ -65,8 +57,8 @@ export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string
   }
 
   return (
-    <div className="finder-skills small" aria-label="Skills in these results">
-      <h4>{scope === "run" ? "Skills in these results" : "Skills across your recent searches"}</h4>
+    <details className="finder-fold finder-skills small">
+      <summary>Skills in these results</summary>
       <div className="row" role="group" aria-label="Count skills in">
         <Button size="small" variant={scope === "run" ? "primary" : "ghost"} aria-pressed={scope === "run"} onClick={() => setScope("run")}>
           This search
@@ -76,10 +68,7 @@ export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string
         </Button>
       </div>
       <p className="muted">
-        {summary.usable} of {summary.roles} roles state their requirements.
-        {summary.read_by_ai ? ` The AI read the skills of ${summary.read_by_ai}; the rest use a fixed list.` : ""}
-        {excluded.length > 0 && ` Not counted: ${excluded.map(([key, count]) => `${count} ${EXCLUDED[key] ?? key}`).join(", ")}.`}{" "}
-        {summary.scope}
+        Counted in the {summary.usable} {scope === "run" ? "roles from this search" : "roles from your recent searches"} that state their requirements.
       </p>
       {summary.note && <p>{summary.note}</p>}
       <ul className="plain">
@@ -110,7 +99,7 @@ export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string
                           source.title
                         )}
                         {source.employer && ` · ${source.employer}`} · {source.level}
-                        {source.observed_at && ` · read ${source.observed_at.slice(0, 10)}`}
+                        {source.observed_at && ` · read ${day(source.observed_at)}`}
                         {source.excerpt && <span className="muted"> · “{source.excerpt}”</span>}
                       </li>
                     ))}
@@ -157,7 +146,7 @@ export function SkillsInResults({ runId, viewing, onShowRoles }: { runId: string
         })}
       </ul>
       <ErrorNote error={error} onClose={() => setError(null)} />
-    </div>
+    </details>
   );
 }
 

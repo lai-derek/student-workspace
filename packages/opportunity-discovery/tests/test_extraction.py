@@ -7,7 +7,7 @@ import pytest
 from opportunity_discovery.adapters.base import bounded_excerpt, run_source
 from opportunity_discovery.adapters.smartrecruiters import SmartRecruitersAdapter
 from opportunity_discovery.export import export_all
-from opportunity_discovery.extraction import extract_description, work_summary
+from opportunity_discovery.extraction import extract_description, extract_work_excerpt, work_summary
 from opportunity_discovery.models import RawOpportunity, RunSummary
 from opportunity_discovery.pipeline import Pipeline
 from opportunity_discovery.registry import sync_sources_to_db
@@ -285,8 +285,6 @@ def test_compensation_excludes_funding_valuation_benefits_and_uncertain_pay():
 
 
 def test_responsibilities_excerpt_prefers_actual_work_over_intro_and_requirements():
-    from opportunity_discovery.extraction import extract_work_excerpt
-
     content = (
         "<h2>About Us</h2><p>Acme raised $50M to transform industry.</p>"
         "<h2>Responsibilities</h2><ul>"
@@ -309,3 +307,12 @@ def test_a_card_summary_leaves_out_the_heading_repeated_above_every_requirement(
     stored = {"description_excerpt": excerpt, "requirements_text": requirements}
     assert work_summary(stored) == "Studying EE Curious about radios"
     assert work_summary({**stored, "description_excerpt": "Tune small radios."}) == "Tune small radios."
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["In this role, you'll get to:", "YOU WILL", "At Example Robotics, you will:", "What You Will Learn"],
+)
+def test_a_you_will_heading_introduces_the_work_and_is_not_the_excerpt(heading):
+    content = f"<p>{heading}</p><ul><li>Solder sensor boards.</li><li>Log bench results.</li></ul>"
+    assert extract_work_excerpt(content) == "Solder sensor boards. Log bench results."

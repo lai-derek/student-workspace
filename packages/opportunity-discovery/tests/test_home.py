@@ -148,11 +148,12 @@ def test_home_read_only_freshness_company_watch_dates_and_actions(tmp_path, monk
         assert home.dashboard(root, "7d", now=NOW)["items"]
 
 
-def test_material_change_can_return_to_home_with_original_found_date(tmp_path):
+def test_a_newly_open_role_can_return_to_home_with_original_found_date(tmp_path):
     root = make_workspace(tmp_path)
     changed = candidate(1, ago=120, last_changed=NOW.isoformat(), change_events=["application-opened"])
     rechecked = candidate(2, ago=120, last_changed=NOW.isoformat(), change_events=[])
-    publish(root, [changed, rechecked])
+    reworded = candidate(3, ago=120, last_changed=NOW.isoformat(), change_events=["materially-changed"])
+    publish(root, [changed, rechecked, reworded])
 
     [item] = home.dashboard(root, "24h", now=NOW)["items"]
     assert item["opportunity_id"] == changed["opportunity_id"]
@@ -170,7 +171,7 @@ def test_default_on_off_persistence_daily_distinct_limit_and_cache_invalidation(
         assert app.get("/home/settings") == {
             "auto_evaluate": True,
             "daily_cap": 15,
-            "shortlist_count": 8,
+            "shortlist_count": 5,
             "freshness": "3d",
         }
         values = app.get("/home/settings") | {"auto_evaluate": False, "shortlist_count": 1, "freshness": "7d"}
@@ -229,6 +230,40 @@ def test_auto_evaluation_uses_only_the_final_urgent_shortlist(tmp_path):
     assert len(fake.calls) == 1
 
 
+def test_an_interest_in_the_title_ranks_above_one_only_in_the_text(tmp_path):
+    root = make_workspace(tmp_path)
+    set_screening_profile(root, PROFILE | {"interest_keywords": ["electronics", "robotics", "software"]})
+    text = "Interest in electronics and robotics is a plus."
+    publish(
+        root,
+        [
+            candidate(1, title="Communications Intern", requirements_text=text),
+            candidate(2, title="Robotics Intern", requirements_text="Coursework in controls."),
+        ],
+    )
+    items = home.dashboard(root, "24h", now=NOW)["items"]
+    assert [item["title"] for item in items] == ["Robotics Intern", "Communications Intern"]
+
+
+def test_old_postings_and_ones_for_later_years_rank_lower(tmp_path):
+    root = make_workspace(tmp_path)
+    set_screening_profile(
+        root,
+        PROFILE | {"interest_keywords": ["electronics"], "opportunity_focus": "early-opportunities"},
+    )
+    publish(
+        root,
+        [
+            candidate(1, title="Electronics Intern A", requirements_text="College senior majoring in EE."),
+            candidate(2, title="Electronics Intern B", provider="greenhouse", posted_date="2020-01-01"),
+            candidate(3, title="Electronics Intern C", ago=20),
+        ],
+    )
+    items = home.dashboard(root, "24h", now=NOW)["items"]
+    assert items[0]["title"] == "Electronics Intern C"
+    assert len(items) == 3
+
+
 def test_auto_evaluation_uses_marked_visit_and_ignores_transient_filter(tmp_path):
     root = make_workspace(tmp_path)
     preferences = HomeSettings(freshness="visit")
@@ -249,7 +284,7 @@ def test_auto_evaluation_uses_marked_visit_and_ignores_transient_filter(tmp_path
     changed = old | {
         "requirements_text": "Added an electronics lab requirement.",
         "last_changed": NOW.isoformat(),
-        "change_events": ["requirements-changed"],
+        "change_events": ["reopened"],
     }
     publish(root, [changed, at_cutoff, rechecked])
     [visible] = home.dashboard(root, None, now=NOW)["items"]
@@ -330,6 +365,8 @@ def test_provider_boundary_filters_labelled_values_in_real_collection_request_an
     body = provider.respond.call_args.args[1]
     assert "-fixture" not in body["input"][0]["content"]
     transmitted = json.loads(body["input"][0]["content"])
+    assert transmitted["screening_preferences"]["places_chosen"]
+    assert "places_chosen" in transmitted["screening_preferences"]["location_policy"]  # words, not a code
     assert transmitted["screening_preferences"]["interest_keywords"] == [
         "electronics",
         "access token validation",
@@ -660,9 +697,9 @@ def test_home_and_opportunities_recommended_reconcile_without_reviews_and_deepli
         home_data = app.get("/home")
         rec_page = app.get("/items", view="recommended", window=home_data["window"])
         counts = app.get("/counts", window=home_data["window"])
-        assert len(home_data["items"]) == 8
+        assert len(home_data["items"]) == 5
         assert rec_page["total"] == counts["recommended"] == 60
-        assert [row["opportunity_id"] for row in rec_page["items"][:8]] == [
+        assert [row["opportunity_id"] for row in rec_page["items"][:5]] == [
             row["opportunity_id"] for row in home_data["items"]
         ]
         # Dirty compensation on stored candidate is sanitized on cards
@@ -840,7 +877,7 @@ def test_recommendations_cache_reuses_and_invalidates_on_dismiss_window_and_ledg
         # Settings, visit baseline, and outreach changes each invalidate.
         app.post(
             "/home/settings",
-            {"auto_evaluate": True, "daily_cap": 15, "shortlist_count": 8, "freshness": "7d"},
+            {"auto_evaluate": True, "daily_cap": 15, "shortlist_count": 5, "freshness": "7d"},
         )
         assert app.get("/counts")["recommended"] == 2
         assert calls == 5

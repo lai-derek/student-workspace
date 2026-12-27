@@ -1,3 +1,4 @@
+import DismissedNote, { type Dismissed } from "../opportunities/DismissedNote";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, normalizeFailure, type Application, type Deadline, type Failure } from "../api";
@@ -7,7 +8,7 @@ import { reliablePay, workSummary } from "../opportunities/cardFormat";
 import { discovery, isCollecting, type CollectionProgress } from "../opportunities/client";
 import { home, type HomeDashboard, type HomePick, type HomeWindow } from "../opportunities/homeClient";
 import { day } from "../opportunities/parts";
-import { useFolderChoice } from "./Applications";
+import { useStart } from "./Applications";
 import { FailureNotice } from "./PreparationCard";
 
 const outreach = "/opportunities?view=outreach";
@@ -40,8 +41,10 @@ function Pick({ item, busy, postingUrl, onSelect, act }: {
       <article>
         <h3>{item.title || "Untitled opportunity"}</h3>
         <p>{meta}</p>
-        {work && <p className="card-work small">{work}</p>}
-        {(item.assessment?.reason || item.why) && <p>{item.assessment?.reason || item.why}</p>}
+        {/* The AI's reason when it has read the posting; until then, the posting's own words. */}
+        {item.assessment?.reason ? <p className="small">{item.assessment.reason}</p>
+          : work ? <p className="card-work small">{work}</p>
+          : item.why && <p className="small">{item.why}</p>}
         <p className="muted small">
           {item.posted_on ? `Posted ${day(item.posted_on)}` : item.found_at ? `Found ${day(item.found_at)}` : ""}
           {item.company_id && item.contact_count > 0 && (
@@ -66,12 +69,13 @@ function useDashboardPicks() {
   const [progress, setProgress] = useState<CollectionProgress>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [dismissed, setDismissed] = useState<Dismissed | null>(null);
   const [saved, setSaved] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const navigate = useNavigate();
   const visible = useSectionVisible();
-  const folder = useFolderChoice((application) => navigate(`/applications/${application.application_id}`));
+  const folder = useStart((application) => navigate(`/applications/${application.application_id}`));
   const running = isCollecting(progress);
   const paused = progress?.status === "paused";
   const evaluating = progress?.evaluating;
@@ -120,6 +124,7 @@ function useDashboardPicks() {
     setError(null);
     setNotice("");
     setSaved(undefined);
+    setDismissed(null);
     try {
       await operation();
       setRevision((value) => value + 1);
@@ -137,9 +142,11 @@ function useDashboardPicks() {
       if (!id) throw new Error("This posting is no longer available in the collection.");
       if (action === "dismiss") {
         await discovery.act(id, "delete");
-        setNotice("Opportunity dismissed.");
+        // It leaves the list at once; the next role joins when the list is read again.
+        setData((current) => current && { ...current, items: current.items.filter((item) => item.opportunity_id !== pick.opportunity_id) });
+        setDismissed({ id, title: pick.title ?? "the role" });
       } else if (action === "start") {
-        await folder.start((location) => api.startApplication({ opportunity_id: id, folder: location }));
+        await folder.start(() => api.startApplication({ opportunity_id: id }));
       } else {
         setNotice("Opportunity saved.");
         setSaved(id);
@@ -205,7 +212,7 @@ function useDashboardPicks() {
               : paused ? `Paused · ${progress.checked ?? 0} of ${progress.total ?? 0} sources checked`
               : evaluating || data?.evaluation === "running" ? "AI is picking the ones that fit you…"
               : progress?.status === "failed" || data?.collection.failed ? "The last check failed."
-              : data?.collection.last_success ? `Last checked ${new Date(data.collection.last_success).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}
+              : data?.collection.last_success ? `Last full check ${new Date(data.collection.last_success).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}
           </span>
         </div>
         {homeFailures.map((failure) => (
@@ -230,11 +237,11 @@ function useDashboardPicks() {
           </div>
         )}
         <ErrorNote error={error ?? folder.error} />
-        {folder.dialog}
+        {dismissed && <DismissedNote key={dismissed.id} role={dismissed} onRestored={() => setRevision((value) => value + 1)} />}
         {notice && <p role="status" className="small">{notice} {saved && <Link to={boardLink(saved)}>Open on your board</Link>}</p>}
         {Object.entries(data?.errors ?? {}).filter(([key]) => key !== "outreach").map(([key, text]) => <ErrorNote key={key} error={text} />)}
         {!data && !error && <p className="muted">Loading opportunities…</p>}
-        {data && !data.items.length && !data.errors.opportunities && <p>{data.collection.last_success ? "Nothing new that fits you right now." : "Check for new roles to get started."}</p>}
+        {data && !data.items.length && !data.errors.opportunities && <p>{data.collection.last_success ? "Nothing new that fits you right now." : "The first check takes about 10 minutes. You can keep using the app."}</p>}
         <ul className="home-picks">
           {data?.items.filter((item) => !item.urgent).map((item) => (
             <Pick
@@ -297,7 +304,7 @@ function AskBox() {
 function waiting(item: Application): string | null {
   const status = item.preparation?.status;
   if (item.preparation && status === "waiting_for_student") return preparationNeeds(item.preparation);
-  if (status === "ready_for_review") return "Ready for you to review";
+  if (status === "ready_for_review") return item.preparation?.confirmed ? "Confirmed. Fill in the form and submit it" : "Ready for you to review";
   if (status === "failed" || status === "paused" || status === "interrupted") return "Preparation stopped";
   return null;
 }
@@ -341,7 +348,7 @@ export default function Home() {
       date: item.next_action.date, action: item.next_action.text, detail: "Your next step" });
     if (item.interview_on && item.status === "interview" && item.interview_on >= today) {
       tasks.push({ ...base, key: `interview-${item.application_id}`, date: item.interview_on,
-        action: "Interview", detail: "Your interview date · time and time zone unknown" });
+        action: "Interview", detail: "Your interview date" });
     }
   }
   tasks.sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.key.localeCompare(b.key));
@@ -350,7 +357,8 @@ export default function Home() {
 
   const drafts = dashboard.data?.drafts ?? [];
   const needsYou = (applications ?? []).filter(waiting);
-  const others = (applications ?? []).filter((item) => !waiting(item));
+  // Sent and waiting to hear back: nothing to continue, unless the student noted a next step.
+  const others = (applications ?? []).filter((item) => !waiting(item) && (item.status !== "submitted" || item.next_action));
 
   return (
     <>
@@ -384,7 +392,6 @@ export default function Home() {
             {(item.status !== "in-progress" || item.next_action) && (
               <span className="small muted"> · {item.next_action && !item.next_action.date ? item.next_action.text : words(item.status)}</span>
             )}
-            {item.status === "interview" && item.has_recorded_submission && <> · <Link to={`/applications/${item.application_id}#submissions`}>Interview prep</Link></>}
           </li>)}</ul>
         </>)}
         {!!resumes?.length && (<>

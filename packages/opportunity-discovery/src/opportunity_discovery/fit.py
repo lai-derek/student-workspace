@@ -172,6 +172,14 @@ def _keywords(text: str) -> list[str]:
     return list(dict.fromkeys(word for word in words if word not in _STOP and len(word) >= 4))
 
 
+def _starts_a_word(key: str, body: str) -> bool:
+    """Whether a word in the text begins with this. A pattern per word made one search take minutes."""
+    at = body.find(key)
+    while at > 0 and (body[at - 1].isascii() and body[at - 1].isalnum()):
+        at = body.find(key, at + 1)
+    return at >= 0
+
+
 def _support(
     requirement: str, profile: dict[str, Any], projects: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -182,49 +190,15 @@ def _support(
     needed = 1 if len(keys) <= 2 else 2
     for project in projects:
         body = f"{project['title']} {project['text']}".lower()
-        hits = [key for key in keys if re.search(rf"(?<![a-z0-9]){re.escape(key)}", body)]
+        hits = [key for key in keys if _starts_a_word(key, body)]
         if len(hits) >= needed:
             return {"kind": "project", "id": project["id"], "title": project["title"], "terms": hits}
     for field in ("majors", "interest_keywords"):
         body = " ".join(profile.get(field) or []).lower()
-        hits = [key for key in keys if re.search(rf"(?<![a-z0-9]){re.escape(key)}", body)]
+        hits = [key for key in keys if _starts_a_word(key, body)]
         if len(hits) >= needed:
             return {"kind": "profile", "id": field, "title": field.replace("_", " "), "terms": hits}
     return None
-
-
-def _screening_conflicts(result: dict[str, Any], profile: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Hard conflicts the deterministic screening already recognizes, such as a required graduate degree."""
-    if not profile or result["kind"] != "role":
-        return []
-    from .screening import screen_candidate, validate_profile
-
-    try:
-        checked = validate_profile(profile)
-        candidate = {
-            "opportunity_id": result["id"],
-            "title": result.get("title"),
-            "requirements_text": result.get("requirements_text"),
-            "location_text": result["evidence"]["location"]["value"],
-            "engagement_type": result.get("engagement"),
-            "application_state": "closed" if result.get("opening") == "closed" else None,
-        }
-        screened = screen_candidate(candidate, checked)
-    except Exception:  # noqa: BLE001 - an incomplete profile only means fewer known conflicts
-        return []
-    codes = {"source-closed", "experienced-role", "graduate-degree-required"}
-    return [
-        {
-            "requirement": reason["message"],
-            "kind": "constraint",
-            "mandatory": True,
-            "posting_evidence": reason["evidence"][:300],
-            "profile_evidence": None,
-            "status": "mismatch",
-        }
-        for reason in screened["reasons"]
-        if reason["code"] in codes
-    ]
 
 
 def explain(
@@ -260,7 +234,17 @@ def explain(
                 "status": {"match": "supported", "mismatch": "mismatch"}.get(when, "unknown"),
             }
         )
-    items += _screening_conflicts(result, profile)
+    if result["kind"] == "role" and result.get("opening") == "closed":
+        items.append(
+            {
+                "requirement": "Source reports closure.",
+                "kind": "constraint",
+                "mandatory": True,
+                "posting_evidence": "closed",
+                "profile_evidence": None,
+                "status": "mismatch",
+            }
+        )
     work = result["evidence"]["work"]["value"]
     interests = list(dict.fromkeys([*filters.interests, *(profile.get("interest_keywords") or [])]))
     for interest in interest_hits(interests, work, result.get("title"), result.get("requirements_text")):

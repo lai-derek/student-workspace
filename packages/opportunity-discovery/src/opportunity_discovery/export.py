@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from student_workspace.state import replace_file
+
 from .config import EngineConfig
 from .models import RunSummary
 
@@ -43,14 +45,21 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)  # atomic on POSIX and Windows
+def _publish(files: list[tuple[Path, bytes]]) -> None:
+    """Write every file beside its target, then put them all in place in order.
+
+    The app reads these while a check runs, so the set must never be half new for long.
+    """
+    staged = []
+    for path, data in files:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        staged.append((tmp, path))
+    for tmp, path in staged:
+        replace_file(tmp, path)
 
 
 def _row_to_candidate(
@@ -241,6 +250,7 @@ def export_all(
     out_dir.mkdir(parents=True, exist_ok=True)
     now = _now()
     written: dict[str, Any] = {}
+    files: list[tuple[Path, bytes]] = []  # published together at the end, the manifest last
     possible_duplicates = _possible_duplicate_map(conn)
 
     # ---- complete normalized candidates export -------------------------
@@ -255,7 +265,7 @@ def export_all(
         lines.append(json.dumps(cand, sort_keys=True).encode("utf-8"))
         total_count += 1
     payload = b"".join(line + b"\n" for line in lines)
-    _atomic_write(candidates_path, payload)
+    files.append((candidates_path, payload))
     written["candidates"] = {
         "path": str(candidates_path),
         "count": total_count,
@@ -283,7 +293,7 @@ def export_all(
         markdown_rows.append(row)
         markdown_routes[str(row["opportunity_id"])] = str(cand["routing_state"])
     rpayload = b"".join(line + b"\n" for line in rlines)
-    _atomic_write(review_path, rpayload)
+    files.append((review_path, rpayload))
     written["review_queue"] = {
         "path": str(review_path),
         "count": review_count,
@@ -339,7 +349,7 @@ def export_all(
         official_observations,
         run_summary,
     )
-    _atomic_write(markdown_path, markdown_payload)
+    files.append((markdown_path, markdown_payload))
     written["review_packet"] = {
         "path": str(markdown_path),
         "count": markdown_count,
@@ -397,7 +407,7 @@ def export_all(
     current_packet_names: set[str] = set()
     for suffix, doc, encoded in pages:
         path = out_dir / f"delta_packet{suffix}.json"
-        _atomic_write(path, encoded)
+        files.append((path, encoded))
         current_packet_names.add(path.name)
         packet_files.append(
             {
@@ -414,13 +424,12 @@ def export_all(
                 "sha256": hashlib.sha256(encoded).hexdigest(),
                 "filenames": [f"delta_packet{s}.json" for s, _, _ in pages],
             }
-    _remove_stale_delta_pages(out_dir, current_packet_names)
 
     # ---- source health ----------------------------------------------------
     health_path = out_dir / "source_health.json"
     health_doc = build_source_health(conn, now)
     hpayload = json.dumps(health_doc, sort_keys=True, indent=2).encode("utf-8")
-    _atomic_write(health_path, hpayload)
+    files.append((health_path, hpayload))
     written["source_health"] = {
         "path": str(health_path),
         "sha256": hashlib.sha256(hpayload).hexdigest(),
@@ -478,7 +487,9 @@ def export_all(
         "files": artifact_files,
     }
     manifest_payload = json.dumps(manifest_doc, sort_keys=True, indent=2).encode("utf-8")
-    _atomic_write(manifest_path, manifest_payload)
+    # The candidates go in right before the manifest that names their hash.
+    _publish([*files[1:], files[0], (manifest_path, manifest_payload)])
+    _remove_stale_delta_pages(out_dir, current_packet_names)
     written["export_manifest"] = {
         "path": str(manifest_path),
         "sha256": hashlib.sha256(manifest_payload).hexdigest(),

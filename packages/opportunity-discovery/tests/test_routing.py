@@ -44,6 +44,22 @@ def test_student_profile_includes_student_lanes_and_excludes_full_time():
     assert internship[c.PROFILE_STUDENT].state == c.ROUTE_INCLUDED
 
 
+def test_senior_in_a_title_is_a_level_unless_it_names_students():
+    for title in ("Senior Buyer", "Senior Technical Consultant - Data Center", "Data Engineer - Senior"):
+        fields, routes = candidate(title, "Present to students and senior management.")
+        assert fields["career_stage"] == c.CAREER_EXPERIENCED, title
+        assert routes[c.PROFILE_STUDENT].state != c.ROUTE_INCLUDED, title
+    for title in (
+        "Software Intern - Rising Senior",
+        "Senior Design Intern",
+        "Scholarship for High School Seniors",
+    ):
+        assert candidate(title)[0]["career_stage"] == c.CAREER_STUDENT, title
+    assert candidate("Junior Accountant")[0]["career_stage"] == c.CAREER_ENTRY_LEVEL
+    for title in ("Senior Living Aide", "Hardware Engineer, All Levels (Junior to Senior)"):
+        assert candidate(title)[0]["career_stage"] != c.CAREER_EXPERIENCED, title
+
+
 def test_student_profile_excludes_required_graduate_degree_not_broad_degree_list():
     fields, routes = candidate("Research Internship", "Master's degree required. PhD preferred.")
     assert fields["required_degree"] == c.DEGREE_MASTERS

@@ -24,6 +24,7 @@ from .state import (
     WorkspaceStateError,
     parse_timestamp,
     read_json,
+    replace_file,
     require_workspace,
     secure_workspace_path,
     state_path,
@@ -183,17 +184,6 @@ def _is_diagnostic_json(folder: str, name: str) -> bool:
     )
 
 
-def _replace_file(temporary: Path, path: Path) -> None:
-    for attempt in range(20):
-        try:
-            os.replace(temporary, path)
-            return
-        except PermissionError:
-            if attempt == 19:
-                raise
-            time.sleep(0.05)
-
-
 def _atomic_json_exclusive(
     root: Path,
     allowed_root: Path,
@@ -225,7 +215,7 @@ def _atomic_json_exclusive(
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_file(temporary, checked)
+        replace_file(temporary, checked)
     finally:
         with suppress(OSError):
             if created and not _is_link(temporary):
@@ -466,8 +456,6 @@ def classify_error(
         if exc is None:
             return fallback_category, loc, None
         name = type(exc).__name__
-        if name == "FolderTaken":
-            return "folder_taken", loc, "Application folder already exists."
         if name == "ProviderError":
             status_code = getattr(exc, "status", 0)
             if status_code in {401, 403}:

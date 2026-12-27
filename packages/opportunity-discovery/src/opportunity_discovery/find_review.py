@@ -47,7 +47,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from .find_facts import TYPE_LABELS, WANTED_TYPES, disagreements, nearby
-from .finder import Filters
+from .finder import Filters, spread
 
 POOL = 60
 # Two-pass review: short entries the AI skims, and how many full postings it then reads.
@@ -55,6 +55,8 @@ SKIM = 300
 READ = 60
 COMPANIES = 10
 EMAIL_PICKS = 3
+# The same two limits when the student searches for companies, in Outreach.
+COMPANY_SEARCH = (24, 8)
 # Places in the pool kept for exploration results and roles without a keyword match.
 RESERVED = 10
 SHOWN = 10
@@ -276,6 +278,16 @@ def _type_conflict(result: dict[str, Any], filters: Filters) -> bool:
     return bool(wanted) and kind in NOT_INTERNSHIPS
 
 
+def _sentences(text: str, limit: int) -> str:
+    """The text cut at its last whole sentence within the limit, never inside a word."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    end = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
+    return head[: end + 1] if end > 0 else f"{head[: head.rfind(' ')]}…"
+
+
 def validate(
     answer: dict[str, Any],
     pool: list[dict[str, Any]],
@@ -322,7 +334,7 @@ def validate(
         experience = result["facts"]["experience"]
         uses = [str(item) for item in row.get("uses") or [] if str(item) in experience]
         seen.add(identifier)
-        why = str(row.get("why") or "").strip()[:200]
+        why = _sentences(str(row.get("why") or ""), 240)
         matches.append({"result_id": identifier, "why": why, "uses": uses})
     for row in answer.get("also_consider") or []:
         result = pick(row, "also_consider")
@@ -337,21 +349,22 @@ def validate(
             {
                 "result_id": identifier,
                 "label": str(row.get("label") or "").strip()[:60] or "Worth a look",
-                "why": str(row.get("why") or "").strip()[:200],
-                "trade_off": str(row.get("trade_off") or "").strip()[:160],
+                "why": _sentences(str(row.get("why") or ""), 240),
+                "trade_off": _sentences(str(row.get("trade_off") or ""), 220),
             }
         )
     emails: list[dict[str, Any]] = []
     email_ids = {result["id"] for result in companies or []}
+    picks = EMAIL_PICKS if "role" in filters.kinds else COMPANY_SEARCH[1]
     for row in answer.get("companies_to_email") or []:
         if not isinstance(row, dict) or row.get("result_id") not in email_ids:
             problems.append("companies_to_email: only companies from `companies`")
             continue
         identifier = row["result_id"]
-        if identifier in seen or len(emails) >= EMAIL_PICKS:
+        if identifier in seen or len(emails) >= picks:
             continue
         seen.add(identifier)
-        emails.append({"result_id": identifier, "why": str(row.get("why") or "").strip()[:200]})
+        emails.append({"result_id": identifier, "why": _sentences(str(row.get("why") or ""), 240)})
     assessments = {}
     for row in answer.get("assessments") or []:
         if (
@@ -367,7 +380,7 @@ def validate(
             }
     verdict = answer.get("verdict")
     return {
-        "verdict": verdict.strip()[:320] if isinstance(verdict, str) and verdict.strip() else None,
+        "verdict": _sentences(verdict, 480) if isinstance(verdict, str) and verdict.strip() else None,
         "matches": matches,
         "also_consider": also,
         "companies": emails,
@@ -430,6 +443,7 @@ def select_pool(
     roles = reading_order([result for result in candidates if result.get("kind") == "role"], filters)
     if len(roles) <= size:
         return roles
+    roles = spread(roles)
     other = [
         result
         for result in roles
@@ -491,6 +505,7 @@ def review(
                 {
                     "request": request,
                     "understood": _request(filters),
+                    "stage": preferences.get("opportunity_focus"),
                     "read": READ,
                     "columns": list(SKIM_COLUMNS),
                     "entries": skim_entries(listed),
@@ -517,7 +532,7 @@ def review(
     if check is not None:
         with suppress(Exception):  # what isn't known stays unknown
             check(pool)
-    companies = email_candidates(candidates)
+    companies = email_candidates(candidates, COMPANIES if "role" in filters.kinds else COMPANY_SEARCH[0])
     payload = evidence(
         pool,
         filters,

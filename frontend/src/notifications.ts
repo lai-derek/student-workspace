@@ -11,6 +11,7 @@ export interface Notice {
   text: string;
   tone: "info" | "error";
   href?: string;
+  action?: { label: string; run: () => void };
   at: number;
 }
 
@@ -21,9 +22,9 @@ const listeners = new Set<() => void>();
 const emit = () => { snapshot = { toasts, activity }; listeners.forEach((listener) => listener()); };
 let counter = 0;
 
-export function notify(text: string, options: { key?: string; tone?: "info" | "error"; href?: string; ms?: number } = {}) {
+export function notify(text: string, options: { key?: string; tone?: "info" | "error"; href?: string; action?: Notice["action"]; ms?: number } = {}) {
   const notice: Notice = {
-    id: `n${++counter}`, key: options.key ?? `n${counter}`, text, tone: options.tone ?? "info", href: options.href, at: Date.now(),
+    id: `n${++counter}`, key: options.key ?? `n${counter}`, text, tone: options.tone ?? "info", href: options.href, action: options.action, at: Date.now(),
   };
   toasts = [...toasts.filter((item) => item.key !== notice.key), notice].slice(-3);
   activity = [notice, ...activity.filter((item) => item.key !== notice.key)].slice(0, 30);

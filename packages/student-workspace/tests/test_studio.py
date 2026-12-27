@@ -366,6 +366,15 @@ def test_new_version_copies_everything_under_a_new_name(studio: Studio) -> None:
         studio.delete_version(v)
 
 
+def test_a_version_can_be_named_for_what_it_is_for(studio: Studio) -> None:
+    v = build(studio)["version"]
+    first, second = (studio.new_version(v, purpose="Acme / Data\n Intern") for _ in range(2))
+    assert studio.version(first)["name"] == "Acme / Data Intern"
+    assert studio.version(second)["name"] == "Acme / Data Intern (2)"
+    assert len(studio.render_data(first)["date"]) == 10
+    assert "/" not in export.file_name(studio, first, "pdf")
+
+
 @pytest.mark.parametrize(
     ("call", "message"),
     [
@@ -376,7 +385,6 @@ def test_new_version_copies_everything_under_a_new_name(studio: Studio) -> None:
         (lambda s, ids: s.set_settings(ids["version"], {"colour": 1}), "unknown settings"),
         (lambda s, ids: s.set_template(ids["version"], "fancy"), "template must be"),
         (lambda s, ids: s.create_resume("  ", header=HEADER), "can't be empty"),
-        (lambda s, ids: s.create_resume("Acme", header=HEADER), "already a resume named Acme"),
         (lambda s, ids: s.rename(ids["resume"], "x" * 121), "longer than"),
         (lambda s, ids: s.set_archived("res_missing", True), "not found"),
         (lambda s, ids: s.edit_bullet(ids["version"], "bul_missing", "x"), "not found"),
@@ -490,11 +498,17 @@ def test_a_failed_compile_leaves_no_file(studio: Studio, tmp_path: Path) -> None
     assert not (tmp_path / "resume.pdf").exists()
 
 
+def test_a_resume_name_that_is_taken_gets_a_number(studio: Studio) -> None:
+    for _ in range(3):
+        studio.create_resume("Hardware", header=HEADER)
+    assert {resume["name"] for resume in studio.resumes()} == {"Hardware", "Hardware 2", "Hardware 3"}
+
+
 def test_resumes_are_renamed_and_archived_without_touching_their_versions(studio: Studio) -> None:
     ids = build(studio)
     before = studio.version(ids["version"])
     other, _version = studio.create_resume("Globex", header=HEADER)
-    with pytest.raises(StudioError, match="already a resume named Globex"):
+    with pytest.raises(StudioError, match="already have a résumé named Globex"):
         studio.rename(ids["resume"], "Globex")
     studio.rename(ids["resume"], "Hardware")
     studio.set_archived(ids["resume"], True)
@@ -580,6 +594,23 @@ def test_evidence_matrix_rows_become_notes(studio: Studio) -> None:
     assert len(ids) == 2 and notes[1]["title"] == "Nine models compared"
     assert "Benchmark (https://example.com/b)" in notes[1]["body"]
     assert importer.import_evidence_matrix(studio, matrix) == ids  # re-import updates, doesn't duplicate
+
+
+def test_links_can_be_typed_without_https_or_mailto(studio: Studio) -> None:
+    version = build(studio)["version"]
+    typed = [
+        {"text": "Email", "url": "alex@example.edu"},
+        {"text": "GitHub", "url": "github.com/example-alex"},
+        {"text": "Site", "url": "https://example.edu"},
+    ]
+    studio.set_header(version, {"name": "Alex Rivera", "contact": typed})
+    assert [item["url"] for item in studio.version(version)["header"]["contact"]] == [
+        "mailto:alex@example.edu",
+        "https://github.com/example-alex",
+        "https://example.edu",
+    ]
+    with pytest.raises(StudioError, match="must start with"):
+        studio.set_header(version, {"name": "Alex Rivera", "contact": [{"text": "x", "url": "not a link"}]})
 
 
 def test_evidence_links_show_on_bullets(studio: Studio) -> None:

@@ -47,7 +47,7 @@ check that does not observe the opportunity advances only that source's miss
 counter; an observation resets it. Failed, unattempted, or known-truncated
 sources preserve their counters. An opportunity closes only when every enabled,
 non-quarantined provenance source reaches
-`closed_after_consecutive_successes` (default 3).
+`closed_after_consecutive_successes` (default 2).
 
 ## Politeness defaults
 

@@ -36,6 +36,12 @@ TURNED_AWAY = (
     "Open the posting and apply on the site yourself, or try again later."
 )
 GONE = {404, 410}
+
+
+class JobGone(WorkspaceStateError):
+    """The link no longer leads to the job, so there is nothing to prepare an application for."""
+
+
 REMOVED = "The site says this page no longer exists, so the posting was probably taken down."
 # Captcha plumbing a page adds to its form: not a question, and never the student's to answer.
 _CAPTCHA = re.compile(
@@ -80,9 +86,14 @@ STEPS = r"""
 (() => {
   // A multi-page form keeps later pages in the DOM: sibling sections with at least two controls each,
   // exactly one shown, the others hidden as a whole, and a Next button somewhere in the form.
+  // A closed dialog is no page of the form.
   const inputs = 'input:not([type=hidden]), textarea, select, [role=combobox], [role=textbox], '
     + '[role=checkbox], [role=radiogroup]';
   const label = el => (el.getAttribute('aria-label') || el.value || el.innerText || '').trim();
+  const closed = el => {
+    const dialog = el.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog');
+    return !!dialog && !dialog.checkVisibility();
+  };
   const stepsOf = root => {
     const buttons = root.querySelectorAll('button, input[type=submit], input[type=button], [role=button]');
     if (!Array.from(buttons).some(button => NEXT_LABEL.test(label(button)))) return [];
@@ -90,7 +101,8 @@ STEPS = r"""
     while (queue.length) {
       const parent = queue.shift();
       const holders = Array.from(parent.children).filter(kid => kid.querySelector(inputs));
-      const sections = holders.filter(kid => kid.querySelectorAll(inputs).length >= 2);
+      const sections = holders.filter(kid =>
+        Array.from(kid.querySelectorAll(inputs)).filter(el => !closed(el)).length >= 2);
       const shown = sections.filter(kid => kid.checkVisibility());
       if (sections.length >= 2 && shown.length === 1 && sections.every(kid => kid.checkVisibility()
           || kid.hidden || getComputedStyle(kid).display === 'none')) return sections;
@@ -474,13 +486,19 @@ def _extract(
     fee = False
     hosted = greenhouse.posting(saved) is not None
     for frame_index, frame in enumerate(page.frames, start=1):
-        frame_hidden = frame != page.main_frame and not frame.frame_element().is_visible()
-        if not fee and not frame_hidden:
-            fee = frame.evaluate(
-                r"""() => /\b(?:application|processing|submission|registration)\s+fees?\b|\bpay to apply\b/i
-                       .test(document.body?.innerText.slice(0, 100_000) || '')"""
-            )
-        rows = frame.evaluate(READ_FIELDS, hosted)
+        try:
+            frame_hidden = frame != page.main_frame and not frame.frame_element().is_visible()
+            if not fee and not frame_hidden:
+                fee = frame.evaluate(
+                    r"""() => new RegExp('\\b(?:application|processing|submission|registration)\\s+fees?\\b'
+                           + '|\\bpay to apply\\b', 'i')
+                           .test(document.body?.innerText.slice(0, 100_000) || '')"""
+                )
+            rows = frame.evaluate(READ_FIELDS, hosted)
+        except Error as exc:
+            if frame != page.main_frame and "detached" in str(exc):
+                continue  # The page took it away meanwhile, as adverts do: it holds nothing to fill in.
+            raise
         checkboxes = Counter(
             (row["form"], row["submit_name"])
             for row in rows
@@ -657,16 +675,16 @@ def scan(url: str) -> tuple[list[dict[str, Any]], bool]:
         with sync_playwright() as playwright:
             browser: Browser
             try:
-                browser = playwright.chromium.launch(channel="chrome", headless=True)
+                browser = playwright.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True)
             except Error:
-                browser = playwright.chromium.launch(channel="msedge", headless=True)
+                browser = playwright.chromium.launch(channel="msedge", headless=True, chromium_sandbox=True)
             try:
                 context = browser.new_context(service_workers="block", accept_downloads=False)
                 page = context.new_page()
                 _guard(page, url)
                 response = page.goto(url, wait_until="domcontentloaded", timeout=15_000)
                 if response is not None and response.status in GONE:
-                    raise WorkspaceStateError(REMOVED)
+                    raise JobGone(REMOVED)
                 if response is not None and response.status in REFUSED:
                     raise WorkspaceStateError(TURNED_AWAY)
                 if response is None or response.status >= 400:

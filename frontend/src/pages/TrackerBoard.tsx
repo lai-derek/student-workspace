@@ -164,7 +164,7 @@ export default function TrackerBoard({ items, onChanged, badge }: {
                         </Menu>
                       </div>
                       {a.opportunity?.organization && <div className="small muted">{a.opportunity.organization}</div>}
-                      {a.preparation && (() => {
+                      {a.archived ? <Badge tone="neutral">Archived</Badge> : a.preparation && (() => {
                         const shown = badge?.(a) ?? { text: preparationLabel(a.preparation.status), tone: "neutral" as const };
                         return <Badge tone={shown.tone}>{shown.text}</Badge>;
                       })()}
@@ -174,7 +174,7 @@ export default function TrackerBoard({ items, onChanged, badge }: {
                           setAsking(null);
                           void move(a, asking.status, interviewOn ? { interview_on: interviewOn } : {});
                         }}>
-                          <label>Interview date <input type="date" value={interviewOn} onChange={(event) => setInterviewOn(event.target.value)} /></label>
+                          <label>Interview date <input type="date" value={interviewOn} autoFocus onChange={(event) => setInterviewOn(event.target.value)} /></label>
                           <Button size="small" type="submit">Move</Button>
                           <Button size="small" variant="ghost" onClick={() => setAsking(null)}>Cancel</Button>
                         </form>

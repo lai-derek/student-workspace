@@ -472,3 +472,15 @@ def test_a_tenant_code_gives_way_to_the_employer_the_posting_signs_with():
 def test_only_an_amount_that_is_pay_is_shown_as_pay(text, shown):
     pay = finder._pay(text)
     assert (pay and pay["text"]) == shown
+
+
+def test_a_browser_title_s_site_name_and_the_page_s_short_facts_are_left_out():
+    found = posting_page.read(
+        "Circuits Internship at Synthetic Labs — Sparklight",
+        "https://sparklight.example/jobs/circuits-internship-123",
+        "# Circuits Internship\nat Synthetic Labs · 101-250 employees\nPosted\n7d ago\n"
+        "## About the company\nSynthetic Labs builds small instruments for student workshops.\n",
+        TODAY,
+    )
+    assert found is not None and found.employer == "Synthetic Labs"
+    assert found.work == "Synthetic Labs builds small instruments for student workshops."

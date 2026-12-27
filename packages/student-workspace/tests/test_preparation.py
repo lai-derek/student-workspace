@@ -85,6 +85,7 @@ class Model:
         if name in READERS:
             return message({"findings": []})
         if name == "application_document":
+            self.document_material = json.loads(body["input"][0]["content"][0]["text"])
             return message({"title": "Cover letter", "text": "# Cover letter\nI log sensor data carefully."})
         if name == "application_answers":
             questions = json.loads(body["input"][0]["content"][0]["text"])["questions"]
@@ -357,6 +358,8 @@ def test_answering_the_last_question_on_the_page_makes_it_ready(root, setup):
     assert job["status"] == "ready_for_review" and job["resume"]["steps"] == ["package"]
     record = applications.find_application(root, app_id)
     assert preparation.summary(root, record)["status"] == "ready_for_review"
+    assert preparation.summary(root, record)["confirmed"] is drafting.read(root, app_id)["confirmed"]
+    assert preparation.summary(root, {**record, "status": "submitted"}) is None  # Nothing left to ask.
 
 
 def test_student_edit_during_drafting_is_kept_and_the_draft_is_recoverable(root, setup):
@@ -494,6 +497,8 @@ def test_stalled_answers_pause_and_late_response_cannot_write(root, setup, monke
     assert drafting.read(root, app_id)["package"]["answers"][why] == "My answer after the timeout."
     assert model.count["application_answers"] == 2
     assert model.count["resume_author"] == model.count["application_document"] == 1
+    # The letter is written from the résumé, without the student's contact details.
+    assert "Synthetic Sensor Rig" in json.dumps(model.document_material["resume"])
 
 
 def test_resume_refreshes_the_pdf_after_a_student_edits_the_tailored_version(root, setup):
@@ -618,11 +623,34 @@ def test_the_resume_the_student_chooses_is_the_one_that_is_sent(root, setup):
     assert sent() == tailored
 
 
+def test_a_letter_the_student_edits_is_not_out_of_date(root, setup):
+    api, _model, site, _version_id, _original = setup
+    connect(api)
+    app_id = create(api, site)["application_id"]
+    post(api, route(app_id, "start"))
+    assert step(finished(api, root, app_id), "documents")["status"] == "done"
+    letter = {"title": "Cover letter", "text": "My own words.", "source": None}
+    post(api, f"/api/applications/{app_id}/drafting/document/save", letter)
+    assert step(api.get(route(app_id)).json()["job"], "documents")["status"] == "done"
+
+
+def test_an_unmarked_resume_is_a_starting_point_until_one_is_marked(root, setup):
+    _api, _model, _site, version_id, _original = setup
+    with Studio(root) as studio:
+        studio.set_pinned(version_id, False)
+        studio.create_resume("Blank", header={"name": "Sample Applicant", "contact": []})
+        tailored = studio.new_version(version_id, purpose="For one job")
+    app = applications.start_application(root, title="One job")
+    applications.link_resume(root, app["application_id"], tailored, label="For one job")
+    # Not the empty one, and not the version made for an application.
+    assert [row["id"] for row in tailoring.options(root)] == [version_id]
+
+
 def test_retry_goes_on_once_a_starting_resume_exists(root, setup):
     api, _model, site, version_id, _original = setup
     connect(api)
     with Studio(root) as studio:
-        studio.set_pinned(version_id, False)
+        studio.set_archived(studio.version(version_id)["resume_id"], True)
     app_id = create(api, site)["application_id"]
     post(api, route(app_id, "start"))
     job = finished(api, root, app_id)
@@ -632,7 +660,7 @@ def test_retry_goes_on_once_a_starting_resume_exists(root, setup):
     assert preparation.summary(root, record)["questions"] == 0
 
     with Studio(root) as studio:
-        studio.set_pinned(version_id, True)
+        studio.set_archived(studio.version(version_id)["resume_id"], False)
     post(api, route(app_id, "retry"), {"job_id": job["job_id"]})
     job = finished(api, root, app_id)
     assert step(job, "resume_choice")["status"] == step(job, "tailor")["status"] == "done"
@@ -1529,7 +1557,7 @@ def test_a_resume_chosen_while_the_job_still_runs_is_tailored_in_the_same_run(ro
     connect(api)
     del model.answers["Which lab instrument"]  # Another question stays open; the résumé doesn't wait for it.
     with Studio(root) as studio:
-        studio.set_pinned(version_id, False)
+        studio.set_archived(studio.version(version_id)["resume_id"], True)
     held, release = model.held("application_document")
     app_id = create(api, site)["application_id"]
     job_id = post(api, route(app_id, "start"))["job"]["job_id"]
@@ -1537,7 +1565,7 @@ def test_a_resume_chosen_while_the_job_still_runs_is_tailored_in_the_same_run(ro
     try:
         assert held.wait(60)
         with Studio(root) as studio:
-            studio.set_pinned(version_id, True)
+            studio.set_archived(studio.version(version_id)["resume_id"], False)
         chosen = post(api, route(app_id, "resume-choice"), body)["job"]
         assert chosen["status"] == "running" and chosen["job_id"] == job_id
         assert not [row for row in chosen["questions"] if row["kind"] == "resume"]
@@ -1938,3 +1966,27 @@ def test_an_application_whose_form_could_not_be_read_is_not_ready_for_review(mon
     assert not preparation._form_unread(tmp_path, job)
     saved["package"] = None
     assert not preparation._form_unread(tmp_path, {**job, "steps": [{**scan, "failure": None}]})
+
+
+def test_a_statement_to_confirm_counts_as_a_question_left_for_the_student() -> None:
+    """The preparation, the page and the final check agree on what still needs an answer."""
+    base = {
+        **dict.fromkeys(("never_held", "voluntary", "hidden", "offscreen", "disabled", "private"), False),
+        "required": True,
+        "needs_label": False,
+        "student_only": False,
+        "agreement": False,
+        "attestation": False,
+        "group": None,
+        "kind": "text",
+    }
+    fields = [
+        {**base, "id": "dates", "label": "What are your ideal dates?"},
+        {**base, "id": "ack", "label": "Confirm that this is a spring internship", "attestation": True},
+        {**base, "id": "own", "label": "Signature", "student_only": True},
+        {**base, "id": "cv", "label": "Resume", "kind": "file"},
+    ]
+    package = {"fields": fields, "answers": {}, "uploads": {}}
+    assert preparation._open_questions(package) == {"dates", "ack"}
+    package["answers"] = {"dates": "June to August", "ack": "Yes"}
+    assert preparation._open_questions(package) == set()

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
-import { Button, ConfirmWord, ErrorNote, Field, StatusBadge, words } from "../kit";
+import { Button, ConfirmWord, ErrorNote, Field, StatusBadge, sentence, words } from "../kit";
 import { discovery, type BoardDetail, type Options, type PurgePlan } from "./client";
 import { useOnSectionReturn } from "../sectionVisibility";
 import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
-import { useFolderChoice } from "../pages/Applications";
+import { useStart } from "../pages/Applications";
 import { reliablePay } from "./cardFormat";
 import { day, deadlineText, Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
 
@@ -77,7 +77,7 @@ export default function BoardDetailView({
     }
   }
 
-  const { start, dialog, error: startError, setError: setStartError } = useFolderChoice((application) =>
+  const { start, error: startError, setError: setStartError } = useStart((application) =>
     navigate(`/applications/${application.application_id}`),
   );
 
@@ -132,7 +132,6 @@ export default function BoardDetailView({
       <FitNotes item={item} />
 
       {item.application_error && <ErrorNote error={item.application_error} />}
-      {dialog}
       {open ? (
         <ApplicationRow item={item} status={open.status} onSaved={() => load().then(onChanged)} onError={setError} options={options} />
       ) : (
@@ -150,8 +149,8 @@ export default function BoardDetailView({
           ["Location", item.snapshot?.location_text],
           ["Pay", reliablePay(item.snapshot?.compensation_text)],
           ["Deadline", item.exact_deadline ? day(item.exact_deadline) : deadlineText(item.deadline, item.snapshot?.stated_deadline)],
-          ["Availability", words(item.availability)],
-          ["Eligibility", item.eligibility.conclusion && words(item.eligibility.conclusion)],
+          ["Availability", sentence(words(item.availability))],
+          ["Eligibility", item.eligibility.conclusion && sentence(words(item.eligibility.conclusion))],
           ["Waiting until", item.waiting.active ? day(item.waiting.until) : null],
           ["Waiting for", item.waiting.active ? item.waiting.reason : null],
         ]}
@@ -223,7 +222,7 @@ export default function BoardDetailView({
   );
 }
 
-function StartRow({ item, start }: { item: BoardDetail; start: ReturnType<typeof useFolderChoice>["start"] }) {
+function StartRow({ item, start }: { item: BoardDetail; start: ReturnType<typeof useStart>["start"] }) {
   const [applied, setApplied] = useState(false);
   const [on, setOn] = useState(() => new Date().toLocaleDateString("en-CA"));
   const blocked = Boolean(item.application_error);
@@ -233,7 +232,7 @@ function StartRow({ item, start }: { item: BoardDetail; start: ReturnType<typeof
         <Button
           variant="primary"
           disabled={blocked}
-          onClick={() => start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder }))}
+          onClick={() => start(() => api.startApplication({ opportunity_id: item.opportunity_id }))}
         >
           Start application
         </Button>
@@ -243,9 +242,9 @@ function StartRow({ item, start }: { item: BoardDetail; start: ReturnType<typeof
       {applied && (
         <form className="row" onSubmit={(event) => {
           event.preventDefault();
-          void start((folder) => api.startApplication({ opportunity_id: item.opportunity_id, folder, applied_on: on }));
+          void start(() => api.startApplication({ opportunity_id: item.opportunity_id, applied_on: on }));
         }}>
-          <label>Applied on <input type="date" value={on} required onChange={(e) => setOn(e.target.value)} /></label>
+          <label>Applied on <input type="date" value={on} required autoFocus onChange={(e) => setOn(e.target.value)} /></label>
           <Button type="submit" size="small" variant="primary">Record it</Button>
         </form>
       )}
@@ -285,7 +284,7 @@ function ApplicationRow({
         >
           {options.statuses.map((value) => (
             <option key={value} value={value}>
-              {words(value)}
+              {sentence(words(value))}
             </option>
           ))}
         </select>
@@ -323,7 +322,7 @@ function BoardActions({ item, options, run }: { item: BoardDetail; options: Opti
             <option value="">No reason</option>
             {options.reason_codes.map((value) => (
               <option key={value} value={value}>
-                {words(value)}
+                {sentence(words(value))}
               </option>
             ))}
           </select>
@@ -378,7 +377,7 @@ function Requests({
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           {options.artifact_types.map((value) => (
             <option key={value} value={value}>
-              {words(value)}
+              {sentence(words(value))}
             </option>
           ))}
         </select>
@@ -417,7 +416,7 @@ function Requests({
       <ul className="small">
         {item.requests.map((row) => (
           <li key={row.request_id}>
-            <b>{words(row.artifact_type)}</b> · {row.created_at?.slice(0, 16).replace("T", " ")} <code>{row.path}</code>{" "}
+            <b>{sentence(words(row.artifact_type))}</b> · {row.created_at?.slice(0, 16).replace("T", " ")} <code>{row.path}</code>{" "}
             {requestStatus[row.response_status] ?? row.response_status}
             {row.response_errors.map((message) => (
               <div key={message}>{message}</div>
@@ -460,7 +459,7 @@ function Forget({ item, onForgotten }: { item: BoardDetail; onForgotten: () => v
             {plan.applications.length + plan.folders.length + plan.requests.length === 0 && <li>No other files.</li>}
           </ul>
           <ConfirmWord
-            word="FORGET"
+            word="DELETE"
             label="Forget completely"
             onConfirm={() => discovery.forget(id, "FORGET").then(onForgotten, (x: Error) => setError(x.message))}
           />

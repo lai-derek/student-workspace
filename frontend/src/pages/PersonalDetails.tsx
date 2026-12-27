@@ -67,11 +67,20 @@ function DetailInput({ detail, value, onChange }: { detail: Detail; value: strin
   );
 }
 
+// Edits not saved yet, kept in memory only, so leaving Profile and coming back doesn't lose them.
+let unsaved: Record<string, string> = {};
+export function resetUnsavedForTests() {
+  unsaved = {};
+}
+
 /** Everything applications fill in for the student, on one form with one Save. */
 export default function PersonalDetails() {
   const [facts, setFacts] = useState<Fact[]>();
   const [details, setDetails] = useState<Details>();
-  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [edits, setEdits] = useState(unsaved);
+  useEffect(() => {
+    unsaved = edits;
+  }, [edits]);
   const [transcript, setTranscript] = useState<File>();
   const [replace, setReplace] = useState(false);
   const [error, setError] = useState<string | null>(null);
