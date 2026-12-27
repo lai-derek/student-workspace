@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -216,3 +219,26 @@ def test_serve_binds_localhost_and_announces_a_tokened_link(
     assert link.startswith(f"Open: http://127.0.0.1:{port}{SESSION_START_PATH}?token=")
     assert len(link.split("token=")[1]) >= 40
     assert opened == []
+
+
+def test_pages_read_files_quickly_while_a_search_is_busy(tmp_path: Path) -> None:
+    file = tmp_path / "record.json"
+    file.write_text("{}", encoding="utf-8")
+    before, stop = sys.getswitchinterval(), threading.Event()
+
+    def search() -> None:
+        while not stop.is_set():
+            sum(range(2000))
+
+    busy = threading.Thread(target=search)
+    sys.setswitchinterval(serve_module.SWITCH_SECONDS)
+    busy.start()
+    try:
+        started = time.perf_counter()
+        for _ in range(200):
+            file.read_text(encoding="utf-8")
+        assert time.perf_counter() - started < 2
+    finally:
+        stop.set()
+        busy.join()
+        sys.setswitchinterval(before)

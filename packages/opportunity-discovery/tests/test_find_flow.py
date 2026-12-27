@@ -482,6 +482,21 @@ def test_the_validator_keeps_the_four_rules_and_nothing_more():
     assert "states pay" not in text and "names a place" not in text
 
 
+def test_a_pick_shows_the_hiring_company_the_ai_read():
+    pool = [_candidate("opp_" + letter * 16, opening="listed") for letter in "ab"]
+    for result, employer in zip(pool, ("JobSite Engineering", "Bench Labs"), strict=True):
+        result["employer"] = employer
+    row = {"why": "Fits.", "uses": []}
+    answer = {
+        "matches": [
+            {**row, "result_id": pool[0]["id"], "employer": " Acme  Space Inc"},
+            {**row, "result_id": pool[1]["id"], "employer": None},  # The AI couldn't tell.
+        ]
+    }
+    find_review.validate(answer, pool, FILTERS)
+    assert [result["employer"] for result in pool] == ["Acme Space Inc", "Bench Labs"]
+
+
 def test_a_failed_retry_keeps_the_valid_picks_of_the_first_answer():
     pool = [_candidate("opp_" + "a" * 16, opening="listed")]
     a = pool[0]["id"]

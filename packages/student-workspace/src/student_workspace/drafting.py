@@ -219,6 +219,11 @@ def _resume_stale(root: Path, identifier: str, package: dict[str, Any]) -> bool:
         return False  # The version is gone; the frozen file and its structure still stand.
 
 
+def saved(root: Path, identifier: str) -> dict[str, Any]:
+    """The saved form and whether it's confirmed, without the files and suggestions its page shows."""
+    return _view(read_json(_target(root, identifier)[1], {}))
+
+
 def read(root: Path, identifier: str) -> dict[str, Any]:
     app, path = _target(root, identifier)
     stored = read_json(path, {})

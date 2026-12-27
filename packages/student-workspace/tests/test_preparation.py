@@ -1948,7 +1948,7 @@ def test_a_required_upload_without_a_file_is_not_ready_for_review(monkeypatch, t
 
     fields = [field("Résumé", resume_upload=True), field("Transcript"), field("Old", hidden=True)]
     package = {"fields": [*fields, field("Letter", required=False)], "uploads": {}}
-    monkeypatch.setattr(drafting, "read", lambda *_args: {"package": package})
+    monkeypatch.setattr(drafting, "saved", lambda *_args: {"package": package})
     job = {"application_id": "app_1", "status": "ready_for_review"}
     assert preparation._missing_files(tmp_path, job) == ["Transcript"]
     assert preparation._missing_files(tmp_path, {**job, "status": "running"}) == []
@@ -1958,7 +1958,7 @@ def test_a_required_upload_without_a_file_is_not_ready_for_review(monkeypatch, t
 
 def test_an_application_whose_form_could_not_be_read_is_not_ready_for_review(monkeypatch, tmp_path):
     saved = {"package": None}
-    monkeypatch.setattr(drafting, "read", lambda *_args: saved)
+    monkeypatch.setattr(drafting, "saved", lambda *_args: saved)
     scan = {"id": "form_scan", "failure": {"reason": "bad_source"}}
     job = {"application_id": "app_1", "status": "ready_for_review", "steps": [scan]}
     assert preparation._form_unread(tmp_path, job)
