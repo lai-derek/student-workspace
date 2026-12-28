@@ -621,14 +621,18 @@ class Provider:
 
         for last in (False, True):
             try:
-                return self._stream(source, key, body, heard, plain=plain)
+                response = self._stream(source, key, body, heard, plain=plain)
+                if plain:
+                    self._in_words.add(shape)
+                return response
             except ProviderError as exc:
+                if plain and exc.kind == "malformed":  # it took the request, so words are the way
+                    self._in_words.add(shape)
                 # Nothing is asked twice once the student has read part of the answer.
                 if last or (said and on_text is not None):
                     raise
                 if exc.status == 400 and shaped and not plain:
                     plain = True
-                    self._in_words.add(shape)
                 elif exc.kind != "malformed":
                     raise
         raise AssertionError("unreachable")

@@ -42,6 +42,7 @@ UNDERSTAND_TOKENS = {"reasoning": 8000, "plain": 2000}
 SKIM_TOKENS = {"reasoning": 8000, "plain": 2000}
 SKILLS_TOKENS = {"reasoning": 16000, "plain": 6000}
 FOLLOW_UP_TOKENS = {"reasoning": 8000, "plain": 2000}
+EVALUATE_TOKENS = {"reasoning": 8000, "plain": 600}
 SKIM_TIMEOUT = 90.0
 SKILLS_TIMEOUT = 180.0
 _REASONING_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4", "claude-", "gemini-")
@@ -612,7 +613,7 @@ class OpportunityEvaluator:
     def evaluate(self, evidence: dict[str, Any]) -> Evaluation:
         source, model = self._choose()
         redact = Redactor(self.root, fail_closed=True)
-        body = {
+        request = {
             "model": model,
             "instructions": (
                 "Assess whether a public student opportunity is worth a closer look using only the "
@@ -627,7 +628,6 @@ class OpportunityEvaluator:
                     "content": json.dumps(redact.data(_public_data(evidence)), ensure_ascii=False),
                 }
             ],
-            "max_output_tokens": 600,
             "text": {
                 "format": {
                     "type": "json_schema",
@@ -645,6 +645,7 @@ class OpportunityEvaluator:
                 },
             },
         }
+        body = _sized(request, model, EVALUATE_TOKENS)
         response = bounded_call(lambda: self.provider.respond(source, body), PROVIDER_TIMEOUT)
         try:
             result = Evaluation.model_validate_json(output_text(response["output"]))
