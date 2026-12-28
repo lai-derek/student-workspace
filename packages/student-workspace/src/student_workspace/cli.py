@@ -558,13 +558,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 ],
             )
         elif action == "import":
-            from .agent.provider import OpenAI
+            from .agent.provider import Provider
             from .studio import resume_import
 
             path = Path(args.file)
             if path.stat().st_size > resume_import.MAX_FILE_BYTES:
                 raise WorkspaceStateError("That file is too large to import.")
-            provider = OpenAI(root)
+            provider = Provider(root)
             latex = path.suffix.casefold() == ".tex"
             ai = None if args.no_ai or latex else resume_import.choose_ai(provider, root=root)
             result = resume_import.import_resume(

@@ -5,6 +5,7 @@ import {
   draftOf, retry, send, setDraft, settle, stop, useConversation, watch, type Attachment, type Change, type Message,
 } from "../conversation";
 import { useSectionVisible } from "../sectionVisibility";
+import SearchSuggestions from "../SearchSuggestions";
 import Markdown from "./Markdown";
 
 const FILES = ".pdf,.docx,.md,.markdown,.txt,.csv,.html,.htm,.png,.jpg,.jpeg,.webp";
@@ -91,6 +92,7 @@ function Reply({ chat, message, last }: { chat: string; message: Message; last: 
         </details>
       )}
       {message.text && <Markdown text={message.text} />}
+      <SearchSuggestions items={message.search_suggestions} />
       {message.stopped && <p className="muted small">Stopped.</p>}
       {message.error && <p className="error-note" role="alert">{message.error}</p>}
       {!!message.changes?.length && message.run_id && (

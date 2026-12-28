@@ -44,7 +44,7 @@ def test_opportunity_evaluation_uses_only_explicit_evidence_no_tools_and_plan_pe
                 ]
             }
 
-    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    monkeypatch.setattr(opportunity_evaluation, "Provider", Provider)
     evaluator = opportunity_evaluation.OpportunityEvaluator(root)
     assert evaluator.available()
     result = evaluator.evaluate(
@@ -103,7 +103,7 @@ def test_find_review_is_one_strict_call_with_redacted_evidence_and_feedback(tmp_
                 "usage": {"input_tokens": 120, "output_tokens": 40},
             }
 
-    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    monkeypatch.setattr(opportunity_evaluation, "Provider", Provider)
     evaluator = opportunity_evaluation.OpportunityEvaluator(root)
     evidence = {
         "search_fields": {"location": "Los Angeles"},
@@ -179,7 +179,7 @@ def test_reading_a_request_is_one_strict_call_and_its_answer_is_cleaned(tmp_path
             text = json.dumps(answer)
             return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
 
-    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    monkeypatch.setattr(opportunity_evaluation, "Provider", Provider)
     evaluator = opportunity_evaluation.OpportunityEvaluator(root)
     request = {
         "request": "hands-on hardware near LA, small teams, write to sam@example.invalid",
@@ -219,7 +219,7 @@ def _scripted(monkeypatch, answers, model="gpt-5-mini"):
             text = json.dumps(answers[len(calls) - 1])
             return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
 
-    monkeypatch.setattr(opportunity_evaluation, "OpenAI", Provider)
+    monkeypatch.setattr(opportunity_evaluation, "Provider", Provider)
     return calls
 
 

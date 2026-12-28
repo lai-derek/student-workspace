@@ -20,7 +20,7 @@ from .. import (
     scout,
 )
 from ..agent import model_choice
-from ..agent.provider import OpenAI, ProviderError
+from ..agent.provider import Provider, ProviderError
 from ..agent.runner import Source
 from ..agent.runs import Run
 from ..application_browser import browser_for
@@ -96,7 +96,7 @@ class TailorBody(BaseModel):
 
 def drafting_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications/{application_id}/drafting")
-    provider = OpenAI(root)
+    provider = Provider(root)
 
     def started(kind: str, source: str | None, model: str | None) -> Run:
         """A run on the explicit model, or the saved default. Never the first listed model."""

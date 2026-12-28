@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { api, type AiConnection, type PracticeMaterial, type PracticeResult, type PracticeTurn } from "../api";
+import { api, connectionNames, connectionServices, hasConnection, type AiConnected, type PracticeMaterial, type PracticeResult, type PracticeTurn } from "../api";
 import { Button, Field } from "../kit";
 import { useModelChoice, type EffectiveModel } from "../modelChoice";
 import { PracticeNotes } from "./PracticeNotes";
 
-const connections = { chatgpt: "ChatGPT", api_key: "OpenAI API key" };
 const maxAnswer = 1200;
 const maxQuestions = 5;
 
@@ -143,7 +142,7 @@ function GuidedSession({
           </Field>
           <div className="guided-privacy">
             <p>
-              Starting shares the {line === null ? "excerpts below" : "selected excerpt"} and what you type in guided practice with OpenAI through {connections[source]}.
+              Starting shares the {line === null ? "excerpts below" : "selected excerpt"} and what you type in guided practice with {connectionServices[source]} through your {connectionNames[source]}{source === "chatgpt" ? " plan" : ""}.
               The app does not save a transcript. Leave out private details.
             </p>
             <details>
@@ -180,13 +179,13 @@ function GuidedSession({
         </>}
         {(result || pending || error) && <Button variant="ghost" onClick={reset}>{pending ? "Cancel request" : "Stop practice"}</Button>}
       </div>
-      {pending && <p className="small muted">Cancelling clears this session. OpenAI may already have received the request.</p>}
+      {pending && <p className="small muted">Cancelling clears this session. {connectionServices[source]} may already have received the request.</p>}
     </form>
   );
 }
 
 export function GuidedPractice({ applicationId, submissionId }: PracticeSource) {
-  const [setup, setSetup] = useState<{ material: PracticeMaterial; settings: Record<AiConnection, boolean> }>();
+  const [setup, setSetup] = useState<{ material: PracticeMaterial; settings: AiConnected }>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const { view, loadError } = useModelChoice(); // the one saved model, as everywhere else
@@ -195,7 +194,7 @@ export function GuidedPractice({ applicationId, submissionId }: PracticeSource) 
     const controller = new AbortController();
     api.practiceSettings(controller.signal).then(async (settings) => {
       if (controller.signal.aborted) return;
-      if (!settings.chatgpt && !settings.api_key) {
+      if (!hasConnection(settings)) {
         setSetup({ material: { binding: "", lines: [] }, settings });
         return;
       }
@@ -214,8 +213,8 @@ export function GuidedPractice({ applicationId, submissionId }: PracticeSource) 
     </>
   );
   if (!setup) return <p role="status">Preparing guided practice…</p>;
-  if (!setup.settings.chatgpt && !setup.settings.api_key) return (
-    <p>Guided practice uses OpenAI to ask follow-up questions and give a debrief. <Link to="/assistant">Set up an AI connection in Assistant</Link>.</p>
+  if (!hasConnection(setup.settings)) return (
+    <p>Guided practice uses AI to ask follow-up questions and give a debrief. <Link to="/assistant">Set up an AI connection in Assistant</Link>.</p>
   );
   if (loadError) return <p className="error-note" role="alert">{loadError}</p>;
   if (!view) return <p role="status">Preparing guided practice…</p>;

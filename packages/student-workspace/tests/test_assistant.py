@@ -362,7 +362,7 @@ def test_it_wraps_up_instead_of_running_forever(root, wire, keyed, monkeypatch):
     read = [act("Look", "GET", "/api/applications")]
     wire.output.extend([read, read, message("That's as far as I got.")])
     assert say(api, "keep looking")["messages"][-1]["text"] == "That's as far as I got."
-    assert "tools" not in wire.calls[-1][1]
+    assert wire.calls[-1][1]["tool_choice"] == "none"
 
 
 def test_attachments_are_read_and_kept(root, wire, keyed):

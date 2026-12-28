@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { request } from "./api";
+import { AI_CONNECTIONS, connectionNames, request, type AiConnected, type AiConnection } from "./api";
 import { ErrorNote, Field } from "./kit";
 
 /** The one saved AI model choice, shared by Assistant, the status bar and every AI action. */
-export type Source = "chatgpt" | "api_key";
+export type Source = AiConnection;
 export interface EffectiveModel {
   source: Source;
   model: string;
@@ -124,14 +124,15 @@ export function effectiveLabel(view?: ModelChoiceView): string {
  * The chooser at the top of Assistant: the saved connection and model, a pending save and a
  * recoverable failure. Changing it affects runs started afterwards, never a running one.
  */
-export function ModelChooser({ connected }: { connected: Record<Source, boolean> }) {
+export function ModelChooser({ connected }: { connected: AiConnected }) {
   const { view, saving, error, failed } = useModelChoice();
-  const sources = (["chatgpt", "api_key"] as Source[]).filter((name) => connected[name]);
+  const sources = AI_CONNECTIONS.filter((name) => connected[name]);
   const [source, setSource] = useState<Source | null>(null);
-  const shown: Source | null = source ?? view?.effective?.source ?? view?.connection ?? sources[0] ?? null;
+  const shown: Source | null = (source && connected[source] ? source : null) ?? view?.effective?.source
+    ?? (view?.connection && connected[view.connection] ? view.connection : null) ?? sources[0] ?? null;
   const [models, setModels] = useState<string[]>([]);
   const [listError, setListError] = useState<string | null>(null);
-  const live = shown !== null && connected[shown];
+  const live = shown !== null && !!connected[shown];
 
   useEffect(() => {
     let active = true;
@@ -160,9 +161,13 @@ export function ModelChooser({ connected }: { connected: Record<Source, boolean>
     <section className="model-chooser" aria-label="AI model">
       {sources.length > 1 && (
         <Field label="Connection">
-          <select value={shown ?? ""} disabled={saving} onChange={(event) => setSource(event.target.value as Source)}>
-            <option value="chatgpt">ChatGPT</option>
-            <option value="api_key">OpenAI API key</option>
+          <select value={shown ?? ""} disabled={saving} onChange={(event) => {
+            // Its own saved model comes with it, or the recommended one.
+            const chosen = event.target.value as Source;
+            setSource(chosen);
+            void saveModelChoice(chosen, view?.models[chosen] ?? null);
+          }}>
+            {sources.map((name) => <option key={name} value={name}>{connectionNames[name]}</option>)}
           </select>
         </Field>
       )}

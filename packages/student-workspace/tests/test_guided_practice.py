@@ -12,7 +12,7 @@ from tests.test_submissions import WRITE, client, recall_url  # noqa: F401
 
 from student_workspace import applications as records
 from student_workspace import changes, guided_practice, submissions
-from student_workspace.agent.provider import OpenAI, ProviderError
+from student_workspace.agent.provider import Provider, ProviderError
 from student_workspace.studio.store import Studio
 from student_workspace.workspace import initialize_workspace
 
@@ -29,11 +29,11 @@ def model(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[A
     calls: list[dict[str, Any]] = []
     results: list[Any] = []
 
-    def credential(_provider: OpenAI, source: str, **_kwargs: Any) -> str:
+    def credential(_provider: Provider, source: str, **_kwargs: Any) -> str:
         assert source == "api_key"
         return "synthetic-test-credential"
 
-    def respond(_provider: OpenAI, key: str, encoded: bytes, _on_text: object = None) -> dict[str, Any]:
+    def respond(_provider: Provider, key: str, encoded: bytes, *_more: Any) -> dict[str, Any]:
         assert key == "synthetic-test-credential"
         calls.append(json.loads(encoded))
         result = results.pop(0)
@@ -43,9 +43,9 @@ def model(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[A
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(result)}]}]
         }
 
-    monkeypatch.setattr(OpenAI, "status", lambda _: {"chatgpt": False, "api_key": True})
-    monkeypatch.setattr(OpenAI, "credential", credential)
-    monkeypatch.setattr(OpenAI, "_respond", respond)
+    monkeypatch.setattr(Provider, "status", lambda _: {"chatgpt": False, "api_key": True})
+    monkeypatch.setattr(Provider, "credential", credential)
+    monkeypatch.setattr(Provider, "_respond", respond)
     return calls, results
 
 
@@ -379,7 +379,7 @@ def test_invalid_or_changed_archive_and_failures_do_not_persist_or_echo(
     invalid = session.post(guided, headers=WRITE, json=body | {"walkthrough": bad})
     assert invalid.status_code == 400 and "Synthetic practice secret" not in invalid.text
     with monkeypatch.context() as disconnected:
-        disconnected.setattr(OpenAI, "status", lambda _: {"api_key": False})
+        disconnected.setattr(Provider, "status", lambda _: {"api_key": False})
         assert session.post(guided, headers=WRITE, json=body).status_code == 400
     withheld = "Access token:\nsynthetic-entirely-withheld"
     for updates in (

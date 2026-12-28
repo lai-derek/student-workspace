@@ -31,7 +31,7 @@ from playwright.sync_api import (
 
 from . import applications, ashby, diagnostics, drafting, form_map, form_scan, greenhouse, scout, submissions
 from .agent.privacy import Redactor
-from .agent.provider import OpenAI
+from .agent.provider import Provider
 from .agent.runner import Source
 from .application_files import application_file, sent_names
 from .form_browser import (
@@ -1147,7 +1147,7 @@ class ApplicationForm:
         t0 = time.monotonic()
         diag: dict[str, Any] = {}
         ok = fill_widget(
-            OpenAI(self.root),
+            Provider(self.root),
             source,
             model,
             widget,

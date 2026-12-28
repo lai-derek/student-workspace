@@ -33,7 +33,7 @@ from . import (
     submissions,
 )
 from .agent.privacy import Redactor, clean
-from .agent.provider import OpenAI
+from .agent.provider import Provider
 from .agent.runner import schema, structured
 from .agent.runs import Run
 from .state import WorkspaceStateError, atomic_json, read_json, secure_workspace_path, utc_now, workspace_lock
@@ -1326,7 +1326,7 @@ def _labelable(field: dict[str, Any]) -> bool:
     )
 
 
-def _set_label(provider: OpenAI, run: Run, fields: list[dict[str, Any]]) -> None:
+def _set_label(provider: Provider, run: Run, fields: list[dict[str, Any]]) -> None:
     # The control's own descriptors only: option text can be the student's details.
     ambiguous = [_plain_field(field, run.privacy) for field in fields if _labelable(field)]
     if not ambiguous:
@@ -1353,7 +1353,7 @@ def _set_label(provider: OpenAI, run: Run, fields: list[dict[str, Any]]) -> None
 
 
 def draft(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     identifier: str,
     expected: str,

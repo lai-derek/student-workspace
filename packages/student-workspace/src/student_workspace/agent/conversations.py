@@ -30,7 +30,7 @@ from ..state import (
 )
 from . import assistant, runs
 from .app_actions import AppActions
-from .provider import OpenAI
+from .provider import Provider
 
 FOLDER = "student-workspace/conversations"
 LOCK = "assistant-conversations"
@@ -136,6 +136,7 @@ def view(root: Path, identifier: str) -> dict[str, Any]:
                 for step in item.get("steps", [])
                 if step["label"]
             ]
+            row["search_suggestions"] = item.get("search_suggestions", [])
             row["changes"] = [
                 {**change, "label": _shown(change["label"], saved, said, others)}
                 for change in _changes(root, item.get("run_id"))
@@ -228,7 +229,7 @@ def _title(text: str) -> str:
 
 def send(
     root: Path,
-    provider: OpenAI,
+    provider: Provider,
     actions: AppActions,
     *,
     source: str,
@@ -338,7 +339,7 @@ def _earlier(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 def _work(
     root: Path,
-    provider: OpenAI,
+    provider: Provider,
     actions: AppActions,
     run: runs.Run,
     identifier: str,
@@ -376,6 +377,7 @@ def _work(
                     "run_id": run.data["id"],
                     "steps": outcome.steps,
                     "others": sorted(run.privacy.others),
+                    "search_suggestions": run.scratch.get("search_suggestions", []),
                     **({"error": error} if error else {}),
                     **({"stopped": True} if stopped else {}),
                 }

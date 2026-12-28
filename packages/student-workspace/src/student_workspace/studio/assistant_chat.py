@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import applications, context, project_evidence
-from ..agent.provider import OpenAI
+from ..agent.provider import Provider
 from ..agent.runner import output_text, schema, structured
 from ..agent.runs import Run
 from ..drafting import digest
@@ -329,7 +329,12 @@ def _said(request: str, history: list[dict[str, Any]]) -> str:
     return f"{words}\n{years}"
 
 
-def _look_up(provider: OpenAI, run: Run, query: str, limit: int = 200) -> str:
+# Google asks an app that searches with Gemini to show the suggestions it returns with the answer, as
+# they are. They are a small piece of HTML, shown where nothing in it can run (`SearchSuggestions`).
+MAX_SUGGESTIONS = 30_000
+
+
+def _look_up(provider: Provider, run: Run, query: str, limit: int = 200) -> str:
     """What a web search by the student's own AI provider says. Only the query is sent."""
     query = run.privacy.text(" ".join(query.split())[:limit])
     if bullet_edits.PLACEHOLDER.search(query):
@@ -347,6 +352,10 @@ def _look_up(provider: OpenAI, run: Run, query: str, limit: int = 200) -> str:
             },
         )
         found = output_text(response["output"]).strip()
+        if found and (suggestions := str(response.get("search_suggestions") or "")[:MAX_SUGGESTIONS]):
+            shown = run.scratch.setdefault("search_suggestions", [])
+            if isinstance(shown, list) and suggestions not in shown:
+                shown.append(suggestions)
     except WorkspaceStateError, KeyError, TypeError:
         found = ""
     return found[:4000] or "The web search didn't work this time."
@@ -519,7 +528,7 @@ def _pages(studio: Studio, version_id: str) -> int:
 
 def turn(
     root: Path,
-    provider: OpenAI,
+    provider: Provider,
     *,
     source: str,
     model: str,
@@ -771,6 +780,7 @@ def turn(
             "notes": notes_out,
             "run_id": run.data["id"],
             "changes": planned,
+            "search_suggestions": run.scratch.get("search_suggestions", []),
         }
         with studio.transaction(write=False):
             document = _load(root, target_id)
@@ -850,6 +860,7 @@ def _view(studio: Studio, root: Path, version_id: str, document: dict[str, Any])
         turns.append(
             {key: turn_row[key] for key in ("id", "created_at", "request", "reply", "notes")}
             | {"changes": changes, "can_undo": any(row["status"] == "applied" for row in changes)}
+            | {"search_suggestions": turn_row.get("search_suggestions", [])}
         )
     return {
         "version_id": version_id,
