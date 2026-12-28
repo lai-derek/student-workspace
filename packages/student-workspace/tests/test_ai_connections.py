@@ -21,10 +21,11 @@ import pytest
 import ai_services
 import test_ai_foundation as foundation
 import test_assistant as assistant_tests
+from student_workspace import form_widget
 from student_workspace.agent import claude, failures, gemini, model_choice, pictures, provider, translation
 from student_workspace.agent.connections import KEY_FILES, SERVICES, SOURCES, ProviderError
 from student_workspace.agent.opportunity_evaluation import OpportunityEvaluator, budget_model
-from student_workspace.agent.privacy import clean_text
+from student_workspace.agent.privacy import Redactor, clean_text
 from student_workspace.recovery import backup_workspace
 from test_ai_foundation import APP, HEADERS, MODEL, call, client, connect, message, post
 
@@ -410,6 +411,30 @@ def test_an_assistant_web_search_shows_what_google_asks_apps_to_show(root, wire,
     shown = [ai_services.SUGGESTIONS] if source == "gemini" else []
     assert chat["messages"][-1]["search_suggestions"] == shown
     assert ai_services.SUGGESTIONS not in json.dumps(final)
+
+
+def test_the_form_helper_takes_the_step_the_model_names(root, wire, source):
+    connect(client(root))
+    acted = []
+
+    class List:
+        def describe(self, _redact):
+            return {"options": ["Springfield"]}
+
+        def act(self, name, data, _expected, *, image):
+            acted.append((name, data, image))
+            return True
+
+        def settle(self, _read_back):
+            return len(acted) == 2
+
+    steps = [("click_reference", {"ref": "field"}), ("click_reference", {"ref": "option-1"})]
+    wire.output.extend([call(name, data, namespace=None)] for name, data in steps)
+    filled = form_widget.fill_widget(
+        provider.Provider(root), source, MODEL["model"], List(), "City", "Springfield", bool, Redactor(root),
+        allow_images=False,
+    )  # fmt: skip
+    assert filled and acted == [(name, data, False) for name, data in steps]
 
 
 # ---------- the requests themselves ----------

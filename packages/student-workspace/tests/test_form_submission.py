@@ -243,7 +243,8 @@ def test_ambiguous_saved_choice_tells_the_student_to_edit_the_draft(root, browse
 
 
 def helper_call(name, args):
-    return [call(name, args)]
+    # The helper's tools are plain functions, so the model names one without a namespace.
+    return [call(name, args, namespace=None)]
 
 
 def assert_resume_recorded(root, record, data, *, studio):
