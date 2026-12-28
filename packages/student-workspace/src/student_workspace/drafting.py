@@ -67,14 +67,16 @@ _NAME = re.compile(
     r"\W*(?:(?:your|full|legal|first|middle|last|given|family|preferred|and|&)\s+)*(?:sur)?name\W*", re.I
 )
 _VOLUNTARY = re.compile(
-    r"\b(?:gender|sex|race|ethnicity|veteran|disabilit\w*|demographic|self.identif\w*)\b", re.I
+    r"\b(?:gender|sex|race|ethnicity|veteran|disabilit\w*|demographic|self.identif\w*|"
+    r"sexual orientation|transgender|lgbt\w*|pronouns)\b",
+    re.I,
 )
 CITIZEN, RESIDENT = personal_details.FIELDS["citizenship"].choices
 _ATTEST = re.compile(r"\b(?:i certify|attest\w*|acknowledge|i confirm|consent|true and complete)\b", re.I)
 # A box that agrees to rules or terms is checked by the student in the browser, never by the app.
 _AGREEMENT = re.compile(
     r"\b(?:i agree|agree to|agreement|code of conduct|terms (?:of|and) \w+|privacy policy|"
-    r"rules and regulations)\b",
+    r"rules and regulations|process(?:ing)? (?:of )?(?:my |your )?personal (?:information|data))\b",
     re.I,
 )
 # Choices only the student can make: the AI does not draft them and the app does not fill them.
@@ -516,6 +518,8 @@ def _origin(url: str) -> tuple[str, str, int] | None:
 
 def _purpose(row: dict[str, Any]) -> dict[str, Any]:
     label = row["label"] or row["hint"] or row["name"] or f"Field {row['id'].split('-')[-1]}"
+    if row["kind"] == "file" and not row["label"] and re.fullmatch(r"(?:\w{1,3}-?)?resume", label, re.I):
+        label = "Résumé"  # An upload the form gives only its own name, such as "btn-resume".
     description = row.get("description", "")
     text = " ".join(" ".join([label, description, row["name"], row["hint"]]).split())
     words = _WORD.sub(" ", text).replace("_", " ").replace("-", " ")
@@ -525,9 +529,12 @@ def _purpose(row: dict[str, Any]) -> dict[str, Any]:
         private = None
     asks_name = bool(_NAME.fullmatch(label))
     never_held = row["kind"] == "password" or (not asks_name and bool(_NEVER_HELD.search(words)))
-    voluntary = bool(_VOLUNTARY.search(words)) and not never_held
     box = row["kind"] == "checkbox" or row["role"] in {"checkbox", "switch"}
     agreement = box and bool(_AGREEMENT.search(words))
+    if box and never_held and (agreement or _ATTEST.search(words)):
+        # Consenting to a background check is a tick on the site, not a detail anyone types here.
+        never_held, agreement = False, True
+    voluntary = bool(_VOLUNTARY.search(words)) and not never_held
     attestation = bool(_ATTEST.search(words)) or agreement or private in {"work_authorization", "sponsorship"}
     return {
         **row,
@@ -570,7 +577,8 @@ def _warnings(fields: list[dict[str, Any]], url: str, *, fee: bool = False) -> l
     warnings = []
     if any(_origin(row["action"]) != _origin(url) for row in fields):
         warnings.append("At least one form action goes to a different destination.")
-    if any(row["hidden"] or row["offscreen"] for row in fields):
+    # Nearly every form carries values of its own that nobody sees.
+    if any(row["hidden"] and row["kind"] != "hidden" or row["offscreen"] for row in fields):
         warnings.append("The page has hidden or off-screen fields.")
     if any(row["never_held"] for row in fields):
         warnings.append("Fill the sensitive fields yourself in your browser.")
@@ -1474,6 +1482,8 @@ def draft(
         enabled = personal_details.load(root)
         authorized = enabled.authorized()
         for field in package["fields"]:
+            if _available(field) and field.get("group") and not student_entry(field):
+                continue  # The student picks from the list on the application page.
             if _available(field) and (student_entry(field) or _manual_choice(field)):
                 answers[field["id"]] = STUDENT
                 manual_count += 1

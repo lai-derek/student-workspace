@@ -50,7 +50,7 @@ _DETAILS: dict[Reason, tuple[str, tuple[str, ...]]] = {
         ("reconnect", "open_workspace"),
     ),
     "bad_source": (
-        "The source couldn't be read. Check the link or add the information yourself.",
+        "The page couldn't be read. Check the link, or fill it in yourself.",
         ("edit_source", "fill_myself", "retry"),
     ),
     "empty_result": ("The check succeeded but returned no results.", ("edit_source", "retry")),

@@ -63,10 +63,10 @@ from .agent.runs import Run
 from .state import WorkspaceStateError
 
 CALL_LIMIT = 40
-PASTE = "Paste the posting on the application page, or save the form's own link."
+PASTE = "Paste the posting in the Posting tab, or change the link to the form's own."
 GONE = (
     "This link no longer shows the job, so it was probably taken down. If it's still open, change the "
-    "link. If not, set this application to Closed."
+    "link. If not, set this application to Withdrawn."
 )
 MAX_HOPS = 5
 HOLD_SECONDS = 1800
@@ -1145,6 +1145,8 @@ class Scout:
         self.dismiss_banners()
         self.walls()
         self.scroll_through()
+        if form_scan.moved_on(self.handle.url, self.page.url):
+            raise form_scan.JobGone(f"{form_scan.REMOVED} {PASTE}")
         look = self.look()
         if not look.form:
             self.read_listing()
@@ -1162,7 +1164,7 @@ class Scout:
             raise WorkspaceStateError(f"The saved link didn't open in Chrome or Edge. {PASTE}") from None
         if response is not None and response.status in form_scan.GONE:
             raise form_scan.JobGone(f"{form_scan.REMOVED} {PASTE}")
-        if response is not None and response.status in form_scan.REFUSED:
+        if response is not None and form_scan.turned_away(response.status, response.headers):
             raise WorkspaceStateError(form_scan.TURNED_AWAY)
         if response is None or response.status >= 400:
             raise WorkspaceStateError(f"The saved link did not load a readable page. {PASTE}")
@@ -1524,13 +1526,13 @@ class Scout:
             for slot in slots:
                 element = form_scan.element_at(frame, slot, hosted=False)
                 if not element.is_disabled():
-                    element.check(timeout=2000)
+                    form_scan.tick(element, True, 2000)
                     self.remember_choice(row, [element.get_attribute("value") or "on"])
                     return True
             return False
         element = form_scan.element_at(frame, slots[0], hosted=False)
         if kind == "checkbox" or row["role"] in {"checkbox", "switch"}:
-            element.check(timeout=2000)
+            form_scan.tick(element, True, 2000)
             self.remember_choice(row, [row.get("option") or "on", "true"])
             return True
         if kind == "select-one":
@@ -1603,13 +1605,15 @@ class Scout:
         complete = self.fill_required(rows)
         self.hold_back(self.read(live=True))
         before_blocked = len(self.gate.blocked)
-        previous = self.step_key()
+        previous, asked = self.step_key(), self.asked()
         for attempt in range(2):
             pressed = control if attempt == 0 else self.fresh_control(control)
             if pressed is None or not self.press_next(pressed):
                 break
             blocked = self.gate.blocked[before_blocked:]
-            if self.step_key() != previous:
+            # Some forms answer Next by leaving only the questions still to answer on the same step.
+            still = self.asked() <= asked and self.fresh_control(control) is not None
+            if self.step_key() != previous and not still:
                 if any(item.carried for item in blocked):
                     self.map["saves_each_step"] = True
                 self.settle()
@@ -1688,6 +1692,11 @@ class Scout:
                 self.page.wait_for_timeout(350)
                 return True
         return not self.page.is_closed()
+
+    def asked(self) -> set[tuple[str, str, str]]:
+        """The questions the page shows now."""
+        rows = [row for row in _scoped(self.read()) if _usable(row)]
+        return {(_bare(self.page.url), row["identity"], row["label"]) for row in rows}
 
     def step_key(self) -> str:
         rows = self.read()

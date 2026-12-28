@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { WhyThisResult, workLine } from "./ResultDetail";
-import type { Answers } from "./client";
+import { WhatItAsks, workLine } from "./ResultDetail";
+import type { Answers, Fit, FitItem } from "./client";
 
 afterEach(() => cleanup());
 
@@ -20,13 +20,27 @@ const answers: Answers = {
   unknown: ["Pay", "Deadline"],
 };
 
-it("answers what matches and what could rule the student out", () => {
-  render(<WhyThisResult answers={answers} />);
-  expect(screen.getByText(/coursework in circuits\./)).toBeTruthy();
-  expect(screen.getByText("Confirmed: Must be pursuing a PhD.")).toBeTruthy();
-  expect(screen.getByText(/Not shown in your records: US work authorization\./)).toBeTruthy();
-  // How it was found and what the posting leaves out aren't the student's concern here.
-  expect(screen.queryByText(/synthetic-board/)).toBeNull();
+const ask = (requirement: string, mandatory = true): FitItem => ({
+  requirement, kind: mandatory ? "requirement" : "preferred", mandatory, posting_evidence: requirement, status: "supported",
+  profile_evidence: { kind: "project", id: "p1", title: "Synthetic oscillator board", terms: ["position", "control"] },
+});
+const fit = (items: FitItem[], given = answers): Fit => ({
+  items, supported: [], missing: [], hard_conflicts: [], unknown: [], gap: null, summary: "", answers: given,
+});
+
+it("lists what the posting asks for without claiming the student has it", () => {
+  render(<WhatItAsks fit={fit([ask("May require access to export-controlled information."), ask("Verilog", false)])} />);
+  expect(screen.getByText("May require access to export-controlled information")).toBeTruthy();
+  expect(screen.getByText("(preferred)")).toBeTruthy();
+  expect(screen.getByText("Must be pursuing a PhD")).toBeTruthy(); // a real conflict
+  // Shared words ("position", "control") are no proof, so no project is named.
+  expect(screen.queryByText(/oscillator|matches/i)).toBeNull();
+});
+
+it("leaves the end of a long list to the posting", () => {
+  render(<WhatItAsks fit={fit(Array.from({ length: 9 }, (_, i) => ask(`Skill ${i}`)))} />);
+  expect(screen.getAllByRole("listitem").filter((row) => row.textContent?.startsWith("Skill"))).toHaveLength(8);
+  expect(screen.getByText("The rest is in the posting.")).toBeTruthy();
 });
 
 it("shows the work as one line without the part that was cut off", () => {
@@ -35,12 +49,7 @@ it("shows the work as one line without the part that was cut off", () => {
 });
 
 it("calls a saved link a reference, never a verified opening", () => {
-  render(
-    <WhyThisResult
-      answers={{ ...answers, verified: { ...answers.verified, reference_only: true, failed_since: null, statement: "A link you saved. Saving it doesn't confirm that the opening exists." } }}
-    />,
-  );
-  expect(screen.getByText("Saved reference")).toBeTruthy();
-  expect(screen.queryByText("Last verified")).toBeNull();
-  expect(screen.queryByText("Source")).toBeNull();
+  const statement = "A link you saved. Saving it doesn't confirm that the opening exists.";
+  render(<WhatItAsks fit={fit([], { ...answers, verified: { ...answers.verified, reference_only: true, statement } })} />);
+  expect(screen.getByText(statement)).toBeTruthy();
 });

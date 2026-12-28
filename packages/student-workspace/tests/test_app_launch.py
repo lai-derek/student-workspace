@@ -150,6 +150,7 @@ def test_the_app_server_reports_its_port_privately_and_stops_when_stdin_closes(t
             "busy": False,
             "ai_run": False,
             "form_filling": False,
+            "unsaved": "",
         }
         assert process.stdin is not None
         process.stdin.close()
@@ -262,6 +263,15 @@ def test_busy_while_an_ai_run_is_in_progress(tmp_path):
     finally:
         runs.ACTIVE.discard("airun_0000000000000000")
     assert client.get("/api/app/busy").json()["busy"] is False
+    # Unsaved text is told apart from work that would stop.
+    headers = {"Origin": "http://127.0.0.1:8766", "X-Student-Workspace": "1"}
+    client.post("/api/app/unsaved", json={"where": "your cover letter"}, headers=headers).raise_for_status()
+    assert client.get("/api/app/busy").json() == {
+        "busy": False,
+        "ai_run": False,
+        "form_filling": False,
+        "unsaved": "your cover letter",
+    }
 
 
 def test_launch_never_creates_agent_files_and_keeps_existing_ones_current(tmp_path, monkeypatch):

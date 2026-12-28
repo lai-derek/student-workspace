@@ -49,6 +49,11 @@ function cleanPayContext(before: string, span: string, after: string): boolean {
 /** Pay in one short form: "$50 per hour - $70 per hour" is "$50–$70/hr". */
 export function shortPay(pay: string): string {
   return pay
+    // "30 - 35 USD per hour" and "USD 30" are dollars like "$30".
+    .replace(/(?<![\d$.,])(\d[\d,.]*[kK]?)(\s*(?:-|–|—|\bto\b)\s*)(\d[\d,.]*[kK]?)\s*USD\b/g, "$$$1$2$$$3")
+    .replace(/(?<![\d$.,])(\d[\d,.]*[kK]?)\s*USD\b/g, "$$$1")
+    .replace(/\bUSD\s*\$?(?=\d)/g, "$")
+    .replace(/(\$\d[\d,.]*[kK]?)\s*USD\b/g, "$1")
     .replace(/(\$\d[\d,]*)\.00\b/g, "$1")
     .replace(/(\d[kK]?)\s*(?:\/\s*|per\s+|an?\s+)(hour|hr|week|wk|month|mo|year|yr|annum)\b/gi, (_all, amount: string, unit: string) =>
       amount + { h: "/hr", w: "/week", m: "/month", y: "/year", a: "/year" }[unit[0].toLowerCase()])

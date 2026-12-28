@@ -10,7 +10,7 @@ import socket
 from collections import Counter
 from contextlib import suppress
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from playwright.sync_api import (
     Browser,
@@ -38,14 +38,40 @@ TURNED_AWAY = (
 GONE = {404, 410}
 
 
+def turned_away(status: int, headers: dict[str, str]) -> bool:
+    """Whether the site refused the app's browser, or put a check for robots before its page."""
+    return status in REFUSED or "x-amzn-waf-action" in headers
+
+
 class JobGone(WorkspaceStateError):
     """The link no longer leads to the job, so there is nothing to prepare an application for."""
+
+
+_NUMBER = re.compile(r"\d{4}|^(?=.*\d)[0-9a-z]{8,}$", re.I)
+
+
+def moved_on(asked: str, shown: str) -> bool:
+    """Whether a posting's link now leads up to a list of jobs, as sites send a finished one's."""
+    try:
+        old, new = urlsplit(asked), urlsplit(shown)
+    except ValueError:
+        return False
+    if "not_found" in parse_qs(new.query):
+        return True
+    numbers = [part for part in old.path.split("/") if _NUMBER.search(part)]
+    above = new.path.rstrip("/")
+    return (
+        bool(numbers)
+        and old.hostname == new.hostname
+        and not any(number.casefold() in shown.casefold() for number in numbers)
+        and old.path.casefold().startswith(f"{above}/".casefold())
+    )
 
 
 REMOVED = "The site says this page no longer exists, so the posting was probably taken down."
 # Captcha plumbing a page adds to its form: not a question, and never the student's to answer.
 _CAPTCHA = re.compile(
-    r"g-recaptcha-response(?:-\d+)?|recaptcha-token|h-captcha-response|cf-turnstile-response"
+    r"g-recaptcha-response(?:-\d+)?|recaptcha-(?:token|anchor)|h-captcha-response|cf-turnstile-response"
 )
 FILE_INFO = """async el => Promise.all(Array.from(
   (el.type === 'file' ? el : el.querySelector('input[type=file]'))?.files || [], async file => {
@@ -69,6 +95,11 @@ hosted => {
     .filter(el => !(hosted && el.type === 'file' && el.closest(upload)))
     // Select2 draws its own box beside the real list, which is the one that is read and filled.
     .filter(el => !(el.closest('.select2-container')?.previousElementSibling instanceof HTMLSelectElement))
+    // A drawn tick beside the real box in one label, which is the one that is read and filled.
+    .filter(el => !(el.matches('[role=checkbox]:not(input),[role=radio]:not(input)')
+      && el.closest('label')?.querySelector('input[type=checkbox],input[type=radio]')))
+    // A box that only shows a link to copy.
+    .filter(el => !(el.readOnly && /^https?:/.test(el.value)))
     // React Select renders an unnamed, empty native validation shim until an option is selected.
     .filter(el => !(hosted && el.form?.id === 'application-form' &&
       el instanceof HTMLInputElement && !el.id && !el.name && !el.value &&
@@ -78,6 +109,22 @@ hosted => {
     .slice(0, 251);
 }
 """
+
+# The "Attach résumé" link or button that brings out an upload the page keeps out of sight, with the
+# block that holds both.
+OPENER = r"""
+(el => {
+  let node = el.parentElement;
+  for (let up = 0; node && up < 6 && !node.matches('form,body,fieldset'); node = node.parentElement, up++) {
+    const link = Array.from(node.querySelectorAll('a,button')).find(part => !part.contains(el)
+      && /^(?:attach|upload|add|choose)\b.{0,30}$/i.test(part.textContent.trim()));
+    if (link) return {link, node};
+  }
+  return null;
+})
+"""
+
+OPEN_UPLOAD = f"el => {{ if (!el.checkVisibility()) ({OPENER.strip()})(el)?.link.click(); }}"
 
 NEXT_LABEL = r"/^(?:next|continue)(?:\s+(?:page|step))?\s*[›»→>]?$/i"
 BACK_LABEL = r"/^[‹«←<]?\s*(?:back|previous)(?:\s+(?:page|step))?$/i"
@@ -122,7 +169,8 @@ STEPS = r"""
 })()
 """.replace("NEXT_LABEL", NEXT_LABEL)
 
-READ_FIELDS = r"""
+READ_FIELDS = (
+    r"""
 (hosted) => {
   const trim = (s, n = 1000) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   const stepOf = (STEPS);
@@ -154,7 +202,7 @@ READ_FIELDS = r"""
   };
   // A label's own words: a control nested in it, such as a dropdown, adds its choices to the
   // label's text, and those can be the student's own details.
-  const ownText = node => {
+  const ownText = (node, gap = '') => {
     const choices = 'select,option,optgroup,datalist,textarea,[role=combobox],[role=listbox],[role=option]';
     if (!node || node.matches(choices)) return '';
     const copy = node.cloneNode(true);
@@ -163,49 +211,68 @@ READ_FIELDS = r"""
     copy.querySelectorAll('span').forEach(part => {
       if (!part.children.length && /^\s*(?=[a-f]*\d)[0-9a-f]{8}\s*$/.test(part.textContent)) part.remove();
     });
+    if (gap) copy.querySelectorAll('div,p,li,br').forEach(part => part.before(gap));
     return copy.textContent;
   };
   // The words before a control in the label or block that holds it, not the ones after or around it,
   // such as an upload's status or a list's "No results".
   const wordsBefore = (el, holder) => {
+    // Words that name one choice, such as a hidden "Can you relocate? yes", aren't its question.
+    const own = el.type === 'radio' ? (el.getAttribute('aria-labelledby') || '').split(/\s+/) : [];
     const path = [];
     for (let node = el; node && node !== holder; node = node.parentElement) path.unshift(node);
     for (const part of path) {
       const said = [];
       for (const node of part.parentNode.childNodes) {
         if (node === part) break;
+        if (node.id && own.includes(node.id)) continue;
         if (node.nodeType === 3) said.push(node.textContent);
-        else if (node.nodeType === 1 && !node.matches('script,style')) said.push(ownText(node));
+        else if (node.nodeType === 1 && !node.matches('script,style')) said.push(ownText(node, ' '));
       }
       const text = trim(said.join(' '));
       if (text) return text;
     }
     return '';
   };
+  // What an upload's button says, which doesn't tell a résumé's from a cover letter's.
+  const uploadWords = new RegExp('^\\W*(?:(?:(?:attach|upload|choose|select|browse|add|drop|drag)'
+    + '(?: an?| your| or)?(?: files?)?(?: here)?|no files? (?:selected|chosen)|file(?:[- ]input)?)'
+    + '\\W*)+$', 'i');
+  // A list of months, days or years: one part of a date.
+  const datePart = el => el instanceof HTMLSelectElement
+    && el.options[0]?.textContent.trim().match(/^(?:select )?(month|day|year)\W*$/i)?.[1].toLowerCase() || '';
   const labelWords = (el, label) => !['checkbox', 'radio'].includes(el.type) && label.contains(el)
     && wordsBefore(el, label) || ownText(label);
   // The question of a control no label names: the words before it in the nearest block that holds no
   // other question's control.
   const wordsNearby = (el, block) => {
-    const same = other => other === el || !!el.name && other.name === el.name;
-    const first = el.type === 'radio' && Array.from((el.form || document)
-      .querySelectorAll('input[type=radio]')).find(same) || block;
+    const box = el.type === 'checkbox' && block === el;
+    // The boxes of one question can be numbered: "answer-12-1", "answer-12-2".
+    const numbered = name => name.replace(/[-_]\d+$/, '');
+    const same = other => other === el || !!el.name && other.name === el.name
+      || box && !!el.name && other.type === 'checkbox' && numbered(other.name) === numbered(el.name)
+      || !!datePart(el) && !!datePart(other);
+    const options = Array.from((el.form || document).querySelectorAll(`input[type=${el.type}]`));
+    const first = ['radio', 'checkbox'].includes(el.type) && block === el
+      && options.find(other => other === el || !!el.name && other.name === el.name) || block;
     let node = first.parentElement;
     for (let up = 0; node && up < 6 && !node.matches('form,body,fieldset'); node = node.parentElement, up++) {
-      const held = node.querySelectorAll('input:not([type=hidden]),select,textarea');
-      if (!Array.from(held).every(same)) return '';
-      const text = wordsBefore(first, node);
-      if (text) return text;
+      const held = Array.from(node.querySelectorAll('input:not([type=hidden]),select,textarea'));
+      if (!held.every(same)) return '';
+      const text = wordsBefore(block === el ? held.find(same) || first : first, node);
+      if (text && !(el.type === 'file' && uploadWords.test(text))) return text;
     }
     return '';
   };
+  const openerOf = OPENER;
   // What the page shows for a control it hides: an upload's button, a styled list or choice.
   const shownFor = el => {
     const seen = {opacityProperty: true, visibilityProperty: true};
     if (el.matches('select.select2-hidden-accessible')) return el.nextElementSibling || el;
     if (['file', 'checkbox', 'radio'].includes(el.type) && !el.checkVisibility(seen))
       return [...Array.from(el.labels || []), el.parentElement, el.parentElement?.parentElement]
-        .find(node => node && !node.matches('form,body') && node.checkVisibility(seen)) || el;
+        .find(node => node && !node.matches('form,body') && node.checkVisibility(seen))
+        || el.type === 'file' && [openerOf(el)?.link].find(link => link?.checkVisibility(seen)) || el;
     return el;
   };
   const referenceText = (id, control) => {
@@ -222,9 +289,17 @@ READ_FIELDS = r"""
   // The question of a field whose own label does not point at it (a label for an id the control
   // lacks, or a fieldset with no legend): the first label of its fieldset or field container that
   // does not name some control itself.
+  // A block of the form holding several questions: its legend is a section's title, such as
+  // "3. Questions", not the words of any one of them.
+  const isSection = fieldset => {
+    if (!fieldset) return false;
+    const asked = Array.from(fieldset.querySelectorAll('input[type=radio],select,textarea'));
+    return new Set(asked.map(part => part.type === 'radio' ? part.name : part)).size > 1;
+  };
   const labelable = 'input, select, textarea, button, meter, output, progress';
   const questionLabel = el => {
-    for (const scope of [el.closest('fieldset'), el.closest('[data-field-path]')]) {
+    const fieldset = el.closest('fieldset');
+    for (const scope of [fieldset, el.closest('[data-field-path]')].filter(part => !isSection(part))) {
       const found = scope && Array.from(scope.querySelectorAll('label')).find(part =>
         !part.querySelector(labelable) &&
         !(part.htmlFor && el.getRootNode().getElementById(part.htmlFor)?.matches(labelable)));
@@ -240,8 +315,14 @@ READ_FIELDS = r"""
       const uploadName = upload ? el.getAttribute('aria-labelledby').slice('upload-label-'.length) : '';
       const references = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
       const asked = questionLabel(el);
+      // A choice shown as "Yes" can point at hidden words that repeat its whole question.
+      const unseen = el.type === 'radio' && references.length > 0 && references.every(id => {
+        const node = root.getElementById(id);
+        return node && getComputedStyle(node).display === 'none';
+      });
       const named = (
         el.getAttribute('aria-label')
+        || unseen && Array.from(el.labels || [], part => labelWords(el, part)).join(' ').trim()
         || references.map(id => referenceText(id, el)).filter(Boolean).join(' ')
         || Array.from(el.labels || [], part => labelWords(el, part)).join(' ') || ''
       ).trim();
@@ -250,10 +331,15 @@ READ_FIELDS = r"""
       const choices = el.type === 'checkbox' && face !== el
         ? Array.from(el.closest('[role=group]')?.querySelectorAll('button[aria-pressed]') || []) : [];
       const drawnChoice = choices.length > 1;
-      const beside = named && el.type !== 'radio' || asked || el.type === 'hidden'
-        || el.type === 'checkbox' && !drawnChoice
-        ? '' : wordsNearby(el, drawnChoice ? el.closest('[role=group]') : el);
-      const label = named || (el.type === 'radio' ? '' : trim(ownText(asked)) || beside);
+      const vague = el.type === 'file' && uploadWords.test(named);
+      const option = el.type === 'radio' || el.type === 'checkbox' && !drawnChoice;
+      const opener = el.type === 'file' && (vague || !named) ? openerOf(el) : null;
+      const beside = named && !option && !vague || asked || el.type === 'hidden'
+        ? '' : opener && wordsBefore(opener.link, opener.node)
+          || wordsNearby(el, drawnChoice ? el.closest('[role=group]') : el);
+      const part = !named && beside && datePart(el);
+      const label = vague && beside || named
+        || (option ? '' : trim(ownText(asked)) || beside + (part ? ` (${part})` : ''));
       // The label as scanners before 0.8.0 read it, with any nested control's text: a package
       // saved then is matched to this form through it.
       const legacyLabel = (
@@ -285,9 +371,12 @@ READ_FIELDS = r"""
         || !!face.closest('[hidden],[aria-hidden=true],[inert]');
       // Where the control sits on the page, so scrolling to a later question changes nothing.
       const [across, down] = scrolled(face);
+      // A trap for robots sits far below everything; a long form's own controls sit in their blocks.
+      const holder = (face.offsetParent || document.body).getBoundingClientRect();
       const offscreen = !later && (rect.right + across <= 0 || rect.bottom + down <= 0 ||
         rect.left + across >= innerWidth ||
-        (['absolute', 'fixed'].includes(style.position) && rect.top + down > innerHeight * 4));
+        (['absolute', 'fixed'].includes(style.position) && rect.top + down > innerHeight * 4
+          && rect.top > holder.bottom + innerHeight));
       const limit = (label + ' ' + description + ' ' + counters).match(words);
       const file = upload || el.type === 'file';
       const bytes = file ? (label + ' ' + description).match(size) : null;
@@ -312,6 +401,7 @@ READ_FIELDS = r"""
           !el.closest('form')?.querySelector('input[type=file], textarea') ? 'chrome'
         : el.type === 'search' || el.getAttribute('role') === 'searchbox' || el.closest('[role=search]')
           ? 'search' : 'page';
+      const inSection = option && isSection(el.closest('fieldset'));
       const radioLabel = radioGroup?.getAttribute('aria-label') ||
         (radioGroup?.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
           .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
@@ -360,8 +450,8 @@ READ_FIELDS = r"""
         ...(el.type === 'radio' || el.type === 'checkbox' && !drawnChoice
           // A radio button the page gave no value is known by its words.
           ? {option: trim(el.type === 'radio' && !el.hasAttribute('value') && label || el.value, 1000)} : {}),
-        group_label: trim(radioLabel || ownText(legend) || ownText(groupAsked)
-          || el.type === 'radio' && beside),
+        group_label: trim(radioLabel || inSection && beside || ownText(legend) || ownText(groupAsked)
+          || option && beside),
         legacy_group_label: trim(legend?.textContent),
         scope,
         action: form?.action || location.href,
@@ -384,11 +474,22 @@ READ_FIELDS = r"""
       };
     });
 }
-""".replace("CONTROLS", CONTROLS).replace("STEPS", STEPS)
+""".replace("CONTROLS", CONTROLS)
+    .replace("STEPS", STEPS)
+    .replace("OPENER", OPENER.strip())
+)
 
 
 def _signature(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def tick(control: ElementHandle, on: bool, timeout: float) -> None:
+    """Set a radio button or box. One the site hides, drawing its own in its place, is pressed itself."""
+    if control.is_visible():
+        control.set_checked(on, timeout=timeout)
+    elif control.is_checked() != on:
+        control.evaluate("el => el.click()")
 
 
 def element_at(frame: Frame, slot: int, *, hosted: bool) -> ElementHandle:
@@ -530,6 +631,7 @@ def _extract(
             legacy_label = row.pop("legacy_label")
             legacy_group = row.pop("legacy_group_label")
             if row["kind"] == "checkbox":
+                row["group_label"] = re.sub(r"\s*[*\u2731\uff0a]+$", "", row["group_label"])
                 if row["group_label"] or checkboxes[row["form"], name] > 1:
                     # Individual controls still need their option labels for browser review; `choice`
                     # keeps the option's own words for its group (see `checkbox_groups`).
@@ -646,7 +748,8 @@ def checkbox_groups(fields: list[dict[str, Any]]) -> None:
         options = [str(member.get("choice") or member["label"]) for member in members]
         group = {
             "key": _signature(["checkbox-group", *parts]),
-            "question": parts[3],
+            # A list nothing introduces is named by the form's own word for it, such as "pronouns".
+            "question": parts[3] or (parts[4].capitalize() if re.fullmatch("[a-z]{4,}", parts[4]) else ""),
             "options": options,
             "multiple": True,
             "signature": _signature(options),
@@ -685,13 +788,15 @@ def scan(url: str) -> tuple[list[dict[str, Any]], bool]:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=15_000)
                 if response is not None and response.status in GONE:
                     raise JobGone(REMOVED)
-                if response is not None and response.status in REFUSED:
+                if response is not None and turned_away(response.status, response.headers):
                     raise WorkspaceStateError(TURNED_AWAY)
                 if response is None or response.status >= 400:
                     raise WorkspaceStateError("The saved link did not load a readable application page.")
                 # A slow asset need not prevent reading the fields already present.
                 with suppress(TimeoutError):
                     page.wait_for_load_state("load", timeout=3000)
+                if moved_on(url, page.url):
+                    raise JobGone(REMOVED)
                 return _extract(page, url)
             finally:
                 browser.close()

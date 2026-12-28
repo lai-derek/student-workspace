@@ -432,3 +432,16 @@ def test_a_blank_resume_starts_with_the_latest_contact_line(api) -> None:
     client.post("/resumes", {"resume_name": "Empty", "name": "Alex Rivera"})
     blank = client.post("/resumes", {"resume_name": "Second", "name": "Alex Rivera"})
     assert blank["header"]["contact"] == contact
+
+
+def test_a_resume_is_deleted_whole(api) -> None:
+    client, root = api
+    version = imported(client)
+    other = client.post("/resumes", {"resume_name": "Kept", "name": "x"})
+    client.post(f"/versions/{version['id']}/new-version")  # type: ignore[index]
+    client.post(f"/resumes/{version['resume_id']}/delete")  # type: ignore[index]
+    assert [r["name"] for r in client.get("/resumes")] == ["Kept"]
+    with Studio(root) as studio:  # what its lines came from stays for the next résumé
+        assert studio.library()
+    refused = client.post(f"/versions/{other['id']}/delete", status=400)
+    assert "Delete the résumé instead" in refused["detail"]  # type: ignore[index]

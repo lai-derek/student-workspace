@@ -50,7 +50,7 @@ it("shows every proposal and the complete URL before the student confirms a fetc
       </Routes>
     </MemoryRouter>,
   );
-  expect(await screen.findByText("Proposals (11)")).toBeTruthy();
+  expect(await screen.findByText("Suggestions (11)")).toBeTruthy();
   for (const proposal of run.proposals) {
     expect(screen.getByRole("heading", { name: proposal.label })).toBeTruthy();
   }
@@ -153,9 +153,9 @@ it("does not hijack navigation when moving to another screen while Assistant is 
   const readyLink = within(statusRegion).getByRole("link", { name: /Ready: Read a posting/i });
   expect(readyLink.getAttribute("href")).toBe("/assistant/runs/airun_bg_1");
 
-  // Following the Ready link opens Run review and clears the notification.
+  // Following the Ready link opens the run and clears the notification.
   fireEvent.click(readyLink);
-  expect(await screen.findByRole("heading", { name: "Run review" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "What the AI did" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: /Ready: Read a posting/i })).toBeNull();
 });
 

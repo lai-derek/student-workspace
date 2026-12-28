@@ -1,8 +1,9 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../App";
 import { refreshModelChoice, resetModelChoiceForTests } from "../modelChoice";
+import { notify } from "../notifications";
 import { resetPreferencesForTests } from "./prefs";
 
 vi.mock("../pages/Studio", () => ({ default: () => null }));
@@ -90,4 +91,14 @@ it("follows a connection change and reads the status again when the window regai
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   await vi.waitFor(() => expect(footer.textContent).toMatch(/AI not connected/));
   expect(asked).toBe(before + 1);
+});
+
+it("removes a notification once its action is used", async () => {
+  choice = () => Response.json(connected);
+  launch();
+  const run = vi.fn();
+  act(() => notify("Archived Lab.", { action: { label: "Undo", run } }));
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(run).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });

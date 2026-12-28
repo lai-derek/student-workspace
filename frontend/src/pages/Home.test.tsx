@@ -242,3 +242,14 @@ it("leaves an application that only waits for an answer out of Continue working"
   expect(await screen.findByRole("link", { name: "Open role" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "Sent role" })).toBeNull();
 });
+
+it("asks for a résumé when the only application is waiting on you", async () => {
+  vi.mocked(api.applications).mockResolvedValue({
+    applications: [{ ...application("app_sent", "Sent role", ""), status: "submitted" as const, effective_deadline: null }],
+    problems: [], duplicates: [], folders: [], statuses: [],
+  });
+  vi.mocked(api.recentResumes).mockResolvedValue([]);
+  render(<MemoryRouter><Home /></MemoryRouter>);
+  expect(await screen.findByRole("link", { name: "Add your résumé" })).toBeTruthy();
+  expect(screen.queryByText(/Nothing started yet/)).toBeNull();
+});

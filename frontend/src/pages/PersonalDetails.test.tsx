@@ -3,6 +3,8 @@ import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import PersonalDetails, { resetUnsavedForTests } from "./PersonalDetails";
 
+vi.mock("../unsaved", () => ({ setUnsaved: vi.fn() })); // tested on its own
+
 afterEach(() => { cleanup(); resetUnsavedForTests(); vi.unstubAllGlobals(); });
 
 const field = (id: string, label: string, extra = {}) => ({

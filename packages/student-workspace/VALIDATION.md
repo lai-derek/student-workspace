@@ -11,8 +11,8 @@ Native Windows 11, Python 3.14.
 | Command | Result |
 | --- | --- |
 | `ruff format --check .`, `ruff check .`, `mypy` | Pass |
-| `python -m pytest` | 1152 passed |
-| `npx tsc --noEmit`, `npx vitest run` (frontend) | 319 passed |
+| `python -m pytest` | 1168 passed |
+| `npx tsc --noEmit`, `npx vitest run` (frontend) | 332 passed |
 
 - Résumé wording follows standard résumé form (accomplished X, measured by Y, by doing Z). The essay and
   answer guidance no longer reaches the résumé writer, its readers, the bullet editor or the résumé chat.

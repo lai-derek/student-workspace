@@ -334,7 +334,7 @@ export function SubmissionsCard({ application, run, asked = 0 }: { application: 
             </label>
           )}
           {application.files.length > 0 && (
-            <fieldset className="small">
+            <fieldset className="small plain-fieldset">
               <legend>Files you sent</legend>
               {application.files.map((file) => (
                 <label key={file.path} style={{ display: "block" }}>

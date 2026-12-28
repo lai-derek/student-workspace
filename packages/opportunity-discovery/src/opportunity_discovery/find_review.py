@@ -64,17 +64,11 @@ SHOWN = 10
 NOT_INTERNSHIPS = frozenset({"new-grad", "experienced"})
 NOTHING_LINE = "The AI didn't recommend any of these results. These agree with every part of your request:"
 NO_AI_LINE = "Connect AI for recommendations, including options outside your description."
-UNAVAILABLE_LINE = (
-    "AI isn't available right now, so AI features won't work: there's no AI review and no "
-    "“Also worth a look”. These matches agree with every part of your description."
-)
+UNAVAILABLE_LINE = "The AI couldn't be reached, so it hasn't reviewed these results. Try again later."
 STATUS_LINES = {
     "disconnected": NO_AI_LINE,
-    "off": "AI review is off in Settings, so these are the results that agree with every "
-    "part of your description.",
-    "limit": "AI isn't available right now because today's AI limit is used up, so AI features won't work: "
-    "there's no AI review and no “Also worth a look”. These matches agree with every part of your "
-    "description. The limit is in Settings.",
+    "off": "AI review is off in Settings, so the AI hasn't reviewed these results.",
+    "limit": "Today's AI limit is used up, so the AI hasn't reviewed these results. Change it in Settings.",
     "failed": UNAVAILABLE_LINE,
 }
 
@@ -128,7 +122,7 @@ def evidence(
             "location": fact["location"],
             "metro": fact["metro"],
             "pay": fact["pay"],
-            "opening": fact["opening"],
+            "opening": "live today" if fact.get("live") else fact["opening"],
             "term": fact["term"],
             "age_days": fact.get("age_days"),
             "found_by": "your description"
@@ -410,10 +404,38 @@ def count_line(candidates: list[dict[str, Any]], matches: list[dict[str, Any]]) 
     found = f"{len(candidates)} result{'s' if len(candidates) != 1 else ''} found"
     if roles != len(candidates):
         found += f", {roles} of them roles"
-    line = f"{found}; {len(matches)} agree{'s' if len(matches) == 1 else ''} with every part of your request"
+    agree = "1 agrees" if len(matches) == 1 else f"{len(matches) or 'none'} agree"
+    line = f"{found}; {agree} with every part of your request"
     if recent:
         line += f", {recent} posted in the last two weeks"
     return line + "."
+
+
+CLOSEST_LINE = "Nothing found agrees with every part of your request. These come closest:"
+# A role that differs in one of these isn't close, whatever else agrees.
+NOT_CLOSE = {"another role type", "needs more experience"}
+
+
+def closest(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Up to three roles about the right work that differ in one stated way, when nothing agrees."""
+    near = [
+        result
+        for result in candidates
+        if result.get("kind") == "role"
+        and result.get("matched", {}).get("keyword", True)
+        and len(result.get("disagrees") or []) == 1
+        and not NOT_CLOSE.intersection(result["disagrees"])
+    ]
+    near.sort(key=lambda result: result["disagrees"][0].endswith("not stated"))
+    rows = [
+        {
+            "result_id": result["id"],
+            "why": f"Differs: {result['disagrees'][0]}.",
+            "uses": result["facts"]["experience"],
+        }
+        for result in near[:3]
+    ]
+    return {"line": CLOSEST_LINE, "matches": rows} if rows else None
 
 
 def without_ai(candidates: list[dict[str, Any]], filters: Filters, status: str) -> dict[str, Any]:
@@ -428,6 +450,7 @@ def without_ai(candidates: list[dict[str, Any]], filters: Filters, status: str) 
         and (result.get("kind") == "role" or "role" not in filters.kinds)
     ]
     return {
+        "fallback": None if matches else closest(candidates),
         "mode": "no-ai",
         "status": status,
         "line": STATUS_LINES.get(status, NO_AI_LINE),

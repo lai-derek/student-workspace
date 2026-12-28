@@ -990,7 +990,7 @@ def resume_link(monkeypatch):
     class LinkEndpoint(BaseHTTPRequestHandler):
         def do_HEAD(self):  # noqa: N802
             requests.append(self.path)
-            self.send_response(404 if self.path.endswith("/notes") else 200)
+            self.send_response({"notes": 404, "members": 999}.get(self.path.rsplit("/", 1)[-1], 200))
             self.end_headers()
 
         def log_message(self, *args):
@@ -1004,6 +1004,14 @@ def resume_link(monkeypatch):
         finally:
             endpoint.shutdown()
             thread.join()
+
+
+def test_a_site_that_refuses_automated_visits_is_not_a_dead_link(resume_link):
+    from student_workspace.studio import tailoring
+
+    url, _requests = resume_link
+    assert tailoring._get_link(url + "/members", "127.0.0.1")  # LinkedIn answers 999
+    assert not tailoring._get_link(url + "/notes", "127.0.0.1")
 
 
 def test_a_reworded_title_keeps_the_original_and_the_rest_of_the_entry(root):
@@ -1108,7 +1116,7 @@ def test_tailoring_uses_independent_readers_and_waits_for_review(root, wire, res
     assert set(checked_links) == {"/portfolio", "/portfolio/notes"}
     assert proposal["stop"] == "A finding repeated on the same passage"
     assert any("citations" in warning for warning in proposal["checks"]["warnings"])
-    assert any("could not be reached" in warning for warning in proposal["checks"]["warnings"])
+    assert any("link on the résumé doesn't open" in warning for warning in proposal["checks"]["warnings"])
     chosen = proposal["plan"]["sections"][0]["entries"][0]["bullets"]
     assert chosen[0]["evidence"] == [evidence] and len(chosen) == 2 and chosen[1]["evidence"] == []
     preview = api.get(endpoint + "/preview")

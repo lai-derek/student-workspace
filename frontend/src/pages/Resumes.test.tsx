@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
@@ -186,4 +186,41 @@ it("starts a new résumé with the name saved in Profile", async () => {
   render(<MemoryRouter><Resumes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "New résumé" }));
   expect(await screen.findByDisplayValue("Ada Example")).toBeTruthy();
+});
+
+it("keeps the typed name when a rename is refused", async () => {
+  vi.spyOn(api, "resumes").mockResolvedValue([{
+    id: "example", name: "Lab", archived: false, created_at: "", updated_at: "",
+    versions: [{ id: "latest", name: "Version 2", template: "jake", updated_at: "", pinned: false, used_by: [] }],
+  }]);
+  const refuse = vi.spyOn(api, "renameResume").mockRejectedValue(new Error("that name is taken"));
+  render(<MemoryRouter><Resumes /></MemoryRouter>);
+  await screen.findByRole("link", { name: "Lab" });
+  fireEvent.click(screen.getByText("Rename"));
+  const box = screen.getByRole("textbox", { name: "Résumé name" }) as HTMLInputElement;
+  fireEvent.change(box, { target: { value: "Other" } });
+  fireEvent.submit(box.form!);
+  expect(await screen.findByText("That name is taken")).toBeTruthy(); // shown as a sentence
+  expect((screen.getByRole("textbox", { name: "Résumé name" }) as HTMLInputElement).value).toBe("Other");
+  refuse.mockResolvedValue(undefined as never);
+  fireEvent.submit(box.form!);
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Résumé name" })).toBeNull());
+});
+
+it("deletes a résumé only after saying which applications use it", async () => {
+  vi.spyOn(api, "resumes").mockResolvedValue([{
+    id: "example", name: "Lab", archived: false, created_at: "", updated_at: "",
+    versions: [{ id: "latest", name: "Version 2", template: "jake", updated_at: "", pinned: false,
+      used_by: [{ application_id: "app_1", title: "Analog Intern", status: "in-progress", path: "applications/a", open: true }] }],
+  }]);
+  const remove = vi.spyOn(api, "deleteResume").mockResolvedValue({ status: "ok" });
+  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<MemoryRouter><Resumes /></MemoryRouter>);
+  await screen.findByRole("link", { name: "Lab" });
+  fireEvent.click(screen.getByText("Delete"));
+  expect(ask.mock.calls[0][0]).toContain("Lab is used by Analog Intern");
+  expect(remove).not.toHaveBeenCalled();
+  ask.mockReturnValue(true);
+  fireEvent.click(screen.getByText("Delete"));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith("example", true));
 });

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, type RecallMaterial } from "../api";
-import { Button, Field } from "../kit";
+import { Button, Field, versionLabel } from "../kit";
+import { day } from "../opportunities/parts";
 import { GuidedPractice } from "./GuidedPractice";
 import { PracticeNotes } from "./PracticeNotes";
 
@@ -194,9 +195,9 @@ export function ResumePractice({ applicationId, submissionId, label, date, notes
         <h2 id={heading}>{notesOnly ? "Review practice notes" : "Practice this résumé"}</h2>
         <Button variant="ghost" size="small" onClick={closePractice}>Close practice</Button>
       </header>
-      <p className="practice-source muted small"><strong>{label}</strong> · Submitted {date} · {submissionId}</p>
+      <p className="practice-source muted small"><strong>{versionLabel(label)}</strong> · Sent {day(date)}</p>
       {!notesOnly && <div className="toolbar practice-modes" role="group" aria-label="Practice mode">
-        <Button variant={mode === "recall" ? "primary" : "secondary"} aria-pressed={mode === "recall"} onClick={() => setMode("recall")}>Offline recall</Button>
+        <Button variant={mode === "recall" ? "primary" : "secondary"} aria-pressed={mode === "recall"} onClick={() => setMode("recall")}>From memory</Button>
         <Button variant={mode === "guided" ? "primary" : "secondary"} aria-pressed={mode === "guided"} disabled={!material} onClick={() => setMode("guided")}>Guided practice</Button>
         <Button variant={mode === "notes" ? "primary" : "secondary"} aria-pressed={mode === "notes"} onClick={() => setMode("notes")}>Private notes</Button>
       </div>}

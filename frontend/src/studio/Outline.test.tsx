@@ -64,6 +64,7 @@ afterEach(cleanup);
 function setup() {
   const run = vi.fn(async (action: () => Promise<Version>) => {
     await action();
+    return true;
   });
   const onSelect = vi.fn();
   render(
@@ -97,5 +98,26 @@ describe("Outline", () => {
     fireEvent.change(box, { target: { value: "Rewritten bullet" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(api.editBullet).toHaveBeenCalledWith("ver_1", "bul_1", "Rewritten bullet");
+  });
+
+  it("keeps a line being typed when the page is left or saving fails, until it is cancelled", async () => {
+    setup();
+    fireEvent.doubleClick(document.querySelector('[data-bullet="bul_2"] .bullet-text')!);
+    fireEvent.change(screen.getByLabelText("Bullet text"), { target: { value: "Half a thou" } });
+    cleanup();
+
+    const failed = vi.fn(async (action: () => Promise<Version>) => action().then(() => true, () => false));
+    vi.mocked(api.editBullet).mockRejectedValueOnce(new Error("offline"));
+    render(<Outline version={version} selected={null} onSelect={vi.fn()} run={failed} editingEntry={null} setEditingEntry={vi.fn()} />);
+    const box = screen.getByLabelText("Bullet text") as HTMLTextAreaElement;
+    expect(box.value).toBe("Half a thou");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await Promise.all(failed.mock.results.map((call) => call.value));
+    expect((screen.getByLabelText("Bullet text") as HTMLTextAreaElement).value).toBe("Half a thou");
+
+    fireEvent.keyDown(box, { key: "Escape" });
+    cleanup();
+    setup();
+    expect(screen.queryByLabelText("Bullet text")).toBeNull();
   });
 });

@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import DraftDocument from "./DraftDocument";
+import DraftDocument, { resetUnsavedForTests } from "./DraftDocument";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+vi.mock("../unsaved", () => ({ setUnsaved: vi.fn() })); // tested on its own
+
+afterEach(() => { cleanup(); resetUnsavedForTests(); vi.unstubAllGlobals(); });
 
 it("attaches a drafted cover letter to the form in one step", async () => {
   const draft = { title: "Cover letter", text: "Dear team,", source: null as string | null, origin: "ai" };
@@ -48,4 +50,11 @@ it("shows a letter the preparation drafts while the page is open, and keeps type
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
   await new Promise((done) => setTimeout(done, 20));
   expect(text.value).toBe("My own words");
+
+  // Leaving the page before saving keeps it too.
+  shown.unmount();
+  render(page("stale"));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+  await new Promise((done) => setTimeout(done, 20));
+  expect((screen.getByLabelText("Text") as HTMLTextAreaElement).value).toBe("My own words");
 });

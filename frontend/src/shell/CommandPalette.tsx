@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, request } from "../api";
-import { words } from "../kit";
+import { versionLabel, words } from "../kit";
 import { setPreferences, usePreferences } from "./prefs";
 
 /**
@@ -34,10 +34,11 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState(lastQuery);
   const [records, setRecords] = useState<Item[]>([]);
   const [files, setFiles] = useState<Item[]>([]);
+  const [searching, setSearching] = useState(false);
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
-  const opened = useRef<{ apps: { id: string; title: string; company: string; status: string; path: string }[]; resumes: { id: string; name: string }[] } | null>(null);
+  const opened = useRef<{ apps: { id: string; title: string; company: string; status: string; path: string }[]; resumes: { name: string; versions: { id: string; label: string }[] }[] } | null>(null);
 
   const go = (to: string) => () => { onClose(); navigate(to); };
 
@@ -52,9 +53,9 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
           ? apps.value.applications.map((app) => ({ id: app.application_id, title: app.title, company: app.opportunity?.organization ?? "", status: app.status, path: app.path }))
           : [],
         resumes: resumes.status === "fulfilled" && Array.isArray(resumes.value)
-          ? resumes.value.flatMap((resume) => (resume.versions ?? []).map((version) => ({
-            id: version.id, name: `${resume.name} · ${version.name}`,
-          })))
+          ? resumes.value.map((resume) => ({
+            name: resume.name, versions: (resume.versions ?? []).map((version) => ({ id: version.id, label: versionLabel(version.name) })),
+          }))
           : [],
       };
       filterLocal(lastQuery); // the query typed while the lists loaded
@@ -72,10 +73,14 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
         id: "app:" + app.id, group: "Records", label: app.title, detail: ["Application", app.company, words(app.status)].filter(Boolean).join(" · "),
         run: go("/applications/" + encodeURIComponent(app.id)),
       })),
-      ...lists.resumes.filter((resume) => matches(resume.name)).slice(0, 4).map((resume): Item => ({
-        id: "resume:" + resume.id, group: "Records", label: resume.name, detail: "Résumé version",
-        run: go("/resumes/" + encodeURIComponent(resume.id)),
-      })),
+      // One line per résumé: its newest version that matches.
+      ...lists.resumes.flatMap((resume): Item[] => {
+        const version = resume.versions.find((item) => matches(`Résumé ${resume.name} ${item.label}`));
+        return version ? [{
+          id: "resume:" + version.id, group: "Records", label: resume.name, detail: `Résumé · ${version.label}`,
+          run: go("/resumes/" + encodeURIComponent(version.id)),
+        }] : [];
+      }).slice(0, 4),
     ]);
   }
 
@@ -85,12 +90,14 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
     filterLocal(query);
     setIndex(0);
     const current = ++seq.current;
-    if (query.trim().length < 2) { setFiles([]); return; }
+    if (query.trim().length < 2) { setFiles([]); setSearching(false); return; }
+    setSearching(true);
     const timer = window.setTimeout(() => {
       request<{ records: { id: string; title: string; kind: string; path: string }[]; files: { path: string }[] }>(
         "GET", "/api/search?" + new URLSearchParams({ q: query, limit: "6" }),
       ).then((found) => {
         if (current !== seq.current) return;
+        setSearching(false);
         setFiles((found.files ?? []).flatMap((file): Item[] => {
           const name = file.path.split("/").pop() ?? file.path;
           // An application's own record, matched on its posting, opens that application.
@@ -99,10 +106,10 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
             return app ? [{ id: "app:" + app.id, group: "Files", label: app.title, detail: "Mentioned in this application",
               run: go("/applications/" + encodeURIComponent(app.id)) }] : [];
           }
-          return [{ id: "file:" + file.path, group: "Files", label: name.replace(/^[0-9a-f]{12,}-/, ""), detail: file.path,
+          return [{ id: "file:" + file.path, group: "Files", label: name.replace(/^[0-9a-f]{12,}-/, ""), detail: file.path.split("/").slice(0, -1).join("/"),
             run: go("/assistant?" + new URLSearchParams({ ask: `What does ${file.path} say?` })) }];
         }));
-      }, () => { if (current === seq.current) setFiles([]); });
+      }, () => { if (current === seq.current) { setFiles([]); setSearching(false); } });
     }, 250);
     return () => window.clearTimeout(timer);
   }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -166,6 +173,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
             );
           })}
         </ul>
+        {searching && <p className="palette-note small muted" role="status">Searching your files…</p>}
       </div>
     </div>
   );

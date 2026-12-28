@@ -133,3 +133,28 @@ it("shows checks and comments, and accepts a suggestion as a new revision", asyn
   expect(choose.mock.calls[0][1]).toMatchObject({ key: "comment:0:abc", choice: "accept" });
   expect(await screen.findByText(/The original is unchanged/)).toBeTruthy();
 });
+
+it("gets AI comments on the page itself", async () => {
+  const load = vi.spyOn(api, "documentReview").mockResolvedValueOnce({ ...doc, comments: [] }).mockResolvedValue(doc);
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/ai/settings") return Response.json({ chatgpt: true, api_key: false });
+    if (path === "/api/ai/runs" && init?.method === "POST") return Response.json({ id: "airun_1", status: "completed", proposals: [{}] });
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/applications/app_1/review?document=applications/lab/essay.md"]}>
+      <Routes>
+        <Route path="/applications/:applicationId/review" element={<DocumentReview />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Ask AI for comments" }));
+  expect(await screen.findByText("What did it do?")).toBeTruthy();
+  const sent = fetch.mock.calls.find(([path]) => path === "/api/ai/runs")!;
+  expect(JSON.parse(String(sent[1]!.body))).toMatchObject({
+    kind: "comments", focus: { application: "app_1", document: "applications/lab/essay.md" }, prompt: expect.stringContaining("Unclear claims"),
+  });
+  expect(load).toHaveBeenCalledTimes(2);
+  vi.unstubAllGlobals();
+});

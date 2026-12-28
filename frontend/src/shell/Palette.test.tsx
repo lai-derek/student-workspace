@@ -90,3 +90,22 @@ it("finds an accented page typed without accents, and always offers the roles an
   fireEvent.click(screen.getByText("Search all roles for “example chips”"));
   await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/opportunities"));
 });
+
+it("names a résumé version by its date and says when files are still being searched", async () => {
+  let answer: (value: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.startsWith("/api/studio/resumes")) return Response.json([{ id: "r1", name: "Main", versions: [
+      { id: "v2", name: "resume-2026-12-20" }, { id: "v1", name: "resume-2026-12-06" },
+    ] }]);
+    if (url.startsWith("/api/search")) return new Promise<Response>((resolve) => { answer = resolve; });
+    return Response.json({});
+  }));
+  render(<MemoryRouter><CommandPalette onClose={() => undefined} /></MemoryRouter>);
+  fireEvent.change(screen.getByRole("combobox", { name: "Search" }), { target: { value: "main" } });
+  expect(await screen.findByText("Résumé · Dec 20, 2026")).toBeTruthy();
+  expect(screen.getAllByText("Main")).toHaveLength(1); // one line, not one per version
+  expect(screen.getByText("Searching your files…")).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  answer(Response.json({ records: [], files: [] }));
+  await waitFor(() => expect(screen.queryByText("Searching your files…")).toBeNull());
+});

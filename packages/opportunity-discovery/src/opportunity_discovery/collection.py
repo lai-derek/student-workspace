@@ -71,6 +71,9 @@ UNREAD = {
 }
 
 
+NO_ANSWER = "None of the job sites answered. Check your internet connection, then try again."
+
+
 def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
     sources = summary.detail.get("sources", {})
     failures = summary.detail.get("failures", {})
@@ -86,8 +89,8 @@ def _progress(summary: RunSummary, status: str) -> dict[str, Any]:
         "failed": summary.sources_failed,
         "failures": messages,
         # A few unreadable sites among many are listed beside the count, not raised as a problem.
-        "failure": failure("bad_source")
-        if status != "running" and summary.sources_failed and not summary.sources_succeeded
+        "failure": {**failure("bad_source"), "message": NO_ANSWER, "actions": ["retry"]}
+        if status not in {"running", "paused"} and summary.sources_failed and not summary.sources_succeeded
         else None,
     }
 

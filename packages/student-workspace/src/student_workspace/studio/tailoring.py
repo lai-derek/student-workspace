@@ -488,6 +488,7 @@ def _link_target(url: str) -> tuple[str, str]:
 
 
 def _get_link(url: str, address: str) -> bool:
+    """Whether the page is there. A site that turns automated visits away, as LinkedIn does, still has it."""
     parts = urlsplit(url)
     connection_type = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     connection = connection_type(parts.hostname or "", port=parts.port, timeout=5)
@@ -506,9 +507,9 @@ def _get_link(url: str, address: str) -> bool:
         for method in ("HEAD", "GET"):
             connection.request(method, path)
             with connection.getresponse() as response:
-                if 200 <= response.status < 300:
+                if response.status not in {404, 405, 410}:
                     return True
-                if response.status not in {403, 405}:
+                if response.status != 405:
                     break
             connection.close()
     except OSError, http.client.HTTPException, ValueError:
@@ -638,7 +639,7 @@ def _layout_checks(
                     "The résumé has an unsafe link destination. Remove or correct it at the source."
                 )
             if state == "unavailable":
-                warnings.append("A résumé link could not be reached. Check the destination locally.")
+                warnings.append(f"The {urlsplit(url).hostname} link on the résumé doesn't open.")
     return {
         "pages": rendered.pages,
         "fill": rendered.fill,

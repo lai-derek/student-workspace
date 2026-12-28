@@ -896,7 +896,7 @@ function DetailsTab({
               onChange={(e) => {
                 const value = e.target.value;
                 setTitle(value);
-                updateAppDraft(id, { manageTitle: value });
+                updateAppDraft(id, { manageTitle: value === application.title ? undefined : value });
               }}
             />
           </Field>
@@ -907,7 +907,7 @@ function DetailsTab({
               onChange={(e) => {
                 const value = e.target.value;
                 setLink(value);
-                updateAppDraft(id, { manageLink: value });
+                updateAppDraft(id, { manageLink: value === (application.link ?? "") ? undefined : value });
               }}
             />
           </Field>

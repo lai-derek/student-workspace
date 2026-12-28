@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { ApiError, api, type ResumeImport, type ResumeSummary } from "../api";
 import { saveFile } from "../download";
+import { useNotifications } from "../notifications";
 import { ImportNotice } from "./ImportResume";
 import Resumes from "./Resumes";
 
@@ -110,12 +111,30 @@ it("shows progress, then the server's reason, and lets the student try again", a
   fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
 
   expect((await screen.findByRole("status")).textContent).toContain("Importing");
-  expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   fail(new ApiError(400, "This PDF is password-protected. Save a copy without a password and try again."));
 
   expect((await screen.findByRole("alert")).textContent).toContain("password-protected");
   expect((screen.getByRole("button", { name: "Import résumé" }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("finishes an import whose dialog was closed and offers to open it", async () => {
+  let finish: (value: ResumeImport) => void = () => undefined;
+  vi.spyOn(api, "importResume").mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  show();
+  await openDialog();
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Continue in the background" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  finish(result);
+
+  const { result: shown } = renderHook(() => useNotifications());
+  await waitFor(() => expect(shown.current.toasts.at(-1)?.text).toBe("Your résumé is imported."));
+  expect(screen.queryByText(/Opened with/)).toBeNull();
+  act(() => shown.current.toasts.at(-1)!.action!.run());
+  expect((await screen.findByText(/Opened with/)).textContent).toContain("ver_new");
 });
 
 it("tells a scanned file or picture to paste, using the server's words", async () => {

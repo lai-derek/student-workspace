@@ -191,7 +191,7 @@ it("keeps a correction open with its draft when saving fails, and closes it once
   expect(await screen.findByText(/at most 400 characters/)).toBeTruthy();
   expect((screen.getByLabelText("Corrected claim") as HTMLInputElement).value).toBe("2.4 ms per voice block");
   fireEvent.click(screen.getByText("Save"));
-  expect(await screen.findByText(/Failed to fetch/)).toBeTruthy();
+  expect(await screen.findByText(/isn't responding/)).toBeTruthy();
   expect((screen.getByLabelText("Corrected claim") as HTMLInputElement).value).toBe("2.4 ms per voice block");
   fireEvent.click(screen.getByText("Save"));
   await waitFor(() => expect(screen.queryByLabelText("Corrected claim")).toBeNull());

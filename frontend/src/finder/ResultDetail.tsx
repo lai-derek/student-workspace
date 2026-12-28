@@ -4,16 +4,9 @@ import { Button, ErrorNote } from "../kit";
 import { shortPay } from "../opportunities/cardFormat";
 import { notify } from "../notifications";
 import { day } from "../opportunities/parts";
-import { finder, openingLabels, type Answers, type FitItem, type Result, type SavedItem } from "./client";
+import { finder, openingLabels, type Fit, type FitItem, type Result, type SavedItem } from "./client";
 import { useStartFromResults } from "./startApplication";
 import { useFinder } from "./store";
-
-const FIT_LABELS: Record<FitItem["status"], string> = {
-  supported: "Supported",
-  "missing-evidence": "No evidence yet",
-  mismatch: "Conflict",
-  unknown: "Unknown",
-};
 
 function External({ href, children }: { href: string | null | undefined; children: string }) {
   if (!href) return null;
@@ -100,7 +93,6 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
   }
 
   if (saved) return <SavedView item={saved} busy={busy} onUndo={() => void undo()} />;
-  const fit = result.fit;
   return (
     <div className="finder-detail">
       <p className="small">
@@ -124,7 +116,7 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
         {/* Only what the posting says; a list of "unknown" says nothing. */}
         {([
           ["Location", result.evidence.location.value],
-          ["Work", workLine(result.evidence.work.value)],
+          ["Work", /^\W*(requirements|qualifications)\b/i.test(result.evidence.work.value) ? null : workLine(result.evidence.work.value)],
           ["Company size", result.evidence.size.value],
           ["Term", company ? null : termLabel(result.term)],
           ["Pay", company ? null : result.pay?.text && shortPay(result.pay.text)],
@@ -144,28 +136,7 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
           </>
         )}
       </dl>
-      {fit?.answers && <WhyThisResult answers={fit.answers} />}
-      {fit && (
-        <details className="finder-requirements">
-          <summary>{company ? "How it relates to your interests" : "Compare each requirement with your records"}</summary>
-          <ul className="finder-fit plain">
-            {fit.items.map((item, index) => (
-              <li key={`${item.requirement}-${index}`} className={`fit-${item.status}`}>
-                <strong>{FIT_LABELS[item.status]}</strong>
-                {item.kind !== "relevance" && item.kind !== "interest" && ` · ${item.mandatory ? "Required" : "Preferred"}`}: {item.requirement}
-                {item.profile_evidence && item.status === "supported" && (
-                  <span className="muted"> · from {item.profile_evidence.title}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          <p className="small muted">
-            {company
-              ? "This shows how the company relates to your interests, not whether you'd qualify for a job there."
-              : "No evidence yet means your profile and projects don't show it, not that you can't do it."}
-          </p>
-        </details>
-      )}
+      {result.fit && <WhatItAsks fit={result.fit} />}
       {actions && (
         <div className="row">
           {!company && (
@@ -191,38 +162,36 @@ export default function ResultDetail({ result, actions = true }: { result: Resul
   );
 }
 
-/** The first few, and how many more there are; the full list is one click away. */
-function brief(items: string[], size = 3) {
-  const more = items.length - size;
-  return items.slice(0, size).map((item) => item.replace(/[.;\s]+$/, "")).join("; ") + (more > 0 ? `; and ${more} more.` : ".");
-}
-
-/** How the posting compares with what the student has shown. */
-export function WhyThisResult({ answers }: { answers: Answers }) {
-  const { confirmed, uncertain } = answers.disqualifiers;
+/** What the posting asks for, in its words, and what conflicts with the search. The AI's reason is on the card. */
+export function WhatItAsks({ fit }: { fit: Fit }) {
+  const asks = fit.items.filter((item, index, all) => (item.kind === "requirement" || item.kind === "preferred")
+    && item.status !== "unknown" && all.findIndex((other) => other.requirement === item.requirement) === index);
+  const conflicts = fit.answers?.disqualifiers.confirmed ?? [];
+  const reference = fit.answers?.verified.reference_only ? fit.answers.verified.statement : null;
+  const line = (item: FitItem) => (
+    <li key={item.requirement}>
+      {item.requirement.replace(/[.;]\s*$/, "")}
+      {!item.mandatory && !/\b(prefer|bonus|a plus|nice to have)/i.test(item.requirement) && <span className="muted"> (preferred)</span>}
+    </li>
+  );
   return (
-    <dl className="finder-why small" aria-label="About this result">
-      <dt>What matches your records</dt>
-      <dd>
-        {answers.matches.length === 0
-          ? "None of its stated requirements is shown in your profile or approved projects yet."
-          : brief(answers.matches.map((row) => row.requirement))}
-      </dd>
-      <dt>What could rule you out</dt>
-      <dd>
-        {confirmed.length === 0 && uncertain.length === 0 && "Nothing found."}
-        {confirmed.length > 0 && <span className="block">Confirmed: {confirmed.map((row) => row.requirement).join("; ")}.</span>}
-        {uncertain.length > 0 && (
-          <span className="block">Not shown in your records: {brief(uncertain.map((row) => row.requirement))}</span>
-        )}
-      </dd>
-      {answers.verified.reference_only && (
+    <div className="finder-asks small">
+      {conflicts.length > 0 && (
         <>
-          <dt>Saved reference</dt>
-          <dd>{answers.verified.statement}</dd>
+          <strong>Conflicts with your search</strong>
+          <ul>{conflicts.map((row) => <li key={row.requirement}>{row.requirement.replace(/[.;]\s*$/, "")}</li>)}</ul>
         </>
       )}
-    </dl>
+      {asks.length > 0 && (
+        <>
+          <strong>What it asks for</strong>
+          {/* A page's perks and legal text follow its requirements, so the rest is left to the posting. */}
+          <ul>{asks.slice(0, 8).map(line)}</ul>
+          {asks.length > 8 && <p className="muted">The rest is in the posting.</p>}
+        </>
+      )}
+      {reference && <p>{reference}</p>}
+    </div>
   );
 }
 

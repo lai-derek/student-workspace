@@ -182,7 +182,7 @@ it("saves a role and a company with no project prompt, and shows where each went
   fireEvent.click(screen.getByRole("button", { name: "Find" }));
   const open = await screen.findByRole("button", { name: /Analog Hardware Intern/ });
   fireEvent.click(open);
-  expect(screen.getAllByText("No evidence yet", { exact: false }).length).toBeGreaterThan(0);
+  expect(screen.getByText("Preferred: power supply design")).toBeTruthy(); // what the posting asks for
   expect(screen.queryByLabelText("Experiment")).toBeNull(); // no project prompt in results
   fireEvent.click(screen.getByRole("button", { name: "Save opportunity" }));
   expect(await screen.findByRole("link", { name: "Open in Opportunities" })).toBeTruthy();

@@ -3,6 +3,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { api, type FullApplication, type PracticeNote } from "../api";
 import { resetDraftStore } from "../draftStore";
+import { resetModelChoiceForTests } from "../modelChoice";
 import ApplicationPage from "./ApplicationPage";
 
 beforeAll(() => {
@@ -16,7 +17,9 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   resetDraftStore();
+  resetModelChoiceForTests();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const application: FullApplication = {
@@ -130,7 +133,7 @@ it("practices the chosen recorded résumé offline, reveals omissions and order,
   await openTab("Files");
   fireEvent.click(await screen.findByRole("button", { name: /Practice this résumé.*Recorded A/ }));
   const dialog = within(screen.getByRole("dialog", { name: "Practice this résumé" }));
-  expect(dialog.getByText(/Submitted 2026-12-02.*sub_0123456789ab/)).toBeTruthy();
+  expect(dialog.getByText(/Sent Dec 2, 2026/)).toBeTruthy();
   const input = await dialog.findByRole("textbox");
   expect(practice).toHaveBeenCalledExactlyOnceWith(application.application_id, a.submission_id, expect.any(AbortSignal));
   expect(dialog.queryByText("Sensor Rig")).toBeNull();
@@ -206,10 +209,13 @@ async function openPractice() {
 
 function connectedPractice() {
   const settings = vi.spyOn(api, "practiceSettings").mockResolvedValue({ chatgpt: false, api_key: true });
-  const models = vi.spyOn(api, "practiceModels").mockResolvedValue({ models: ["fake-model"] });
+  // The one saved model is used; practice has no chooser of its own.
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/ai/model-choice"
+    ? Response.json({ effective: { source: "api_key", model: "fake-model", origin: "saved" } })
+    : Response.json({ detail: "Not used here." }, { status: 404 })));
   const material = vi.spyOn(api, "practiceMaterial").mockResolvedValue(practiceSource.material);
   const step = vi.spyOn(api, "practiceStep").mockResolvedValue(practiceSource.question);
-  return { settings, models, material, step };
+  return { settings, material, step };
 }
 
 it("saves only an explicitly chosen offline note and can resolve, edit and delete it later", async () => {
@@ -271,7 +277,7 @@ it("saves only an explicitly chosen offline note and can resolve, edit and delet
 });
 
 it("keeps recall offline and runs a selected line through questions, pause, help and debrief", async () => {
-  const { settings, models, material, step } = connectedPractice();
+  const { settings, material, step } = connectedPractice();
   const target = "a".repeat(64);
   const list = vi.spyOn(api, "practiceNotes").mockResolvedValue({
     targets: [{ id: target, label: "Example club · Checkout" }], notes: [],
@@ -288,13 +294,12 @@ it("keeps recall offline and runs a selected line through questions, pause, help
   const dialog = await openPractice();
   fireEvent.click(await dialog.findByRole("button", { name: "Reveal outline" }));
   expect(settings).not.toHaveBeenCalled();
-  expect(models).not.toHaveBeenCalled();
   expect(material).not.toHaveBeenCalled();
   expect(step).not.toHaveBeenCalled();
 
   fireEvent.click(dialog.getByRole("button", { name: "Guided practice" }));
   expect(await dialog.findByText(/Starting shares.*OpenAI/)).toBeTruthy();
-  await dialog.findByRole("option", { name: "fake-model" });
+  await dialog.findByRole("textbox", { name: /Your walkthrough/ });
   expect(step).not.toHaveBeenCalled();
   fireEvent.change(dialog.getByRole("combobox", { name: "Practice focus" }), { target: { value: "2" } });
   fireEvent.change(dialog.getByRole("textbox", { name: /Your walkthrough/ }), { target: { value: "I created a checkout policy." } });
@@ -323,7 +328,7 @@ it("keeps recall offline and runs a selected line through questions, pause, help
   ] });
   expect(list).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
-  fireEvent.click(dialog.getByRole("button", { name: "Add as private gap" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Save to private notes" }));
   const note = await dialog.findByRole("textbox", { name: /^Note$/ }) as HTMLTextAreaElement;
   expect(note.value).toBe("Explain your role in tracking returns.");
   fireEvent.change(note, { target: { value: "Explain how I tracked loaner equipment." } });
@@ -385,7 +390,7 @@ it("keeps a failed start editable and ignores late responses after cancellation 
     .mockImplementationOnce(() => new Promise((resolve) => { closed = resolve; }));
   const dialog = await openPractice();
   fireEvent.click(await dialog.findByRole("button", { name: "Guided practice" }));
-  await dialog.findByRole("option", { name: "fake-model" });
+  await dialog.findByRole("textbox", { name: /Your walkthrough/ });
   fireEvent.change(dialog.getByRole("textbox", { name: /Your walkthrough/ }), { target: { value: "My test fixture." } });
   fireEvent.click(dialog.getByRole("button", { name: "Start guided practice" }));
   expect(await dialog.findByRole("alert")).toBeTruthy();
@@ -406,23 +411,22 @@ it("keeps a failed start editable and ignores late responses after cancellation 
   fireEvent.click(screen.getByRole("button", { name: /Practice this résumé.*Recorded A/ }));
   const fresh = within(screen.getByRole("dialog"));
   fireEvent.click(await fresh.findByRole("button", { name: "Guided practice" }));
-  await fresh.findByRole("option", { name: "fake-model" });
+  await fresh.findByRole("textbox", { name: /Your walkthrough/ });
   await act(async () => closed({ ...practiceSource.question, question: "Late response from closed practice?" }));
   expect(fresh.queryByText(/Late response/)).toBeNull();
   expect((fresh.getByRole("textbox", { name: /Your walkthrough/ }) as HTMLTextAreaElement).value).toBe("");
   expect(step.mock.calls[2][2]).toMatchObject({ line: null, walkthrough: "New attempt.", turns: [] });
 });
 
-it("uses the existing connection setup when disconnected without asking for models", async () => {
-  const { settings, models, material, step } = connectedPractice();
+it("uses the existing connection setup when disconnected without preparing anything", async () => {
+  const { settings, material, step } = connectedPractice();
   settings.mockResolvedValue({ chatgpt: false, api_key: false });
   const dialog = await openPractice();
   fireEvent.click(await dialog.findByRole("button", { name: "Guided practice" }));
   expect((await dialog.findByRole("link", { name: /Set up an AI connection/ })).getAttribute("href")).toBe("/assistant");
-  expect(models).not.toHaveBeenCalled();
   expect(material).not.toHaveBeenCalled();
   expect(step).not.toHaveBeenCalled();
-  fireEvent.click(dialog.getByRole("button", { name: "Offline recall" }));
+  fireEvent.click(dialog.getByRole("button", { name: "From memory" }));
   expect(dialog.getByRole("button", { name: "Reveal outline" })).toBeTruthy();
 });
 

@@ -85,6 +85,16 @@ def delete_version(studio: Studio, version_id: str, *, confirmed: bool = False) 
     studio.delete_version(version_id)
 
 
+def delete_resume(studio: Studio, resume_id: str, *, confirmed: bool = False) -> None:
+    """Delete a résumé. One that an application uses needs the student's confirmation first."""
+    users = used_by(studio.root)
+    versions = [v["id"] for r in studio.resumes() if r["id"] == resume_id for v in r["versions"]]
+    names = ", ".join(dict.fromkeys(item["title"] for v in versions for item in users.get(v, [])))
+    if names and not confirmed:
+        raise StudioError(f"This résumé is used by {names}. Confirm to delete it anyway.")
+    studio.delete_resume(resume_id)
+
+
 def posting_text(studio: Studio, version: dict[str, Any], application_id: str | None) -> str:
     """The posting to check a resume against: the application's one copy, or the resume's own text."""
     if application_id is None:

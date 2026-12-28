@@ -110,3 +110,25 @@ it("loads and toggles automatic application preparation via mocked fetch", async
 
   vi.unstubAllGlobals();
 });
+
+it("brings a limit into range when it's left, and puts back an emptied one", async () => {
+  vi.spyOn(api, "workspaceSettings").mockResolvedValue({ agent_files: true });
+  vi.spyOn(api, "diagnostics").mockResolvedValue({
+    enabled: false, retention_days: 7, cap_mb: 100, total_bytes: 0, application_count: 0,
+  });
+  vi.spyOn(api, "sections").mockResolvedValue([{ id: "opportunities", title: "Opportunities" }] as never);
+  vi.spyOn(api, "dailyCollection").mockResolvedValue({ enabled: false } as never);
+  vi.spyOn(home, "settings").mockResolvedValue({ auto_evaluate: true, daily_cap: 15, shortlist_count: 8, freshness: "3d" });
+  const save = vi.spyOn(home, "saveSettings").mockImplementation(async (value) => value);
+  render(<MemoryRouter><WorkspaceSettings /></MemoryRouter>);
+
+  const cap = await screen.findByRole("spinbutton", { name: /AI checks per day/ }) as HTMLInputElement;
+  fireEvent.change(cap, { target: { value: "100" } });
+  fireEvent.blur(cap);
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ daily_cap: 50 })));
+  await waitFor(() => expect(cap.value).toBe("50"));
+  fireEvent.change(cap, { target: { value: "" } });
+  fireEvent.blur(cap);
+  await waitFor(() => expect(cap.value).toBe("50"));
+  expect(save).toHaveBeenCalledTimes(1);
+});

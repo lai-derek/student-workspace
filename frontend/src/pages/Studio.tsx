@@ -8,7 +8,7 @@ import { saveFile } from "../download";
 import { Button, ErrorNote, Menu, Meter, NameForm, Toolbar, versionLabel } from "../kit";
 import { useOnWorkspaceChange } from "../sectionVisibility";
 import { ImportNotice } from "./ImportResume";
-import MarkupEditor from "../studio/MarkupEditor";
+import MarkupEditor, { forgetLine } from "../studio/MarkupEditor";
 import Outline from "../studio/Outline";
 import AssistantPanel from "../studio/AssistantPanel";
 import { ChecksPanel, EarlierRequests, HeaderPanel } from "../studio/Panels";
@@ -157,10 +157,12 @@ export default function Studio() {
         setSettings(next.settings);
         setRenderTick((t) => t + 1);
       }
+      return true;
     } catch (e) {
       if (currentVersionIdRef.current === targetVersionId && seq === saveSeqRef.current) {
         setError((e as Error).message);
       }
+      return false;
     } finally {
       pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
       if (pendingSavesRef.current === 0) setBusy(false);
@@ -240,7 +242,7 @@ export default function Studio() {
         <h1 className="grow" style={{ margin: 0 }}>{version.resume_name}</h1>
         {renaming ? (
           <NameForm label="Version name" initial={versionLabel(version.name)} onCancel={() => setRenaming(false)}
-            onSave={(name) => void run(() => api.renameVersion(version.id, name)).then(() => setRenaming(false))} />
+            onSave={(name) => void run(() => api.renameVersion(version.id, name)).then((saved) => { if (saved) setRenaming(false); })} />
         ) : (
           <select aria-label="Résumé version" disabled={busy} value={version.id} onChange={(e) => navigate(`/resumes/${e.target.value}`)} style={{ width: "auto" }}>
             {version.versions.map((v) => (
@@ -402,11 +404,13 @@ export default function Studio() {
               stale={previewLoading}
               renderEditor={(id) => {
                 const bullet = findBullet(version, id);
+                const line = `${version.id}/${id}`; // the same line as in the outline
                 return bullet ? (
                   <MarkupEditor
                     initial={bullet.text}
+                    draftKey={line}
                     onCancel={() => setEditing(null)}
-                    onSave={(text) => run(() => api.editBullet(version.id, id, text)).then(() => setEditing(null))}
+                    onSave={(text) => run(() => api.editBullet(version.id, id, text)).then((saved) => { if (saved) { forgetLine(line); setEditing(null); } })}
                   />
                 ) : null;
               }}

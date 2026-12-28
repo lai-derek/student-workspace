@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../api";
 import { Button, ErrorNote, Field, Section } from "../kit";
+import { setUnsaved } from "../unsaved";
 
 interface DocumentView {
   document: { title: string; text: string; source: string | null; origin?: string } | null;
   files: { path: string }[];
+}
+
+/** Text not saved yet, kept while the app is open so leaving the page never loses it. */
+const unsaved = new Map<string, { title: string; text: string; original: string | null }>();
+export function resetUnsavedForTests() {
+  unsaved.clear();
 }
 
 export default function DraftDocument({ endpoint, model, hidden, due, revision, onFilesChanged, onDraft, onAttach }: {
@@ -22,9 +29,10 @@ export default function DraftDocument({ endpoint, model, hidden, due, revision, 
   onAttach?: (path: string) => void;
 }) {
   const [view, setView] = useState<DocumentView>();
-  const [title, setTitle] = useState("Cover letter");
-  const [text, setText] = useState("");
-  const [original, setOriginal] = useState<string | null>(null);
+  const kept = unsaved.get(endpoint);
+  const [title, setTitle] = useState(kept?.title ?? "Cover letter");
+  const [text, setText] = useState(kept?.text ?? "");
+  const [original, setOriginal] = useState<string | null>(kept?.original ?? null);
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -44,7 +52,16 @@ export default function DraftDocument({ endpoint, model, hidden, due, revision, 
   const typing = useRef(false);
   typing.current = text !== (view?.document?.text ?? "");
   useEffect(() => {
-    request<DocumentView>("GET", endpoint).then((value) => { if (!typing.current) show(value); }, (reason: Error) => setError(reason.message));
+    if (typing.current) unsaved.set(endpoint, { title, text, original });
+    else unsaved.delete(endpoint);
+    setUnsaved(endpoint, "your cover letter", typing.current);
+  }, [endpoint, title, text, original, view]);
+  useEffect(() => {
+    request<DocumentView>("GET", endpoint).then((value) => {
+      if (!typing.current) return show(value);
+      setView(value);
+      onDraft?.(!!value.document);
+    }, (reason: Error) => setError(reason.message));
   }, [endpoint, revision]);
 
   async function perform(work: () => Promise<void>, atEnd = false) {

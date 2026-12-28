@@ -44,6 +44,7 @@ def ui_router(root: Path) -> APIRouter:
 
     @router.post("")
     def update(body: Preferences) -> dict[str, Any]:
+        """Change the display: theme (system, light, dark), sidebar, tracker_view (board, table) or pins."""
         return ui_preferences.update(root, body.changes)
 
     return router

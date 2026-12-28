@@ -571,7 +571,7 @@ def test_a_used_up_cap_falls_back_with_a_warning(root):
     # The one review used today's cap of one, so the next Find has no AI and says so.
     capped = find(root, reviewer)
     assert capped["review"]["mode"] == "no-ai" and capped["review"]["status"] == "limit"
-    assert capped["review"]["warning"] is True and "AI features won't work" in capped["review"]["line"]
+    assert capped["review"]["warning"] is True and "hasn't reviewed" in capped["review"]["line"]
     assert capped["review"]["also_consider"] == []
     assert len(reviewer.sent) == 1
     save_settings(root, HomeSettings(auto_evaluate=False))

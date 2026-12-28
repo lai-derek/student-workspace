@@ -7,7 +7,7 @@ import { useOnSectionReturn } from "../sectionVisibility";
 import { ForgetDetails, requestStatus } from "../pages/ApplicationPage";
 import { useStart } from "../pages/Applications";
 import { reliablePay } from "./cardFormat";
-import { day, deadlineText, Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays } from "./parts";
+import { day, deadlineText, Facts, FitNotes, SafeLink, ScreeningDetails, Sources, SourceSays, moment } from "./parts";
 
 const ORIGINS: Record<string, string> = {
   "google-jobs": "Google job search",
@@ -416,7 +416,7 @@ function Requests({
       <ul className="small">
         {item.requests.map((row) => (
           <li key={row.request_id}>
-            <b>{sentence(words(row.artifact_type))}</b> · {row.created_at?.slice(0, 16).replace("T", " ")} <code>{row.path}</code>{" "}
+            <b>{sentence(words(row.artifact_type))}</b> · {moment(row.created_at)} <code>{row.path}</code>{" "}
             {requestStatus[row.response_status] ?? row.response_status}
             {row.response_errors.map((message) => (
               <div key={message}>{message}</div>

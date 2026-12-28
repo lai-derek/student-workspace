@@ -93,9 +93,9 @@ it("shows matches with why and experience, then also worth a look, with everythi
   const matches = await showRun(aiReview);
   expect(within(matches).getByText("Hardware Engineering Intern")).toBeTruthy();
   expect(within(matches).getByText("Hands-on analog circuits work in El Segundo.")).toBeTruthy();
-  expect(within(matches).queryByText("Fits Bench Synth")).toBeNull();
+  expect(within(matches).queryByText("Worth mentioning: Bench Synth")).toBeNull();
   fireEvent.click(within(matches).getByRole("button", { name: "Details for Hardware Engineering Intern" }));
-  expect(within(matches).getByText("Fits Bench Synth")).toBeTruthy();
+  expect(within(matches).getByText("Worth mentioning: Bench Synth")).toBeTruthy();
   expect(within(matches).queryByText("GTM Engineer, New Grad")).toBeNull();
   const also = screen.getByRole("list", { name: "Also worth a look" });
   expect(within(also).getByText("Outside LA, but strong hardware fit")).toBeTruthy();
@@ -115,9 +115,9 @@ it("says plainly when there's no AI, and warns when AI isn't available", async (
   expect(screen.queryByRole("list", { name: "Also worth a look" })).toBeNull();
   cleanup();
   resetFinderForTests(20);
-  const limit: Review = { ...noAi, status: "limit", warning: true, line: "AI isn't available right now because today's AI limit is used up, so AI features won't work." };
+  const limit: Review = { ...noAi, status: "limit", warning: true, line: "Today's AI limit is used up, so the AI hasn't reviewed these results." };
   await showRun(limit);
-  expect((await screen.findByRole("alert")).textContent).toMatch(/AI features won't work/);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/hasn't reviewed these results/);
 });
 
 it("starts an application from a new role: saves it once, starts it and opens it", async () => {

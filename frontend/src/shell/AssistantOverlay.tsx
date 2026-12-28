@@ -38,7 +38,8 @@ export default function AssistantOverlay({ onClose }: { onClose: () => void }) {
   // A resize from the corner is saved once it settles.
   useEffect(() => {
     const element = panel.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    // Minimized, its height is only the title bar's: keep the size it expands to.
+    if (!element || minimized || typeof ResizeObserver === "undefined") return;
     let timer = 0;
     const observer = new ResizeObserver(() => {
       window.clearTimeout(timer);

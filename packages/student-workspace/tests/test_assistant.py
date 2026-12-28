@@ -193,6 +193,7 @@ def test_actions_go_through_the_apps_own_checks(root):
     actions = AppActions(app, token=SESSION, port=8767)
     assert actions.call("GET", "/api/applications") is not None
     assert "/details - Details (title, link, deadline, next_action)" in actions.index()
+    assert actions.call("POST", "/api/ui-preferences", body={"changes": {"theme": "dark"}})["theme"] == "dark"
     for path in ("http://example.test/api/applications", "/api/../x", "/api/applications?x=1", "/other"):
         with pytest.raises(WorkspaceStateError):
             actions.find("GET", path)

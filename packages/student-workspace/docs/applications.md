@@ -122,7 +122,7 @@ application myself** and record it.
 
 The AI's work waits for your confirmation. In **Assistant** you can let
 low-stakes changes, such as notes and new drafts, save automatically. Each run
-has a review page with **Undo run**.
+has a review page with **Undo these changes**.
 
 ## Troubleshoot an application
 
@@ -159,7 +159,7 @@ another. The page warns if a recorded file later changes or goes missing.
 ## Interview Prep
 
 On the application page, find the submission under **Files → What you sent** and select
-**Practice this résumé**. It opens in **Offline recall** using that submission’s
+**Practice this résumé**. It opens in **From memory** using that submission’s
 saved résumé. Recall the Studio section and entry names or the saved PDF lines,
 then reveal them to check the order. Your attempt stays in the dialog.
 
@@ -171,7 +171,7 @@ connection. The app skips recognized private details and keeps no transcript.
 Leave private details out of what you type.
 
 After revealing your recall attempt, choose **Add a private note**. In a guided
-debrief, choose **Add as private gap** beside a suggestion. Select **Save private
+debrief, choose **Save to private notes** beside a suggestion. Select **Save private
 note** to keep it in your workspace. Reopen **Private notes** to review it.
 
 Older submissions may lack a saved outline or text. Scanned PDFs may have no
@@ -197,7 +197,7 @@ using it, and **No** leaves the wording as it is. Nothing is saved until you cho
 2. **Automatic checks:** length limits you enter, headings with nothing under
    them, placeholder text such as TODO or `[Your Name]`, and broken links. For a
    resume, it also runs the PDF checks.
-3. **Agent comments** on unclear claims, weak evidence, generic writing, or
+3. **Comments** from the AI on unclear claims, weak evidence, generic writing, or
    answers that miss the prompt. A comment on a passage you've since edited is
    marked outdated.
 

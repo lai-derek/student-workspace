@@ -362,7 +362,7 @@ def test_new_version_copies_everything_under_a_new_name(studio: Studio) -> None:
     with pytest.raises(StudioError, match="already has a version named Robotics"):
         studio.rename_version(v, "Robotics")
     studio.delete_version(other)
-    with pytest.raises(StudioError, match="at least one version"):
+    with pytest.raises(StudioError, match="only version"):
         studio.delete_version(v)
 
 

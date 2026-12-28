@@ -99,6 +99,9 @@ export const today = () => new Date().toLocaleDateString("en-CA");
 /** The same text starting with a capital. */
 export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** An error as a sentence. One that starts with a file name keeps the name as it is. */
+export const errorText = (text: string) => (/^[a-z]+\s/.test(text) ? sentence(text) : text);
+
 const preparationLabels: Record<string, string> = {
   running: "Preparing",
   waiting_for_student: "Needs input",
@@ -193,6 +196,11 @@ export function versionLabel(name: string): string {
     + (copy ? ` (${copy})` : ""));
 }
 
+/** What is sent, one point per line. */
+export function NoticeList({ text }: { text?: string }) {
+  return <ul className="notice-list">{(text ?? "").split("\n").filter(Boolean).map((line) => <li key={line}>{line}</li>)}</ul>;
+}
+
 export function Toolbar({ children }: { children: ReactNode }) {
   return <div className="toolbar">{children}</div>;
 }
@@ -218,7 +226,7 @@ export function ErrorNote({ error, onClose }: { error: string | null; onClose?: 
   if (!error) return null;
   return (
     <div className="error-note" role="alert">
-      <span>{error}</span>
+      <span>{errorText(error)}</span>
       {onClose && (
         <Button variant="ghost" size="small" onClick={onClose} aria-label="Dismiss">
           ×

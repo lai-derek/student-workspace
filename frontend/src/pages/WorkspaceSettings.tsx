@@ -56,11 +56,16 @@ export default function WorkspaceSettings({ children, advanced }: { children?: R
       .finally(() => setBusy(false));
   };
 
-  // Each setting saves as it's changed; a number half typed or out of range waits.
-  const change = (next: HomeSettings, save = true) => {
+  // Each setting saves as it's changed; a number is saved once typed, brought into range, and an emptied one returns.
+  const change = (typed: HomeSettings, save = true) => {
+    const within = (value: number, max: number, before: number) => value ? Math.min(max, Math.max(1, Math.round(value))) : before;
+    const next = !save || !kept ? typed : {
+      ...typed,
+      daily_cap: within(typed.daily_cap, 50, kept.daily_cap),
+      shortlist_count: within(typed.shortlist_count, 20, kept.shortlist_count),
+    };
     setDraft(next);
-    const valid = next.daily_cap >= 1 && next.daily_cap <= 50 && next.shortlist_count >= 1 && next.shortlist_count <= 20;
-    if (!save || !valid || JSON.stringify(next) === JSON.stringify(kept)) return;
+    if (!save || JSON.stringify(next) === JSON.stringify(kept)) return;
     run(() => home.saveSettings(next).then((value) => { setKept(value); setDraft(value); }));
   };
 
