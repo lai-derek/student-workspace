@@ -19,7 +19,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .. import diagnostics, downloads, preparation, search
@@ -87,6 +87,11 @@ class AppBusy(BaseModel):
     busy: bool
     ai_run: bool
     form_filling: bool
+    unsaved: str = ""  # where the window has text not saved yet, such as "your cover letter"
+
+
+class UnsavedBody(BaseModel):
+    where: str = Field(max_length=200)
 
 
 class WorkspaceSettings(BaseModel):
@@ -214,12 +219,21 @@ def create_app(root: Path, token: str, *, port: int, dev_origins: Iterable[str] 
             "files": [{"path": item.get("path")} for item in found["evidence"][:limit] if item.get("path")],
         }
 
+    unsaved = {"where": ""}
+
+    @app.post("/api/app/unsaved")
+    def set_unsaved(body: UnsavedBody) -> dict[str, bool]:
+        unsaved["where"] = body.where
+        return {"noted": True}
+
     @app.get("/api/app/busy")
     def busy() -> AppBusy:
         # Asked by the desktop app before it closes the window.
         ai_run = bool(runs.ACTIVE)
         form_filling = browser_for(root).is_open()
-        return AppBusy(busy=ai_run or form_filling, ai_run=ai_run, form_filling=form_filling)
+        return AppBusy(
+            busy=ai_run or form_filling, ai_run=ai_run, form_filling=form_filling, unsaved=unsaved["where"]
+        )
 
     @app.get("/api/workspace/settings")
     def settings() -> WorkspaceSettings:

@@ -32,7 +32,7 @@ _NEVER = re.compile(
     r"|/settings/key(?:/|$)"
     r"|/drafting/(?:confirm|transcript|browser/submit)$"
     r"|^/api/workspace/agent-files$"
-    r"|^/api/(?:app|session|ui-preferences)(?:/|$)"
+    r"|^/api/(?:app|session)(?:/|$)"
 )
 _ASK = re.compile(
     r"/(?:delete|forget|clear|discard|disconnect)$"

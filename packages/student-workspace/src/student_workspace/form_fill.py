@@ -875,6 +875,7 @@ class ApplicationForm:
                     )
                     if control is None:
                         raise WorkspaceStateError("The website did not offer the reviewed file control.")
+                    control.evaluate(form_scan.OPEN_UPLOAD)
                     control.set_input_files(payload, timeout=2000)
                     self.page.wait_for_timeout(150)
                 finally:
@@ -882,11 +883,11 @@ class ApplicationForm:
         elif kind == "radio":
             for control, option in zip(controls, row["options"], strict=True):
                 if desired and option["value"] == desired:
-                    control.check(timeout=1700)
+                    form_scan.tick(control, True, 1700)
                     return
         elif kind == "checkbox":
             if isinstance(desired, bool):
-                target.set_checked(desired, timeout=1700)
+                form_scan.tick(target, desired, 1700)
         elif kind in {"select-one", "select-multiple"}:
             # A styled list keeps the real one out of sight.
             target.select_option(value=desired, timeout=1700, force=True)

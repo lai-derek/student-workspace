@@ -189,12 +189,20 @@ function resolveHydratedEdits(value: DraftView, draft: DraftingDraft): {
   return { edits, editMeta, unmatched, stale, changed };
 }
 
-function canReuseRecovery(item: RecoveryItem, fields: FormField[]): FormField | undefined {
+/** Where an earlier answer can go on this form, with a choice matched to the form's own options. */
+function reusable(item: RecoveryItem, fields: FormField[]): { field: FormField; value: string } | undefined {
   if (!item.target_field_id || item.reason === "sensitive_changed") return undefined;
   const target = fields.find((field) => field.id === item.target_field_id);
   if (!target || !isAllowedDraftField(target) || unavailable(target)) return undefined;
-  if (target.kind === "checkbox" || target.kind === "file" || target.options.length > 0) return undefined;
-  return target;
+  if (target.kind === "checkbox" || target.kind === "file") return undefined;
+  if (!target.options.length) return { field: target, value: item.value };
+  const wanted = target.multiple ? item.value.split("\n") : [item.value];
+  const chosen = wanted.map((value) => {
+    const word = wanted.length === 1 ? item.shown ?? value : value;
+    const open = target.options.filter((option) => !option.disabled);
+    return (open.find((option) => option.label === word) ?? open.find((option) => option.value === value))?.value;
+  });
+  return chosen.every((value) => value) ? { field: target, value: chosen.join("\n") } : undefined;
 }
 
 function serverUploadsMap(value: DraftView): Record<string, string> {
@@ -270,6 +278,9 @@ export function setAutosaveDelayForTests(milliseconds: number) {
 function byField(uploads: Record<string, string[]> = {}) {
   return JSON.stringify(Object.entries(uploads).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
+
+/** A label that is the page's own code for a control, or a trap for robots, and no question. */
+const UNNAMED = /\w_\w|\[|^\S+-\S+-\S+$|^Field \d+$|\bleave\b.*\bblank\b/i;
 
 function unavailable(field: FormField) {
   if (field.never_held) return "Fill this in yourself";
@@ -726,7 +737,6 @@ export default function DraftApplication({
           }
         }
       }
-      if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
       const binding = activeView?.hash;
       if (!binding) {
         throw new Error("Scan the form before saving this package.");
@@ -802,6 +812,16 @@ export default function DraftApplication({
           ...(nextResumeMark !== undefined ? { resumeMark: nextResumeMark } : {}),
         };
       });
+
+      // Typed while this save was running, on a page that has since been left: save that too.
+      const late = getDraftingDraft(targetId).edits;
+      if (!mountedRef.current && result.hash && Object.keys(late).length) {
+        await request<DraftView>("POST", targetBase + "/edit", { binding: result.hash, answers: late, files: submittedFiles, ...assignment });
+        updateDraftingDraft(targetId, (draft) => ({
+          ...draft,
+          edits: Object.fromEntries(Object.entries(draft.edits).filter(([key, value]) => late[key] !== value)),
+        }));
+      }
 
       if (mountedRef.current && activeAppIdRef.current === targetId) {
         const currentEdits = editsRef.current;
@@ -901,11 +921,20 @@ export default function DraftApplication({
   // Autosave permitted edits shortly after typing stops. A confirmed package, a conflict or a
   // failed save waits for the student (Save package / Retry save stay visible).
   const autosaveKey = JSON.stringify([edits, files, uploads, resumeMark]);
+  const canAutosave = dirty && !busy && !conflicts.length && !error && !!view?.hash && !view.confirmed && autosaveDelay >= 0;
   useEffect(() => {
-    if (!dirty || busy || conflicts.length || error || !view?.hash || view.confirmed || autosaveDelay < 0) return;
+    if (!canAutosave) return;
     const timer = window.setTimeout(() => { void savePackage(staleSave); }, autosaveDelay);
     return () => window.clearTimeout(timer);
   }, [autosaveKey, dirty, busy, conflicts.length, error, view?.hash, view?.confirmed]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving the page or the window (closing the app included) saves at once instead.
+  const saveNow = useRef<(() => void) | undefined>(undefined);
+  saveNow.current = canAutosave ? () => { void savePackage(staleSave); } : undefined;
+  useEffect(() => {
+    const save = () => saveNow.current?.();
+    window.addEventListener("blur", save);
+    return () => { window.removeEventListener("blur", save); save(); };
+  }, []);
 
   // What must be resolved before this exact package can be confirmed: a stale attached
   // résumé, preparation questions still waiting, and required answers or uploads missing.
@@ -933,6 +962,7 @@ export default function DraftApplication({
         if (askedGroups.has(field.group.key)) continue;
         askedGroups.add(field.group.key);
         const members = groupMembers(current.fields, field.group.key);
+        if (members.some((item) => asked.has(item.id))) continue;
         if (!groupChosen(members, (item) => edits[item.id] ?? current.answers[item.id] ?? "")) {
           blockers.push(`Answer "${field.group.question || field.label}" (choose at least one, or fill it in yourself).`);
         }
@@ -1082,7 +1112,8 @@ export default function DraftApplication({
   }
 
   // What each folded part says about itself, and whether it still needs the student.
-  const questionsLeft = uniqueBlockers.filter((item) => item.startsWith("Answer"));
+  // Counted before duplicates go: two questions can share their words.
+  const questionsLeft = blockers.filter((item) => item.startsWith("Answer"));
   const otherBlockers = uniqueBlockers.filter((item) => !item.startsWith("Answer"));
   const answerBlocked = !past && questionsLeft.length > 0;
   const attachBlocked = !past && uniqueBlockers.some(
@@ -1172,9 +1203,9 @@ export default function DraftApplication({
       }} />
       {!!view?.recovery?.length && (
         <Card title="Answers from an earlier version of the form">
-          <p className="small muted">These questions changed or were removed. Copy anything you still need.</p>
+          <p className="small muted">These questions changed or were removed. Use or copy anything you still need.</p>
           {view.recovery.map((item, index) => {
-            const reuseTarget = canReuseRecovery(item, current?.fields ?? []);
+            const reuse = reusable(item, current?.fields ?? []);
             return (
               <section key={item.field_id + ":" + item.scanned_at + ":" + index} className="comment">
                 <div className="row">
@@ -1186,12 +1217,12 @@ export default function DraftApplication({
                   <Button size="small" onClick={() => copyText(item.shown ?? item.value, item.label)}>
                     Copy
                   </Button>
-                  {reuseTarget && (
+                  {reuse && (
                     <Button size="small" onClick={() => {
-                      updateFieldEdit(reuseTarget, item.value);
-                      setNotice(`Inserted saved text into "${reuseTarget.label}". Review before saving.`);
+                      updateFieldEdit(reuse.field, reuse.value);
+                      setNotice(`Added to "${reuse.field.label}". Review before saving.`);
                     }}>
-                      Use in {reuseTarget.label}
+                      {reuse.field.label === item.label ? "Use this answer" : `Use in ${reuse.field.label}`}
                     </Button>
                   )}
                 </div>
@@ -1369,7 +1400,7 @@ export default function DraftApplication({
                   </div>
                   <fieldset className="checkbox-group">
                     <legend>{question}</legend>
-                    <p className="small muted">Select all that apply.</p>
+                    {!/^yes,no$/i.test(group.options.join()) && <p className="small muted">Select all that apply.</p>}
                     {members.map((field) => (
                       <label key={field.id} className="checkbox-option">
                         <input type="checkbox" checked={checked(field)} disabled={myself}
@@ -1405,12 +1436,18 @@ export default function DraftApplication({
             const open = needs.filter((field) => !unitAnswered(field)).length;
             const essays = units.filter((field) => !needs.includes(field) && isEssay(field) && !unavailable(field) && answerOf(field) !== manual);
             // What the student chose, or the app left, to be typed on the site isn't answered yet.
-            const mine = units.filter((field) => !needs.includes(field) && !field.group && !unavailable(field) && answerOf(field) === manual);
+            const mine = units.filter((field) => !needs.includes(field) && !unavailable(field) && answerOf(field) === manual);
             const completed = units.filter((field) => !needs.includes(field) && !essays.includes(field) && !mine.includes(field) &&
               unitAnswered(field) && !field.attestation);
             const others = units.filter((field) => !needs.includes(field) && !essays.includes(field) && !mine.includes(field) && !completed.includes(field));
             // Files have their own part below, and what the app can't fill is only listed.
             const onSite = others.filter((field) => !field.group && unavailable(field) && field.kind !== "file");
+            // The page's own values and unnamed copies of a list mean nothing to the student.
+            const onSiteGroups = [...groupKeys].map((key) => groupMembers(current.fields, key))
+              .filter((members) => members.every((field) => unavailable(field)));
+            const onSiteNames = [...new Set([...onSite, ...onSiteGroups.map(([first]) => first)]
+              .filter((field) => field.kind !== "hidden" && !((field.hidden || field.voluntary) && UNNAMED.test(field.label)))
+              .map((field) => `${field.group?.question || field.label} · ${unavailable(field)}`))];
             const rest = others.filter((field) => !onSite.includes(field) && field.kind !== "file");
             return (
               <>
@@ -1428,11 +1465,11 @@ export default function DraftApplication({
                     {completed.map(renderUnit)}
                   </details>
                 )}
-                {onSite.length + mine.length > 0 && (
+                {onSiteNames.length + mine.length > 0 && (
                   <details className="completed-answers" open={mine.some((field) => field.required) || undefined}>
-                    <summary>{onSite.length + mine.length} left for you on the site</summary>
+                    <summary>{onSiteNames.length + mine.length} left for you on the site</summary>
                     {mine.map(renderUnit)}
-                    <ul className="small">{onSite.map((field) => <li key={field.id}>{field.label} · {unavailable(field)}</li>)}</ul>
+                    <ul className="small">{onSiteNames.map((line) => <li key={line}>{line}</li>)}</ul>
                   </details>
                 )}
                 {notes.length > 0 && (

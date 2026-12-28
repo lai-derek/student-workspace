@@ -8,7 +8,7 @@ import pytest
 import test_ai_foundation as foundation
 import test_multistep_fill as multistep
 from conftest import mock_form
-from student_workspace import ashby, form_scan, greenhouse_transport
+from student_workspace import ashby, drafting, form_scan, greenhouse_transport
 from student_workspace.state import WorkspaceStateError
 from test_multistep_fill import prepare, start
 
@@ -167,9 +167,141 @@ def test_a_removed_posting_is_said_plainly(root):
         assert reply["detail"].startswith(form_scan.REMOVED)
 
 
+def test_a_long_forms_last_questions_are_on_the_form():
+    radio = '<label style="position: relative"><input type="radio" name="{0}" value="{1}" STYLE>{1}</label>'
+    pair = "".join(radio.format("authorized", value) for value in ("Yes", "No"))
+    form = f"""<!doctype html><title>Apply</title><form action="/submit" method="post">
+<label>Name <input name="name"></label><div style="height: 9000px"></div>
+<div><div>Are you authorized to work?</div>{pair.replace("STYLE", 'style="position: absolute"')}</div>
+<input name="trap" aria-label="Leave this empty" style="position: absolute; top: 60000px">
+<button type="submit">Submit application</button></form>"""
+    with mock_form(b"", get=lambda _path: (200, form.encode())) as site:
+        fields, _ = form_scan.scan(site.url + "/apply")
+    assert {field["name"]: field["offscreen"] for field in fields} == {
+        "name": False,
+        "authorized": False,
+        "trap": True,
+    }
+
+
+def test_consent_to_a_check_is_the_students_tick_and_not_a_detail_to_hold():
+    row = {"id": "field-1", "name": "ok", "hint": "", "role": "", "kind": "checkbox", "description": ""}
+    consent = drafting._purpose({**row, "label": "We run a background check.: I acknowledge"})
+    assert consent["agreement"] and not consent["never_held"]
+    history = drafting._purpose({**row, "label": "Do you have a criminal history?: Yes"})
+    assert history["never_held"] and not history["agreement"]
+
+
+def test_a_robot_check_before_the_page_turns_the_app_away():
+    assert form_scan.turned_away(403, {})
+    assert form_scan.turned_away(202, {"x-amzn-waf-action": "challenge"})
+    assert not form_scan.turned_away(200, {"content-type": "text/html"})
+
+
 @pytest.mark.parametrize(("status", "said"), [(403, form_scan.TURNED_AWAY), (410, form_scan.REMOVED)])
 def test_a_page_that_does_not_open_says_why(status, said):
     page = mock_form(b"", get=lambda _path: (status, b"<p>Checking your browser</p>"))
     with page as site, pytest.raises(WorkspaceStateError) as raised:
         form_scan.scan(site.url + "/apply")
     assert str(raised.value) == said
+
+
+def _yes_or_no(number, question):
+    return f"""<div><div><label for="answer_{number}">{question}</label><div>
+<div><div id="q{number}-yes" style="display: none">{question} yes</div>
+  <input type="radio" id="a{number}y" name="answers[{number}]" required
+    aria-labelledby="q{number}-yes" value="true">
+  <label for="a{number}y">Yes</label></div>
+<div><div id="q{number}-no" style="display: none">{question} no</div>
+  <input type="radio" id="a{number}n" name="answers[{number}]" required
+    aria-labelledby="q{number}-no" value="false">
+  <label for="a{number}n">No</label></div></div></div></div>"""
+
+
+def test_a_sections_title_is_not_read_as_its_questions():
+    first, second = "Can you relocate?", "Are you legally authorized to work in the United States?"
+    form = f"""<!doctype html><title>Apply</title><form action="/submit" method="post">
+<fieldset><legend>3.Questions</legend>{_yes_or_no(0, first)}{_yes_or_no(1, second)}</fieldset>
+<fieldset><legend>4. Submit</legend><input type="checkbox" id="ok" name="ok" value="1" required>
+<label for="ok">Allow us to process your personal information.</label></fieldset>
+<button type="submit">Submit application</button></form>"""
+    with mock_form(b"", get=lambda _path: (200, form.encode())) as site:
+        fields, _ = form_scan.scan(site.url + "/apply")
+    asked = [field for field in fields if field["kind"] == "radio"]
+    assert [field["label"] for field in asked] == [first, second]
+    assert [option["label"] for option in asked[0]["options"]] == ["Yes", "No"]
+    assert drafting._purpose(asked[1])["private"] == "work_authorization"
+    # Agreeing to how the company uses personal details is the student's own tick.
+    assert drafting._purpose(fields[-1])["agreement"]
+
+
+def _box(name, option):
+    return f'<label><input type="checkbox" name="{name}" value="{option}">{option}</label>'
+
+
+def test_boxes_uploads_and_dates_take_their_own_questions():
+    form = f"""<!doctype html><title>Apply</title><form action="/submit" method="post">
+<ul><li>{_box("pronouns", "He/him")}</li><li>{_box("pronouns", "She/her")}</li></ul>
+<div><div>Which languages do you know?*</div><div><ul>
+  <li>{_box("card", "Python")}</li><li>{_box("card", "Rust")}</li></ul></div></div>
+<div><div>Are you a U.S. person?</div><div>{_box("q-12-1", "Yes")}{_box("q-12-2", "No")}</div></div>
+<div><div>We run a background check.</div><div>{_box("check", "I acknowledge")}</div></div>
+<div><p>Cover Letter</p><div><button type="button">Choose File</button><p>No file selected</p>
+  <input type="file" aria-label="file-input"></div></div>
+<div><p>Resume*</p><div><label>Attach<input type="file"></label></div></div>
+<div><div>Transcript*</div><p><a href="#">Attach transcript</a> or <a href="#">Paste it</a></p>
+  <div style="display: none"><p>As .pdf or paste it</p><input type="file" name="transcript"></div></div>
+<div data-field-path="education"><label for="education">Education History</label>
+  <div><label for="start">Start Date</label><div id="start">
+    <div><select><option>Month...</option><option>May</option></select></div>
+    <div><select><option>Year...</option><option>2027</option></select></div></div></div>
+  <div><label for="end">End Date</label><div id="end">
+    <div><select><option>Month...</option><option>May</option></select></div></div></div></div>
+<label>Link to this job <input readonly value="https://jobs.example/1"></label>
+<button type="submit">Submit application</button></form>"""
+    with mock_form(b"", get=lambda _path: (200, form.encode())) as site:
+        fields, _ = form_scan.scan(site.url + "/apply")
+    boxes = [field for field in fields if field["kind"] == "checkbox"]
+    assert [field["label"] for field in boxes] == [
+        "He/him",
+        "She/her",
+        "Which languages do you know?: Python",
+        "Which languages do you know?: Rust",
+        "Are you a U.S. person?: Yes",
+        "Are you a U.S. person?: No",
+        "We run a background check.: I acknowledge",
+    ]
+    assert [field["group"]["question"] for field in boxes[:6:2]] == [
+        "Pronouns",
+        "Which languages do you know?",
+        "Are you a U.S. person?",
+    ]
+    assert [field["label"] for field in fields if field["kind"] == "file"] == [
+        "Cover Letter",
+        "Resume*",
+        "Transcript*",
+    ]
+    assert not any(field["hidden"] for field in fields if field["kind"] == "file")
+    dates = [field["label"] for field in fields if field["kind"] == "select-one"]
+    assert dates == ["Start Date (month)", "Start Date (year)", "End Date (month)"]
+    assert not any("Link to this job" in field["label"] for field in fields)
+
+
+@pytest.mark.parametrize(
+    ("asked", "shown", "gone"),
+    [
+        ("https://jobs.example/acme/jobs/5442210008", "https://jobs.example/acme?error=true", True),
+        ("https://acme.example/en/postings/66981a77-8e79", "https://acme.example/", True),
+        ("https://jobs.example/old/j/772CD136FF/", "https://jobs.example/new/?not_found=true", True),
+        (
+            "https://jobs.example/acme/jobs/5442210008/apply",
+            "https://jobs.example/acme/jobs/5442210008",
+            False,
+        ),
+        ("https://jobs.example/acme/5442210008", "https://jobs.example/apply/5442210008", False),
+        ("https://jobs.example/acme/5442210008", "https://sign-in.example/", False),
+        ("https://acme.example/careers/engineer", "https://acme.example/careers", False),
+    ],
+)
+def test_a_link_that_leads_up_to_the_job_list_is_a_removed_posting(asked, shown, gone):
+    assert form_scan.moved_on(asked, shown) is gone

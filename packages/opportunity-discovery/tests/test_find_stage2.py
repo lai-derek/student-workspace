@@ -173,6 +173,32 @@ def test_a_company_search_names_more_companies():
     assert len(result["companies"]) == 8
 
 
+def test_without_ai_the_closest_roles_show_when_nothing_agrees():
+    def role(identifier, *disagrees, keyword=True):
+        return {
+            "id": identifier,
+            "kind": "role",
+            "matched": {"keyword": keyword},
+            "disagrees": list(disagrees),
+            "facts": {"experience": None},
+        }
+
+    found = [
+        role("unstated", "role type not stated"),
+        role("elsewhere", "outside the area"),
+        role("senior", "needs more experience"),
+        role("two", "outside the area", "another field"),
+        role("unrelated", "outside the area", keyword=False),
+    ]
+    result = find_review.without_ai(found, FILTERS, "disconnected")
+    assert result["matches"] == [] and "none agree" in result["verdict"]
+    rows = result["fallback"]["matches"]
+    assert [row["result_id"] for row in rows] == ["elsewhere", "unstated"]
+    assert rows[0]["why"] == "Differs: outside the area."
+    # A full match needs no stand-ins.
+    assert find_review.without_ai([role("fits"), *found], FILTERS, "disconnected")["fallback"] is None
+
+
 def test_without_ai_no_company_is_named():
     result = find_review.without_ai([_company("org_" + "1" * 16, opening="unknown")], FILTERS, "disconnected")
     assert result["companies"] == []

@@ -2,22 +2,24 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { api, type ResumeImport } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
+import { notify } from "../notifications";
 
 const ACCEPT = ".pdf,.docx,.txt,.md,.markdown,.tex";
 const MAX_BYTES = 25_000_000;
 const PASTED_NAME = "pasted-resume.txt";
 
-/** The dialog is mounted only while open; `onImported` leaves it. */
+/** The dialog is mounted only while open; `onImported` leaves it. Closed during an import, the import goes on. */
 export default function ImportResume({
   defaultName,
   onImported,
   onClose,
 }: {
   defaultName: string;
-  onImported: (result: ResumeImport) => Promise<void> | void;
+  onImported: (result: ResumeImport, inBackground: boolean) => Promise<void> | void;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const closed = useRef(false);
   const [mode, setMode] = useState<"file" | "paste">("file");
   const [file, setFile] = useState<File | null>(null);
   const [text, setText] = useState("");
@@ -81,11 +83,18 @@ export default function ImportResume({
           { name: name.trim(), file_name: mode === "file" && file ? file.name : PASTED_NAME, template, use_ai: withAi },
           content,
         ),
+        closed.current,
       );
     } catch (e) {
+      if (closed.current) return notify(`${name.trim()} wasn't imported: ${(e as Error).message}`, { tone: "error" });
       setError((e as Error).message);
       setBusy(false);
     }
+  }
+
+  function close() {
+    closed.current = true;
+    onClose();
   }
 
   const ready = Boolean(name.trim()) && (mode === "file" ? Boolean(file) : Boolean(text.trim()));
@@ -97,7 +106,7 @@ export default function ImportResume({
       aria-labelledby="import-resume-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        close();
       }}
       onDragOver={(event) => {
         event.preventDefault();
@@ -184,15 +193,15 @@ export default function ImportResume({
         <ErrorNote error={error} />
         {busy && (
           <p role="status" className="small">
-            {withAi ? "Importing with AI. This can take a minute or two…" : "Importing…"} <progress />
+            {withAi ? "Importing with AI. This usually takes under a minute." : "Importing…"} <progress />
           </p>
         )}
         <div className="row">
           <Button variant="primary" type="submit" disabled={busy || !ready}>
             Import résumé
           </Button>
-          <Button disabled={busy} onClick={onClose}>
-            Cancel
+          <Button onClick={close}>
+            {busy ? "Continue in the background" : "Cancel"}
           </Button>
         </div>
       </form>

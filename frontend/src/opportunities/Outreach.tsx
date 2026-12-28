@@ -5,6 +5,7 @@ import { useAskHere } from "../askHere";
 import { useConversation, working } from "../conversation";
 import { Button, ErrorNote, Field, Menu } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
+import { setUnsaved } from "../unsaved";
 import { day } from "./parts";
 import FindPanel from "../finder/FindPanel";
 import {
@@ -197,11 +198,19 @@ function CompanyPanel({ company, save, busy, refresh }: {
   const [editingMessage, setEditingMessage] = useState<string>();
   const askHere = useAskHere();
   const busyReplies = working(useConversation());
-  const writing = useRef(false);
+  // The contact being written to and the draft they had before.
+  const writing = useRef<Contact | null>(null);
   useEffect(() => {
-    if (busyReplies || !writing.current) return;
-    writing.current = false;
-    void save(() => outreach.company(id), "Read the draft before you send it.");
+    const to = writing.current;
+    if (busyReplies || !to) return;
+    writing.current = null;
+    void outreach.company(id).then((fresh) => {
+      const written = fresh.contacts.find((item) => item.id === to.id)?.draft;
+      // A question instead of a draft stays open in the chat; a finished draft isn't left under it.
+      if (!written?.body || written.body === to.draft.body) return;
+      window.dispatchEvent(new Event("close-assistant"));
+      return save(async () => fresh, "Read the draft before you send it.");
+    }, () => undefined);
   }, [busyReplies]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** The Assistant writes the email and saves it as this contact's draft. */
@@ -210,7 +219,7 @@ function CompanyPanel({ company, save, busy, refresh }: {
       + "using what you know about me and the company, and save it as their draft in Outreach.";
     if (!askHere(ask)) return;
     setDraftEdits(({ [to.id]: _typed, ...others }) => others);
-    writing.current = true;
+    writing.current = to;
   }
 
   return (
@@ -237,7 +246,7 @@ function CompanyPanel({ company, save, busy, refresh }: {
         }}>
           <Button disabled={busy} onClick={() => setAddingContact(false)}>Cancel</Button>
         </ContactForm>
-      ) : <Button disabled={busy} onClick={() => setAddingContact(true)}>Add contact</Button>}
+      ) : <div style={{ marginTop: 8 }}><Button disabled={busy} onClick={() => setAddingContact(true)}>Add contact</Button></div>}
       {contact && (
         <>
           <hr />
@@ -381,6 +390,8 @@ function DraftForm({ contact, busy, draft, onChange, handoff, onRefresh, onSave,
   const [openError, setOpenError] = useState<Error | null>(null);
   const staleRecipient = openError instanceof ApiError && openError.status === 409;
   const filled = Boolean(draft.subject.trim() || draft.body.trim());
+  const edited = draft.subject !== (contact.draft?.subject ?? "") || draft.body !== (contact.draft?.body ?? "");
+  useEffect(() => setUnsaved(`outreach/${contact.id}`, "an outreach email", edited), [contact.id, edited]);
   async function copy() {
     const text = [contact.email && `To: ${contact.email}`, `Subject: ${draft.subject}`, "", draft.body]
       .join("\n").trimStart();

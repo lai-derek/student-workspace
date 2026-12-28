@@ -5,7 +5,7 @@ import { ConnectCard, useAiSettings } from "./AiConnection";
 import { draftOf, loadList, newChat, openChat, remove, rename, send, setDraft, useConversation, type Row } from "./conversation";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 import { dismissReadyAssistantRun, publishReadyAssistantRun } from "./assistantStore";
-import { Badge, Button, Card, ErrorNote, Field, words } from "./kit";
+import { Badge, Button, Card, ErrorNote, Field, sentence, words } from "./kit";
 import { effectiveLabel, useModelChoice } from "./modelChoice";
 import ConversationView from "./shell/ConversationView";
 import ChangeView from "./pages/ChangeView";
@@ -214,13 +214,6 @@ function AssistantTask({ kind }: { kind: TaskKind }) {
     };
   }, []);
 
-  function runLabel(runKind: string): string {
-    if (runKind === "posting") return "Read a posting";
-    if (runKind === "wording") return "Suggest bullet wording";
-    if (runKind === "comments") return "Review document";
-    return opportunityTasks[runKind];
-  }
-
   function start() {
     const startScreen = currentScreenRef.current;
     const startKind = kind;
@@ -359,6 +352,13 @@ function ProfileFields({ before, after }: { before?: unknown; after: unknown }) 
   );
 }
 
+function runLabel(runKind: string): string {
+  if (runKind === "posting") return "Read a posting";
+  if (runKind === "wording") return "Suggest bullet wording";
+  if (runKind === "comments") return "Review document";
+  return opportunityTasks[runKind] ?? sentence(words(runKind));
+}
+
 export function RunReview() {
   const { runId } = useParams();
   const [run, setRun] = useState<Run>();
@@ -380,13 +380,13 @@ export function RunReview() {
   }
   return (
     <>
-      <h1>Run review</h1>
+      <h1>What the AI did</h1>
       <Link to="/assistant">Assistant</Link>
       <ErrorNote error={error ?? run?.error ?? null} />
       {run && (
         <>
-          <Card title={opportunityTasks[run.kind] ?? run.kind}>
-            <p>{run.status}</p>
+          <Card title={runLabel(run.kind)}>
+            {run.status !== "completed" && <p>{sentence(words(run.status))}</p>}
             {typeof run.output === "string" ? <p>{run.output}</p> :
               run.kind === "posting" && run.output != null && <PostingReadout result={run.output as Posting} />}
             {run.kind === "opportunity_profile" && run.status === "completed" && (
@@ -394,11 +394,11 @@ export function RunReview() {
             )}
             {run.kind === "opportunity_refresh" && <Link to="/opportunities">See Opportunities</Link>}
           </Card>
-          <Card title={"Proposals (" + run.proposals.length + ")"}>
+          {run.proposals.length > 0 && <Card title={"Suggestions (" + run.proposals.length + ")"}>
             {run.proposals.map((proposal) => (
               <section key={proposal.id} className="card">
                 <h3>{proposal.label}</h3>
-                <p>{proposal.status}</p>
+                {proposal.status !== "proposed" && <p>{sentence(words(proposal.status))}</p>}
                 {proposal.inbox_path && <p><code>{proposal.inbox_path}</code></p>}
                 {proposal.output && <p><code>{proposal.output}</code></p>}
                 {proposal.after != null ? (
@@ -425,14 +425,14 @@ export function RunReview() {
                 )}
               </section>
             ))}
-            <Button disabled={busy || !run.proposals.some((p) => p.status === "applied")}
+            {run.proposals.some((p) => p.status === "applied") && <Button disabled={busy}
               onClick={() => void perform(async () => {
                 const result = await post<{ run: Run; skipped: string[] }>(endpoint + "/undo");
                 setSkipped(result.skipped);
                 return result.run;
-              })}>Undo run</Button>
-            {!!skipped.length && <div role="status"><p>Changed since this run</p><ul>{skipped.map((item) => <li key={item}>{item}</li>)}</ul></div>}
-          </Card>
+              })}>Undo these changes</Button>}
+            {!!skipped.length && <div role="status"><p>Not undone, because you changed them since:</p><ul>{skipped.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+          </Card>}
         </>
       )}
     </>

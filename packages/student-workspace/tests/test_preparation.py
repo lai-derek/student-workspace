@@ -1093,7 +1093,7 @@ def test_auxiliary_question_gets_yes_no_format_before_experience(root, setup):
             '<label><input type="checkbox" name="topics" value="b">Synthetic topic B</label>',
             [],
             ["Synthetic topic A", "Synthetic topic B"],
-            2,
+            0,  # Left empty, so the page asks the student.
         ),
         (
             '<div id="prompt">Preferred instrument</div>'
@@ -1558,7 +1558,7 @@ def test_a_resume_chosen_while_the_job_still_runs_is_tailored_in_the_same_run(ro
     del model.answers["Which lab instrument"]  # Another question stays open; the résumé doesn't wait for it.
     with Studio(root) as studio:
         studio.set_archived(studio.version(version_id)["resume_id"], True)
-    held, release = model.held("application_document")
+    held, release = model.held("application_answers")
     app_id = create(api, site)["application_id"]
     job_id = post(api, route(app_id, "start"))["job"]["job_id"]
     body = {"version_id": version_id, "job_id": job_id}

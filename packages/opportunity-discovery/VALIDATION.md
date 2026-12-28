@@ -11,7 +11,7 @@ Native Windows 11, Python 3.14.
 | Command | Result |
 | --- | --- |
 | `ruff format --check .`, `ruff check .`, `mypy` | Pass |
-| `python -m pytest` | 1030 passed |
+| `python -m pytest` | 1041 passed |
 
 - For you says which interests a role matches, and spreads one employer's many roles through the list.
 - For you ranks by the order the student lists their interests in, and puts another college's own

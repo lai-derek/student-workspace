@@ -28,6 +28,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -295,6 +296,8 @@ def decide(
     if not roles:
         return without_ai(candidates, filters, "no-roles")
     if status != "ok":
+        with suppress(Exception):  # what isn't known stays unknown
+            posting_check.check(root, roles[:40])
         return without_ai(candidates, filters, status)
     preferences = _profile_facts(profile or {})
     keys = _fingerprints(candidates, corpus, profile)

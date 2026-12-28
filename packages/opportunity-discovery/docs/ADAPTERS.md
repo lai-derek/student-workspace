@@ -87,9 +87,9 @@ compilation or automated enrichment.
 
 The [Greenhouse Job Board API](https://github.com/grnhse/greenhouse-api-docs/blob/master/source/includes/job-board/_jobs.md)
 does not document list pagination. Its smaller list omits descriptions and
-offices needed for routing and change detection. The eight measured large
-boards therefore retain `content=true` with explicit registry limits of
-8–50 MB; the default remains 5 MB. The decoded body must fit its configured
+offices needed for routing and change detection. The largest
+boards therefore keep `content=true` with an explicit registry limit of
+100 MB; the default remains 5 MB. The decoded body must fit its configured
 limit and the reported `meta.total` must match the returned job count. A board
 that grows beyond its bound fails visibly and cannot close prior leads.
 

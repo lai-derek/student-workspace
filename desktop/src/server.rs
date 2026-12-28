@@ -190,6 +190,9 @@ pub struct Busy {
     pub busy: bool,
     pub ai_run: bool,
     pub form_filling: bool,
+    /// Where the window has text not saved yet, such as "your cover letter".
+    #[serde(default)]
+    pub unsaved: String,
 }
 
 impl Server {
@@ -357,13 +360,14 @@ mod tests {
 
     #[test]
     fn busy_is_read_only_from_a_successful_response() {
-        let ok = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"busy\":true,\"ai_run\":true,\"form_filling\":false}";
+        let ok = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"busy\":true,\"ai_run\":true,\"form_filling\":false,\"unsaved\":\"your profile\"}";
         assert_eq!(
             parse_busy(ok),
             Some(Busy {
                 busy: true,
                 ai_run: true,
-                form_filling: false
+                form_filling: false,
+                unsaved: "your profile".into(),
             })
         );
         assert_eq!(

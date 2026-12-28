@@ -404,8 +404,9 @@ export default function Home() {
           <h3>Outreach drafts</h3>
           <ul className="plain-list">{drafts.slice(0, 6).map((item) => <li key={item.id}><Link to={companyLink(item.id)}>{item.name}</Link></li>)}</ul>
         </>)}
-        {resumes !== undefined && !applications?.length && !resumes.length && !drafts.length && (
-          <p className="muted">Nothing started yet. <Link to="/resumes">Add your résumé</Link> or <Link to="/opportunities">find a role</Link>.</p>
+        {resumes !== undefined && !others.length && !resumes.length && !drafts.length && (applications?.length
+          ? <p className="muted"><Link to="/resumes">Add your résumé</Link> to tailor it to a role.</p>
+          : <p className="muted">Nothing started yet. <Link to="/resumes">Add your résumé</Link> or <Link to="/opportunities">find a role</Link>.</p>
         )}
       </Card>
       </div>

@@ -34,7 +34,9 @@ def no_real_connections(tmp_path_factory, monkeypatch):
     from opportunity_discovery import posting_check
     from opportunity_discovery.single import JobAnswer
 
-    monkeypatch.setattr(posting_check, "_asker", lambda _root: lambda _link, _url: JobAnswer(None, "offline"))
+    monkeypatch.setattr(
+        posting_check, "_asker", lambda _root: lambda _link, _url, _title: JobAnswer(None, "offline")
+    )
 
 
 @pytest.fixture()

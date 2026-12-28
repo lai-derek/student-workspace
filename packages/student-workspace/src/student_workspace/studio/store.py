@@ -589,9 +589,15 @@ class Studio:
             0
         ]
         if count <= 1:
-            raise StudioError("a resume keeps at least one version")
+            raise StudioError("This is the résumé's only version. Delete the résumé instead.")
         with self.transaction() as c:
             c.execute("DELETE FROM versions WHERE id = ?", (version_id,))
+
+    def delete_resume(self, resume_id: str) -> None:
+        """Delete a résumé with its versions. Its projects and bullets stay in the library."""
+        self._one("SELECT id FROM resumes WHERE id = ?", [resume_id], "resume")
+        with self.transaction() as c:
+            c.execute("DELETE FROM resumes WHERE id = ?", (resume_id,))
 
     def add_section(self, version_id: str, title: str, kind: str) -> str:
         self._one("SELECT id FROM versions WHERE id = ?", [version_id], "version")

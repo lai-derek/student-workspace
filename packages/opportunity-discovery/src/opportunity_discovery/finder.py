@@ -184,6 +184,35 @@ _FROM_PROFILE = re.compile(
 _BEGINNER = re.compile(r"\bbeginners?\b|\bentry[- ]level\b|\bfirst internship\b|\bno experience\b", re.I)
 
 
+# Words of a request that don't say what the work is about.
+_PLAIN_WORDS = frozenset(
+    """
+    a about after all along also am an and any anything anywhere are area around as at autumn based be
+    beginner beginners best can co-op co-ops companies company could entry entry-level even experience fall
+    fellowship fellowships find first for from full-time get give good hands-on have help hiring i i'd i'm
+    if in intern interns internship internships into is it job jobs level like local look looking me more my
+    near nearby need new next no not of on open opening openings opportunities opportunity or paid part-time
+    place places please position positions posted posting postings prefer preferably program programs remote
+    role roles search show small smaller some something spring startup startups student students summer that
+    the there these this to want where which who winter with work working would year you
+    """.split()  # noqa: SIM905
+)
+
+
+def _subjects(text: str, *used: str | None) -> list[str]:
+    """What the request is about: the words the other fields didn't use, neighbors kept together."""
+    for part in filter(None, used):
+        text = re.sub(re.escape(part), ",", text, flags=re.I)
+    phrases: list[list[str]] = [[]]
+    for token in re.findall(r"[A-Za-z][\w+#'’-]*|[^\sA-Za-z]", text):
+        word = token.replace("’", "'").lower()
+        if word in _PLAIN_WORDS or not word[0].isalpha():
+            phrases.append([])
+        else:
+            phrases[-1].append(word)
+    return list(dict.fromkeys(" ".join(words)[:60].strip() for words in phrases if words))[:4]
+
+
 def _named_place(text: str) -> str | None:
     """A place the request names: a capitalized name after "in" or "near", or a known city in any case."""
     from .find_facts import known_place
@@ -238,6 +267,11 @@ def interpret(text: str, profile: dict[str, Any] | None, today: date) -> dict[st
             notes.append("Interests come from your opportunity profile: " + ", ".join(interests) + ".")
     lowered = text.lower()
     category = next((word for word in _CATEGORIES if re.search(rf"\b{word}\b", lowered)), None)
+    if not interests and category is None and not _FROM_PROFILE.search(text):
+        # "audio internship" is about audio, though no other field says so.
+        interests = _subjects(text, location)
+        if interests:
+            origins["interests"] = "request"
     kinds: list[str] = ["role"]
     if re.search(r"\bcompan(?:y|ies)\b|\bstartups?\b|\beven if\b|\bnot posted\b|\bprospects?\b", lowered):
         kinds.append("company")

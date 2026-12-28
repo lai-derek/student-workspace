@@ -1,4 +1,5 @@
 import { resetPreparationStore } from "./preparationStore";
+import { setUnsaved } from "./unsaved";
 
 // In-memory, application-scoped draft store for the current SPA session.
 // Never writes to localStorage/sessionStorage so workspaces cannot mix and
@@ -78,6 +79,11 @@ export function updateAppDraft(applicationId: string, patch: Partial<AppPageDraf
   } else {
     appDrafts.set(applicationId, next);
   }
+  const typed = [
+    next.nextActionText, next.nextActionDate, next.postingText, next.requestText, next.requestReferences,
+    next.manageTitle, next.manageLink, next.statusNote,
+  ];
+  setUnsaved(`application/${applicationId}`, "an application", typed.some((text) => text?.trim()));
 }
 
 export function getLatestDraftingSeq(applicationId: string): number {

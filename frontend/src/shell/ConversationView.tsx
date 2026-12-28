@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
+import { errorText } from "../kit";
 import { Link, useLocation } from "react-router";
 import {
   draftOf, retry, send, setDraft, settle, stop, useConversation, watch, type Attachment, type Change, type Message,
@@ -196,7 +197,7 @@ export default function ConversationView({ path, welcome, canSend = true }: {
         </div>
       </div>
       <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        {(error || fileError) && <p className="error-note" role="alert">{fileError || error}</p>}
+        {(error || fileError) && <p className="error-note" role="alert">{errorText(fileError || error || "")}</p>}
         <div className="chat-box">
           {files.length > 0 && (
             <div className="chat-files">

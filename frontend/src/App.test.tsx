@@ -217,7 +217,7 @@ it("keeps a deep-linked posting and its input when the refresh on return fails",
 
 it.each([
   ["/applications/app_1", "Controls Intern"],
-  ["/assistant/runs/airun_1", "Run review"],
+  ["/assistant/runs/airun_1", "What the AI did"],
 ])("renders the deep link %s", async (path, text) => {
   serve((url) => {
     if (url === "/api/applications/app_1") return application;

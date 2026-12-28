@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, type ResumeImport, type ResumeSummary } from "../api";
 import { savedName } from "../profileFacts";
 import { saveFile } from "../download";
+import { notify } from "../notifications";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, NameForm, versionLabel } from "../kit";
 import { useOnSectionReturn } from "../sectionVisibility";
 import ImportResume from "./ImportResume";
@@ -144,7 +145,7 @@ export default function Resumes() {
     }
   }
 
-  async function imported(result: ResumeImport) {
+  async function imported(result: ResumeImport, inBackground: boolean) {
     const notes = [...result.notes];
     if (forApplication) {
       // The resume exists by now, so a failed link is reported on it instead of losing it.
@@ -152,7 +153,10 @@ export default function Resumes() {
         notes.push(`It couldn't be linked to the application: ${e.message}`);
       });
     }
-    navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
+    const open = () => navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
+    if (!inBackground) return open();
+    notify("Your résumé is imported.", { ms: 10000, action: { label: "Open", run: open } });
+    void load();
   }
 
   // Selecting pins the version as a starting point (the preparation only starts from pinned versions),
@@ -181,14 +185,24 @@ export default function Resumes() {
     }
   }
 
-  async function change(action: () => Promise<unknown>) {
+  async function change(action: () => Promise<unknown>): Promise<boolean> {
     setError(null);
     try {
       await action();
       await load();
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     }
+  }
+
+  async function archive(resume: ResumeSummary) {
+    const archived = !resume.archived;
+    if (!(await change(() => api.archiveResume(resume.id, archived)))) return;
+    notify(`${archived ? "Archived" : "Unarchived"} ${resume.name}.`, {
+      ms: 8000, action: { label: "Undo", run: () => void change(() => api.archiveResume(resume.id, !archived)) },
+    });
   }
 
   return (
@@ -338,7 +352,7 @@ export default function Resumes() {
                       <td>
                         {renaming === r.id ? (
                           <NameForm label="Résumé name" initial={r.name} onCancel={() => setRenaming("")}
-                            onSave={(next) => { setRenaming(""); void change(() => api.renameResume(r.id, next)); }} />
+                            onSave={(next) => void change(() => api.renameResume(r.id, next)).then((saved) => { if (saved) setRenaming(""); })} />
                         ) : pickFor ? <strong>{r.name}</strong> : <Link to={`/resumes/${r.versions[0].id}`}>{r.name}</Link>}{" "}
                         {r.versions.some((v) => v.pinned) && <Badge tone="neutral">Starting point</Badge>}
                         {r.versions.length > 1 && <div className="muted small">{r.versions.length} versions</div>}
@@ -383,7 +397,7 @@ export default function Resumes() {
                         )}
                         <Menu label={`Actions for ${r.name}`}>
                           <button type="button" onClick={() =>
-                            void saveFile(api.downloadUrl(r.versions[0].id, "pdf"), `${r.name} ${r.versions[0].name}.pdf`)
+                            void saveFile(api.downloadUrl(r.versions[0].id, "pdf"), `${r.name} ${versionLabel(r.versions[0].name)}.pdf`)
                               .catch((e: Error) => setError(e.message))}>Download PDF</button>
                           {r.source_name && (
                             <button type="button" onClick={() =>
@@ -392,9 +406,16 @@ export default function Resumes() {
                             </button>
                           )}
                           <button type="button" onClick={() => setRenaming(r.id)}>Rename</button>
-                          <button type="button" onClick={() => void change(() => api.archiveResume(r.id, !r.archived))}>
+                          <button type="button" onClick={() => void archive(r)}>
                             {r.archived ? "Unarchive" : "Archive"}
                           </button>
+                          <button type="button" className="danger" onClick={() => {
+                            const users = uses(r).map((use) => use.title).join(", ");
+                            const warning = users
+                              ? `${r.name} is used by ${users}. They will show that their résumé was deleted; copies already submitted are kept. Delete it?`
+                              : `Delete ${r.name}${r.versions.length > 1 ? ` and its ${r.versions.length} versions` : ""}? Files you downloaded are kept.`;
+                            if (window.confirm(warning)) void change(() => api.deleteResume(r.id, Boolean(users)));
+                          }}>Delete</button>
                         </Menu>
                       </td>
                     </tr>

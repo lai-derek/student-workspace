@@ -63,3 +63,9 @@ it("says when a closed card is archived", () => {
   render(<MemoryRouter><TrackerBoard items={[app("a", "interview", { archived: true }), app("b", "rejected")]} onChanged={() => undefined} /></MemoryRouter>);
   expect(within(screen.getByRole("listitem", { name: "Closed (2)" })).getAllByText("Archived")).toHaveLength(1);
 });
+
+it("shows the date a card has to be ready by", () => {
+  render(<MemoryRouter><TrackerBoard items={[app("a", "interview"), app("b", "in-progress")]} onChanged={() => undefined}
+    when={(a) => (a.application_id === "a" ? "Interview Jan 12, 2027" : null)} /></MemoryRouter>);
+  expect(screen.getByRole("listitem", { name: "Interview (1)" }).textContent).toContain("Interview Jan 12, 2027");
+});

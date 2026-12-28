@@ -55,14 +55,14 @@ def test_greenhouse_response_budget_is_explicit_and_bounded(engine_config):
                 "display_name": "Valid",
                 "organization": "Valid",
                 "adapter": "greenhouse",
-                "endpoint_config": {"board": "valid", "max_response_bytes": 50_000_000},
+                "endpoint_config": {"board": "valid", "max_response_bytes": 100_000_000},
             },
             {
                 "source_id": "too-large-board",
                 "display_name": "Too large",
                 "organization": "Too large",
                 "adapter": "greenhouse",
-                "endpoint_config": {"board": "large", "max_response_bytes": 50_000_001},
+                "endpoint_config": {"board": "large", "max_response_bytes": 100_000_001},
             },
             {
                 "source_id": "boolean-budget",

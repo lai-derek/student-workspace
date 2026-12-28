@@ -554,7 +554,7 @@ fn ask(app: &AppHandle, kind: MessageDialogKind, text: &str, yes: &str, no: &str
         .blocking_show()
 }
 
-/// Asks before interrupting an AI run or form filling. True when nothing would be interrupted.
+/// Asks before interrupting an AI run or form filling, or losing unsaved text. True to go on.
 fn confirm_interrupt(app: &AppHandle, action: &str) -> bool {
     let busy = app
         .state::<Shell>()
@@ -569,21 +569,25 @@ fn confirm_interrupt(app: &AppHandle, action: &str) -> bool {
         Some(what) => ask(
             app,
             MessageDialogKind::Warning,
-            &format!("{what} still running. {action} anyway? It will stop."),
+            &format!("{what}\n\n{action} anyway?"),
             &format!("{action} anyway"),
             "Keep working",
         ),
     }
 }
 
-fn busy_text(busy: &Busy) -> Option<&'static str> {
-    match (busy.ai_run, busy.form_filling) {
-        (true, true) => Some("An AI run and form filling are"),
-        (true, false) => Some("An AI run is"),
-        (false, true) => Some("Form filling is"),
-        (false, false) if busy.busy => Some("Something is"),
+fn busy_text(busy: &Busy) -> Option<String> {
+    let running = match (busy.ai_run, busy.form_filling) {
+        (true, true) => Some("An AI run and form filling are still running and will stop."),
+        (true, false) => Some("An AI run is still running and will stop."),
+        (false, true) => Some("Form filling is still running and will stop."),
+        (false, false) if busy.busy => Some("Something is still running and will stop."),
         _ => None,
-    }
+    };
+    let unsaved = (!busy.unsaved.is_empty())
+        .then(|| format!("You have unsaved changes in {}. They will be lost.", busy.unsaved));
+    let parts: Vec<String> = running.map(str::to_string).into_iter().chain(unsaved).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Stops the server, letting requests in progress finish.
@@ -773,13 +777,20 @@ mod tests {
             busy: ai_run || form_filling,
             ai_run,
             form_filling,
+            unsaved: String::new(),
         };
         assert_eq!(busy_text(&busy(false, false)), None);
-        assert_eq!(busy_text(&busy(true, false)), Some("An AI run is"));
-        assert_eq!(busy_text(&busy(false, true)), Some("Form filling is"));
+        let text = |ai_run, form_filling| busy_text(&busy(ai_run, form_filling)).unwrap();
+        assert!(text(true, false).starts_with("An AI run is"));
+        assert!(text(false, true).starts_with("Form filling is"));
+        assert!(text(true, true).starts_with("An AI run and form filling are"));
+        let unsaved = Busy {
+            unsaved: "your cover letter".into(),
+            ..Busy::default()
+        };
         assert_eq!(
-            busy_text(&busy(true, true)),
-            Some("An AI run and form filling are")
+            busy_text(&unsaved).unwrap(),
+            "You have unsaved changes in your cover letter. They will be lost."
         );
     }
 }

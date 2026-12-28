@@ -27,6 +27,13 @@ export function day(value: string | null | undefined): string | null {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+/** A stored moment in the student's own time. */
+export function moment(value: string | null | undefined): string | null {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return value ?? null;
+  return `${day(value)}, ${date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
+}
+
 /** A deadline, and whether anyone checked it. */
 export function deadlineText(deadline: { date: string; source: string } | null | undefined, stated?: string | null): string | null {
   if (deadline) return day(deadline.date) + (deadline.source === "stated" ? " (from the posting)" : "");

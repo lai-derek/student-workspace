@@ -43,6 +43,12 @@ def test_interpretation_is_editable_and_labels_its_sources():
     # Without a named place the profile's chosen region is used and said; a home town is never assumed.
     fallback = finder.interpret("Find analog internships", PROFILE, date(2026, 12, 19))
     assert fallback["filters"]["location"] == "San Diego" and fallback["origins"]["location"] == "profile"
+    # What the work is about is read from the request's own words.
+    assert fallback["filters"]["interests"] == ["analog"] and fallback["question"] is None
+    several = finder.interpret("Robotics or audio testing roles near Irvine", PROFILE, date(2026, 12, 19))
+    assert several["filters"]["interests"] == ["robotics", "audio testing"]
+    vague = finder.interpret("an internship near Irvine", PROFILE, date(2026, 12, 19))
+    assert vague["filters"]["interests"] == [] and "What kind of work" in vague["question"]
     unknown = finder.interpret("Find analog internships", {"schema_version": "1.0"}, date(2026, 12, 19))
     assert unknown["filters"]["location"] is None and "Where should I look" in unknown["question"]
 

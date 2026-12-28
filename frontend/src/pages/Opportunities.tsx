@@ -1,5 +1,6 @@
 // The opportunity board: recommendations, the student's board, and the whole collection.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { moment } from "../opportunities/parts";
 import OpportunityTable from "../opportunities/OpportunityTable";
 import { Link, useSearchParams } from "react-router";
 import { Button, ErrorNote, Field, Menu, sentence, words } from "../kit";
@@ -441,7 +442,7 @@ function OpportunityBoard() {
                 {history.length === 0 && <li>No activity recorded.</li>}
                 {history.map((event) => (
                   <li key={event.event_id}>
-                    {event.at.slice(0, 16).replace("T", " ")} <b>{event.action}</b> {event.opportunity_id}
+                    {moment(event.at)} <b>{event.action}</b> {event.opportunity_id}
                   </li>
                 ))}
               </ul>

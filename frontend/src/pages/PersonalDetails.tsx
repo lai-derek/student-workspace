@@ -3,6 +3,7 @@ import { request } from "../api";
 import { Button, Card, ErrorNote, Field } from "../kit";
 import { profileFacts, type Fact } from "../profileFacts";
 import { useOnWorkspaceChange } from "../sectionVisibility";
+import { setUnsaved } from "../unsaved";
 
 interface Detail {
   id: string;
@@ -80,6 +81,7 @@ export default function PersonalDetails() {
   const [edits, setEdits] = useState(unsaved);
   useEffect(() => {
     unsaved = edits;
+    setUnsaved("profile", "your profile", Object.keys(edits).length > 0);
   }, [edits]);
   const [transcript, setTranscript] = useState<File>();
   const [replace, setReplace] = useState(false);

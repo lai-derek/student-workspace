@@ -596,7 +596,10 @@ def test_a_few_unreadable_sites_are_counted_not_raised_as_a_problem():
     progress = collection._progress(summary, "completed")
     assert (progress["failed"], progress["failure"]) == (1, None)
     summary.sources_succeeded = 0
-    assert collection._progress(summary, "failed")["failure"]["reason"] == "bad_source"
+    unreachable = collection._progress(summary, "failed")["failure"]
+    assert unreachable["reason"] == "bad_source" and "internet connection" in unreachable["message"]
+    assert unreachable["actions"] == ["retry"]
+    assert collection._progress(summary, "paused")["failure"] is None
 
 
 @pytest.mark.parametrize("http_status", [200, 401, 429, 503])

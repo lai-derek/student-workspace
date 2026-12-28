@@ -387,7 +387,7 @@ const FAILURE_DEFAULTS: Record<string, { message: string; actions: FailureAction
     actions: ["reconnect", "open_workspace"],
   },
   bad_source: {
-    message: "The source couldn't be read. Check the link or add the information yourself.",
+    message: "The page couldn't be read. Check the link, or fill it in yourself.",
     actions: ["edit_source", "fill_myself", "retry"],
   },
   empty_result: {
@@ -953,6 +953,9 @@ export async function request<T>(method: "GET" | "POST", path: string, body?: un
     body: method === "GET" ? undefined : file ? body : JSON.stringify(body ?? {}),
     credentials: "same-origin",
     signal,
+  }).catch((reason: Error) => {
+    // The browser's own words for this are "Failed to fetch".
+    throw reason instanceof TypeError ? new Error("The app isn't responding. Try again; if it keeps happening, close and reopen Student Workspace.") : reason;
   });
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -1029,8 +1032,6 @@ export const api = {
     request<RecallMaterial>("GET", app(id, `/interview-prep/${encodeURIComponent(submissionId)}`), undefined, signal),
   practiceSettings: (signal: AbortSignal) =>
     request<Record<AiConnection, boolean>>("GET", "/api/ai/settings", undefined, signal),
-  practiceModels: (source: AiConnection, signal: AbortSignal) =>
-    request<{ models: string[] }>("GET", "/api/ai/models/" + source, undefined, signal),
   practiceMaterial: (id: string, submissionId: string, signal: AbortSignal) =>
     request<PracticeMaterial>("GET", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/guided"), undefined, signal),
   practiceStep: (id: string, submissionId: string, body: PracticeStep, signal: AbortSignal) =>
@@ -1080,6 +1081,8 @@ export const api = {
   resumes: () => request<ResumeSummary[]>("GET", studio("/resumes")),
   recentResumes: () => request<{ id: string; name: string; version_id: string }[]>("GET", studio("/resumes/recent")),
   renameResume: (id: string, text: string) => request<{ status: string }>("POST", studio(`/resumes/${id}/rename`), { text }),
+  deleteResume: (id: string, confirmed: boolean) =>
+    request<{ status: string }>("POST", studio(`/resumes/${id}/delete`), { confirmed }),
   archiveResume: (id: string, archived: boolean) =>
     request<{ status: string }>("POST", studio(`/resumes/${id}/archive`), { archived }),
   createResume: (body: {

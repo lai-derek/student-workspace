@@ -18,17 +18,19 @@ from ..agent.provider import OpenAI
 from ..context import autosave_enabled
 from ..state import WorkspaceStateError, require_workspace, workspace_lock
 
-NOTICE = (
-    "A run may send your request, posting text or image, extracted application questions, a cropped form "
-    "control, résumé content, relevant knowledge, drafts, opportunity preferences, and excerpts from "
-    "inbox and source files to OpenAI. An Assistant chat sends the conversation, the files you attach, an "
-    "overview of your workspace and whatever it reads there to answer you. Model calls use store=false. "
-    "This disables saved Responses "
-    "state. OpenAI’s public "
-    "documentation does not establish whether the ChatGPT training preference applies to Sign in with "
-    "ChatGPT requests from this app. API-key traffic follows OpenAI’s API data controls. Only select "
-    "posting images and documents appropriate for the run. Saved personal details and recognizable sensitive "
-    "values are replaced with placeholders in model text. The app cannot detect private values in an image."
+NOTICE = "\n".join(
+    (
+        "Each task sends OpenAI your request and what it needs: the posting, its application questions "
+        "(sometimes a picture of a form field), your résumé, drafts, opportunity preferences, and related "
+        "notes or files.",
+        "A chat sends the conversation, the files you attach, an overview of your workspace, and whatever "
+        "the Assistant reads there to answer you.",
+        "Saved personal details and recognizable private values are replaced with placeholders first. That "
+        "doesn’t work inside pictures, so check those before you attach them.",
+        "Requests use store=false, which turns off OpenAI’s saved response state. OpenAI’s public "
+        "documentation doesn’t say whether your ChatGPT training setting applies to this app. API keys "
+        "follow OpenAI’s API data controls.",
+    )
 )
 
 
@@ -107,7 +109,7 @@ def agent_router(root: Path, actions: AppActions) -> APIRouter:
     def settings() -> dict[str, Any]:
         return {
             **provider.status(),
-            "notice": NOTICE + " " + OPPORTUNITY_NOTICE,
+            "notice": NOTICE + "\n" + OPPORTUNITY_NOTICE,
             "autosave": autosave_enabled(require_workspace(root)[1], assistant=True),
         }
 

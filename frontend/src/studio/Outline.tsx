@@ -3,10 +3,11 @@ import { useState } from "react";
 import { api, type Bullet, type Entry, type Evidence, type ResumeSection, type Version } from "../api";
 import { Badge, Button, Field, Menu } from "../kit";
 import { formatted } from "../markup";
-import MarkupEditor from "./MarkupEditor";
+import MarkupEditor, { forgetLine, hasUnsavedLine } from "./MarkupEditor";
 import ProjectEvidence from "./ProjectEvidence";
 
-export type Run = (action: () => Promise<Version>) => Promise<void>;
+/** Saves a change and tells whether it was saved: a form closes only then, so nothing typed is lost. */
+export type Run = (action: () => Promise<Version>) => Promise<boolean>;
 
 interface Props {
   version: Version;
@@ -57,7 +58,7 @@ export default function Outline(props: Props) {
   // The name of a section that isn't one of the usual ones.
   const [title, setTitle] = useState<string | null>(null);
   const sections = version.sections;
-  const add = (name: string, kind: string) => run(() => api.addSection(version.id, name, kind)).then(() => { setAdding(false); setTitle(null); });
+  const add = (name: string, kind: string) => run(() => api.addSection(version.id, name, kind)).then((saved) => { if (saved) { setAdding(false); setTitle(null); } });
 
   return (
     <div>
@@ -130,7 +131,7 @@ function SectionBlock(props: Props & { section: ResumeSection; onUp?: () => void
           entry={{ title: "", subtitle: "", location: "", dates: "", tech: "", details: "", note: "", url: null }}
           onCancel={() => setAdding(false)}
           onSave={(fields) =>
-            run(() => api.addEntry(version.id, section.id, { ...fields, kind: section.kind })).then(() => setAdding(false))
+            run(() => api.addEntry(version.id, section.id, { ...fields, kind: section.kind })).then((saved) => { if (saved) setAdding(false); })
           }
         />
       )}
@@ -224,7 +225,8 @@ function EntryForm({
 
 function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: () => void }) {
   const { version, entry, run, selected, onSelect, editingEntry, setEditingEntry } = props;
-  const [adding, setAdding] = useState(false);
+  const newLine = `${version.id}/${entry.id}/new`;
+  const [adding, setAdding] = useState(() => hasUnsavedLine(newLine));
   const [evidence, setEvidence] = useState(false);
   const bullets = entry.bullets;
   return (
@@ -263,7 +265,7 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
           kind={entry.kind}
           entry={entry}
           onCancel={() => setEditingEntry(null)}
-          onSave={(fields) => run(() => api.updateEntry(version.id, entry.id, fields)).then(() => setEditingEntry(null))}
+          onSave={(fields) => run(() => api.updateEntry(version.id, entry.id, fields)).then((saved) => { if (saved) setEditingEntry(null); })}
         />
       )}
       {bullets.map((bullet, i) => (
@@ -279,9 +281,10 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
         <div className="details">
           <MarkupEditor
             initial=""
+            draftKey={newLine}
             saveLabel="Add bullet"
             onCancel={() => setAdding(false)}
-            onSave={(text) => run(() => api.addBullet(version.id, entry.id, text)).then(() => setAdding(false))}
+            onSave={(text) => run(() => api.addBullet(version.id, entry.id, text)).then((saved) => { if (saved) { forgetLine(newLine); setAdding(false); } })}
           />
         </div>
       )}
@@ -291,7 +294,8 @@ function EntryBlock(props: Props & { entry: Entry; onUp?: () => void; onDown?: (
 
 function BulletRow(props: Props & { bullet: Bullet; onUp?: () => void; onDown?: () => void }) {
   const { version, bullet, run, selected, onSelect } = props;
-  const [editing, setEditing] = useState(false);
+  const line = `${version.id}/${bullet.id}`;
+  const [editing, setEditing] = useState(() => hasUnsavedLine(line));
   const isSelected = selected === bullet.id;
   return (
     <>
@@ -305,8 +309,9 @@ function BulletRow(props: Props & { bullet: Bullet; onUp?: () => void; onDown?: 
           <div className="grow" onClick={(e) => e.stopPropagation()}>
             <MarkupEditor
               initial={bullet.text}
+              draftKey={line}
               onCancel={() => setEditing(false)}
-              onSave={(text) => run(() => api.editBullet(version.id, bullet.id, text)).then(() => setEditing(false))}
+              onSave={(text) => run(() => api.editBullet(version.id, bullet.id, text)).then((saved) => { if (saved) { forgetLine(line); setEditing(false); } })}
             />
           </div>
         ) : (
@@ -390,7 +395,7 @@ function BulletDetails({ version, bullet, run }: { version: Version; bullet: Bul
         <Button
           size="small"
           disabled={!variantText.trim()}
-          onClick={() => run(() => api.addVariant(version.id, bullet.id, variantText.trim())).then(() => setVariantText(""))}
+          onClick={() => run(() => api.addVariant(version.id, bullet.id, variantText.trim())).then((saved) => { if (saved) setVariantText(""); })}
         >
           Add
         </Button>

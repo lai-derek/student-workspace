@@ -1729,7 +1729,7 @@ class _Worker:
         if not application["link"]:
             return Outcome(
                 "skipped",
-                "There is no posting or link. Paste the posting on the application page for better drafts.",
+                "There is no posting or link. Paste the posting in the Posting tab for better drafts.",
             )
         self.guard()
         try:
@@ -1738,15 +1738,14 @@ class _Worker:
             reason = str(exc) if isinstance(exc, WorkspaceStateError) else "the page couldn't be read"
             return Outcome(
                 "skipped",
-                f"The posting couldn't be read from the link ({reason[:300]}). "
-                "Paste it on the application page.",
+                f"The posting couldn't be read from the link ({reason[:300]}). Paste it in the Posting tab.",
                 failure=failure("bad_source"),
             )
         text = str(fetched.get("text") or "").strip()[: applications.MAX_POSTING]
         if not text:
             return Outcome(
                 "skipped",
-                "The link's page had no posting text. Paste it on the application page.",
+                "The link's page had no posting text. Paste it in the Posting tab.",
                 failure=failure("bad_source"),
             )
         saved = applications.set_posting(
@@ -2077,6 +2076,9 @@ class _Worker:
                 "Kept the document draft that's already here.",
                 {"document": {"title": existing.get("title"), "origin": existing.get("origin")}},
             )
+        chosen = _step(job, "resume_choice")
+        if chosen["status"] == "blocked":
+            return _after(chosen, "résumé")  # There is nothing to write a letter from yet.
         run = self._ai_run("application-document")
         try:
             result = application_drafts.generate(
@@ -2105,7 +2107,7 @@ class _Worker:
         document = result["document"] or {}
         return Outcome(
             "done",
-            "Drafted a cover letter for your review. Save it as a revision when it reads right.",
+            "Drafted a cover letter for you to review.",
             {"run_id": run.data["id"], "document": {"title": document.get("title"), "origin": "ai"}},
             needs_review=True,
         )

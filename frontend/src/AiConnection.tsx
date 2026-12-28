@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { request } from "./api";
-import { Button, Card, ErrorNote, Field, sentence, words } from "./kit";
+import { Button, Card, ErrorNote, Field, NoticeList, sentence, words } from "./kit";
 import { ModelChooser, refreshModelChoice } from "./modelChoice";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 
@@ -123,6 +123,15 @@ export function ConnectCard({ settings, setSettings }: Shared) {
         )}
       </div>
       {settings && connected && <ModelChooser connected={{ chatgpt: settings.chatgpt, api_key: settings.api_key }} />}
+      {settings && connected && (
+        <label className="check">
+          <input type="checkbox" checked={settings.autosave} disabled={!!activity}
+            onChange={(event) => { const enabled = event.target.checked;
+              void perform("Saving…", async () => setSettings(await post<AiSettings>("/autosave", { enabled })));
+            }} />
+          Save small changes from AI tasks without asking me first
+        </label>
+      )}
       {settings?.api_key ? (
         <div className="row">
           <span>Connected with an OpenAI API key.</span>
@@ -144,16 +153,7 @@ export function ConnectCard({ settings, setSettings }: Shared) {
       )}
       <details className="small">
         <summary>Exactly what is sent</summary>
-        <p>{settings?.notice}</p>
-        {settings && connected && (
-          <label className="check">
-            <input type="checkbox" checked={settings.autosave} disabled={!!activity}
-              onChange={(event) => { const enabled = event.target.checked;
-                void perform("Saving…", async () => setSettings(await post<AiSettings>("/autosave", { enabled })));
-              }} />
-            Save small changes from AI tasks without asking me first
-          </label>
-        )}
+        <NoticeList text={settings?.notice} />
       </details>
     </Card>
   );

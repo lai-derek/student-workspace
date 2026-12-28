@@ -15,10 +15,10 @@ import PersonalDetails from "./pages/PersonalDetails";
 import Resumes from "./pages/Resumes";
 import Studio from "./pages/Studio";
 import WordingReview from "./pages/WordingReview";
-import { SectionVisible } from "./sectionVisibility";
+import { SectionVisible, useOnWorkspaceChange } from "./sectionVisibility";
 import SettingsPage from "./pages/SettingsPage";
 import Sidebar, { orderedItems } from "./shell/Sidebar";
-import { recordOpened, setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
+import { loadPreferences, recordOpened, setPreferences, useAppliedTheme, usePreferences } from "./shell/prefs";
 import TopBar from "./shell/TopBar";
 import StatusBar from "./shell/StatusBar";
 import CommandPalette from "./shell/CommandPalette";
@@ -43,6 +43,7 @@ export default function App() {
   const [pages, setPages] = useState<Partial<Record<TopKey, Location>>>({});
   const { prefs } = usePreferences();
   useAppliedTheme(prefs.theme);
+  useOnWorkspaceChange(() => void loadPreferences()); // the Assistant can change the display too
   // A manual expand or collapse during focused work lasts until the student leaves it.
   const [focusOverride, setFocusOverride] = useState<boolean | null>(null);
   const [palette, setPalette] = useState(false);
@@ -50,8 +51,13 @@ export default function App() {
   // A page can hand the Assistant a request and stay where it is.
   useEffect(() => {
     const open = () => setAssistantOpen(true);
+    const close = () => setAssistantOpen(false);
     window.addEventListener("open-assistant", open);
-    return () => window.removeEventListener("open-assistant", open);
+    window.addEventListener("close-assistant", close);
+    return () => {
+      window.removeEventListener("open-assistant", open);
+      window.removeEventListener("close-assistant", close);
+    };
   }, []);
   // Ctrl+K (Cmd+K on a Mac keyboard) opens search from anywhere, mid-edit included.
   useEffect(() => {

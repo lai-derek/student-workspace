@@ -70,12 +70,19 @@ function preparationSummaryLabel(prep: NonNullable<Application["preparation"]>):
   return { text: label, tone: "neutral" };
 }
 
-function trackerDate(a: Application): { label: string; unverified?: boolean } {
+/** A date to act by: the interview, the next step or the deadline. */
+function comingDate(a: Application): { label: string; unverified?: boolean } | null {
   if (a.status === "interview" && a.interview_on) return { label: `Interview ${day(a.interview_on)}` };
   if (a.next_action?.date) return { label: `By ${day(a.next_action.date)}` };
   if (a.effective_deadline?.date) {
     return { label: `Due ${day(a.effective_deadline.date)}`, unverified: a.effective_deadline.source === "stated" };
   }
+  return null;
+}
+
+function trackerDate(a: Application): { label: string; unverified?: boolean } {
+  const coming = comingDate(a);
+  if (coming) return coming;
   const latest = a.history[a.history.length - 1]?.on ?? a.updated_at.slice(0, 10);
   const prefix = a.status === "submitted" ? "Sent" : !a.open ? "Closed" : "Updated";
   return { label: `${prefix} ${day(latest)}` };
@@ -376,6 +383,7 @@ export default function Applications() {
         {loadError && <ErrorNote error={`Could not load applications. ${loadError}`} />}
         {list !== null && layout === "board" && all.some((a) => matchesSearch(a, search)) ? (
           <TrackerBoard items={all.filter((a) => matchesSearch(a, search))} onChanged={() => void load()}
+            when={(a) => (a.open ? comingDate(a)?.label ?? null : null)}
             badge={(a) => (a.preparation ? preparationSummaryLabel(a.preparation) : null)} />
         ) : list === null ? (
           !loadError && <p className="muted">Loading applications…</p>

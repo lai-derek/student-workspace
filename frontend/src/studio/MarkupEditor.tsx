@@ -1,20 +1,34 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "../kit";
+import { setUnsaved } from "../unsaved";
 import { linkSelection, wrapSelection, type Selection } from "../markup";
+
+/** Lines typed but not saved yet, kept while the app is open: only saving or cancelling drops one. */
+const unsaved = new Map<string, string>();
+export const hasUnsavedLine = (key: string) => unsaved.has(key);
+export const forgetLine = (key: string) => { keep(key, null); };
+function keep(key: string, text: string | null) {
+  if (text === null) unsaved.delete(key);
+  else unsaved.set(key, text);
+  setUnsaved(key, "your résumé", text !== null);
+}
 
 /** A textarea for resume text: Ctrl+B bold, Ctrl+I italic, Ctrl+K link, Enter saves, Esc cancels. */
 export default function MarkupEditor({
   initial,
+  draftKey,
   onSave,
   onCancel,
   saveLabel = "Save",
 }: {
   initial: string;
+  /** Keeps unsaved text under this name when the page is left. */
+  draftKey?: string;
   onSave: (text: string) => void;
   onCancel: () => void;
   saveLabel?: string;
 }) {
-  const [value, setValue] = useState(initial);
+  const [value, setValue] = useState((draftKey && unsaved.get(draftKey)) ?? initial);
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -24,6 +38,16 @@ export default function MarkupEditor({
       el.setSelectionRange(el.value.length, el.value.length);
     }
   }, []);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    keep(draftKey, value !== initial ? value : null);
+  }, [draftKey, value, initial]);
+
+  function cancel() {
+    if (draftKey) forgetLine(draftKey);
+    onCancel();
+  }
 
   function apply(next: Selection) {
     setValue(next.value);
@@ -48,7 +72,7 @@ export default function MarkupEditor({
       if (value.trim()) onSave(value.trim());
     } else if (event.key === "Escape") {
       event.preventDefault();
-      onCancel();
+      cancel();
     }
   }
 
@@ -63,7 +87,7 @@ export default function MarkupEditor({
       />
       <div className="row small" style={{ marginTop: 4 }}>
         <span className="muted grow">Enter saves · Esc cancels · Ctrl+B bold · Ctrl+I italic · Ctrl+K link</span>
-        <Button size="small" onClick={onCancel}>
+        <Button size="small" onClick={cancel}>
           Cancel
         </Button>
         <Button size="small" variant="primary" onClick={() => value.trim() && onSave(value.trim())}>

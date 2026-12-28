@@ -531,7 +531,7 @@ export default function PreparationCard({
           : outdated.length || job.status === "ready_for_review" || job.missing_files?.length ? "Update after changes"
           : "Continue preparing"}
       </Button>
-      {outdated.length > 0 && <span className="small muted">What it was made from has changed.</span>}
+      {outdated.length > 0 && <span className="small muted">The posting, résumé or your details changed since.</span>}
     </div>
   ) : null;
 

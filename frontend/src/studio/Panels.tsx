@@ -1,5 +1,6 @@
 // Studio side panels for screening checks, earlier agent requests, and the header and skills.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { moment } from "../opportunities/parts";
 import { Link } from "react-router";
 import { api, type Checks, type Contact, type HandoffRequest, type SkillLine, type Version } from "../api";
 import { Badge, Button, ErrorNote, Field } from "../kit";
@@ -75,7 +76,7 @@ export function EarlierRequests({ version }: { version: Version }) {
       {requests.map((r) => (
         <div className="row" key={r.request_id} style={{ padding: "4px 0" }}>
           <span className="grow">
-            {r.section} <span className="muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
+            {r.section} <span className="muted">{moment(r.created_at)}</span>
           </span>
           <Badge tone={r.status === "drafted" ? "ok" : r.status.startsWith("invalid") ? "error" : "neutral"}>
             {requestStatus[r.status] ?? r.status}

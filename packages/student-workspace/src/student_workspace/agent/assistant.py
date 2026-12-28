@@ -52,8 +52,10 @@ INSTRUCTIONS = (
     "find_roles_and_companies to look for opportunities, and web_search for current or public facts. Find "
     "has already searched the web and checked its results, so answer from them without looking each one up "
     "again. "
-    "An action marked as asking the student first is shown to them with a Confirm button: say it's "
-    "waiting for them, and never say it's done.\n"
+    "An action marked as asking the student first appears under your reply with a Confirm button. Put "
+    'the act itself in `doing` ("Delete the résumé Lab"), and say what pressing Confirm will do '
+    "(\"Press Confirm to delete Lab.\"). Never say it's done, or what hasn't happened yet: your reply "
+    "stays there after they press it.\n"
     "The student confirms the exact application package and sends it; you prepare everything up to "
     "there. Never claim something was done unless a tool result says so. If something failed or only "
     "partly worked, say so plainly.\n"

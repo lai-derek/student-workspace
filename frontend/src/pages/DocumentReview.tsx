@@ -1,9 +1,11 @@
-// One document's review: changes between versions, automatic checks, and agent comments.
+// One document's review: changes between versions, automatic checks, and AI comments.
 // Accepting a suggestion never changes the original.
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
-import { api, type ChangeRow, type DocumentReview as Review, type ReviewComment } from "../api";
-import { Badge, Button, Card, ErrorNote, Field, sentence, words } from "../kit";
+import { moment } from "../opportunities/parts";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { useAiSettings } from "../AiConnection";
+import { api, request, type ChangeRow, type DocumentReview as Review, type ReviewComment } from "../api";
+import { Badge, Button, Card, ErrorNote, Field, sentence, versionLabel, words } from "../kit";
 import { requestStatus } from "./ApplicationPage";
 import { ChoiceButtons } from "./WordingReview";
 import ChangeView, { Diff } from "./ChangeView";
@@ -46,6 +48,8 @@ function Changes({ rows }: { rows: ChangeRow[] }) {
   );
 }
 
+const LOOK_FOR = "Unclear claims, weak evidence, generic writing, or not answering the prompt";
+
 export default function DocumentReview() {
   const { applicationId = "" } = useParams();
   const [params, setParams] = useSearchParams();
@@ -58,6 +62,9 @@ export default function DocumentReview() {
   const [busy, setBusy] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [progress, setProgress] = useState("");
+  const ai = useAiSettings();
+  const navigate = useNavigate();
 
   const load = useCallback(() => {
     setError(null);
@@ -96,6 +103,28 @@ export default function DocumentReview() {
     }
   }
 
+  async function askAi() {
+    if (ai.settings && !ai.connected) return void navigate("/assistant");
+    setBusy(true);
+    setProgress("Reading the document…");
+    setError(null);
+    try {
+      const run = await request<{ proposals?: unknown[]; error?: string | null }>("POST", "/api/ai/runs", {
+        kind: "comments", focus: { application: applicationId, document }, prompt: instruction.trim() || LOOK_FOR,
+      });
+      if (run.error) throw new Error(run.error);
+      setInstruction("");
+      setProgress(run.proposals?.length ? "" : "The AI had nothing to add.");
+      if (requestPath) set("request", ""); // the newest comments show
+      else load();
+    } catch (e) {
+      setProgress("");
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function ask() {
     setBusy(true);
     setError(null);
@@ -125,7 +154,7 @@ export default function DocumentReview() {
   return (
     <>
       <h1>
-        Review: {review.document.name} <Badge tone="neutral">{review.document.kind === "studio" ? "Studio resume" : review.document.kind}</Badge>
+        Review: {review.document.kind === "studio" ? versionLabel(review.document.name) : review.document.name}
       </h1>
       <p className="small">{back}</p>
       <ErrorNote error={error} onClose={() => setError(null)} />
@@ -180,32 +209,42 @@ export default function DocumentReview() {
             </ul>
             <p className="small muted">Links are checked for form and local files; web pages are not visited.</p>
           </Card>
-          <Card title="Agent comments" actions={<Button size="small" onClick={load}>Refresh</Button>}>
+          <Card title="Comments">
             {review.requests.length > 1 && (
-              <Field label="Review request">
+              <Field label="Comments from">
                 <select value={review.request_path ?? ""} onChange={(e) => set("request", e.target.value)}>
                   {review.requests.map((row) => (
                     <option key={row.path} value={row.path}>
-                      {row.created_at?.slice(0, 16).replace("T", " ")} · {requestStatus[row.response_status] ?? row.response_status}
+                      {moment(row.created_at)} · {requestStatus[row.response_status] ?? row.response_status}
                     </option>
                   ))}
                 </select>
               </Field>
             )}
-            <Field label="Ask your agent to comment on" hint="Saves a request in requests/. Your agent quotes each passage it comments on.">
+            <Field label="What should the AI look for? (optional)">
               <textarea
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
                 maxLength={1500}
-                placeholder="Unclear claims, weak evidence, generic writing, or not answering the prompt"
+                disabled={busy}
+                placeholder={LOOK_FOR}
               />
             </Field>
-            <Button size="small" variant="primary" disabled={busy || !instruction.trim()} onClick={ask}>
-              Save request
-            </Button>
-            <Link to={"/assistant?" + new URLSearchParams({ task: "comments", application: applicationId, document })}
-              state={{ instruction }}>Use the in-app assistant</Link>
-            {message && <p className="small" role="status" style={{ overflowWrap: "anywhere" }}>{message}</p>}
+            <div className="row">
+              <Button variant="primary" disabled={busy} onClick={() => void askAi()}>Ask AI for comments</Button>
+              {progress && <span className="small muted" role="status">{progress}</span>}
+            </div>
+            <details className="small">
+              <summary>Ask an outside agent instead</summary>
+              <p className="muted">
+                Saves what you typed above as a request in <code>requests/</code>. Give its <code>HANDOFF.md</code> to your agent.
+              </p>
+              <div className="row">
+                <Button size="small" disabled={busy || !instruction.trim()} onClick={ask}>Save request</Button>
+                <Button size="small" variant="ghost" onClick={load}>Refresh</Button>
+              </div>
+              {message && <p role="status" style={{ overflowWrap: "anywhere" }}>{message}</p>}
+            </details>
             {review.revision && (
               <p className="small" role="status">
                 Accepted suggestions are in <code>{review.revision}</code>. The original is unchanged.

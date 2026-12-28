@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api, type AiConnection, type PracticeMaterial, type PracticeResult, type PracticeTurn } from "../api";
 import { Button, Field } from "../kit";
+import { useModelChoice, type EffectiveModel } from "../modelChoice";
 import { PracticeNotes } from "./PracticeNotes";
 
 const connections = { chatgpt: "ChatGPT", api_key: "OpenAI API key" };
@@ -16,13 +17,8 @@ type Session = {
 };
 
 function GuidedSession({
-  applicationId, submissionId, material, settings,
-}: PracticeSource & { material: PracticeMaterial; settings: Record<AiConnection, boolean> }) {
-  const [source, setSource] = useState<AiConnection>(settings.chatgpt ? "chatgpt" : "api_key");
-  const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
-  const [modelError, setModelError] = useState("");
-  const [modelRetry, setModelRetry] = useState(0);
+  applicationId, submissionId, material, source, model,
+}: PracticeSource & { material: PracticeMaterial } & Pick<EffectiveModel, "source" | "model">) {
   const [line, setLine] = useState<number | null>(null);
   const [answer, setAnswer] = useState("");
   const [session, setSession] = useState<Session | null>(null);
@@ -34,19 +30,6 @@ function GuidedSession({
   const active = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api.practiceModels(source, controller.signal).then(({ models }) => {
-      if (controller.signal.aborted) return;
-      setModels(models);
-      setModel(models[0] ?? "");
-      if (!models.length) setModelError("This connection has no available models.");
-    }, () => {
-      if (!controller.signal.aborted) setModelError("Couldn't load models. Check the connection in Assistant.");
-    });
-    return () => controller.abort();
-  }, [source, modelRetry]);
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => { if (session || paused) heading.current?.focus(); }, [session, paused]);
@@ -63,16 +46,8 @@ function GuidedSession({
     setError("");
   }
 
-  function loadModels(next: AiConnection) {
-    setModel("");
-    setModels([]);
-    setModelError("");
-    setSource(next);
-    setModelRetry(modelRetry + 1);
-  }
-
   async function step(action: "question" | "finish") {
-    if (active.current || !model) return;
+    if (active.current) return;
     const current = session?.result.kind === "question" ? session.result : null;
     const walkthrough = session?.walkthrough ?? answer.trim();
     const turns = session && current
@@ -119,7 +94,7 @@ function GuidedSession({
               <p><strong>For next time</strong> {item.practice}</p>
               {note?.target !== item.note_target && <Button size="small" onClick={() => {
                 setNote({ target: item.note_target, text: item.practice });
-              }}>Add as private gap</Button>}
+              }}>Save to private notes</Button>}
               {note?.target === item.note_target && (
                 <PracticeNotes applicationId={applicationId} submissionId={submissionId}
                   draft={note} onDone={() => setNote(null)} />
@@ -156,27 +131,6 @@ function GuidedSession({
         </div>
       ) : (
         <>
-          {settings.chatgpt && settings.api_key && (
-            <Field label="AI connection">
-              <select disabled={busy} value={source} onChange={(event) => loadModels(event.target.value as AiConnection)}>
-                <option value="chatgpt">{connections.chatgpt}</option>
-                <option value="api_key">{connections.api_key}</option>
-              </select>
-            </Field>
-          )}
-          {modelError ? (
-            <div className="toolbar">
-              <p role="alert" className="error-note">{modelError}</p>
-              <Button onClick={() => loadModels(source)}>Reload models</Button>
-            </div>
-          ) : (
-            <Field label="Model">
-              <select disabled={busy || !models.length} value={model} onChange={(event) => setModel(event.target.value)}>
-                {!models.length && <option value="">Loading models…</option>}
-                {models.map((name) => <option key={name}>{name}</option>)}
-              </select>
-            </Field>
-          )}
           <Field label="Practice focus">
             <select disabled={busy} value={line ?? ""} onChange={(event) => setLine(Number(event.target.value) || null)}>
               <option value="">Walk through this résumé</option>
@@ -214,7 +168,7 @@ function GuidedSession({
       {error && <p className="error-note" role="alert">{error}</p>}
       {pending && <p role="status">{status}</p>}
       <div className="toolbar guided-actions">
-        <Button type="submit" variant="primary" disabled={busy || !model || (!last && !answer.trim())}>
+        <Button type="submit" variant="primary" disabled={busy || (!last && !answer.trim())}>
           {result ? (last ? "Finish and debrief" : "Send answer") : "Start guided practice"}
         </Button>
         {result && <>
@@ -235,10 +189,10 @@ export function GuidedPractice({ applicationId, submissionId }: PracticeSource) 
   const [setup, setSetup] = useState<{ material: PracticeMaterial; settings: Record<AiConnection, boolean> }>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const { view, loadError } = useModelChoice(); // the one saved model, as everywhere else
 
   useEffect(() => {
     const controller = new AbortController();
-    // Read connection status locally. Model discovery waits until usable material is available.
     api.practiceSettings(controller.signal).then(async (settings) => {
       if (controller.signal.aborted) return;
       if (!settings.chatgpt && !settings.api_key) {
@@ -263,5 +217,9 @@ export function GuidedPractice({ applicationId, submissionId }: PracticeSource) 
   if (!setup.settings.chatgpt && !setup.settings.api_key) return (
     <p>Guided practice uses OpenAI to ask follow-up questions and give a debrief. <Link to="/assistant">Set up an AI connection in Assistant</Link>.</p>
   );
-  return <GuidedSession applicationId={applicationId} submissionId={submissionId} {...setup} />;
+  if (loadError) return <p className="error-note" role="alert">{loadError}</p>;
+  if (!view) return <p role="status">Preparing guided practice…</p>;
+  if (!view.effective) return <p>{view.problem?.message} <Link to="/assistant">Choose a model in Assistant</Link>.</p>;
+  return <GuidedSession applicationId={applicationId} submissionId={submissionId} material={setup.material}
+    source={view.effective.source} model={view.effective.model} />;
 }

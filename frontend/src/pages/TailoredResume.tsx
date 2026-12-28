@@ -98,7 +98,6 @@ interface TailoringView {
       errors: string[];
       warnings?: string[];
       pages: number;
-      coverage: { covered: number; missing: number };
     };
     findings: { id: string; reader: string; quote: string; comment: string }[];
     saved?: { version: string; wording_reviews?: string[]; applied?: AppliedChange[] };
@@ -162,8 +161,7 @@ export default function TailoredResume({ applicationId, endpoint, model, onSaved
       {proposal && (
         <>
           <p className="small muted">Started from {versionLabel(view?.starting_points?.find((item) => item.id === proposal.starting_point)?.label ?? "a pinned résumé")}
-            {" · "}{proposal.checks.pages} {proposal.checks.pages === 1 ? "page" : "pages"}
-            {" · "}{proposal.checks.coverage.covered} of {proposal.checks.coverage.covered + proposal.checks.coverage.missing} posting terms</p>
+            {" · "}{proposal.checks.pages} {proposal.checks.pages === 1 ? "page" : "pages"}</p>
           {highlights.length > 0 && (
             <section aria-label="Key changes">
               <p><strong>Key changes</strong></p>

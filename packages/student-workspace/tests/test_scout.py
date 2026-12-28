@@ -653,3 +653,28 @@ def test_a_frame_the_page_took_away_does_not_hide_the_form(monkeypatch, root, em
     monkeypatch.setattr(Frame, "evaluate", evaluate)
     _identifier, result = run_scout(root, employer.url + "/form-advert")
     assert labels(result)[:2] == ["Full name", "Email"]
+
+
+HIDDEN_CHOICE = """<title>Apply</title><style>input[type=radio] { display: none }</style><div id="app">
+  <label>Name (required) <input id="who"></label>
+  <fieldset><legend>Do you need sponsorship? *</legend><label><i>( )</i>
+    <input type="radio" name="visa" id="yes" LOCKED>Yes</label></fieldset>
+  <button id="go">Next</button></div><script>
+  go.onclick = () => { if (yes.checked) app.innerHTML =
+    '<label>Why us? <textarea></textarea></label><label>Notes <input></label><button>Submit</button>';
+    else who.parentElement.hidden = true; };
+  </script>"""
+
+
+def test_a_choice_the_site_hides_behind_its_own_drawing_is_made(root, employer):
+    employer.state.pages["/drawn"] = HIDDEN_CHOICE.replace("LOCKED", "").encode()
+    _identifier, result = run_scout(root, employer.url + "/drawn")
+    assert [len(step["fields"]) for step in result.form_map["steps"]] == [2, 2]
+
+
+def test_a_step_that_shows_only_what_is_still_missing_is_not_a_new_step(root, employer):
+    never = 'onclick="return false"'  # Nothing the scout does answers it.
+    employer.state.pages["/missing"] = HIDDEN_CHOICE.replace("LOCKED", never).encode()
+    _identifier, result = run_scout(root, employer.url + "/missing")
+    assert labels(result) == ["Name", "Do you need sponsorship?"]
+    assert result.form_map["stopped"]["reason"] == "could_not_advance"

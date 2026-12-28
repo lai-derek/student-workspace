@@ -58,9 +58,13 @@ const today = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 };
 
-export default function TrackerBoard({ items, onChanged, badge }: {
+/** Brings the date question clear of the bar at the bottom of the window. */
+const intoView = (form: HTMLFormElement | null) => form?.scrollIntoView?.({ block: "center" });
+
+export default function TrackerBoard({ items, onChanged, badge, when }: {
   items: Application[];
   onChanged: () => void;
+  when?: (a: Application) => string | null;
   badge?: (a: Application) => { text: string; tone: "ok" | "warning" | "error" | "neutral" } | null;
 }) {
   const { prefs } = usePreferences();
@@ -164,12 +168,13 @@ export default function TrackerBoard({ items, onChanged, badge }: {
                         </Menu>
                       </div>
                       {a.opportunity?.organization && <div className="small muted">{a.opportunity.organization}</div>}
+                      {when?.(a) && <div className="small">{when(a)}</div>}
                       {a.archived ? <Badge tone="neutral">Archived</Badge> : a.preparation && (() => {
                         const shown = badge?.(a) ?? { text: preparationLabel(a.preparation.status), tone: "neutral" as const };
                         return <Badge tone={shown.tone}>{shown.text}</Badge>;
                       })()}
                       {asking?.id === a.application_id && (
-                        <form className="row small" onSubmit={(event) => {
+                        <form className="row small" ref={intoView} onSubmit={(event) => {
                           event.preventDefault();
                           setAsking(null);
                           void move(a, asking.status, interviewOn ? { interview_on: interviewOn } : {});

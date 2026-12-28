@@ -45,7 +45,7 @@ export default function StatusBar({ assistantOpen, onAssistant }: { assistantOpe
           {toasts.map((toast) => (
             <div key={toast.id} className={"toast" + (toast.tone === "error" ? " toast-error" : "")} role={toast.tone === "error" ? "alert" : "status"}>
               {toast.href ? <Link to={toast.href} onClick={() => dismissToast(toast.id)}>{toast.text}</Link> : toast.text}
-              {toast.action && <>{" "}<button type="button" className="link" onClick={toast.action.run}>{toast.action.label}</button></>}
+              {toast.action && <>{" "}<button type="button" className="link" onClick={() => { dismissToast(toast.id); toast.action?.run(); }}>{toast.action.label}</button></>}
             </div>
           ))}
         </div>

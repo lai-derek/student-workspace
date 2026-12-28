@@ -345,6 +345,13 @@ def studio_router(root: Path) -> APIRouter:
             s.set_archived(resume_id, body.archived)
         return {"status": "ok"}
 
+    @router.post("/resumes/{resume_id}/delete")
+    def delete_resume(resume_id: str, body: DeleteBody) -> dict[str, str]:
+        """Delete a résumé with all its versions. `confirmed` is needed when an application uses it."""
+        with opened() as s:
+            usage.delete_resume(s, resume_id, confirmed=body.confirmed)
+        return {"status": "ok"}
+
     @router.post("/resumes")
     def create_resume(body: NewResumeBody) -> dict[str, Any]:
         with opened() as s:

@@ -132,6 +132,12 @@ old is marked as such. In the app's own order, used without AI and for All resul
 posting from the last week ranks higher and one over a month old ranks lower, alongside how
 well your experience supports it; the AI is told each role's age.
 
+### Closed roles
+
+A search engine's copy of a posting can be out of date, so Find opens the postings it's about
+to recommend and leaves out any whose site says the role is closed, filled or gone. It spends at
+most 15 seconds on this. A site that can't be read is left as it was.
+
 ### Places
 
 A California metro area matches only roles in that metro, remote roles, and roles that name
@@ -208,12 +214,11 @@ Without a key you can still enter a company's website under **Enter a company we
 
 ## Explanations
 
-Each result lists what supports it, what is unknown and what conflicts with your filters
-or profile, citing the posting's words and the project or profile field behind each match.
-Required and preferred qualifications are kept apart, and a missing preferred skill never
-rules a result out. "No evidence yet" means your records don't show something, not that
-you can't do it. For a company, the notes describe how it relates to your interests, never
-whether you qualify. There is no match percentage.
+**Details** on a result shows the posting's facts, what it asks for in its own words, with
+preferred qualifications marked, and anything that conflicts with your search. It doesn't
+claim which requirements you meet: sharing words with one of your projects is no proof. The
+AI's reason for picking a role is on its card. For a company, nothing says whether you'd
+qualify. There is no match percentage.
 
 ## Skills in these results
 

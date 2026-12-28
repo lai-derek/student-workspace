@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Button, ErrorNote, Field } from "../kit";
+import { Button, ErrorNote, Field, NoticeList } from "../kit";
 import { shortPay } from "../opportunities/cardFormat";
 import { notify } from "../notifications";
 import { day } from "../opportunities/parts";
@@ -175,7 +175,7 @@ export default function FindPanel({ companiesOnly = false, onCompanyAdded }: { c
       {showNotice && (
         <details className="small finder-notice" aria-label="What Find sends to AI">
           <summary>Find sends your request, interests, skills and résumé bullets to OpenAI. See exactly what</summary>
-          <p>{settings?.ai_notice}</p>
+          <NoticeList text={settings?.ai_notice} />
         </details>
       )}
       {run?.status === "question" && run.question && (
@@ -183,7 +183,8 @@ export default function FindPanel({ companiesOnly = false, onCompanyAdded }: { c
           {run.question} Answer in the request or set the fields, then press Find.
         </p>
       )}
-      {run?.reading?.line && <p className="small muted">{run.reading.line}</p>}
+      {/* Without an AI review, the review's own line says why; one reason is enough. */}
+      {run?.reading?.line && run.review?.mode !== "no-ai" && <p className="small muted">{run.reading.line}</p>}
       <ErrorNote error={error ?? state.error} onClose={() => setError(null)} />
       {run && run.status !== "question" && <Progress run={run} scope={scopeShown(run, viewing)} />}
       {/* What the AI read and searched: one line until the student wants to change or check it. */}
@@ -406,7 +407,7 @@ function Progress({ run, scope }: { run: Run; scope: Scope }) {
   const steps = run.progress ?? [];
   const latest = steps[steps.length - 1]?.text;
   // Once the AI has chosen, its result says the search is over; All results has the total.
-  const answered = run.status === "done" && Boolean(run.review);
+  const answered = (run.status === "done" || run.status === "partial") && Boolean(run.review);
   return (
     <div className="small finder-progress" role="status">
       {!answered && <p>
@@ -440,9 +441,11 @@ function Progress({ run, scope }: { run: Run; scope: Scope }) {
 const PROBLEMS = new Set(["rate_limited", "timeout", "unavailable", "failed", "partial", "exhausted", "blocked"]);
 
 function SourceLine({ name, source }: { name: string; source: Run["sources"][string] }) {
+  const label = STATUS_LABELS[source.status] ?? source.status;
+  if (source.detail?.includes(label)) return <li>{source.detail}</li>;
   return (
     <li>
-      {SOURCE_LABELS[name] ?? name}: {STATUS_LABELS[source.status] ?? source.status}
+      {SOURCE_LABELS[name] ?? name}: {label}
       {source.detail && ` · ${source.detail}`}
     </li>
   );
@@ -668,6 +671,7 @@ function ResultCard({ result, match, also, starter, runId }: {
 
   const title = result.title ?? result.employer;
   const posted = postedLabel(result);
+  const projects = uses.filter((item) => item !== "majors" && item !== "interest keywords");
   return (
     <li className="finder-card">
       {also && <p className="finder-label">{also.label}</p>}
@@ -689,7 +693,7 @@ function ResultCard({ result, match, also, starter, runId }: {
       {/* The app's own facts sit beside the AI's sentence, so a mismatch shows. */}
       {(match?.why || also?.why) && <p className="small">{match?.why ?? also?.why}</p>}
       {also?.trade_off && <p className="small muted">Trade-off: {also.trade_off}</p>}
-      {details && uses.length > 0 && <p className="small">Fits {uses.map((item) => (item === "majors" ? "your major" : item === "interest keywords" ? "your interests" : item)).join(", ")}</p>}
+      {details && projects.length > 0 && <p className="small">Worth mentioning: {projects.join(", ")}</p>}
       <div className="row">
         {role && (
           <Button size="small" variant="primary" disabled={starter.busy !== null} onClick={() => void starter.start(result)}>

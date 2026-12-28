@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { bulletLines, isHeading, reasonsAgainst, reasonsToFit, reliablePay, requirementLines, roleExcerpt, savedPosting, thingsToCheck, workSummary } from "./cardFormat";
+import { bulletLines, isHeading, reasonsAgainst, reasonsToFit, reliablePay, requirementLines, roleExcerpt, savedPosting, shortPay, thingsToCheck, workSummary } from "./cardFormat";
 
 it("keeps only what the role is from a list entry made of labelled fields", () => {
   expect(workSummary({
@@ -101,4 +101,8 @@ it("shows pay in one short form", () => {
   expect(reliablePay("$50.00 per hour")).toBe("$50/hr");
   expect(reliablePay("$46.15 - $50.71/hour")).toBe("$46.15–$50.71/hr");
   expect(reliablePay("$90,000 to $110,000 per year")).toBe("$90,000–$110,000/year");
+  expect(shortPay("30 USD per hour")).toBe("$30/hr");
+  expect(shortPay("30 - 35 USD per hour")).toBe("$30–$35/hr");
+  expect(shortPay("USD 30.50/hour")).toBe("$30.50/hr");
+  expect(shortPay("$30 USD per hour")).toBe("$30/hr");
 });

@@ -796,6 +796,17 @@ it("presents saved recovery for intentional copy or reuse without automatically 
         scanned_at: "2026-12-15T10:00:00Z",
       },
       {
+        field_id: "q_level",
+        identity: "id_level",
+        label: "Level of study",
+        kind: "text",
+        value: "7",
+        shown: "Bachelor's Degree",
+        reason: "question_changed",
+        target_field_id: "q_level",
+        scanned_at: "2026-12-15T10:00:00Z",
+      },
+      {
         field_id: "q_gone",
         identity: "id_gone",
         label: "Removed question",
@@ -808,7 +819,13 @@ it("presents saved recovery for intentional copy or reuse without automatically 
     ],
     package: {
       url, files: [], warnings: [], answers: { q_why: "" }, resume: null,
-      fields: [{ ...field, id: "q_why", identity: "id_why", kind: "textarea", label: "Why this team?" }],
+      fields: [
+        { ...field, id: "q_why", identity: "id_why", kind: "textarea", label: "Why this team?" },
+        {
+          ...field, id: "q_level", identity: "id_level", kind: "select-one", label: "Level of study",
+          options: [{ value: "3", label: "High School" }, { value: "4", label: "Bachelor's Degree" }],
+        },
+      ],
     },
   };
 
@@ -834,13 +851,16 @@ it("presents saved recovery for intentional copy or reuse without automatically 
   expect(whyBox.value).toBe("");
 
   const copyButtons = screen.getAllByRole("button", { name: "Copy" });
-  expect(copyButtons).toHaveLength(2);
-  fireEvent.click(copyButtons[1]);
+  expect(copyButtons).toHaveLength(3);
+  fireEvent.click(copyButtons[2]);
   expect(writeText).toHaveBeenCalledWith("Removed answer text.");
   expect(screen.queryByRole("button", { name: /Use in Removed/ })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Use in Why this team?" }));
   expect(whyBox.value).toBe("Earlier motivation paragraph.");
+  // An earlier choice goes to the option with the same words, whatever the site now calls it.
+  fireEvent.click(screen.getByRole("button", { name: "Use this answer" }));
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /Level of study/ }).value).toBe("4");
 });
 
 it("remaps unsaved edits by stable identity and keeps removed answers available to copy", async () => {
@@ -1528,11 +1548,12 @@ it("lists each missing answer once with a fitting editor, folds completed answer
     return Response.json(view("1".repeat(64), { done: "Yes" }));
   });
   vi.stubGlobal("fetch", fetch);
-  render(
+  const open = () => render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
       <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
+  const page = open();
   const needs = await screen.findByRole("region", { name: "Needs your input" });
   // Ten required questions are listed once; the upload is handled under Attachments.
   expect(within(needs).getByText("10")).toBeTruthy();
@@ -1547,6 +1568,21 @@ it("lists each missing answer once with a fitting editor, folds completed answer
   await waitFor(() => expect(edits).toHaveLength(1), { timeout: 4000 });
   expect(edits[0]).toMatchObject({ binding: "1".repeat(64), answers: { q0: "Typed" } });
   expect(within(screen.getByRole("region", { name: "Needs your input" })).getByRole("textbox", { name: /Short question 0/ })).toBe(short);
+  // The next edit saves too.
+  await waitFor(() => expect(screen.queryByText("Saving package…")).toBeNull());
+  fireEvent.change(within(needs).getByRole("textbox", { name: /Short question 1/ }), { target: { value: "Last words" } });
+  await waitFor(() => expect(edits).toHaveLength(2), { timeout: 4000 });
+  // So does what was typed while a save was still running.
+  fireEvent.change(within(needs).getByRole("textbox", { name: /Short question 1/ }), { target: { value: "Last words, finished" } });
+  page.unmount();
+  await waitFor(() => expect(edits).toHaveLength(3));
+  expect(edits[1]).toMatchObject({ binding: "2".repeat(64), answers: { q1: "Last words" } });
+  expect(edits[2]).toMatchObject({ binding: "2".repeat(64), answers: { q1: "Last words, finished" } });
+  // And leaving right after typing, before any save has started.
+  const again = open();
+  fireEvent.change(await screen.findByRole("textbox", { name: /Short question 2/ }), { target: { value: "Quick" } });
+  again.unmount();
+  expect(edits[3]).toMatchObject({ answers: { q2: "Quick" } });
 });
 
 it("shows a select-all-that-apply question as the form's own checkboxes and saves exactly the chosen ones", async () => {
@@ -1597,12 +1633,18 @@ it("shows a select-all-that-apply question as the form's own checkboxes and save
     return Response.json(view("1".repeat(64), {}));
   });
   vi.stubGlobal("fetch", fetch);
+  // Preparation asks the required group's question too: it's still one question.
+  const job = {
+    job_id: "job_1", status: "waiting", active: false, updated_at: "", progress: { done: 8, total: 8 }, steps: [],
+    questions: [{ id: "q1", kind: "question", field_id: "team0", label: TEAMS, resolved: false }],
+  } as unknown as PreparationJob;
   render(
     <MemoryRouter initialEntries={["/applications/example/drafting"]}>
-      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft />} /></Routes>
+      <Routes><Route path="/applications/:applicationId/drafting" element={<Draft job={job} />} /></Routes>
     </MemoryRouter>,
   );
   const needs = await screen.findByRole("region", { name: "Needs your input" });
+  expect(screen.getByText("1 question")).toBeTruthy();
   // The required group is one question with exactly the employer's labels, in order, as checkboxes.
   expect(within(needs).getByText("1")).toBeTruthy();
   const group = within(needs).getByRole("group", { name: TEAMS });
@@ -1828,4 +1870,20 @@ it("has nothing to save when the saved uploads are only listed in another order"
   const confirm = await screen.findByRole<HTMLButtonElement>("button", { name: /^Confirm: / });
   await waitFor(() => expect(confirm.disabled).toBe(false));
   expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+});
+
+it("lists what's left on the site once each, without the page's own names", async () => {
+  const view = choiceDraftView({ choice_by_label: "Yes", choice_by_value: "no_value" });
+  const [first] = view.package.fields;
+  const more = [
+    { id: "token", label: "authenticity_token", kind: "hidden", hidden: true },
+    { id: "copy", label: "form_equality_Gender", kind: "select-one", hidden: true, voluntary: true },
+    { id: "gender", label: "Gender", voluntary: true },
+    { id: "gender_again", label: "Gender", voluntary: true },
+  ];
+  view.package.fields.push(...more.map((item) => ({ ...first, required: false, ...item })));
+  renderChoiceDraft(view);
+  const summary = await screen.findByText("1 left for you on the site");
+  expect(within(summary.closest("details")!).getAllByRole("listitem").map((item) => item.textContent))
+    .toEqual(["Gender · Voluntary question"]);
 });
