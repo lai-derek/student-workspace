@@ -10,7 +10,7 @@ application forms. Before anything is submitted, it checks every field on the
 live form against the answers the student approved.
 
 Your files stay on your computer. AI is optional: sign in with ChatGPT or use an
-OpenAI API key in the app, or open the folder in your own AI agent, such as
+OpenAI, Claude or Gemini API key in the app, or open the folder in your own AI agent, such as
 Claude Code or Codex.
 
 ## Get started
@@ -61,7 +61,8 @@ another.
 
 ### Apply with AI
 
-1. In **Assistant**, select **Sign in with ChatGPT** or enter an OpenAI API key.
+1. In **Assistant**, select **Sign in with ChatGPT** or enter an OpenAI, Claude or Gemini API key.
+   Everything works the same with each.
 2. Press **Start application** on a role, or paste its link in **Applications**. The app
    reads the posting and the form, tailors your résumé, fills in what Profile already
    knows and drafts the other answers.
@@ -145,11 +146,13 @@ You can also use Claude Code, Codex or another agent for opportunity recommendat
 ## Privacy
 
 Your files stay in your workspace folder, and the app has no analytics. Nothing
-goes to OpenAI until you connect AI. A run you start may send your request,
+goes to an AI service until you connect one: OpenAI, Anthropic (Claude) or Google
+(Gemini). Only the one you choose gets anything. A run you start may send your request,
 the posting, application questions, résumé content, relevant notes and drafts.
 An Assistant chat sends the conversation, files you attach, an overview of your
 workspace and what it reads there to answer you. The **Assistant** page lists
-this before you connect.
+this before you connect. With a free Gemini key, Google may use what the app sends to
+improve its products, and people may read it; a key with billing turned on stops that.
 
 Automatic opportunity evaluation defaults on after successful manual or
 scheduled collection. It sends public posting excerpts and selected screening
@@ -199,7 +202,7 @@ workspace first, then replaces matching files with their pre-migration copies.
 Uninstall **Student Workspace** in Windows Settings → Apps. This removes the
 program only: your workspace, sign-in and settings stay. If you want your
 ChatGPT sign-in revoked, select **Disconnect ChatGPT** in **Assistant** first
-(and **Remove API key** if you saved one).
+(and **Remove key** for each API key you saved).
 
 ## Help
 
