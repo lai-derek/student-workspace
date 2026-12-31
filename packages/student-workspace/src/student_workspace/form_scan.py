@@ -405,10 +405,23 @@ READ_FIELDS = (
       const radioLabel = radioGroup?.getAttribute('aria-label') ||
         (radioGroup?.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
           .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
+      const radios = !drawnChoice && role === 'radiogroup'
+        ? Array.from(el.querySelectorAll('[role=radio]')).slice(0, 5001) : [];
       let options = [];
       if (drawnChoice) {
         options = choices.map(button => ({value: trim(button.innerText), label: trim(button.innerText),
                                           disabled: button.disabled}));
+      } else if (radios.length) {
+        options = radios.map(radio => {
+          const labelled = (radio.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+            .map(id => referenceText(id, radio)).join(' ').trim();
+          const value = trim(radio.getAttribute('data-value') || radio.getAttribute('value'));
+          const label = trim(labelled || radio.getAttribute('aria-label') ||
+            Array.from(radio.labels || [], part => part.innerText).join(' ').trim() ||
+            radio.innerText?.trim() || radio.closest('label')?.innerText || value);
+          return {value: value || label, label, disabled: !label || radio.matches(':disabled') ||
+            radio.getAttribute('aria-disabled') === 'true' || radio.closest('[role=radiogroup]') !== el};
+        });
       } else if (el instanceof HTMLSelectElement) {
         options = Array.from(el.options).slice(0, 5001).map(option => ({
           value: String(option.value).slice(0, 1000),
@@ -460,6 +473,8 @@ READ_FIELDS = (
         form: form ? Array.from(document.forms).indexOf(form) : -1,
         current: upload ? el.querySelector('input[type=file]')?.files?.length ||
             el.querySelector('.file-upload__filename')?.innerText || 0 :
+          radios.length
+            ? options[radios.findIndex(r => r.getAttribute('aria-checked') === 'true')]?.label || '' :
           drawnChoice
             ? trim(choices.find(button => button.getAttribute('aria-pressed') === 'true')?.innerText) :
           el.type === 'file' ? el.files?.length || 0 :
@@ -482,6 +497,23 @@ READ_FIELDS = (
 
 def _signature(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def choose_radio(group: ElementHandle, options: list[dict[str, Any]], label: str) -> bool:
+    """Click only a unique, enabled radio in this group, never a submit button."""
+    matches = [i for i, item in enumerate(options) if item["label"] == label and not item["disabled"]]
+    radios = group.query_selector_all("[role=radio]")
+    if len(matches) != 1 or len(radios) != len(options):
+        return False
+    radio = radios[matches[0]]
+    if not radio.evaluate(
+        """el => !el.closest('a, [aria-disabled=true]') &&
+        (!el.closest('button') || el.closest('button').type === 'button') &&
+        !el.matches('input:not([type=radio])')"""
+    ):
+        return False
+    radio.click(timeout=1700)
+    return True
 
 
 def tick(control: ElementHandle, on: bool, timeout: float) -> None:
@@ -709,7 +741,10 @@ def _extract(
     if not fields:
         raise WorkspaceStateError("There were no application fields at the saved link.")
     for row in fields:
-        if row["kind"] in {"radio", "checkbox", "select-one", "select-multiple"}:
+        if (
+            row["kind"] in {"radio", "checkbox", "select-one", "select-multiple"}
+            or row["role"] == "radiogroup"
+        ):
             row["descriptor"] = _signature([row["descriptor"], row["options"], row.get("option")])
             if "legacy" in row:
                 legacy = row["legacy"]

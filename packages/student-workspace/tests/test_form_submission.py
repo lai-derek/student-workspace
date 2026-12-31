@@ -220,6 +220,61 @@ def prepared(root, api, site, *, path="/apply", studio=False):
     return app, base, post(api, base + "/confirm", {"binding": edited["hash"]}), data
 
 
+def test_expired_session_before_fill_hands_login_to_student_then_rechecks(root, browser):
+    api = client(root)
+    signed_in = True
+    redirect = "/account/access?redirect=%2Fapply"
+    page = b"""<form method="post" action="/receipt">
+      <label>Project <textarea name="project"></textarea></label>
+      <button type="submit">Submit application</button></form>"""
+
+    def get(path):
+        if path == "/apply" and not signed_in:
+            return 302, b"", "text/html", "/session/start"
+        if path == "/session/start":
+            return 303, b"", "text/html", redirect
+        if path.startswith("/account/access"):
+            return (
+                200,
+                b"""<h1>Sign in</h1><input type="password">
+              <script>setInterval(async () => {
+                if (await (await fetch('/session')).text() === 'yes') location = '/apply';
+              }, 100)</script>""",
+            )
+        if path == "/session":
+            return 200, b"yes" if signed_in else b"no"
+        return 200, page
+
+    with mock_form(page, get=get) as site:
+        url = site.url + "/apply"
+        app = post(api, "/api/applications", {"title": "Synthetic role", "link": url})
+        base = f"/api/applications/{app['application_id']}/drafting"
+        scan = post(api, base + "/scan", {"url": url})
+        field = scan["package"]["fields"][0]
+        edited = post(api, base + "/edit", {"binding": scan["hash"], "answers": {field["id"]: "Sensor"}})
+        binding = {"binding": post(api, base + "/confirm", {"binding": edited["hash"]})["hash"]}
+        signed_in = False
+        outcome = post(api, base + "/browser/start", binding)
+        assert outcome["state"] == "handoff", outcome
+        assert post(api, base + "/browser/recheck", binding)["state"] == "handoff"
+        signed_in = True
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            outcome = post(api, base + "/browser/recheck", binding)
+            if outcome["state"] != "handoff":
+                break
+        assert outcome["state"] == "manual_submit", outcome
+        assert not site.posts
+
+        # The same fields at another destination still require a fresh review.
+        signed_in = False
+        redirect = "/different-form"
+        outcome = post(api, base + "/browser/start", binding)
+        assert outcome["state"] == "blocked", outcome
+        assert not site.posts
+
+
 @pytest.mark.parametrize("browser", ["chrome"], indirect=True)
 def test_ambiguous_saved_choice_tells_the_student_to_edit_the_draft(root, browser):
     api = client(root)
