@@ -33,7 +33,7 @@ it("lists pinned versions first without moving them ahead of the latest version 
   expect(Array.from(startSelect.options).map((option) => option.textContent)).toEqual([
     "Blank résumé",
     "Copy an existing résumé",
-    "Import a LaTeX résumé",
+    "Import a résumé",
   ]);
   expect(screen.queryByText(/Jake/)).toBeNull();
   const templateSelect = screen.getByRole<HTMLSelectElement>("combobox", { name: "Template" });

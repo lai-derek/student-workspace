@@ -9,7 +9,7 @@ import { Badge, Button, Card, EmptyState, ErrorNote, Field, Menu, NameForm, vers
 import { useOnSectionReturn } from "../sectionVisibility";
 import ImportResume from "./ImportResume";
 
-type Start = "empty" | "tex" | "copy";
+type Start = "empty" | "copy";
 type Sort = "recent" | "name" | "used";
 
 const uses = (resume: ResumeSummary) => resume.versions.flatMap((version) => version.used_by);
@@ -35,7 +35,6 @@ export default function Resumes() {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("jake");
   const [start, setStart] = useState<Start>(copySource ? "copy" : "empty");
-  const [tex, setTex] = useState("");
   const [copyFrom, setCopyFrom] = useState(copySource);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
@@ -54,7 +53,6 @@ export default function Resumes() {
       setTitle(params.get("name") ?? "");
       setStart(copySource ? "copy" : "empty");
       setCopyFrom(copySource);
-      setTex("");
     }
   }
 
@@ -101,19 +99,13 @@ export default function Resumes() {
     return lastEdited(b).localeCompare(lastEdited(a));
   });
 
-  async function readFile(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    setTex("");
-    setError(null);
-    if (!file) return;
-    try {
-      const contents = await file.text();
-      if (input.isConnected && input.files?.[0] === file) setTex(contents);
-    } catch (e) {
-      if (input.isConnected && input.files?.[0] === file) {
-        setError(`Could not read the LaTeX file. ${(e as Error).message}`);
-      }
-    }
+  function resetForm() {
+    setCreating(false);
+    setForApplication("");
+    setTitle("");
+    setName("");
+    setStart("empty");
+    setCopyFrom("");
   }
 
   async function submit(event: FormEvent) {
@@ -125,18 +117,11 @@ export default function Resumes() {
         resume_name: title.trim(),
         name: name || "Your Name",
         template,
-        tex: start === "tex" ? tex : undefined,
         copy_from: start === "copy" ? copyFrom : undefined,
       });
       if (forApplication) await api.linkResume(forApplication, version.id);
       // The page stays mounted: don't leave a sent form to be sent again.
-      setCreating(false);
-      setForApplication("");
-      setTitle("");
-      setName("");
-      setStart("empty");
-      setTex("");
-      setCopyFrom("");
+      resetForm();
       navigate(`/resumes/${version.id}`);
     } catch (e) {
       setError((e as Error).message);
@@ -154,7 +139,11 @@ export default function Resumes() {
       });
     }
     const open = () => navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
-    if (!inBackground) return open();
+    if (!inBackground) {
+      setImporting(false);
+      resetForm();
+      return open();
+    }
     notify("Your résumé is imported.", { ms: 10000, action: { label: "Open", run: open } });
     void load();
   }
@@ -214,7 +203,6 @@ export default function Resumes() {
           variant={creating ? "secondary" : "primary"}
           disabled={saving}
           onClick={() => {
-            setTex("");
             setError(null);
             setCreating(!creating);
           }}
@@ -230,7 +218,7 @@ export default function Resumes() {
       <ErrorNote error={error} onClose={() => setError(null)} />
       <Card>
         {importing && (
-          <ImportResume defaultName={title} onImported={imported} onClose={() => setImporting(false)} />
+          <ImportResume defaultName={title} defaultTemplate={template} onImported={imported} onClose={() => setImporting(false)} />
         )}
         {creating && (
           <form onSubmit={submit} className="card card-inset" aria-label="New résumé">
@@ -245,15 +233,15 @@ export default function Resumes() {
                 <select
                   value={start}
                   onChange={(e) => {
-                    setTex("");
-                    setStart(e.target.value as Start);
+                    if (e.target.value === "import") setImporting(true);
+                    else setStart(e.target.value as Start);
                   }}
                 >
                   <option value="empty">Blank résumé</option>
                   <option value="copy" disabled={!resumes?.length}>
                     Copy an existing résumé
                   </option>
-                  <option value="tex">Import a LaTeX résumé</option>
+                  <option value="import">Import a résumé</option>
                 </select>
               </Field>
               {start !== "copy" && (
@@ -266,14 +254,6 @@ export default function Resumes() {
                 </Field>
               )}
             </div>
-            {start === "tex" && (
-              <Field
-                label=".tex file"
-                hint="Studio uses this file to import your résumé content. Previews and downloads use Typst."
-              >
-                <input type="file" accept=".tex,text/plain" required onChange={(e) => readFile(e.currentTarget)} />
-              </Field>
-            )}
             {start === "copy" && (
               <Field
                 label="Résumé to copy"
@@ -303,7 +283,7 @@ export default function Resumes() {
                 <input type="text" value={name} onChange={(e) => setName(e.target.value)} required />
               </Field>
             )}
-            <Button variant="primary" type="submit" disabled={saving || !title.trim() || (start === "tex" && !tex)}>
+            <Button variant="primary" type="submit" disabled={saving || !title.trim()}>
               {saving ? "Creating…" : "Create résumé"}
             </Button>
           </form>

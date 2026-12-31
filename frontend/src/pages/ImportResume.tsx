@@ -11,10 +11,12 @@ const PASTED_NAME = "pasted-resume.txt";
 /** The dialog is mounted only while open; `onImported` leaves it. Closed during an import, the import goes on. */
 export default function ImportResume({
   defaultName,
+  defaultTemplate,
   onImported,
   onClose,
 }: {
   defaultName: string;
+  defaultTemplate: string;
   onImported: (result: ResumeImport, inBackground: boolean) => Promise<void> | void;
   onClose: () => void;
 }) {
@@ -25,7 +27,7 @@ export default function ImportResume({
   const [text, setText] = useState("");
   const [name, setName] = useState(defaultName);
   const [named, setNamed] = useState(Boolean(defaultName));
-  const [template, setTemplate] = useState("jake");
+  const [template, setTemplate] = useState(defaultTemplate);
   const [connected, setConnected] = useState(false);
   const [useAi, setUseAi] = useState(true);
   const [busy, setBusy] = useState(false);

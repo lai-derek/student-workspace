@@ -186,6 +186,25 @@ it("reads a LaTeX file on this computer even when AI is connected", async () => 
   expect(screen.getByText("LaTeX files are read on this computer.")).toBeTruthy();
 });
 
+it("imports a PDF from Start from with the application, chosen template and AI connection", async () => {
+  const importing = vi.spyOn(api, "importResume").mockResolvedValue(result);
+  const link = vi.spyOn(api, "linkResume").mockResolvedValue({} as Awaited<ReturnType<typeof api.linkResume>>);
+  show(true, "/resumes?application=app_1&name=Research");
+  fireEvent.change(await screen.findByRole("combobox", { name: "Template" }), { target: { value: "modern" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Start from" }), { target: { value: "import" } });
+  await screen.findByRole("checkbox", { name: /Sort into sections with AI/ });
+  const file = pdf();
+  const picker = screen.getByLabelText<HTMLInputElement>("Résumé file");
+  expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".txt", ".md", ".tex"]));
+  fireEvent.change(picker, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
+  await screen.findByText(/Opened with/);
+  expect(importing).toHaveBeenCalledWith(
+    { name: "Research", file_name: file.name, template: "modern", use_ai: true }, file,
+  );
+  expect(link).toHaveBeenCalledWith("app_1", "ver_new");
+});
+
 it("links an import made for an application and keeps the resume if linking fails", async () => {
   vi.spyOn(api, "importResume").mockResolvedValue(result);
   const link = vi.spyOn(api, "linkResume").mockRejectedValue(new Error("That application is archived."));
