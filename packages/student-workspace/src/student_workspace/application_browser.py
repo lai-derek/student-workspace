@@ -15,7 +15,7 @@ from typing import Any
 from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
 
 from . import applications, diagnostics, drafting, form_browser, form_scan, scout
-from .agent.provider import OpenAI
+from .agent.provider import Provider
 from .agent.runner import Source
 from .form_fill import ApplicationForm
 from .state import WorkspaceStateError
@@ -156,7 +156,7 @@ class ApplicationBrowser:
                                 scout.release(self.root)
                                 context, channel = form_browser.launch(playwright, self.root)
                             selection = cmd.selection
-                            if selection and not OpenAI(self.root).status()[selection[0]]:
+                            if selection and not Provider(self.root).status()[selection[0]]:
                                 selection = None
                             session = ApplicationForm(
                                 self.root, context, channel, cmd.identifier, cmd.binding, selection

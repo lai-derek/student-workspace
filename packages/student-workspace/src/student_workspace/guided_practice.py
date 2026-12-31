@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent.privacy import Redactor
-from .agent.provider import OpenAI
+from .agent.provider import Provider
 from .agent.runner import Source, output_text, schema
 from .applications import ApplicationError
 from .interview_prep import PracticeArchive, _objects, fingerprint, verified_archive
@@ -266,7 +266,7 @@ def practice_material(root: Path, application_id: str, submission_id: str) -> Pr
 
 
 def practice_step(
-    root: Path, provider: OpenAI, application_id: str, submission_id: str, request: PracticeRequest
+    root: Path, provider: Provider, application_id: str, submission_id: str, request: PracticeRequest
 ) -> PracticeQuestion | PracticeDebrief:
     archive = verified_archive(root, application_id, submission_id)
     redactor = Redactor(root, fail_closed=True)
@@ -336,7 +336,7 @@ def practice_step(
     except Exception:
         raise ApplicationError(FAILED) from None
     if not connected:
-        raise ApplicationError("Connect ChatGPT or an OpenAI API key in Assistant to start guided practice.")
+        raise ApplicationError("Connect ChatGPT or an API key in Assistant to start guided practice.")
     try:
         response = provider.respond(request.source, payload)
         text = output_text(response["output"])

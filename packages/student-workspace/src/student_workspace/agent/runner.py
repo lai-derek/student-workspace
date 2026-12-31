@@ -7,14 +7,16 @@ import re
 from collections.abc import Callable
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from ..state import WorkspaceStateError, require_workspace
 from . import Module, Task, Tool, ToolContext
+from .connections import Source as Source
 from .privacy import decode_document
-from .provider import OpenAI, ProviderError
+from .provider import Provider, ProviderError
 from .runs import ARTIFACTS, Run
+from .translation import NOT_AS_ASKED
 
 ENTRY_POINT_GROUP = "student_workspace.agent"
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -74,7 +76,7 @@ def schema(properties: dict[str, Any]) -> dict[str, Any]:
 def _output(response: dict[str, Any]) -> list[dict[str, Any]]:
     items = response.get("output")
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-        raise ProviderError("OpenAI returned an unexpected model response.")
+        raise ProviderError("The AI service returned an unexpected response.")
     return items
 
 
@@ -94,7 +96,7 @@ READING_TURNS = 24
 
 
 def structured(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     *,
     instructions: str,
@@ -164,9 +166,9 @@ def structured(
     try:
         value = json.loads(output_text(items))
     except ValueError:
-        raise ProviderError("The model did not return the requested fields.") from None
+        raise ProviderError(NOT_AS_ASKED) from None
     if not isinstance(value, dict):
-        raise ProviderError("The model did not return the requested fields.")
+        raise ProviderError(NOT_AS_ASKED)
     cleaned: dict[str, Any] = run.privacy.data(value)
     return cleaned
 
@@ -230,7 +232,7 @@ def _tool_key(call: dict[str, Any], tools: dict[tuple[str, str], Tool]) -> tuple
 
 
 def _call(
-    run: Run, tool: Tool | None, raw: Any, focus: dict[str, str], provider: OpenAI | None = None
+    run: Run, tool: Tool | None, raw: Any, focus: dict[str, str], provider: Provider | None = None
 ) -> Any:
     if tool is None:
         return {"error": "Unknown or ambiguous tool."}
@@ -334,7 +336,7 @@ def _continue_with_tools(
     items: list[dict[str, Any]],
     tools: dict[tuple[str, str], Tool],
     focus: dict[str, str],
-    provider: OpenAI | None = None,
+    provider: Provider | None = None,
     before: Callable[[dict[str, Any]], None] | None = None,
     after: Callable[[dict[str, Any], Any], None] | None = None,
 ) -> bool:
@@ -351,7 +353,7 @@ def _continue_with_tools(
     for item in calls:
         call_id = item.get("call_id")
         if not isinstance(call_id, str):
-            raise ProviderError("OpenAI returned an invalid tool call.")
+            raise ProviderError("The AI service returned an invalid tool call.")
         key = _tool_key(item, tools)
         if before is not None:
             before(item)
@@ -405,7 +407,7 @@ def prior_turns(turns: list[dict[str, str]]) -> list[dict[str, Any]]:
 
 
 def chat(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     prompt: str,
     focus: dict[str, str],
@@ -464,6 +466,3 @@ def chat(
             if not _continue_with_tools(run, history, items, tools, focus, provider):
                 return clean_text(output_text(items))
         return "This run reached its tool-call limit. Review the proposals before continuing."
-
-
-Source = Literal["chatgpt", "api_key"]

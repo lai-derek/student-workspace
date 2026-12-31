@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..state import WorkspaceStateError
-from .provider import OpenAI
+from .provider import Provider
 from .runner import discover, schema, structured
 from .runs import ARTIFACTS, Run
 
@@ -166,7 +166,7 @@ def _fetch(root: Path, url: str) -> dict[str, Any]:
     return module.read_posting(root, url)
 
 
-def read_official_fields(provider: OpenAI, run: Run, visible: str, hidden: str) -> dict[str, Any]:
+def read_official_fields(provider: Provider, run: Run, visible: str, hidden: str) -> dict[str, Any]:
     """Extract facts from a public page with no tools or applicant context."""
     run.mark_untrusted()
     value = structured(
@@ -213,7 +213,7 @@ def read_official_fields(provider: OpenAI, run: Run, visible: str, hidden: str) 
 
 
 def read_posting(
-    provider: OpenAI, run: Run, *, text: str = "", image: str = "", url: str = "", employer_domain: str = ""
+    provider: Provider, run: Run, *, text: str = "", image: str = "", url: str = "", employer_domain: str = ""
 ) -> dict[str, Any]:
     if sum(bool(value) for value in (text, image, url)) != 1:
         raise WorkspaceStateError("Enter posting text, choose an image, or provide the posting URL.")

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..agent import conversations, model_choice, runner
 from ..agent.app_actions import AppActions
-from ..agent.provider import OpenAI
+from ..agent.provider import Provider
 
 
 class FileBody(BaseModel):
@@ -35,7 +35,7 @@ class TitleBody(BaseModel):
 
 def assistant_router(root: Path, actions: AppActions) -> APIRouter:
     router = APIRouter(prefix="/api/ai/conversations")
-    provider = OpenAI(root)
+    provider = Provider(root)
 
     @router.get("")
     def listed() -> list[dict[str, Any]]:

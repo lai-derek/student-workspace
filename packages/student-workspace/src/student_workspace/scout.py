@@ -57,7 +57,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import BrowserContext, Error, Frame, Locator, Page, sync_playwright
 
 from . import applications, form_browser, form_map, form_scan, greenhouse
-from .agent.provider import OpenAI, ProviderError
+from .agent.connections import connected
+from .agent.provider import Provider, ProviderError
 from .agent.runner import schema, structured
 from .agent.runs import Run
 from .state import WorkspaceStateError
@@ -548,7 +549,7 @@ class ModelAsk:
     Without a source and model it resolves the student's saved model choice on the first call.
     """
 
-    def __init__(self, root: Path, provider: OpenAI, selection: tuple[str, str] | None = None) -> None:
+    def __init__(self, root: Path, provider: Provider, selection: tuple[str, str] | None = None) -> None:
         self.root, self.provider, self.selection = root, provider, selection
         self.run: Run | None = None
 
@@ -569,7 +570,7 @@ class ModelAsk:
         )
 
     def _choose(self) -> tuple[str, str]:
-        """The student's saved model, or Sol when nothing is saved; never the first listed model."""
+        """The student's saved model, or the suggested one; never the first listed model."""
         from .agent.model_choice import ModelChoiceError, resolve
 
         try:
@@ -588,9 +589,9 @@ def student_job(root: Path, application_id: str) -> tuple[ScoutJob, ModelAsk | N
     from .studio import tailoring
     from .studio.db import DB_RELATIVE
 
-    provider = OpenAI(root)
+    provider = Provider(root)
     status = provider.status()
-    ask = ModelAsk(root, provider) if status["chatgpt"] or status["api_key"] else None
+    ask = ModelAsk(root, provider) if connected(status) else None
 
     def resume() -> Resume | None:
         pinned = {row["id"] for row in tailoring.options(root)} if (root / DB_RELATIVE).is_file() else set()

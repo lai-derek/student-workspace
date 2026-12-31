@@ -213,7 +213,7 @@ def test_default_off_disable_stops_and_three_app_separation_across_restarts(root
     # Unrelated assistant run via API with no application focus.
     with (
         patch(
-            "student_workspace.agent.provider.OpenAI.status",
+            "student_workspace.agent.provider.Provider.status",
             return_value={"chatgpt": True, "api_key": False},
         ),
         patch("student_workspace.agent.runner.chat", return_value="General advice"),
@@ -960,7 +960,7 @@ def test_cross_application_chat_isolation_and_scoped_actions(root: Path) -> None
 
     with (
         patch(
-            "student_workspace.agent.provider.OpenAI.status",
+            "student_workspace.agent.provider.Provider.status",
             return_value={"chatgpt": True, "api_key": False},
         ),
         patch("student_workspace.agent.runner.chat", side_effect=fake_chat),

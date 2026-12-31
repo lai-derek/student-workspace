@@ -14,9 +14,9 @@ Student Workspace is a Windows app for tailoring résumés, tracking application
 
 ## Get started
 
-1. To try the 1.0 workflow, [run from source](docs/development.md#run-from-source). For a [published Windows build](docs/guide.md#install), run the installer ending in `_x64-setup.exe` and choose **Create a workspace**.
+1. To try the 1.0.1 workflow, [run from source](docs/development.md#run-from-source). For a [published Windows build](docs/guide.md#install), run the installer ending in `_x64-setup.exe` and choose **Create a workspace**.
 2. Select **Opportunities → Check for new roles**. While it runs, import your résumé under **Résumés**.
-3. For the demo’s AI features, sign in with ChatGPT or enter an OpenAI API key in **Assistant**. Claude and Gemini support is [proposed for 1.0.1](https://github.com/lai-derek/student-workspace/pull/47).
+3. For the demo’s AI features, open **Assistant** and sign in with ChatGPT or enter an OpenAI, Claude, or Gemini API key. Review the [privacy notice](docs/guide.md#privacy) before connecting, especially if you use a free Gemini key.
 4. In **Opportunities → Find**, try *What summer internships are near LA?* Then ask *Any smaller teams working on robots?*
 
 Local search, résumé editing, and application tracking work without AI. [See what connected features share](docs/guide.md#privacy).

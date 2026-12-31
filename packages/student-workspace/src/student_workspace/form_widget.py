@@ -12,7 +12,7 @@ from typing import Any
 from playwright.sync_api import ElementHandle, Error, Frame, Page
 
 from .agent.privacy import Redactor
-from .agent.provider import OpenAI, ProviderError
+from .agent.provider import Provider, ProviderError
 from .agent.runner import Source, schema
 
 SAFE_TARGET = """el => {
@@ -232,7 +232,7 @@ def _tools(image: bool) -> list[dict[str, Any]]:
 
 
 def fill_widget(
-    provider: OpenAI,
+    provider: Provider,
     source: Source,
     model: str,
     widget: Widget,

@@ -273,6 +273,8 @@ export interface ChatTurn {
   request: string;
   reply: string;
   notes: string[];
+  /** Google's suggestions for what a Gemini model searched, as HTML. */
+  search_suggestions?: string[];
   changes: ChatChange[];
   can_undo: boolean;
 }
@@ -785,7 +787,26 @@ export type RecallMaterial =
   | { kind: "outline"; sections: { title: string; entries: string[] }[] }
   | { kind: "lines"; lines: string[]; corrected: boolean };
 
-export type AiConnection = "chatgpt" | "api_key";
+/** The AI connections, in the order the app prefers them (as in agent/connections.py). */
+export const AI_CONNECTIONS = ["chatgpt", "api_key", "claude", "gemini"] as const;
+export type AiConnection = (typeof AI_CONNECTIONS)[number];
+/** Which connections can be used now. One that's missing isn't connected. */
+export type AiConnected = Partial<Record<AiConnection, boolean>>;
+export const connectionNames: Record<AiConnection, string> = {
+  chatgpt: "ChatGPT",
+  api_key: "OpenAI API key",
+  claude: "Claude API key",
+  gemini: "Gemini API key",
+};
+/** Who receives what a connection sends. */
+export const connectionServices: Record<AiConnection, string> = {
+  chatgpt: "OpenAI",
+  api_key: "OpenAI",
+  claude: "Anthropic (Claude)",
+  gemini: "Google (Gemini)",
+};
+export const hasConnection = (settings: AiConnected | null | undefined) =>
+  AI_CONNECTIONS.some((name) => settings?.[name]);
 export interface PracticeMaterial {
   binding: string;
   lines: { line: number; text: string; entry: string }[];
@@ -1031,7 +1052,7 @@ export const api = {
   recallMaterial: (id: string, submissionId: string, signal: AbortSignal) =>
     request<RecallMaterial>("GET", app(id, `/interview-prep/${encodeURIComponent(submissionId)}`), undefined, signal),
   practiceSettings: (signal: AbortSignal) =>
-    request<Record<AiConnection, boolean>>("GET", "/api/ai/settings", undefined, signal),
+    request<AiConnected>("GET", "/api/ai/settings", undefined, signal),
   practiceMaterial: (id: string, submissionId: string, signal: AbortSignal) =>
     request<PracticeMaterial>("GET", app(id, "/interview-prep/" + encodeURIComponent(submissionId) + "/guided"), undefined, signal),
   practiceStep: (id: string, submissionId: string, body: PracticeStep, signal: AbortSignal) =>
@@ -1114,7 +1135,7 @@ export const api = {
       content,
     ),
   originalFileUrl: (resumeId: string) => studio(`/resumes/${encodeURIComponent(resumeId)}/source`),
-  aiSettings: () => request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings"),
+  aiSettings: () => request<AiConnected>("GET", "/api/ai/settings"),
 
   editBullet: (id: string, bullet: string, text: string) => request<Version>("POST", v(id, `/bullets/${bullet}/edit`), { text }),
   saveToLibrary: (id: string, bullet: string) => request<Version>("POST", v(id, `/bullets/${bullet}/save-to-library`)),

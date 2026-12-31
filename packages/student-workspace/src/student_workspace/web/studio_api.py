@@ -24,7 +24,8 @@ from pydantic import BaseModel, Field
 
 from .. import drafting, personal_details, source_passages
 from ..agent import model_choice
-from ..agent.provider import OpenAI
+from ..agent.connections import Source
+from ..agent.provider import Provider
 from ..sources import read_source_manifest
 from ..state import WorkspaceStateError, secure_workspace_path
 from ..studio import (
@@ -183,7 +184,7 @@ class AssistantEditBody(BaseModel):
     sources: list[str] = Field(default_factory=list, max_length=12)
     application_id: str | None = None
     use_role: bool = False
-    source: Literal["chatgpt", "api_key"] | None = None
+    source: Source | None = None
     model: str | None = Field(default=None, max_length=128)
 
 
@@ -191,7 +192,7 @@ class ChatBody(BaseModel):
     message: str = Field(max_length=4000)
     application_id: str | None = None
     use_role: bool = False
-    source: Literal["chatgpt", "api_key"] | None = None
+    source: Source | None = None
     model: str | None = Field(default=None, max_length=128)
 
 
@@ -283,7 +284,7 @@ def _render_cache_key(template: str, data: dict[str, Any]) -> tuple[str, str]:
 def studio_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/studio", tags=["studio"])
     renderer = Renderer()
-    provider = OpenAI(root)
+    provider = Provider(root)
     cache = _PreviewCache()
 
     @contextmanager
@@ -378,7 +379,7 @@ def studio_router(root: Path) -> APIRouter:
         file_name: str = resume_import.PASTED_NAME,
         template: str = "jake",
         use_ai: bool = True,
-        source: Literal["chatgpt", "api_key"] | None = None,
+        source: Source | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
         """The request body is the file's bytes, or pasted text in UTF-8."""

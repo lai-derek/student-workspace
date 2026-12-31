@@ -5,11 +5,12 @@ from __future__ import annotations
 import pytest
 
 import test_ai_foundation as foundation
+from ai_services import OTHER, SUGGESTED
 from student_workspace.agent import model_choice
 from student_workspace.agent.model_choice import ModelChoiceError, resolve
-from student_workspace.agent.provider import OpenAI
+from student_workspace.agent.provider import Provider
 from student_workspace.state import WorkspaceStateError
-from test_ai_foundation import API_KEY, APP, HEADERS, client, message, post
+from test_ai_foundation import API_KEY, APP, HEADERS, MODEL, client, keyed_status, message, post
 
 root = foundation.root
 wire = foundation.wire
@@ -23,9 +24,9 @@ CHATGPT_ONLY = {"chatgpt": True, "api_key": False}
 @pytest.fixture
 def keyed(monkeypatch):
     """An API-key connection without Windows credential storage; requests still go over the wire."""
-    status = {"chatgpt": False, "chatgpt_signed_in": False, "api_key": True, "pending": False}
-    monkeypatch.setattr(OpenAI, "status", lambda self: dict(status))
-    monkeypatch.setattr(OpenAI, "credential", lambda self, source, rejected=None: API_KEY)
+    status = keyed_status()
+    monkeypatch.setattr(Provider, "status", lambda self: dict(status))
+    monkeypatch.setattr(Provider, "credential", lambda self, source, rejected=None: API_KEY)
 
 
 class Lister:
@@ -109,27 +110,29 @@ def test_older_workspaces_read_as_nothing_saved(root):
 def test_runs_use_the_saved_default_after_restart_and_a_change_applies_to_the_next_run(root, wire, keyed):
     api = client(root)
     view = api.get(APP + "/model-choice").json()
-    # Nothing saved: Sol is used although the listing puts another model first.
-    assert view["effective"] == {"source": "api_key", "model": "synthetic-sol", "origin": "suggested"}
-    saved = post(api, APP + "/model-choice", {"source": "api_key", "model": "synthetic-model"})
+    # Nothing saved: the connection's usual model is used although the listing puts another first.
+    source, first, second = MODEL["source"], MODEL["model"], OTHER[MODEL["source"]]
+    assert view["effective"] == {"source": source, "model": SUGGESTED[source], "origin": "suggested"}
+    saved = post(api, APP + "/model-choice", {"source": source, "model": first})
     assert saved["effective"]["origin"] == "saved"
 
     restarted = client(root)  # a new service reads the saved choice from the workspace
     wire.output.append(message("First answer."))
     run = post(restarted, APP + "/runs", {"prompt": "Hello"})
-    assert run["model"] == "synthetic-model" and run["model_origin"] == "saved"
-    assert wire.calls[-1][1]["model"] == "synthetic-model"
+    assert run["model"] == first and run["model_origin"] == "saved"
+    assert wire.calls[-1][1]["model"] == first
 
-    post(restarted, APP + "/model-choice", {"source": "api_key", "model": "synthetic-sol"})
+    post(restarted, APP + "/model-choice", {"source": source, "model": second})
     wire.output.append(message("Second answer."))
     later = post(restarted, APP + "/runs", {"prompt": "Again"})
-    assert later["model"] == "synthetic-sol" and wire.calls[-1][1]["model"] == "synthetic-sol"
+    assert later["model"] == second and wire.calls[-1][1]["model"] == second
 
 
 def test_a_missing_choice_refuses_before_any_request(root, wire, keyed):
     api = client(root)
-    # The saved connection (ChatGPT) isn't connected; the API key may be billed differently.
-    model_choice.save_preference(root, source="chatgpt", model="synthetic-sol")
+    # The saved connection isn't connected; another may be billed differently.
+    saved = "api_key" if MODEL["source"] == "chatgpt" else "chatgpt"
+    model_choice.save_preference(root, source=saved, model="synthetic-sol")
     gets, calls = len(wire.gets), len(wire.calls)
     refused = api.post(APP + "/runs", json={"prompt": "Hi"}, headers=HEADERS)
     assert refused.status_code == 400

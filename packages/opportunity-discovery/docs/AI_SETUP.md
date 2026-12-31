@@ -2,7 +2,7 @@
 
 ## In Student Workspace
 
-1. Put a résumé, project notes or other evidence in `inbox/`. Open **Assistant** and connect ChatGPT or an OpenAI API key.
+1. Put a résumé, project notes or other evidence in `inbox/`. Open **Assistant** and connect ChatGPT or an OpenAI, Claude or Gemini API key.
 2. Choose **Set up my opportunity profile**. Review the proposed fields and their evidence. Use **Answer questions or update profile** to give missing details. Profile and catalog edits become reviewable revisions. An imported file is copied to `sources/`, and its original stays in `inbox/`.
 3. Choose **⋯ → Pick again with AI**. The assistant screens the collection and checks up to 15 official pages. In **Opportunities**, open **For you** for AI picks. Each pick links to its run and **Undo run**.
 4. Use **Check for new roles** in **Opportunities** whenever you want fresh leads. It runs without AI. You can turn on daily collection in **Settings**.

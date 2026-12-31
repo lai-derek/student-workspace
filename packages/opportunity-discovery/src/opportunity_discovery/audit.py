@@ -23,7 +23,7 @@ CREDENTIAL_PATTERNS = [
     ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
     ("slack-token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![\w-])|\bAQ\.[0-9A-Za-z_-]{30,}")),
     ("openai-key", re.compile(r"\bsk-(proj-)?[A-Za-z0-9_-]{20,}\b")),
     (
         "generic-secret-assignment",

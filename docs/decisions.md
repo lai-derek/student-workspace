@@ -7,6 +7,51 @@ add a new entry that replaces it and link the two.
 
 ---
 
+## 2026-12-28: Claude and Gemini keys, translated from one request format
+
+**Problem.** The app worked with OpenAI only: a ChatGPT sign-in or an API key
+([2026-12-06](#2026-12-06-sign-in-with-chatgpt-first)). Students who have a Claude or Gemini key should
+get the same app, feature for feature.
+
+**Options.** (1) Each service's own SDK, with a branch in every feature. (2) The OpenAI-compatible
+addresses that Anthropic and Google offer. (3) Keep the Responses format inside the app and translate
+at the edge.
+
+**Choice.** (3). About fifteen features already spoke that one format through one method, so none of
+them changed. Anthropic calls its compatible address a way to test models, not for production, and it
+ignores strict tool schemas, which the app's tools rely on. The SDKs would add packages to the bundled Python
+for what is one streamed request each. Gemini goes through `generateContent`, which Google calls legacy
+but says it will keep supporting with new models; it needs no stored state on Google's side.
+
+What a service can't do the same way is evened out in one place (`agent/translation.py`):
+
+- Neither takes every schema. One that is refused is described in the instructions instead, the answer is
+  checked against it here, and one that doesn't fit is asked for once more.
+- Thinking counts toward Claude's and Gemini's output limits, so a small limit is raised to 16,000 tokens.
+- Gemini signs its tool calls. When the privacy filter changed one, the signature no longer matches, and
+  Google's documented stand-in goes back instead.
+- Gemini doesn't read GIF, so one becomes a PNG first.
+
+With no saved model, the app suggests Sol for OpenAI, the newest Sonnet for Claude and the newest Flash
+for Gemini. Automatic evaluation uses each service's small model. It used to take ChatGPT whenever that
+was connected; it now uses the connection the student chose, and never another one, because that would
+send their data to a service they didn't pick.
+
+**Consequence.** Requests to Gemini say `store: false`, since new paid projects log requests otherwise. A
+free Gemini key lets Google use what is sent, so the key's field says so. Google asks apps to show its
+search suggestions with an answer that searched the web; they appear under the reply in a frame that
+can't run anything.
+
+**How we'll know.** The AI test suites pass on all four connections in CI, against fake services that
+refuse what the documentation says the real ones refuse. No live Claude or Gemini request has been made.
+
+[Claude Messages API](https://platform.claude.com/docs/en/api/messages/create) ·
+[Claude structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) ·
+[Gemini generateContent](https://ai.google.dev/api/generate-content) ·
+[Gemini API terms](https://ai.google.dev/gemini-api/terms)
+
+---
+
 ## 2026-12-26: The AI says what a form's page is; the code checks it
 
 **Problem.** The scout (2026-12-16) recognised Apply, Next, Submit and an application's own fields by

@@ -28,7 +28,10 @@ _EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _PHONE = re.compile(r"(?<!\w)(?:\+?1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\w)")
 # Web links keep their digits: a 10-digit job ID such as Greenhouse's gh_jid looks like a phone number.
 _WEB_LINK = re.compile(r"(?i)\bhttps?://[^\s<>\"'`]+")
-_API_KEY = re.compile(r"\bsk-(?:[A-Za-z0-9_-]{12,})\b")
+# OpenAI's and Claude's keys, then Google's older and newer ones.
+_API_KEY = re.compile(
+    r"\bsk-[A-Za-z0-9_-]{12,}(?![\w-])|\bAIza[A-Za-z0-9_-]{35}(?![\w-])|\bAQ\.[A-Za-z0-9_-]{20,}(?![\w-])"
+)
 _GPA = re.compile(
     r"(?i)\b(?:GPA[*_`]*(?:[ \t]*\([^()\r\n]{0,40}\))?[\s*_`:=|]*(?:(?:of|is|was|to|at|from)[\s*_`]+)?"
     r"[0-5](?:\.\d+)?(?:[ \t]*(?:to|->|→)[ \t]*[0-5](?:\.\d+)?)?"

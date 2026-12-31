@@ -9,11 +9,11 @@ from pypdf import PdfReader
 
 import test_ai_foundation as foundation
 from student_workspace import drafting
-from student_workspace.agent.provider import OpenAI
+from student_workspace.agent.provider import Provider
 from student_workspace.state import WorkspaceStateError
 from student_workspace.studio import export, tailoring
 from student_workspace.studio.store import Studio
-from test_ai_foundation import API_KEY, MODEL, client, message, post
+from test_ai_foundation import API_KEY, MODEL, client, keyed_status, message, post
 
 root = foundation.root
 wire = foundation.wire
@@ -24,9 +24,9 @@ REWRITTEN = [f"Calibrated sensor channel {n} against a bench reference." for n i
 
 @pytest.fixture
 def keyed(monkeypatch):
-    status = {"chatgpt": False, "chatgpt_signed_in": False, "api_key": True, "pending": False}
-    monkeypatch.setattr(OpenAI, "status", lambda self: dict(status))
-    monkeypatch.setattr(OpenAI, "credential", lambda self, source, rejected=None: API_KEY)
+    status = keyed_status()
+    monkeypatch.setattr(Provider, "status", lambda self: dict(status))
+    monkeypatch.setattr(Provider, "credential", lambda self, source, rejected=None: API_KEY)
 
 
 @pytest.fixture

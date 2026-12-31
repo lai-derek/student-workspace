@@ -18,6 +18,7 @@ import {
   type ProjectSource,
   type Version,
 } from "../api";
+import SearchSuggestions from "../SearchSuggestions";
 import { Badge, Button, ErrorNote, Field } from "../kit";
 import { formatted } from "../markup";
 import ChangeView, { Diff, wordDiff } from "../pages/ChangeView";
@@ -474,6 +475,7 @@ function Conversation({
             <p className="chat-assistant">
               <strong>Assistant</strong> {turn.reply}
             </p>
+            <SearchSuggestions items={turn.search_suggestions} />
             {turn.notes.map((line) => (
               <p className="small" role="note" key={line}>
                 {line}
