@@ -46,6 +46,19 @@ class DraftBody(PackageHash):
     model: str | None = Field(default=None, max_length=128)
 
 
+class AnswerTurn(BaseModel):
+    request: str = Field(max_length=3000)
+    reply: str = Field(max_length=4000)
+    suggestion: str = Field(max_length=60000)
+
+
+class AnswerReview(DraftBody):
+    field_id: str = Field(min_length=1, max_length=200)
+    answer: str = Field(max_length=60000)
+    instruction: str = Field(min_length=1, max_length=3000)
+    history: list[AnswerTurn] = Field(default_factory=list, max_length=5)
+
+
 class EditBody(PackageHash):
     answers: dict[str, str] = Field(default_factory=dict, max_length=250)
     files: list[str] = Field(default_factory=list, max_length=30)
@@ -159,6 +172,27 @@ def drafting_router(root: Path) -> APIRouter:
             run.finish(error=message)
             raise WorkspaceStateError(message) from None
         run.finish(output="The answer draft is ready for student review.")
+        return result
+
+    @router.post("/review-answer")
+    def review_answer(application_id: str, body: AnswerReview) -> dict[str, str]:
+        run = started("application-answers", body.source, body.model)
+        try:
+            result = drafting.review_answer(
+                provider,
+                run,
+                application_id,
+                body.binding,
+                body.field_id,
+                body.answer,
+                body.instruction,
+                [turn.model_dump() for turn in body.history],
+            )
+        except (WorkspaceStateError, OSError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, WorkspaceStateError) else "The answer review failed."
+            run.finish(error=message)
+            raise WorkspaceStateError(message) from None
+        run.finish(output="Reviewed one written answer. No answers were changed.")
         return result
 
     @router.post("/edit")
