@@ -23,6 +23,7 @@ import {
 } from "../draftStore";
 import { Badge, Button, Card, ErrorNote, Field, Section, versionLabel, sentence, words } from "../kit";
 import DraftDocument from "./DraftDocument";
+import AnswerReview from "./AnswerReview";
 import TailoredResume from "./TailoredResume";
 import { useModelChoice } from "../modelChoice";
 import { profileFacts } from "../profileFacts";
@@ -1348,6 +1349,14 @@ export default function DraftApplication({
                       )}
                     </Field>
                   )}
+                  {!blocked && !submitted && !view?.confirmed && view?.hash && !field.private &&
+                    !field.student_only && !field.agreement && !field.attestation && !field.voluntary &&
+                    !field.never_held && !field.options.length && value !== manual &&
+                    (field.kind === "textarea" || isEssay(field)) && (
+                      <AnswerReview key={base + (field.identity ?? field.id) + field.label}
+                        base={base} binding={view.hash} field={field} answer={value}
+                        disabled={busy || !!conflicts.length || view.valid === false} onUse={update} />
+                    )}
                   {field.attestation && value && value !== manual && (
                     <p className="small" role="note">This is a statement about you. Check that the answer is true before confirming.</p>
                   )}

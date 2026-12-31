@@ -298,6 +298,32 @@ def test_sign_in_wall_pauses_with_the_browser_open_and_continue_resumes(root, em
     assert employer.posts() == [] and result.form_map["status"] == "complete"
 
 
+def test_sign_in_requests_finish_before_continue_while_submission_stays_blocked(root, employer):
+    url = employer.url + "/login"
+    employer.state.pages["/login"] = b"""<h1>Sign in</h1><input type="password">
+        <script>
+        async function signIn() {
+          if (!(await (await fetch('/whoami')).json()).in) return setTimeout(signIn, 100);
+          await fetch('/submit', {method:'POST', body:'blocked'}).catch(() => {});
+          const response = await fetch('/api/login', {method:'POST', body:'synthetic'});
+          if (response.ok) location = '/form-basic';
+        }
+        signIn();
+        </script>"""
+    _api, identifier = start(root, url)
+    with pytest.raises(scout.ScoutPaused) as paused:
+        scout.scan_application(root, identifier, url, scout.ScoutJob())
+    assert paused.value.reason == "needs_sign_in"
+    employer.state.signed_in = True
+    deadline = time.monotonic() + 5
+    while not any(path == "/form-basic" for _, path, _ in employer.log):
+        assert time.monotonic() < deadline, "the sign-in page stalled while the scout was paused"
+        time.sleep(0.05)
+    assert [path for method, path, _ in employer.log if method == "POST"] == ["/api/login"]
+    result = scout.scan_application(root, identifier, url, scout.ScoutJob())
+    assert labels(result)[:2] == ["Full name", "Email"]
+
+
 def test_an_email_and_terms_page_before_the_form_is_left_to_the_student(root, employer):
     with pytest.raises(scout.ScoutPaused) as paused:
         run_scout(root, employer.url + "/listing-email-first")

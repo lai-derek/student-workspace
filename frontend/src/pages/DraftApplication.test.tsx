@@ -1459,14 +1459,46 @@ function reviewView(extra: object, answers: Record<string, string>) {
   };
 }
 
-function renderReview(view: object) {
-  vi.stubGlobal("fetch", reviewFetch(view));
+function renderReview(view: object, fetcher = reviewFetch(view)) {
+  vi.stubGlobal("fetch", fetcher);
   render(
     <MemoryRouter initialEntries={["/applications/example/prepare"]}>
       <Routes><Route path="/applications/:applicationId/prepare" element={<Draft />} /></Routes>
     </MemoryRouter>,
   );
 }
+
+it("discusses one answer over several turns and autosaves only an accepted revision", async () => {
+  const view = reviewView({}, { project: "Original draft" });
+  const fallback = reviewFetch(view);
+  const reviews: Record<string, unknown>[] = [];
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (!path.endsWith("/review-answer")) return fallback(path, init);
+    reviews.push(JSON.parse(String(init.body)));
+    return Response.json(reviews.length === 1
+      ? { reply: "What did you measure?", suggestion: "" }
+      : { reply: "Lead with the result.", suggestion: "Measured a 3 V output." });
+  });
+  renderReview(view, fetcher);
+  fireEvent.click(await screen.findByRole("button", { name: "Work with AI" }));
+  const ask = (label: string, value: string) => {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask AI" }));
+  };
+  ask("What would you like to change?", "Help me make this concrete.");
+  await screen.findByText("What did you measure?");
+  ask("Follow up", "The output was 3 V.");
+  const accept = await screen.findByRole("button", { name: "Use this answer" });
+  expect(reviews[1]).toMatchObject({ field_id: "project", answer: "Original draft",
+    history: [{ reply: "What did you measure?" }] });
+  expect(screen.getByDisplayValue("Original draft")).toBeTruthy();
+  expect(fallback.mock.calls.some(([path]) => path.endsWith("/edit"))).toBe(false);
+  fireEvent.click(accept);
+  expect(screen.getByDisplayValue("Measured a 3 V output.")).toBeTruthy();
+  await waitFor(() => expect(fallback.mock.calls.some(([path, init]) =>
+    path.endsWith("/edit") && JSON.parse(String(init.body)).answers.project === "Measured a 3 V output."
+  )).toBe(true), { timeout: 3000 });
+});
 
 it("shows the employer, the exact attached résumé preview, and blocks confirming a stale résumé", async () => {
   renderReview(reviewView({ resume_stale: true }, { project: "Built it." }));

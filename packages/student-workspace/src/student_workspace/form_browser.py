@@ -220,6 +220,7 @@ class Gate:
         self.initial = initial
         self.origin = _address(initial)
         self.initial_open = True
+        self.opening_redirect: str | None = None
         self.actions: set[str] = set()
         self.allowed: Callable[[Request], AbstractContextManager[bool]] | None = None
         self.upload: Callable[[Route], bool] | None = None
@@ -324,8 +325,17 @@ class Gate:
             elif request.is_navigation_request() and request.frame == self.page.main_frame:
                 # The first load and later reloads of the reviewed link itself.
                 if (self.initial_open or not self.release_started) and _matches(url, self.initial):
+                    opening = self.initial_open
                     self.initial_open = False
-                    self._get(route)
+                    self._get(route, opening=opening)
+                    return
+                if (
+                    self.opening_redirect
+                    and not self.filled
+                    and not self.release_started
+                    and _matches(url, self.opening_redirect)
+                ):
+                    self._get(route, opening=True)
                     return
                 if self.redirect and _matches(url, self.redirect):
                     self.redirect = None
@@ -458,12 +468,23 @@ class Gate:
                 self.receipt = receipt_text(reply.text()[:100_000])
         route.fulfill(response=reply)
 
-    def _get(self, route: Route) -> int:
+    def _get(self, route: Route, *, opening: bool = False) -> int:
         reply = route.fetch(timeout=9_000, max_redirects=0)
         if 300 <= reply.status < 400:
             # A mapped route follows a redirect the way the scout did, if it stays on allowed ground.
             target = urljoin(route.request.url, reply.headers.get("location", ""))
-            if self.routes is not None and self._host_ok(_address(target)[1]) and not self.carries(target):
+            # Allow the initial document's same-origin redirect chain before filling.
+            # ApplicationForm still verifies the final destination and every control.
+            if (
+                opening
+                and not self.filled
+                and not self.release_started
+                and route.request.method == "GET"
+                and _address(target) == self.origin
+            ):
+                self.opening_redirect = target
+                route.fulfill(response=reply)
+            elif self.routes is not None and self._host_ok(_address(target)[1]) and not self.carries(target):
                 if route.request.is_navigation_request() and _bare(target) not in self.routes:
                     route.abort()
                 else:

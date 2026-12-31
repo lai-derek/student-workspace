@@ -882,6 +882,35 @@ def test_application_copy_sheet_through_a_real_browser_and_fake_model(root, wire
     assert "HIDDEN_CONTROL_VALUE" not in json.dumps(answer_request) and url not in json.dumps(answer_request)
     assert api.get(base + "/copy-sheet").status_code == 400
 
+    review = {
+        **MODEL,
+        "binding": drafted["hash"],
+        "field_id": project,
+        "answer": "Built a synthetic logger.",
+        "instruction": "Make the action specific.",
+    }
+    before = len(wire.calls)
+    post(api, base + "/review-answer", {**review, "field_id": fields["phone"]["id"]}, status=400)
+    assert len(wire.calls) == before
+    wire.output.append(message({"reply": "What did you test?", "suggestion": ""}))
+    first = post(api, base + "/review-answer", review)
+    wire.output.append(
+        message({"reply": "Added the test.", "suggestion": "Logged and tested sensor output."})
+    )
+    second = post(
+        api,
+        base + "/review-answer",
+        {
+            **review,
+            "history": [{"request": review["instruction"], **first}],
+            "instruction": "I tested sensor output. Rewrite it.",
+        },
+    )
+    assert second["suggestion"] == "Logged and tested sensor output."
+    assert "What did you test?" in json.dumps(wire.calls[-1])
+    assert phone not in json.dumps(wire.calls[-1])
+    assert api.get(base).json()["hash"] == drafted["hash"]
+
     file = application["path"] + "/attachment.txt"
     (root / file).write_text("Synthetic attachment.", encoding="utf-8")
     checked = post(

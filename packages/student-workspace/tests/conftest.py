@@ -114,8 +114,10 @@ def mock_form(content, *, get=None, post=None, posts=None, cors=False):
         def do_OPTIONS(self):
             self.reply(204, b"")
 
-        def reply(self, status, content, media_type="text/html; charset=utf-8"):
+        def reply(self, status, content, media_type="text/html; charset=utf-8", location=None):
             self.send_response(status)
+            if location:
+                self.send_header("Location", location)
             self.send_header("Content-Type", media_type)
             if cors:
                 self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))

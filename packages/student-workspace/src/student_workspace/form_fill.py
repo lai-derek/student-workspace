@@ -652,7 +652,14 @@ class ApplicationForm:
             return self._status(
                 "unverified", "A previous browser submission needs a receipt check before trying again."
             )
-        response = self.page.goto(self.url, wait_until="domcontentloaded", timeout=15_000)
+        try:
+            response = self.page.goto(self.url, wait_until="domcontentloaded", timeout=15_000)
+        except Error:
+            return self._status(
+                "blocked",
+                "The reviewed link did not load. Nothing was filled. If the site requires an account, "
+                "use Open to sign in, then open the form again.",
+            )
         if response is None or response.status >= 400:
             return self._status("blocked", "The browser could not load the reviewed link.")
         with suppress(Error):
@@ -662,6 +669,14 @@ class ApplicationForm:
             self.page.wait_for_load_state("networkidle", timeout=6000)
         if greenhouse.posting(self.url) is None:
             self._install_click_listener(self.cdp)
+        if self.gate.opening_redirect and not self._page_matches():
+            if stopped := self._wall():
+                return stopped
+            return self._status(
+                "blocked",
+                "The link opened a different page. Nothing was filled. "
+                "Return to the reviewed form and recheck, or scan the new link before confirming.",
+            )
         self._fresh = True
         return self.recheck()
 
@@ -850,6 +865,9 @@ class ApplicationForm:
         kind = row["kind"]
         if row["role"] == "radiogroup" and row["options"]:
             if isinstance(desired, str) and desired:
+                if target.get_attribute("role") == "radiogroup":
+                    form_scan.choose_radio(target, row["options"], desired)
+                    return
                 group = target.evaluate_handle("el => el.closest('[role=group]')").as_element()
                 button = group and group.query_selector(f"button:text-is({json.dumps(desired)})")
                 if button is not None:
@@ -1431,6 +1449,8 @@ class ApplicationForm:
         if self.manual_observed is not None:
             return dict(self.state)
         self.gate.allowed = None
+        if self.gate.signing_in and self.gate.opening_redirect and not self._page_matches():
+            return self._status("handoff", "Finish signing in and return to the reviewed form, then recheck.")
         self.gate.signing_in = False
         self._handed = None
         if self.gate.release_started or self.state["state"] == "submitted":
