@@ -9,6 +9,7 @@ import {
   type DraftingRecoveryItem as RecoveryItem,
   type DraftingView as DraftView,
   type PreparationJob,
+  hasConnection, type AiConnected,
 } from "../api";
 import {
   type DraftEditMeta,
@@ -339,7 +340,7 @@ export default function DraftApplication({
   const [sheet, setSheet] = useState<CopySheet>();
   const [sent, setSent] = useState(false);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
-  const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
+  const [settings, setSettings] = useState<AiConnected>();
   const [saved, setSaved] = useState<Record<string, ProfileNoteState>>({});
   // Saved details the student chose to answer differently in this form.
   const [changing, setChanging] = useState<Set<string>>(new Set());
@@ -474,7 +475,7 @@ export default function DraftApplication({
       if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
       if (value?.state && !["closed", "submitted"].includes(value.state)) setBrowser((current) => current ?? value);
     }, () => undefined);
-    request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings").then(
+    request<AiConnected>("GET", "/api/ai/settings").then(
       (value) => {
         if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
         setSettings(value);
@@ -487,7 +488,7 @@ export default function DraftApplication({
     );
   }, [base, applicationId]);
 
-  const connected = !!settings && (settings.chatgpt || settings.api_key);
+  const connected = hasConnection(settings);
 
   async function perform(label: string, work: (targetId: string, targetBase: string) => Promise<void>) {
     const targetId = activeAppIdRef.current;

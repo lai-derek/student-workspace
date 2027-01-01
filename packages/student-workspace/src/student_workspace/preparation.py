@@ -102,7 +102,7 @@ A job view:
         "created_at": "…", "updated_at": "…",
         "based_on": {"application_updated_at": "…", "posting_sha256": "…" | null,
                      "package_hash": "…" | null},
-        "ai": {"source": "chatgpt" | "api_key", "model": "…"} | null,
+        "ai": {"source": "chatgpt" | "api_key" | "claude" | "gemini", "model": "…"} | null,
         "paused": {…failure, "steps": ["tailor", …]} | null,
         "error": {…failure, "step": "form_scan"} | null,
         "resume": {"available": true, "steps": ["answers", "package"], "count": 2,
@@ -167,6 +167,7 @@ from typing import Any, cast
 from . import application_drafts, applications, changes, drafting, form_map, form_scan, readiness, scout
 from .agent import model_choice
 from .agent import posting as posting_reader
+from .agent.connections import connected
 from .agent.failures import (
     Failure,
     Reason,
@@ -175,7 +176,7 @@ from .agent.failures import (
     failure,
     provider_failure,
 )
-from .agent.provider import OpenAI, ProviderError
+from .agent.provider import Provider, ProviderError
 from .agent.runs import Run
 from .state import (
     STATE_DIR,
@@ -850,7 +851,7 @@ def view(root: Path, job: dict[str, Any], *, active: bool) -> dict[str, Any]:
 class _Guarded:
     """The provider, refusing each call once the job was cancelled or replaced."""
 
-    def __init__(self, provider: OpenAI, guard: Callable[[], None]) -> None:
+    def __init__(self, provider: Provider, guard: Callable[[], None]) -> None:
         self._provider = provider
         self._guard = guard
 
@@ -891,7 +892,7 @@ def manager_for(root: Path) -> Preparations:
 class Preparations:
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.provider = OpenAI(root)
+        self.provider = Provider(root)
         self._lock = threading.RLock()
         self._threads: dict[str, threading.Thread] = {}
         self._stops: dict[str, threading.Event] = {}
@@ -921,7 +922,7 @@ class Preparations:
             return {
                 "job": None if job is None else view(self.root, job, active=self.active(application_id)),
                 "auto_prepare": auto_prepare_enabled(self.root),
-                "ai_connected": bool(status["chatgpt"] or status["api_key"]),
+                "ai_connected": bool(connected(status)),
             }
 
     def wait(self, application_id: str, timeout: float = 120.0) -> None:
@@ -950,7 +951,7 @@ class Preparations:
     def auto_start(self, application_id: str, *, source: str | None = None, model: str | None = None) -> None:
         """Start preparation after an application is created, if AI is connected and it is on."""
         status = self.provider.status()
-        if not auto_prepare_enabled(self.root) or not (status["chatgpt"] or status["api_key"]):
+        if not auto_prepare_enabled(self.root) or not connected(status):
             return
         self.start(application_id, trigger="automatic", source=source, model=model)
 
@@ -1407,7 +1408,7 @@ class _Worker:
         self.stop = stop
         self.paused: Failure | None = None
         self.ai: tuple[str, str] | None = None
-        self.provider = cast(OpenAI, _Guarded(manager.provider, self.guard))
+        self.provider = cast(Provider, _Guarded(manager.provider, self.guard))
 
     # ----- guards -----
 
@@ -1866,7 +1867,7 @@ class _Worker:
         return scout.ScoutJob(
             progress=lambda text: self._note("form_scan", text),
             check=self.guard,
-            ask=ask if status["chatgpt"] or status["api_key"] else None,
+            ask=ask if connected(status) else None,
             resume=lambda: scout.starting_resume(self.root, self._starting_version(job)),
             links=scout.public_links(self.root),
             guard=self.guarded,

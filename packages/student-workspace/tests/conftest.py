@@ -1,3 +1,4 @@
+import os
 import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -5,6 +6,14 @@ from threading import Thread
 from types import SimpleNamespace
 
 import pytest
+
+
+def pytest_collection_modifyitems(config, items):
+    """A run on a chosen AI connection (see test_ai_foundation) is only of the tests that use one."""
+    if os.environ.get("STUDENT_WORKSPACE_TEST_AI"):
+        chosen = [item for item in items if "wire" in item.fixturenames]
+        config.hook.pytest_deselected(items=[item for item in items if item not in chosen])
+        items[:] = chosen
 
 
 @pytest.fixture(autouse=True)

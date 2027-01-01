@@ -443,13 +443,13 @@ def router(root: Path) -> APIRouter:
     @api.post("/propose")
     def propose(body: ProposeBody) -> dict[str, Any]:
         from student_workspace.agent import model_choice
-        from student_workspace.agent.provider import OpenAI
+        from student_workspace.agent.provider import Provider
 
         from .fit import approved_projects
 
         result = result_of(root, body.run_id, body.result_id)
         project = next((p for p in approved_projects(root) if p["id"] == body.project_id), None)
-        provider = OpenAI(root)
+        provider = Provider(root)
         try:
             choice = model_choice.resolve(
                 root, provider.status(), provider.models, source=body.source or None, model=body.model or None

@@ -166,7 +166,7 @@ then reveal them to check the order. Your attempt stays in the dialog.
 For AI follow-up questions and a debrief, connect an AI provider in **Assistant**
 and open **Guided practice**. Review the archived excerpts before you select
 **Start guided practice**. Guided requests send excerpts, your walkthrough and
-the practice questions and answers so far to OpenAI through your chosen
+the practice questions and answers so far to the AI service of your chosen
 connection. The app skips recognized private details and keeps no transcript.
 Leave private details out of what you type.
 

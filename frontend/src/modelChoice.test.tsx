@@ -38,3 +38,37 @@ it("shows the saved model, saves a new default and retries a failed save", async
     { source: "chatgpt", model: "gpt-6.2-astra", expect_revision: 1 },
   ]);
 });
+
+it("switches the connection as soon as it is chosen, with that connection's own model", async () => {
+  const posts: unknown[] = [];
+  let current = { ...view("gpt-6.2-sol"), models: { chatgpt: "gpt-6.2-sol", claude: "claude-opus-5-6" } };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.includes("/models/")) return Response.json({ models: url.endsWith("claude") ? ["claude-opus-5-6"] : ["gemini-3.8-flash"] });
+    if (options?.method === "POST") {
+      const body = JSON.parse(String(options.body));
+      posts.push(body);
+      const model = body.model ?? "gemini-3.8-flash";
+      current = { ...current, connection: body.source, effective: { source: body.source, model, origin: body.model ? "saved" : "suggested" } };
+    }
+    return Response.json(current);
+  }));
+  render(<ModelChooser connected={{ chatgpt: true, claude: true, gemini: true }} />);
+  const select = await screen.findByRole("combobox", { name: "Connection" }) as HTMLSelectElement;
+  expect([...select.options].map((option) => option.text)).toEqual(["ChatGPT", "Claude API key", "Gemini API key"]);
+  await waitFor(() => expect(select.value).toBe("chatgpt"));
+  fireEvent.change(select, { target: { value: "claude" } });
+  await waitFor(() => expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("claude-opus-5-6"));
+  fireEvent.change(select, { target: { value: "gemini" } });
+  expect(await screen.findByRole("option", { name: "Recommended (gemini-3.8-flash)" })).toBeTruthy();
+  expect(posts).toMatchObject([{ source: "claude", model: "claude-opus-5-6" }, { source: "gemini", model: null }]);
+});
+
+it("offers the connected service's models when the saved connection is gone", async () => {
+  const problem = { problem: "choose_connection", message: "Your saved AI connection isn't connected.", source: "chatgpt", alternatives: [] };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+    url.endsWith("/models/claude") ? { models: ["claude-sonnet-5-6"] } : { ...view("gpt-6.2-sol"), effective: null, problem },
+  )));
+  render(<ModelChooser connected={{ claude: true }} />);
+  expect(await screen.findByRole("option", { name: "claude-sonnet-5-6" })).toBeTruthy();
+  expect(screen.getByText(/saved AI connection isn't connected/)).toBeTruthy();
+});

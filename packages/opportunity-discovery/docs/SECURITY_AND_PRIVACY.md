@@ -46,7 +46,7 @@ keys. Generated live data must never be tracked.
 `opdisc audit` (or `.venv/bin/python -m opportunity_discovery.audit`) scans
 tracked files for:
 
-- common credential patterns (AWS/GitHub/Slack/Google/OpenAI keys, generic
+- common credential patterns (AWS/GitHub/Slack/Google/OpenAI/Anthropic keys, generic
   secret assignments, private-key blocks, connection strings);
 - `.env` / key / certificate files;
 - Windows user paths (`C:\Users\…`), WSL user mounts (`/mnt/c/Users/…`),

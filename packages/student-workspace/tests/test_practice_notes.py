@@ -16,7 +16,7 @@ from tests.test_submissions import WRITE, client, recall_url
 from student_workspace import applications, drafting, search, submissions
 from student_workspace.agent import ToolContext, workspace_tools
 from student_workspace.agent.privacy import clean_text
-from student_workspace.agent.provider import OpenAI
+from student_workspace.agent.provider import Provider
 from student_workspace.state import WorkspaceStateError
 from student_workspace.studio.store import Studio
 
@@ -52,8 +52,8 @@ def test_offline_notes_require_consent_and_keep_external_lines_isolated(
     def no_provider(*_args, **_kwargs):
         pytest.fail("Offline notes must not access the AI provider")
 
-    monkeypatch.setattr(OpenAI, "status", no_provider)
-    monkeypatch.setattr(OpenAI, "respond", no_provider)
+    monkeypatch.setattr(Provider, "status", no_provider)
+    monkeypatch.setattr(Provider, "respond", no_provider)
     root = workspace_root
     app = applications.start_application(root, title="Example")
     first, second = _external(root, app), _external(root, app)

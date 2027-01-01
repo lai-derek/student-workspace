@@ -92,16 +92,12 @@ def failure(reason: Reason, *, retry_after: int | None = None) -> Failure:
 def provider_failure(exc: ProviderError) -> Failure:
     message = str(exc).casefold()
     reason: Reason = "provider_error"
-    if "usage limit" in message:
+    if exc.kind == "usage_limit" or "usage limit" in message:
         reason = "usage_limit"
-    elif exc.status in (401, 403) or "reconnect" in message or "sign-in" in message:
-        reason = "sign_in_expired"
-    elif (
-        "connect chatgpt" in message
-        or "connect an openai api key" in message
-        or "connection is unavailable" in message
-    ):
+    elif exc.kind == "disconnected":
         reason = "disconnected"
+    elif exc.kind == "refused" or exc.status in (401, 403) or "reconnect" in message or "sign-in" in message:
+        reason = "sign_in_expired"
     return failure(reason, retry_after=exc.retry_after)
 
 

@@ -174,7 +174,7 @@ export default function FindPanel({ companiesOnly = false, onCompanyAdded }: { c
       </form>
       {showNotice && (
         <details className="small finder-notice" aria-label="What Find sends to AI">
-          <summary>Find sends your request, interests, skills and résumé bullets to OpenAI. See exactly what</summary>
+          <summary>Find sends your request, interests, skills and résumé bullets to the AI service you chose. See exactly what</summary>
           <NoticeList text={settings?.ai_notice} />
         </details>
       )}

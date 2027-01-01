@@ -1,6 +1,6 @@
 // Turning a résumé made elsewhere (a file or pasted text) into a Studio résumé.
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
-import { api, type ResumeImport } from "../api";
+import { api, hasConnection, type ResumeImport } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
 import { notify } from "../notifications";
 
@@ -39,7 +39,7 @@ export default function ImportResume({
     let active = true;
     // Without an answer the import still works, read on this computer.
     api.aiSettings().then(
-      (settings) => active && setConnected(Boolean(settings.chatgpt || settings.api_key)),
+      (settings) => active && setConnected(hasConnection(settings)),
       () => undefined,
     );
     return () => {

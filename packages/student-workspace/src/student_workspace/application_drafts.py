@@ -17,7 +17,7 @@ import typst
 from . import application_files, applications, context, diagnostics, reusable_facts, sensitive_patterns
 from .agent.first_uses import _skill
 from .agent.privacy import Redactor, decode_document
-from .agent.provider import OpenAI
+from .agent.provider import Provider
 from .agent.runner import schema, structured
 from .agent.runs import Run
 from .application_checks import notes_to_student
@@ -77,7 +77,7 @@ def get(root: Path, identifier: str, source: str | None = None) -> dict[str, Any
 
 
 def generate(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     identifier: str,
     instruction: str,

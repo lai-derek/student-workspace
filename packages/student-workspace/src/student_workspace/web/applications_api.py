@@ -24,7 +24,7 @@ from .. import (
     submissions,
 )
 from .. import applications as records
-from ..agent.provider import OpenAI
+from ..agent.provider import Provider
 from ..agent_requests import create_request, list_requests, request_folder
 from ..context import opportunity_facts
 from ..state import WorkspaceStateError
@@ -159,7 +159,7 @@ def confirm_forget(value: str) -> None:
 
 def applications_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications", tags=["applications"])
-    provider = OpenAI(root)
+    provider = Provider(root)
 
     def shown(
         application: dict[str, Any],

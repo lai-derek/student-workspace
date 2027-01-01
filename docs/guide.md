@@ -4,7 +4,7 @@
 
 ## Install
 
-For the 1.0 workflow, [run from source](development.md#run-from-source) if your release predates 1.0. For a published Windows build, download the installer ending in `_x64-setup.exe` from [Releases](https://github.com/lai-derek/student-workspace/releases). Check the version on the release page. Windows may flag the unsigned installer. Verify the download against the release checksum before running it.
+For the 1.0.1 workflow, [run from source](development.md#run-from-source) if your release predates 1.0.1. For a published Windows build, download the installer ending in `_x64-setup.exe` from [Releases](https://github.com/lai-derek/student-workspace/releases). Check the version on the release page. Windows may flag the unsigned installer. Verify the download against the release checksum before running it.
 
 - Windows 10 or 11, x64. Setup installs for your Windows account and includes Python.
 - Form filling uses Chrome or Microsoft Edge.
@@ -52,7 +52,7 @@ When a role reaches **Interview**, choose **Help me prepare** for questions base
 
 **Local files.** The desktop app stores your workspace on your computer. The app has no analytics. Certain profile values use Windows account encryption. Backups are ordinary ZIP files. Store them somewhere private.
 
-**Connected AI.** You can use the app without a model. In 1.0.0, open **Assistant** and sign in with ChatGPT or enter an OpenAI API key. [PR #47](https://github.com/lai-derek/student-workspace/pull/47) proposes support for Claude and Gemini API keys. Requests can include conversations, attachments, postings, application questions, résumé text, drafts and relevant workspace information. Review what a feature sends before using it. Keep passwords, identity numbers, medical and payment details out of your workspace.
+**Connected AI.** You can use the app without a model. In **Assistant**, sign in with ChatGPT or choose **Use an API key instead** for OpenAI, Claude, or Gemini. If you connect more than one, select the one you want under **Connection**. The app uses that provider for AI requests and won’t automatically switch to another one. With a free Gemini key, Google may use what you send to improve its products, and people may review it. Read the notice in the app before connecting. Requests can include conversations, attachments, postings, application questions, résumé text, drafts and relevant workspace information. Review what a feature sends before using it. Keep passwords, identity numbers, medical and payment details out of your workspace.
 
 **Automatic evaluation of new roles.** After you connect AI, automatic evaluation is on by default following successful manual or scheduled collection. It can send public posting excerpts and selected screening preferences, use plan limits or incur API charges. Adjust the switch and daily limit in **Settings**. A saved weekly search is a separate opt-in.
 
@@ -64,7 +64,7 @@ When a role reaches **Interview**, choose **Help me prepare** for questions base
 
 The app checks for updates at launch when due. Use **Updates → Check for updates** to check manually. You decide when to install. A data migration backs up your workspace first. Older apps may refuse a newer data format. See [backup and recovery](../packages/student-workspace/docs/recovery.md) before downgrading.
 
-Uninstall through Windows Settings. Removing the program leaves your workspace, sign-in and settings in place. To disconnect, sign out of ChatGPT or remove each saved API key separately.
+Uninstall through Windows Settings. Removing the program leaves your workspace, sign-in and settings in place. To disconnect, open **Assistant** and choose **Disconnect ChatGPT** or **Remove key** for each API key you saved.
 
 **Known limits.** Web discovery can miss companies, and script-only postings can have unknown status. Skill counts cover only the requirements the app recognizes. Review generated text and confirm deadlines on the original posting.
 

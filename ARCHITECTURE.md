@@ -34,6 +34,20 @@ The **Check for new roles** job and the Assistant share the collector and its sc
 
 Outside agents can still use `WORKSPACE.md`, the screening commands and `apply-review`.
 
+## One request format, four AI connections
+
+A student connects ChatGPT, or an OpenAI, Claude or Gemini API key
+(`agent/connections.py`). Every feature writes its request once, in OpenAI's
+Responses format, and calls `Provider.respond` with the connection's name.
+`agent/claude.py` and `agent/gemini.py` translate that request for the other two
+services and their streamed reply back; both are pure functions, and only
+`agent/provider.py` sends anything. So a feature never asks which service it is
+using, and the test suites that script a model run on all four connections.
+
+Each key is checked with its own service, encrypted in its own file outside the
+workspace and sent nowhere else. `agent/model_choice.py` holds the one saved
+connection and model; nothing switches to another service by itself.
+
 ## AI with limited reach
 
 The model that reads a posting page gets no tools and none of the

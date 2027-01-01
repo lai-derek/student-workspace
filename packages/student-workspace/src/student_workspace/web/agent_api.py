@@ -14,28 +14,36 @@ from .. import applications, changes, diagnostics
 from ..agent import model_choice, posting, runner, runs
 from ..agent.app_actions import AppActions
 from ..agent.opportunity_evaluation import NOTICE as OPPORTUNITY_NOTICE
-from ..agent.provider import OpenAI
+from ..agent.provider import Provider
 from ..context import autosave_enabled
 from ..state import WorkspaceStateError, require_workspace, workspace_lock
 
 NOTICE = "\n".join(
     (
-        "Each task sends OpenAI your request and what it needs: the posting, its application questions "
+        "Each task sends the AI service you chose, and no other, your request and what it needs: the "
+        "posting, its application questions "
         "(sometimes a picture of a form field), your résumé, drafts, opportunity preferences, and related "
         "notes or files.",
         "A chat sends the conversation, the files you attach, an overview of your workspace, and whatever "
         "the Assistant reads there to answer you.",
         "Saved personal details and recognizable private values are replaced with placeholders first. That "
         "doesn’t work inside pictures, so check those before you attach them.",
-        "Requests use store=false, which turns off OpenAI’s saved response state. OpenAI’s public "
+        "OpenAI: requests use store=false, which turns off its saved response state. Its public "
         "documentation doesn’t say whether your ChatGPT training setting applies to this app. API keys "
         "follow OpenAI’s API data controls.",
+        "Claude: Anthropic doesn’t train on requests made with an API key unless you allow it. It keeps "
+        "requests to its most capable models for 30 days.",
+        "Gemini: requests use store=false, which keeps them out of your project’s logs. With a free key, "
+        "Google may use what the app sends to improve its products, and people may read it. With billing "
+        "turned on, it doesn’t. Google’s terms require you to be 18 or older to use a key.",
     )
 )
 
 
 class KeyBody(BaseModel):
     key: SecretStr
+    # Which service it is for. Without one it is an OpenAI key, as before 1.0.1.
+    source: Literal["api_key", "claude", "gemini"] = "api_key"
 
 
 class OptIn(BaseModel):
@@ -103,7 +111,7 @@ def _run_artifact_refs(run_data: dict[str, Any], *, app_folder: str | None = Non
 
 def agent_router(root: Path, actions: AppActions) -> APIRouter:
     router = APIRouter(prefix="/api/ai")
-    provider = OpenAI(root)
+    provider = Provider(root)
 
     @router.get("/settings")
     def settings() -> dict[str, Any]:
@@ -119,7 +127,7 @@ def agent_router(root: Path, actions: AppActions) -> APIRouter:
 
     @router.post("/connect-key")
     def connect_key(body: KeyBody) -> dict[str, Any]:
-        provider.set_key(body.key.get_secret_value())
+        provider.set_key(body.key.get_secret_value(), body.source)
         return settings()
 
     @router.post("/disconnect/{source}")

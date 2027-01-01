@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .. import source_passages
-from ..agent.provider import OpenAI
+from ..agent.provider import Provider
 from ..agent.runner import schema, structured
 from ..agent.runs import Run
 from ..state import WorkspaceStateError, utc_now
@@ -280,7 +280,7 @@ def _verified(
 
 def request_edit(
     root: Path,
-    provider: OpenAI,
+    provider: Provider,
     *,
     source: str,
     model: str,
@@ -338,7 +338,7 @@ def request_edit(
 
 def _ask(
     root: Path,
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     snap: dict[str, Any],
     action: str,

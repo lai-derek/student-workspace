@@ -70,6 +70,7 @@ _STATED_VALUE = re.compile(
 )
 _CREDENTIAL_VALUE = re.compile(
     r"\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[a-zA-Z0-9]{12,}|github_pat_[a-zA-Z0-9_]{12,})\b|"
+    r"\b(?:AIza[a-zA-Z0-9_-]{30,}|AQ\.[a-zA-Z0-9_-]{30,})|"
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
     r"\bauthorization[ \t]*:[ \t]*(?:bearer|basic)\s+\S|"
     r"\b[a-z][a-z0-9+.-]{0,19}://[^:/@\s<>\"'\x60]*:[^/@\s<>\"'\x60]+@",

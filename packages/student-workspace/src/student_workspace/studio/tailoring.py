@@ -24,7 +24,7 @@ from pypdf.generic import DictionaryObject
 
 from .. import applications, context, diagnostics
 from ..agent.first_uses import _write_response
-from ..agent.provider import OpenAI, ProviderError
+from ..agent.provider import Provider, ProviderError
 from ..agent.runner import schema, structured
 from ..agent.runs import Run
 from ..drafting import digest
@@ -112,7 +112,7 @@ def options(root: Path) -> list[dict[str, str]]:
 
 
 def _call(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     name: str,
     instructions: str,
@@ -132,7 +132,7 @@ def _call(
 
 
 def _choose(
-    provider: OpenAI, run: Run, posting: str, candidates: list[dict[str, str]], requested: str | None
+    provider: Provider, run: Run, posting: str, candidates: list[dict[str, str]], requested: str | None
 ) -> str:
     ids = {row["id"] for row in candidates}
     if requested is not None:
@@ -664,7 +664,7 @@ def _studio_skill(name: str, role: str) -> str:
 
 
 def _readers(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     rendered_text: str,
     posting: str,
@@ -734,7 +734,7 @@ def _readers(
 
 
 def tailor(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     identifier: str,
     starter: str | None,

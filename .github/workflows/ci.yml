@@ -74,6 +74,31 @@ jobs:
           python -m pytest -q -m "not live" --cov=opportunity_discovery --cov-report=term-missing
           opdisc audit .
 
+  # The test job runs these suites with an OpenAI key. Each of these runs them on another connection.
+  connections:
+    name: AI features with ${{ matrix.connection }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        connection: [chatgpt, claude, gemini]
+    env:
+      STUDENT_WORKSPACE_TEST_AI: ${{ matrix.connection }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install all packages from this checkout
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "packages/student-workspace[dev]" \
+            -e "packages/opportunity-discovery[dev]"
+      - name: student-workspace
+        working-directory: packages/student-workspace
+        run: python -m pytest
+
   frontend:
     name: frontend (typecheck, test, build)
     runs-on: ubuntu-latest

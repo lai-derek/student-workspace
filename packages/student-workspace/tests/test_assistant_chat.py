@@ -12,10 +12,10 @@ import test_ai_foundation as foundation
 from student_workspace import applications
 from student_workspace import project_evidence as pe
 from student_workspace.agent import provider
-from student_workspace.agent.provider import OpenAI
+from student_workspace.agent.provider import Provider
 from student_workspace.studio import assistant_chat
 from student_workspace.studio.store import Studio
-from test_ai_foundation import API_KEY, MODEL, client, message, post
+from test_ai_foundation import API_KEY, MODEL, client, keyed_status, message, post
 from test_project_evidence import FakeGitHub
 
 root = foundation.root
@@ -28,9 +28,9 @@ PRIVATE_NOTE = "Sam Example wrote the oscillator; never claim it"
 
 @pytest.fixture
 def keyed(monkeypatch):
-    status = {"chatgpt": False, "chatgpt_signed_in": False, "api_key": True, "pending": False}
-    monkeypatch.setattr(OpenAI, "status", lambda self: dict(status))
-    monkeypatch.setattr(OpenAI, "credential", lambda self, source, rejected=None: API_KEY)
+    status = keyed_status()
+    monkeypatch.setattr(Provider, "status", lambda self: dict(status))
+    monkeypatch.setattr(Provider, "credential", lambda self, source, rejected=None: API_KEY)
 
 
 @pytest.fixture
@@ -629,7 +629,7 @@ def test_output_sent_only_while_streaming_is_kept(root, monkeypatch):
     ]
     body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events).encode()
     monkeypatch.setattr(provider, "_open", lambda *args, **kwargs: io.BytesIO(body))
-    assert provider.OpenAI(root)._respond("synthetic-key", b"{}")["output"] == [item]
+    assert provider.Provider(root)._respond("synthetic-key", b"{}")["output"] == [item]
 
 
 def test_an_entry_added_without_bullets_then_edited_undoes_completely(root, wire, keyed, student):
