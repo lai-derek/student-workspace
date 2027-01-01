@@ -1,8 +1,13 @@
-"""Foundation tests through the production routes and a local fake OpenAI endpoint."""
+"""Foundation tests through the production routes and a local fake AI server.
+
+Every suite that uses `wire` runs on any connection. STUDENT_WORKSPACE_TEST_AI names one (chatgpt,
+api_key, claude or gemini; api_key without it), and CI runs them all.
+"""
 
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -25,8 +30,9 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
+import ai_services
 from student_workspace import applications, changes
-from student_workspace.agent import Module, Tool, provider, runner
+from student_workspace.agent import Module, Tool, claude, gemini, provider, runner
 from student_workspace.drafting import digest
 from student_workspace.recovery import backup_workspace, restore_workspace_backup
 from student_workspace.state import STATE_DIR, atomic_json, read_json
@@ -40,9 +46,18 @@ from student_workspace.workspace import initialize_workspace
 BASE = "http://127.0.0.1:8767"
 SESSION = "fake-local-session"
 HEADERS = {"origin": BASE, CSRF_HEADER: "1"}
-API_KEY = "sk-example-synthetic-only"
+SOURCE = os.environ.get("STUDENT_WORKSPACE_TEST_AI") or "api_key"
+API_KEY = ai_services.KEYS.get(SOURCE, ai_services.KEYS["api_key"])
 APP = "/api/ai"
-MODEL = {"source": "api_key", "model": "synthetic-model"}
+MODEL = {"source": SOURCE, "model": ai_services.MODELS[SOURCE]}
+CHATGPT_RECORD = {
+    "client_id": "example-client",
+    "access_token": API_KEY,
+    "refresh_token": "initial-refresh",
+    "subject": "synthetic-account",
+    "scopes": provider.SCOPES.split(),
+    "expires_at": time.time() + 86_400,
+}
 PACKAGES = Path(__file__).resolve().parents[2]
 
 
@@ -55,6 +70,26 @@ class Wire:
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.nonce = ""
         self.scope = provider.SCOPES
+        # What the app asked of Claude or Gemini, before its translation, and what went wrong with one.
+        self.asked = []
+        self.refused = []
+        self.signatures = {}
+
+    def read(self, source, headers, sent, model=""):
+        """The app's own request behind one sent to Claude or Gemini, or None when they differ."""
+        try:
+            if source == "claude":
+                ai_services.refuse_claude(headers, sent)
+            else:
+                ai_services.refuse_gemini(sent, self.signatures)
+        except ai_services.Refused as exc:
+            self.refused.append(str(exc))
+            return None
+        for body in reversed(self.asked):
+            if ai_services.same(source, body, sent, model):
+                return {**body, "store": False, "stream": True}
+        self.refused.append(f"{source} was not asked what the app asked: {json.dumps(sent)[:4000]}")
+        return None
 
     def id_token(self):
         header = provider._b64(json.dumps({"alg": "RS256", "kid": "example"}).encode())
@@ -103,7 +138,19 @@ def wire(monkeypatch):
 
         def do_GET(self):  # noqa: N802
             wire.gets.append(self.path)
-            if self.path == "/v1/models":
+            if self.path == "/claude/v1/models?limit=1000":
+                names = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5")
+                self.reply({"data": [{"type": "model", "id": name} for name in names], "has_more": False})
+            elif self.path == "/gemini/v1beta/models?pageSize=1000":
+                names = (
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.8-flash",
+                    "gemini-4-argon",
+                    "gemini-3.8-flash-image",
+                )
+                methods = {"supportedGenerationMethods": ["generateContent", "countTokens"]}
+                self.reply({"models": [{"name": "models/" + name, **methods} for name in names]})
+            elif self.path == "/v1/models":
                 self.reply(
                     {
                         # Sol is listed second: nothing may pick the first entry by default.
@@ -129,15 +176,39 @@ def wire(monkeypatch):
 
         def do_POST(self):  # noqa: N802
             raw = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path == "/v1/responses":
+            source = {"claude": "claude", "gemini": "gemini", "v1": "api_key"}.get(self.path.split("/")[1])
+            if source is not None:
                 body = json.loads(raw)
-                wire.calls.append((self.headers.get("Authorization"), body))
+                secret = self.headers.get("Authorization")
+                if source != "api_key":
+                    if source == "claude":
+                        assert self.path == "/claude/v1/messages"
+                    model = self.path.removeprefix("/gemini/v1beta/models/").partition(":")[0]
+                    body = wire.read(source, self.headers, body, model)
+                    if body is None:
+                        self.reply({"error": {}}, status=400)
+                        return
+                    if source == "gemini":
+                        assert self.path.endswith(":streamGenerateContent?alt=sse")
+                        secret = f"Bearer {self.headers.get('x-goog-api-key')}"
+                wire.calls.append((secret, body))
                 if not wire.output:
                     self.reply({}, status=500)
                     return
                 # A scripted model answers from this request's own body, not the last one recorded.
                 answer = getattr(wire.output, "reply", None)
                 result = answer(body) if answer is not None else wire.output.popleft()
+                if source != "api_key":
+                    if isinstance(result, str):
+                        status, payload = ai_services.failure(source, result)
+                        self.reply(payload, status=status)
+                    elif source == "claude":
+                        self.reply(ai_services.stream_claude(result), sse=True)
+                    else:
+                        searched = {"type": "web_search"} in body.get("tools", [])
+                        reply = ai_services.stream_gemini(result, wire.signatures, searched=searched)
+                        self.reply(reply, sse=True)
+                    return
                 if result == "limit":
                     self.reply({"error": {"code": "subscription_sharing_usage_limit_exceeded"}}, status=429)
                     return
@@ -180,6 +251,15 @@ def wire(monkeypatch):
             "CONFIG": origin + "/configuration",
         }.items():
             monkeypatch.setattr(provider, key, value)
+        monkeypatch.setattr(claude, "API", origin + "/claude/v1")
+        monkeypatch.setattr(gemini, "API", origin + "/gemini/v1beta")
+        ask = provider.Provider._stream
+
+        def asked(self, source, key, body, *args, **options):
+            wire.asked.append(copy.deepcopy(body))
+            return ask(self, source, key, body, *args, **options)
+
+        monkeypatch.setattr(provider.Provider, "_stream", asked)
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -187,6 +267,7 @@ def wire(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+    assert not wire.refused
 
 
 @pytest.fixture
@@ -211,7 +292,23 @@ def post(api, route, data=None, *, status=200):
 
 
 def connect(api):
-    assert post(api, APP + "/connect-key", {"key": API_KEY})["api_key"]
+    """Connect the AI connection these tests run on."""
+    source = MODEL["source"]
+    if source == "chatgpt":
+        elsewhere = Path(os.environ["LOCALAPPDATA"]) / "no-workspace"
+        store = provider.Provider(elsewhere).store
+        with store.lock():
+            store.write(provider.CHATGPT, CHATGPT_RECORD)
+        assert api.get(APP + "/settings").json()["chatgpt"]
+        return
+    key = ai_services.KEYS[source]
+    assert post(api, APP + "/connect-key", {"key": key, "source": source})[source]
+
+
+def keyed_status():
+    """What `Provider.status` says with only this connection."""
+    names = ("chatgpt", "chatgpt_signed_in", "api_key", "claude", "gemini", "pending")
+    return {**dict.fromkeys(names, False), MODEL["source"]: True}
 
 
 def call(name, data, index=1, *, namespace="sw_student_workspace"):
@@ -296,7 +393,7 @@ def test_chatgpt_restart_dpapi_concurrent_rotating_refresh_and_revocation(root, 
     restarted = client(root)
     assert restarted.get(APP + "/settings").json()["chatgpt"]
     assert restarted.get(APP + "/models/chatgpt").json() == {"models": ["synthetic-model", "synthetic-sol"]}
-    first, second = provider.OpenAI(root), provider.OpenAI(root)
+    first, second = provider.Provider(root), provider.Provider(root)
     assert first.store.folder.is_relative_to(tmp_path / "local")
     encrypted = (first.store.folder / provider.CHATGPT).read_bytes()
     assert b"initial-refresh" not in encrypted and b"synthetic-account" not in encrypted
@@ -350,7 +447,7 @@ def test_chatgpt_plan_can_be_enabled_after_initial_decline(root, wire):
 def test_settings_waits_for_chatgpt_credential_replacement(root, monkeypatch):
     import msvcrt
 
-    store = provider.OpenAI(root).store
+    store = provider.Provider(root).store
     path = store.folder / provider.CHATGPT
     with store.lock():
         store.write(provider.CHATGPT, {"access_token": "old-example", "scopes": []})
@@ -402,7 +499,7 @@ def test_settings_waits_for_chatgpt_credential_replacement(root, monkeypatch):
 
 
 def test_settings_reports_an_inaccessible_connection(root, monkeypatch):
-    path = provider.OpenAI(root).store.folder / provider.CHATGPT
+    path = provider.Provider(root).store.folder / provider.CHATGPT
     path.parent.mkdir(parents=True)
     read_bytes = Path.read_bytes
 
@@ -425,7 +522,7 @@ def test_failed_plan_reconnect_reports_access_error_and_preserves_consent(root, 
     status, _ = sign_in(api, wire)
     assert status["chatgpt_signed_in"] and not status["chatgpt"]
 
-    path = provider.OpenAI(root).store.folder / provider.CHATGPT
+    path = provider.Provider(root).store.folder / provider.CHATGPT
     original = path.read_bytes()
     replace = os.replace
 
@@ -881,6 +978,35 @@ def test_application_copy_sheet_through_a_real_browser_and_fake_model(root, wire
     assert "the student built a synthetic logger" in answer_request["input"][-1]["output"]
     assert "HIDDEN_CONTROL_VALUE" not in json.dumps(answer_request) and url not in json.dumps(answer_request)
     assert api.get(base + "/copy-sheet").status_code == 400
+
+    review = {
+        **MODEL,
+        "binding": drafted["hash"],
+        "field_id": project,
+        "answer": "Built a synthetic logger.",
+        "instruction": "Make the action specific.",
+    }
+    before = len(wire.calls)
+    post(api, base + "/review-answer", {**review, "field_id": fields["phone"]["id"]}, status=400)
+    assert len(wire.calls) == before
+    wire.output.append(message({"reply": "What did you test?", "suggestion": ""}))
+    first = post(api, base + "/review-answer", review)
+    wire.output.append(
+        message({"reply": "Added the test.", "suggestion": "Logged and tested sensor output."})
+    )
+    second = post(
+        api,
+        base + "/review-answer",
+        {
+            **review,
+            "history": [{"request": review["instruction"], **first}],
+            "instruction": "I tested sensor output. Rewrite it.",
+        },
+    )
+    assert second["suggestion"] == "Logged and tested sensor output."
+    assert "What did you test?" in json.dumps(wire.calls[-1])
+    assert phone not in json.dumps(wire.calls[-1])
+    assert api.get(base).json()["hash"] == drafted["hash"]
 
     file = application["path"] + "/attachment.txt"
     (root / file).write_text("Synthetic attachment.", encoding="utf-8")
@@ -2195,7 +2321,7 @@ def test_review_shows_the_evidence_behind_each_bullet_and_flags_later_changes(ro
 
 def test_starting_sign_in_again_returns_the_page_already_waiting(root, monkeypatch):
     monkeypatch.setattr(provider.threading.Thread, "start", lambda self: None)
-    connection = provider.OpenAI(root)
+    connection = provider.Provider(root)
     first = connection.start_sign_in()
     assert connection.pending and first.startswith(provider.AUTHORIZE)
     assert connection.start_sign_in() == first

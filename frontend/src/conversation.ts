@@ -24,6 +24,8 @@ export interface Message {
   run_id?: string | null;
   steps?: { label: string; ok: boolean }[];
   changes?: Change[];
+  /** Google's suggestions for what a Gemini model searched, as HTML. */
+  search_suggestions?: string[];
 }
 export interface Row {
   id: string;

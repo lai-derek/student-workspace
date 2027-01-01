@@ -14,7 +14,7 @@ from ..studio import handoff
 from ..studio.review import suggestion_key
 from ..studio.store import Studio
 from ..tools import package_dir
-from .provider import OpenAI
+from .provider import Provider
 from .runner import schema, structured
 from .runs import Run
 
@@ -44,7 +44,7 @@ def _skill(root: Path, name: str, begin: str, end: str) -> str:
 
 
 def _review_candidate(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     kind: str,
     prompt: str,
@@ -114,7 +114,7 @@ def _write_response(
     )
 
 
-def review(provider: OpenAI, run: Run, kind: str, prompt: str, focus: dict[str, str]) -> str:
+def review(provider: Provider, run: Run, kind: str, prompt: str, focus: dict[str, str]) -> str:
     prompt = prompt.strip() or (
         "Suggest supported bullet wording." if kind == "wording" else "Review the document."
     )

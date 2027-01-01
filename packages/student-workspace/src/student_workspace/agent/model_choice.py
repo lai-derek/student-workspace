@@ -6,9 +6,10 @@ scout, drafting, tailoring, résumé import and Studio actions all resolve the m
 
 1. a permitted explicit choice for this one run (``origin == "run"``);
 2. the saved default for the connection (``origin == "saved"``);
-3. when nothing is saved, Sol if the connection lists it (``origin == "suggested"``).
+3. when nothing is saved, the connection's suggested model if it lists one (``origin ==
+   "suggested"``): Sol for OpenAI, the newest Sonnet for Claude, the newest Flash for Gemini.
 
-Anything else needs the student's explicit choice: another model (Astra and the rest), a
+Anything else needs the student's explicit choice: another model, a
 saved model the connection no longer lists, or switching to a different connection than the
 saved one (which can change billing). The resolver never falls back to the first listed model.
 
@@ -18,7 +19,8 @@ which reads as "nothing saved". Background opportunity evaluation keeps its own 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -32,11 +34,18 @@ from ..state import (
     utc_now,
     workspace_lock,
 )
+from .connections import SOURCES, connected
 
-SOURCES = ("chatgpt", "api_key")
-# Sol is the one model the app may use without an explicit choice. Identified by suffix so a
+# Sol is the one OpenAI model the app may use without an explicit choice. Identified by suffix so a
 # provider's version prefix (gpt-6.2-sol, gpt-6.3-sol) doesn't matter.
 SOL_SUFFIX = "-sol"
+# A family's released models by version. Previews, dated copies and other variants don't match.
+_FAMILIES = {
+    "claude-sonnet": re.compile(r"claude-sonnet-(\d+)(?:-(\d{1,2}))?"),
+    "claude-haiku": re.compile(r"claude-haiku-(\d+)(?:-(\d{1,2}))?"),
+    "gemini-flash": re.compile(r"gemini-(\d+)(?:\.(\d+))?-flash"),
+    "gemini-flash-lite": re.compile(r"gemini-(\d+)(?:\.(\d+))?-flash-lite"),
+}
 SETTINGS_LOCK = "ai-settings"
 
 Origin = Literal["run", "saved", "suggested"]
@@ -89,6 +98,25 @@ def sol_in(models: list[str]) -> str | None:
     return next((name for name in models if is_sol(name)), None)
 
 
+def newest(models: list[str], family: str) -> str | None:
+    """The newest released model of a family that the connection lists."""
+    found = [
+        (int(match[1]), int(match[2] or 0), name)
+        for name in models
+        if (match := _FAMILIES[family].fullmatch(name))
+    ]
+    return max(found)[2] if found else None
+
+
+def suggested(source: str, models: list[str]) -> str | None:
+    """The model a connection starts with until the student saves one."""
+    if source == "claude":
+        return newest(models, "claude-sonnet")
+    if source == "gemini":
+        return newest(models, "gemini-flash")
+    return sol_in(models)
+
+
 def _path(root: Path) -> Path:
     return root / STATE_DIR / "workspace.json"
 
@@ -126,7 +154,7 @@ def save_preference(
     from an earlier chooser can't overwrite a newer choice.
     """
     if source not in SOURCES:
-        raise WorkspaceStateError("Choose ChatGPT or an API key.")
+        raise WorkspaceStateError("Choose one of the AI connections.")
     if model is not None:
         model = model.strip()
         if not model or len(model) > 128:
@@ -162,6 +190,24 @@ def save_preference(
     return preference(root)
 
 
+def connection_for(available: Sequence[str], chosen: str | None) -> str:
+    """Only a single connected account can be used without an explicit choice."""
+    if not available:
+        raise ModelChoiceError("no_connection", "AI isn't connected. Connect ChatGPT or an API key.")
+    if chosen is None:
+        if len(available) == 1:
+            return available[0]
+        raise ModelChoiceError("choose_connection", "Choose which AI connection to use in Assistant.")
+    if chosen not in available:
+        raise ModelChoiceError(
+            "choose_connection",
+            "Your saved AI connection isn't connected. Reconnect it, or choose another connection "
+            "in Assistant.",
+            source=chosen,
+        )
+    return chosen
+
+
 def resolve(
     root: Path,
     status: dict[str, Any],
@@ -178,26 +224,15 @@ def resolve(
     called at most once and never sends workspace content.
     """
     saved = saved if saved is not None else preference(root)
-    connected = [name for name in SOURCES if status.get(name)]
-    if not connected:
-        raise ModelChoiceError("no_connection", "AI isn't connected. Connect ChatGPT or an API key.")
+    available = connected(status)
     explicit_source = source if source in SOURCES else None
-    if explicit_source is not None and explicit_source not in connected:
+    if available and explicit_source is not None and explicit_source not in available:
         raise ModelChoiceError(
             "no_connection",
             "That AI connection isn't connected any more. Reconnect it or choose another in Assistant.",
             source=explicit_source,
         )
-    chosen = explicit_source or saved.get("connection")
-    if chosen is not None and chosen not in connected:
-        # The saved connection is gone. Using the other one may change billing: ask first.
-        raise ModelChoiceError(
-            "choose_connection",
-            "Your saved AI connection isn't connected. Reconnect it, or choose the other connection "
-            "in Assistant.",
-            source=chosen,
-        )
-    chosen = chosen or connected[0]
+    chosen = connection_for(available, explicit_source or saved.get("connection"))
     explicit_model = (
         model.strip() if model and (explicit_source is None or explicit_source == chosen) else None
     )
@@ -215,10 +250,10 @@ def resolve(
             source=chosen,
             alternatives=models,
         )
-    sol = sol_in(models)
-    if sol is not None:
+    usual = suggested(chosen, models)
+    if usual is not None:
         return Choice(
-            chosen, sol, "suggested", notes=[f"Using {sol}. Save a model in Assistant to change it."]
+            chosen, usual, "suggested", notes=[f"Using {usual}. Save a model in Assistant to change it."]
         )
     raise ModelChoiceError(
         "choose_model",

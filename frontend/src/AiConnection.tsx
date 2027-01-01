@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { request } from "./api";
+import {
+  AI_CONNECTIONS, connectionNames, hasConnection, request, type AiConnected, type AiConnection,
+} from "./api";
 import { Button, Card, ErrorNote, Field, NoticeList, sentence, words } from "./kit";
 import { ModelChooser, refreshModelChoice } from "./modelChoice";
 import { useOnSectionReturn, useSectionVisible } from "./sectionVisibility";
 
-export interface AiSettings {
-  chatgpt: boolean;
+export interface AiSettings extends AiConnected {
   chatgpt_signed_in: boolean;
-  api_key: boolean;
   pending: boolean;
   autosave: boolean;
   notice: string;
@@ -20,6 +20,17 @@ interface RecentRun {
   status: string;
   created_at: string;
 }
+
+type KeyConnection = Exclude<AiConnection, "chatgpt">;
+const KEY_CONNECTIONS = AI_CONNECTIONS.filter((name): name is KeyConnection => name !== "chatgpt");
+const services: Record<KeyConnection, string> = { api_key: "OpenAI", claude: "Claude", gemini: "Gemini" };
+/** What a student should know before entering each kind of key. */
+const keyNotes: Record<KeyConnection, string> = {
+  api_key: "OpenAI bills what you use. You make a key on OpenAI's platform site.",
+  claude: "Anthropic bills what you use. You make a key in the Claude Console.",
+  gemini: "With a free key, Google may use what the app sends to improve its products, and people may read it. "
+    + "Turning on billing in Google AI Studio stops that. Google requires you to be 18 or older.",
+};
 
 const get = <T,>(endpoint: string) => request<T>("GET", "/api/ai" + endpoint);
 const post = <T,>(endpoint: string, body: unknown = {}) => request<T>("POST", "/api/ai" + endpoint, body);
@@ -40,8 +51,8 @@ export function useAiSettings() {
   // A connection that appears or goes away can change what the next run uses.
   useEffect(() => {
     if (settings) void refreshModelChoice();
-  }, [settings?.chatgpt, settings?.api_key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { settings, setSettings, error, connected: !!settings && (settings.chatgpt || settings.api_key) };
+  }, AI_CONNECTIONS.map((name) => settings?.[name])); // eslint-disable-line react-hooks/exhaustive-deps
+  return { settings, setSettings, error, connected: hasConnection(settings) };
 }
 
 type Shared = Pick<ReturnType<typeof useAiSettings>, "settings" | "setSettings">;
@@ -53,7 +64,10 @@ export function ConnectCard({ settings, setSettings }: Shared) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const connected = !!settings && (settings.chatgpt || settings.api_key);
+  const connected = hasConnection(settings);
+  const missing = KEY_CONNECTIONS.filter((name) => !settings?.[name]);
+  const [picked, setPicked] = useState<KeyConnection>("api_key");
+  const service = missing.includes(picked) ? picked : missing[0];
 
   async function perform(label: string, action: () => Promise<void>) {
     setActivity(label);
@@ -84,7 +98,7 @@ export function ConnectCard({ settings, setSettings }: Shared) {
       }
     });
   }
-  function disconnect(source: "chatgpt" | "api_key", label: string) {
+  function disconnect(source: AiConnection, label: string) {
     void perform(label, async () => {
       const result = await post<{ message: string }>("/disconnect/" + source);
       setSettings(await get<AiSettings>("/settings"));
@@ -96,9 +110,10 @@ export function ConnectCard({ settings, setSettings }: Shared) {
     <Card title={connected ? "AI" : "Connect AI"}>
       {!connected && (
         <p>
-          AI finds roles, tailors résumés and prepares applications for you. Your requests go to OpenAI with what they
-          need: the posting, your résumé, drafts, related notes and files you attach. Saved private details are swapped
-          for placeholders first. It uses your ChatGPT plan, or an API key that OpenAI bills.
+          AI finds roles, tailors résumés and prepares applications for you. Your requests go to the service you
+          connect, and no other, with what they need: the posting, your résumé, drafts, related notes and files you
+          attach. Saved private details are swapped for placeholders first. It uses your ChatGPT plan, or your own
+          OpenAI, Claude or Gemini API key.
         </p>
       )}
       <ErrorNote error={error ?? settings?.error ?? null} />
@@ -122,7 +137,7 @@ export function ConnectCard({ settings, setSettings }: Shared) {
           <Button size="small" disabled={!!activity} onClick={() => disconnect("chatgpt", "Disconnecting…")}>Disconnect ChatGPT</Button>
         )}
       </div>
-      {settings && connected && <ModelChooser connected={{ chatgpt: settings.chatgpt, api_key: settings.api_key }} />}
+      {settings && connected && <ModelChooser connected={settings} />}
       {settings && connected && (
         <label className="check">
           <input type="checkbox" checked={settings.autosave} disabled={!!activity}
@@ -132,23 +147,32 @@ export function ConnectCard({ settings, setSettings }: Shared) {
           Save small changes from AI tasks without asking me first
         </label>
       )}
-      {settings?.api_key ? (
-        <div className="row">
-          <span>Connected with an OpenAI API key.</span>
-          <Button size="small" disabled={!!activity} onClick={() => disconnect("api_key", "Removing key…")}>Remove key</Button>
+      {KEY_CONNECTIONS.filter((name) => settings?.[name]).map((name) => (
+        <div className="row" key={name}>
+          <span>Connected with {name === "api_key" ? "an" : "a"} {connectionNames[name]}.</span>
+          <Button size="small" disabled={!!activity} aria-label={`Remove ${services[name]} key`}
+            onClick={() => disconnect(name, "Removing key…")}>Remove key</Button>
         </div>
-      ) : (
+      ))}
+      {service && (
         <details className="small">
-          <summary>Use an OpenAI API key instead</summary>
+          <summary>{connected ? "Add an API key" : "Use an API key instead"}</summary>
           <form className="row field-row" onSubmit={(event) => event.preventDefault()}>
-            <Field label="OpenAI API key">
+            <Field label="Service">
+              <select value={service} disabled={!!activity}
+                onChange={(event) => { setPicked(event.target.value as KeyConnection); setKey(""); }}>
+                {missing.map((name) => <option key={name} value={name}>{services[name]}</option>)}
+              </select>
+            </Field>
+            <Field label={connectionNames[service]}>
               <input type="password" value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
             </Field>
             <Button type="submit" disabled={!key || !!activity} onClick={() => void perform("Connecting…", async () => {
-              setSettings(await post<AiSettings>("/connect-key", { key }));
+              setSettings(await post<AiSettings>("/connect-key", { key, source: service }));
               setKey("");
             })}>Connect key</Button>
           </form>
+          <p className="muted">{keyNotes[service]}</p>
         </details>
       )}
       <details className="small">

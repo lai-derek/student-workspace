@@ -4,6 +4,18 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior, and synthetic fixtures do not verify live
 web search.
 
+## 2026-12-28: Claude and Gemini API keys (1.0.1)
+
+Cloud Linux, Python 3.14.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check`, `ruff check` | Pass |
+| `mypy` | 1 error, the same as before the change: `os.startfile` on Linux |
+| `python -m pytest`, `opdisc audit .` | Pass; 0 errors, 0 warnings |
+
+Find uses a fake model in these tests; no live OpenAI, Claude, Gemini or Exa call was made.
+
 ## 2026-12-25: the stage slider
 
 Native Windows 11, Python 3.14.

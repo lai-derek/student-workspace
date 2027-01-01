@@ -23,7 +23,7 @@ from ..state import WorkspaceStateError
 from . import Module, Tool, ToolContext
 from .app_actions import AppActions
 from .privacy import _EMAIL, _PHONE
-from .provider import OpenAI
+from .provider import Provider
 from .runner import _continue_with_tools, _output, _tool_specs, discover, output_text, schema
 from .runs import Run
 
@@ -150,7 +150,7 @@ def fill_in(value: Any, given: dict[str, set[str]]) -> Any:
 class Tools:
     """The chat's own tools, for one message."""
 
-    def __init__(self, provider: OpenAI, run: Run, actions: AppActions, message: Message):
+    def __init__(self, provider: Provider, run: Run, actions: AppActions, message: Message):
         self.provider, self.run, self.actions, self.message = provider, run, actions, message
 
     def describe(self, _ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -192,6 +192,7 @@ class Tools:
             own_words=[text[:8000] for text in self.message.said[-6:]],
         )
         latest = turn["turn"]
+        self.run.scratch.setdefault("search_suggestions", []).extend(latest["search_suggestions"])
         applied = [row for row in latest["changes"] if row["status"] == "applied"]
         if applied:
             self.run.add(
@@ -349,7 +350,7 @@ def _history(earlier: list[dict[str, str]], clean: Callable[[str], str]) -> list
 
 
 def reply(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     actions: AppActions,
     message: Message,
@@ -427,4 +428,6 @@ def reply(
             if output_text(items).strip():
                 listener.text("\n\n")
         history.append({"role": "user", "content": LIMIT_NOTE})
-        add(_output(provider.respond(run.data["source"], request, heard)))
+        # The tools stay listed, as the conversation used them, but no more can be called.
+        last = {**request, "tools": specs, "tool_choice": "none"}
+        add(_output(provider.respond(run.data["source"], last, heard)))

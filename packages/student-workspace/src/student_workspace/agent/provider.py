@@ -1,4 +1,9 @@
-"""Sign in with ChatGPT and OpenAI API key access to the Responses API."""
+"""The connections to AI services: sign in with ChatGPT, API keys, and one way to ask any of them.
+
+Requests are written once, in OpenAI's Responses format. A Claude or Gemini key's requests are
+translated on the way out and their replies on the way back (`claude.py`, `gemini.py`). Only this
+module sends anything, and each key goes only to its own service.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -22,7 +28,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ..state import WorkspaceStateError
+from . import claude, gemini
+from .connections import KEY_FILES, SERVICES, ProviderError, connected
 from .credentials import ConnectionStore
+from .translation import answer_text, output_format
 
 ISSUER = "https://auth.openai.com"
 CONFIG = ISSUER + "/.well-known/openid-configuration"
@@ -34,15 +43,13 @@ SCOPES = f"openid profile email offline_access resource.invoke {PLAN_SCOPE}"
 CALLBACK = "/auth/callback"
 DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 CHATGPT = "chatgpt.bin"
-API_KEY = "api-key.bin"
 REGISTRATION = "registration.bin"
-
-
-class ProviderError(WorkspaceStateError):
-    def __init__(self, message: str, status: int = 0, *, retry_after: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
-        self.retry_after = retry_after
+# How long a silent connection is kept. The other services can think longer before the first word.
+TIMEOUTS = {"OpenAI": 75, "Claude": 180, "Gemini": 180}
+# How each service's keys begin, so one pasted in the wrong place is never sent to another service.
+_KEY_STARTS = {"claude": ("sk-ant-",), "gemini": ("AIza", "AQ."), "api_key": ("sk-",)}
+_KEY_NAMES = {"api_key": "an OpenAI", "claude": "a Claude", "gemini": "a Gemini"}
+_SECONDS = re.compile(r"(\d+)(?:\.\d+)?s")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -51,28 +58,62 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _object(value: Any) -> dict[str, Any]:
+def _object(value: Any, service: str = "OpenAI") -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise ProviderError("OpenAI returned an invalid response.")
+        raise ProviderError(f"{service} returned an invalid response.")
     return value
 
 
-def _error(value: Any, status: int = 0) -> ProviderError:
-    if isinstance(value, dict):
-        err = value.get("error", value)
-        code = err.get("code") if isinstance(err, dict) else err
-        if code in ("subscription_sharing_usage_limit_exceeded", "insufficient_quota"):
-            return ProviderError(
-                "Your ChatGPT plan has reached its usage limit. Try again later or use an API key."
-            )
-    if status in (401, 403):
-        return ProviderError(
-            "OpenAI refused the connection. Reconnect ChatGPT or check your API key.", status
+def _error(value: Any, status: int = 0, source: str = "chatgpt") -> ProviderError:
+    """What went wrong, in the app's words. A service's own text can quote the request, so none is kept."""
+    service = SERVICES[source]
+    if isinstance(value, list) and len(value) == 1:  # how Gemini reports an error on a stream
+        value = value[0]
+    err = value.get("error", value) if isinstance(value, dict) else {}
+    err = err if isinstance(err, dict) else {"code": err}
+    details = err.get("details")
+    code, wait = err.get("code"), None
+    if source == "claude":
+        code = (details.get("error_code") if isinstance(details, dict) else None) or err.get("type")
+    elif source == "gemini":
+        code = err.get("status")
+        status = status or (err["code"] if isinstance(err.get("code"), int) else 0)
+        for item in details if isinstance(details, list) else []:
+            if isinstance(item, dict):
+                if item.get("reason") == "API_KEY_INVALID":  # reported as 400, not 401
+                    status = 401
+                if match := _SECONDS.fullmatch(str(item.get("retryDelay", ""))):
+                    wait = int(match[1]) + 1
+    if status == 402 or code in (
+        "subscription_sharing_usage_limit_exceeded",
+        "insufficient_quota",
+        "billing_error",
+        "enforced_spend_limit_reached",
+    ):
+        message = (
+            "Your ChatGPT plan has reached its usage limit. Try again later or use an API key."
+            if source == "chatgpt"
+            else f"Your {service} API key has reached its usage limit. Check its credit and spending "
+            "limit, or use another AI connection."
         )
-    if status == 429:
-        return ProviderError("OpenAI rate limited the request. Try again later.", status)
+        return ProviderError(message, kind="usage_limit")
+    if status in (401, 403) or code in ("authentication_error", "permission_error"):
+        fix = "Reconnect ChatGPT or check your API key." if service == "OpenAI" else "Check your API key."
+        return ProviderError(f"{service} refused the connection. {fix}", status, kind="refused")
+    if source == "gemini" and code == "FAILED_PRECONDITION":
+        return ProviderError(
+            "Gemini needs billing turned on for this key's project. Turn it on in Google AI Studio.", status
+        )
+    if status == 404:
+        return ProviderError(f"{service} doesn't offer this model. Choose another in Assistant.", status)
+    if status == 429 or code == "rate_limit_error":
+        return ProviderError(
+            f"{service} rate limited the request. Try again later.", status, retry_after=wait
+        )
+    if status in (503, 529) or code == "overloaded_error":
+        return ProviderError(f"{service} is busy right now. Try again shortly.", status, retry_after=wait)
     suffix = f" (HTTP {status})" if status else ""
-    return ProviderError(f"OpenAI could not complete the request{suffix}.", status)
+    return ProviderError(f"{service} could not complete the request{suffix}.", status)
 
 
 def _retry_after(value: str | None) -> int | None:
@@ -87,30 +128,36 @@ def _retry_after(value: str | None) -> int | None:
         return None
 
 
-def _open(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None) -> Any:
+def _open(
+    url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None, source: str = "chatgpt"
+) -> Any:
+    service = SERVICES[source]
     try:
-        return build_opener(NoRedirect()).open(Request(url, data=data, headers=headers or {}), timeout=75)
+        return build_opener(NoRedirect()).open(
+            Request(url, data=data, headers=headers or {}), timeout=TIMEOUTS[service]
+        )
     except HTTPError as exc:
         with exc:
             try:
                 detail = json.loads(exc.read(16384))
             except ValueError, OSError:
                 detail = {}
-        error = _error(detail, exc.code)
-        error.retry_after = _retry_after(exc.headers.get("Retry-After")) if exc.headers else None
+        error = _error(detail, exc.code, source)
+        if exc.headers and (after := _retry_after(exc.headers.get("Retry-After"))) is not None:
+            error.retry_after = after
         raise error from None
     except URLError, OSError:
-        raise ProviderError("Could not reach OpenAI. Check your connection and try again.") from None
+        raise ProviderError(f"Could not reach {service}. Check your connection and try again.") from None
 
 
-def _json(url: str, *, headers: dict[str, str] | None = None) -> dict[str, Any]:
+def _json(url: str, *, headers: dict[str, str] | None = None, source: str = "chatgpt") -> dict[str, Any]:
     try:
-        with _open(url, headers=headers) as response:
-            return _object(json.load(response))
+        with _open(url, headers=headers, source=source) as response:
+            return _object(json.load(response), SERVICES[source])
     except (ValueError, OSError) as exc:
         if isinstance(exc, ProviderError):
             raise
-        raise ProviderError("OpenAI returned an unreadable response.") from None
+        raise ProviderError(f"{SERVICES[source]} returned an unreadable response.") from None
 
 
 def _form(url: str, fields: dict[str, str]) -> dict[str, Any]:
@@ -266,19 +313,25 @@ def sse_events(response: BinaryIO) -> Iterator[tuple[str, dict[str, Any]]]:
             lines.append(line[5:].lstrip())
 
 
-class OpenAI:
+class Provider:
+    """Every AI connection of this computer's user. `source` names the one to use."""
+
     def __init__(self, root: Path):
         self.store = ConnectionStore(root)
         self.pending = False
         self._sign_in_url = ""
         self.sign_in_error = ""
         self._sign_in_lock = threading.Lock()
+        # Requests a service refused with their schema as a setting, so the next one like it is
+        # described in words from the start.
+        self._in_words: set[tuple[str, str]] = set()
 
     def status(self) -> dict[str, Any]:
+        """What is connected: one true or false per connection, and `connected` when any is."""
         result: dict[str, Any] = {
             "chatgpt": False,
             "chatgpt_signed_in": False,
-            "api_key": False,
+            **dict.fromkeys(KEY_FILES, False),
             "pending": self.pending,
         }
         if self.sign_in_error:
@@ -287,13 +340,19 @@ class OpenAI:
             record = self.store.read(CHATGPT)
             result["chatgpt_signed_in"] = bool(record.get("access_token"))
             result["chatgpt"] = result["chatgpt_signed_in"] and PLAN_SCOPE in record.get("scopes", [])
-            result["api_key"] = bool(self.store.read(API_KEY).get("key"))
             if record.get("access_token") and not result["chatgpt"]:
                 result.setdefault(
                     "error", "ChatGPT plan usage was declined. Connect again or use an API key."
                 )
         except WorkspaceStateError as exc:
             result["error"] = str(exc)
+        for source, name in KEY_FILES.items():
+            try:
+                result[source] = bool(self.store.read(name).get("key"))
+            except WorkspaceStateError as exc:
+                # One that can't be read doesn't hide the others.
+                result["error"] = str(exc)
+        result["connected"] = bool(connected(result))
         return result
 
     def start_sign_in(self) -> str:
@@ -389,20 +448,30 @@ class OpenAI:
             self._sign_in_url = AUTHORIZE + "?" + urlencode(params)
             return self._sign_in_url
 
-    def set_key(self, key: str) -> None:
+    def set_key(self, key: str, source: str = "api_key") -> None:
+        """Check an API key with its service, then save it."""
+        key = key.strip()
+        if source not in KEY_FILES:
+            raise ProviderError("Choose which service the API key is for.")
         if not key or len(key) > 1024 or any(not ch.isascii() or ch.isspace() for ch in key):
-            raise ProviderError("Enter a valid OpenAI API key.")
-        self._models(key, "api_key")
+            raise ProviderError(f"Enter a valid {SERVICES[source]} API key.")
+        belongs = next((name for name, starts in _KEY_STARTS.items() if key.startswith(starts)), source)
+        if belongs != source:
+            raise ProviderError(
+                f"That looks like {_KEY_NAMES[belongs]} API key. Enter it under {SERVICES[belongs]} instead. "
+                "It wasn't sent or saved."
+            )
+        self._models(key, source)
         with self.store.lock():
-            self.store.write(API_KEY, {"key": key})
+            self.store.write(KEY_FILES[source], {"key": key})
 
     def disconnect(self, source: str) -> str:
         with self._sign_in_lock, self.store.lock():
+            if source in KEY_FILES:
+                self.store.delete(KEY_FILES[source])
+                return f"{SERVICES[source]} API key removed from this device."
             if self.pending:
                 raise ProviderError("Wait for the ChatGPT sign-in in progress.")
-            if source == "api_key":
-                self.store.delete(API_KEY)
-                return "API key removed from this device."
             self.sign_in_error = ""
             record = self.store.read(CHATGPT)
             if not record:
@@ -428,22 +497,22 @@ class OpenAI:
             return message
 
     def credential(self, source: str, *, rejected: str | None = None) -> str:
-        if source == "api_key":
-            key = self.store.read(API_KEY).get("key")
+        if source in KEY_FILES:
+            key = self.store.read(KEY_FILES[source]).get("key")
             if not isinstance(key, str):
-                raise ProviderError("Connect an OpenAI API key first.")
+                raise ProviderError(f"Connect {_KEY_NAMES[source]} API key first.", kind="disconnected")
             return key
         if source != "chatgpt":
-            raise ProviderError("Choose an AI connection.")
+            raise ProviderError("Choose an AI connection.", kind="disconnected")
         initial = self.store.read(CHATGPT)
         if PLAN_SCOPE not in initial.get("scopes", []):
-            raise ProviderError("Connect ChatGPT and enable plan usage first.")
+            raise ProviderError("Connect ChatGPT and enable plan usage first.", kind="disconnected")
         if rejected is None and initial["expires_at"] > time.time() + 120:
             return str(initial["access_token"])
         with self.store.lock():
             record = self.store.read(CHATGPT)
             if PLAN_SCOPE not in record.get("scopes", []):
-                raise ProviderError("Connect ChatGPT and enable plan usage first.")
+                raise ProviderError("Connect ChatGPT and enable plan usage first.", kind="disconnected")
             if record["access_token"] != (rejected or initial["access_token"]):
                 return str(record["access_token"])
             value = _form(
@@ -466,7 +535,13 @@ class OpenAI:
             return str(updated["access_token"])
 
     def _models(self, key: str, source: str) -> list[str]:
-        value = _json(API + "/models", headers={"Authorization": f"Bearer {key}"})
+        if source == "claude":
+            value = _json(claude.API + "/models?limit=1000", headers=claude.headers(key), source=source)
+            return [model["id"] for model in value.get("data", []) if isinstance(model.get("id"), str)]
+        if source == "gemini":
+            value = _json(gemini.API + "/models?pageSize=1000", headers=gemini.headers(key), source=source)
+            return sorted(filter(None, map(gemini.text_model, value.get("models", []))), reverse=True)
+        value = _json(API + "/models", headers={"Authorization": f"Bearer {key}"}, source=source)
         if source == "chatgpt":
             return [model["slug"] for model in value.get("models", []) if model.get("visibility") == "list"]
         # The API key endpoint also lists non-Responses models. Users may enter a model ID.
@@ -478,18 +553,25 @@ class OpenAI:
     def respond(
         self, source: str, body: dict[str, Any], on_text: Callable[[str], None] | None = None
     ) -> dict[str, Any]:
-        """One model response. `on_text` gets the reply as it's written; raising there stops it."""
+        """One model response, in OpenAI's Responses format whichever service gives it. `on_text` gets
+        the reply as it's written; raising there stops it."""
         key = self.credential(source)
+        if source in ("claude", "gemini"):
+            return self._translated(source, key, body, on_text)
         content = json.dumps({**body, "store": False, "stream": True}).encode()
         try:
-            return self._respond(key, content, on_text)
+            return self._respond(key, content, on_text, source)
         except ProviderError as exc:
             if exc.status != 401 or source != "chatgpt":
                 raise
-            return self._respond(self.credential(source, rejected=key), content, on_text)
+            return self._respond(self.credential(source, rejected=key), content, on_text, source)
 
     def _respond(
-        self, key: str, content: bytes, on_text: Callable[[str], None] | None = None
+        self,
+        key: str,
+        content: bytes,
+        on_text: Callable[[str], None] | None = None,
+        source: str = "api_key",
     ) -> dict[str, Any]:
         try:
             with _open(
@@ -500,6 +582,7 @@ class OpenAI:
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream",
                 },
+                source=source,
             ) as response:
                 done: list[Any] = []
                 for event, item in sse_events(response):
@@ -513,9 +596,83 @@ class OpenAI:
                         # A ChatGPT sign-in sends the output only as it streams, and an empty list here.
                         return completed if completed.get("output") else {**completed, "output": done}
                     if event in {"response.failed", "response.incomplete", "error"}:
-                        raise _error(item.get("response") or item)
+                        raise _error(item.get("response") or item, source=source)
         except (ValueError, OSError) as exc:
             if isinstance(exc, ProviderError):
                 raise
             raise ProviderError("OpenAI returned an unreadable or interrupted response.") from None
         raise ProviderError("The OpenAI response ended before it completed.")
+
+    def _translated(
+        self, source: str, key: str, body: dict[str, Any], on_text: Callable[[str], None] | None
+    ) -> dict[str, Any]:
+        """A response from Claude or Gemini, asked again once where the service says that can help."""
+        schema = output_format(body)
+        shape = (str(body["model"]), json.dumps([schema, body.get("tools")], sort_keys=True))
+        shaped = schema is not None or bool(body.get("tools"))
+        plain = shape in self._in_words
+        said = False
+
+        def heard(text: str) -> None:
+            nonlocal said
+            said = said or bool(text)
+            if on_text is not None:
+                on_text(text)
+
+        for last in (False, True):
+            try:
+                response = self._stream(source, key, body, heard, plain=plain)
+                if plain:
+                    self._in_words.add(shape)
+                return response
+            except ProviderError as exc:
+                if plain and exc.kind == "malformed":  # it took the request, so words are the way
+                    self._in_words.add(shape)
+                # Nothing is asked twice once the student has read part of the answer.
+                if last or (said and on_text is not None):
+                    raise
+                if exc.status == 400 and shaped and not plain:
+                    plain = True
+                elif exc.kind != "malformed":
+                    raise
+        raise AssertionError("unreachable")
+
+    def _stream(
+        self, source: str, key: str, body: dict[str, Any], heard: Callable[[str], None], *, plain: bool
+    ) -> dict[str, Any]:
+        """Send one request to Claude or Gemini and read the reply as it's written."""
+        service = SERVICES[source]
+        module: Any = claude if source == "claude" else gemini
+        address = claude.API + "/messages" if source == "claude" else gemini.address(body["model"])
+        headers = {
+            **module.headers(key),
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        request = module.payload(body, plain=plain)
+        for _pause in range(8):
+            reader = module.Reader(body)
+            try:
+                with _open(
+                    address, data=json.dumps(request).encode(), headers=headers, source=source
+                ) as reply:
+                    for event, item in sse_events(reply):
+                        if event == "error" or "error" in item:
+                            raise _error(item, source=source)
+                        heard(reader.feed(event, item))
+            except (ValueError, OSError, KeyError, TypeError, StopIteration) as exc:
+                if isinstance(exc, ProviderError):
+                    raise
+                raise ProviderError(f"{service} returned an unreadable or interrupted response.") from None
+            turn = reader.paused() if source == "claude" else None
+            if turn is None:
+                break
+            request["messages"].append(turn)
+        result: dict[str, Any] = reader.finish()
+        output, schema = result["output"], output_format(body)
+        # The last message is the answer, unless the model is still using tools.
+        if schema is not None and output and all(item["type"] == "message" for item in output):
+            part = output[-1]["content"][0]
+            part["text"] = answer_text(part["text"], schema, held=module.holds(request))
+            del output[:-1]
+        return result

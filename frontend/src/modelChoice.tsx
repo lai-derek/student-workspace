@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { request } from "./api";
+import { AI_CONNECTIONS, connectionNames, request, type AiConnected, type AiConnection } from "./api";
 import { ErrorNote, Field } from "./kit";
 
 /** The one saved AI model choice, shared by Assistant, the status bar and every AI action. */
-export type Source = "chatgpt" | "api_key";
+export type Source = AiConnection;
 export interface EffectiveModel {
   source: Source;
   model: string;
@@ -60,9 +60,15 @@ function normalize(view: Partial<ModelChoiceView> | null | undefined): ModelChoi
 
 let loading: Promise<void> | null = null;
 export function refreshModelChoice(): Promise<void> {
+  const before = state.view;
   loading ??= request<ModelChoiceView>("GET", "/api/ai/model-choice").then(
-    (view) => set({ view: normalize(view), loadError: null }),
-    (reason: Error) => set({ error: reason.message, loadError: reason.message }),
+    (view) => {
+      // A read started before a successful switch can finish after it.
+      if (state.view === before) set({ view: normalize(view), loadError: null });
+    },
+    (reason: Error) => {
+      if (state.view === before) set({ error: reason.message, loadError: reason.message });
+    },
   ).finally(() => { loading = null; });
   return loading;
 }
@@ -73,7 +79,7 @@ export async function saveModelChoice(source: Source, model: string | null): Pro
     const view = await request<ModelChoiceView>("POST", "/api/ai/model-choice", {
       source, model, expect_revision: state.view?.revision ?? null,
     });
-    set({ view: normalize(view), saving: false });
+    set({ view: normalize(view), saving: false, loadError: null });
   } catch (reason) {
     set({
       saving: false,
@@ -109,6 +115,7 @@ export function footerLabel(snapshot: Pick<State, "view" | "loadError">): string
   if (!view) return loadError ? "AI status unavailable" : "AI: checking…";
   const label = effectiveLabel(view);
   if (view.effective) return `AI: ${label}`;
+  if (view.problem?.problem === "choose_connection") return "AI: choose a connection";
   if (view.problem && view.problem.problem !== "no_connection") return "AI: choose a model";
   return "AI not connected";
 }
@@ -124,28 +131,26 @@ export function effectiveLabel(view?: ModelChoiceView): string {
  * The chooser at the top of Assistant: the saved connection and model, a pending save and a
  * recoverable failure. Changing it affects runs started afterwards, never a running one.
  */
-export function ModelChooser({ connected }: { connected: Record<Source, boolean> }) {
+export function ModelChooser({ connected }: { connected: AiConnected }) {
   const { view, saving, error, failed } = useModelChoice();
-  const sources = (["chatgpt", "api_key"] as Source[]).filter((name) => connected[name]);
-  const [source, setSource] = useState<Source | null>(null);
-  const shown: Source | null = source ?? view?.effective?.source ?? view?.connection ?? sources[0] ?? null;
-  const [models, setModels] = useState<string[]>([]);
+  const sources = AI_CONNECTIONS.filter((name) => connected[name]);
+  // A failed save must leave the selector on the service that will receive the next request.
+  const selected = view?.effective?.source ?? view?.connection;
+  const shown = selected && connected[selected] ? selected : sources.length === 1 ? sources[0] : null;
+  const [listed, setListed] = useState<{ source: Source; models: string[] }>();
+  const models = listed?.source === shown ? listed.models : [];
   const [listError, setListError] = useState<string | null>(null);
-  const live = shown !== null && connected[shown];
 
   useEffect(() => {
     let active = true;
     setListError(null);
-    if (!live || !shown) {
-      setModels([]);
-      return;
-    }
+    if (!shown) return;
     request<{ models: string[] }>("GET", "/api/ai/models/" + shown).then(
-      (value) => { if (active) setModels(value.models); },
+      (value) => { if (active) setListed({ source: shown, models: value.models }); },
       (reason: Error) => { if (active) setListError(reason.message); },
     );
     return () => { active = false; };
-  }, [live, shown]);
+  }, [shown]);
 
   const retry = useCallback(() => {
     if (failed) void saveModelChoice(failed.source, failed.model);
@@ -160,9 +165,13 @@ export function ModelChooser({ connected }: { connected: Record<Source, boolean>
     <section className="model-chooser" aria-label="AI model">
       {sources.length > 1 && (
         <Field label="Connection">
-          <select value={shown ?? ""} disabled={saving} onChange={(event) => setSource(event.target.value as Source)}>
-            <option value="chatgpt">ChatGPT</option>
-            <option value="api_key">OpenAI API key</option>
+          <select value={shown ?? ""} disabled={saving} onChange={(event) => {
+            // Its own saved model comes with it, or the recommended one.
+            const chosen = event.target.value as Source;
+            void saveModelChoice(chosen, view?.models[chosen] ?? null);
+          }}>
+            {!shown && <option value="" disabled>Choose a connection</option>}
+            {sources.map((name) => <option key={name} value={name}>{connectionNames[name]}</option>)}
           </select>
         </Field>
       )}

@@ -1,6 +1,6 @@
 // Turning a résumé made elsewhere (a file or pasted text) into a Studio résumé.
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
-import { api, type ResumeImport } from "../api";
+import { api, hasConnection, type ResumeImport } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
 import { notify } from "../notifications";
 
@@ -11,10 +11,12 @@ const PASTED_NAME = "pasted-resume.txt";
 /** The dialog is mounted only while open; `onImported` leaves it. Closed during an import, the import goes on. */
 export default function ImportResume({
   defaultName,
+  defaultTemplate,
   onImported,
   onClose,
 }: {
   defaultName: string;
+  defaultTemplate: string;
   onImported: (result: ResumeImport, inBackground: boolean) => Promise<void> | void;
   onClose: () => void;
 }) {
@@ -25,7 +27,7 @@ export default function ImportResume({
   const [text, setText] = useState("");
   const [name, setName] = useState(defaultName);
   const [named, setNamed] = useState(Boolean(defaultName));
-  const [template, setTemplate] = useState("jake");
+  const [template, setTemplate] = useState(defaultTemplate);
   const [connected, setConnected] = useState(false);
   const [useAi, setUseAi] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -37,7 +39,7 @@ export default function ImportResume({
     let active = true;
     // Without an answer the import still works, read on this computer.
     api.aiSettings().then(
-      (settings) => active && setConnected(Boolean(settings.chatgpt || settings.api_key)),
+      (settings) => active && setConnected(hasConnection(settings)),
       () => undefined,
     );
     return () => {

@@ -22,9 +22,10 @@ from typing import Any, cast
 from xml.etree import ElementTree
 
 from .. import search, sensitive_patterns, source_passages, sources
+from ..agent.connections import connected
 from ..agent.failures import bounded_call, provider_failure
 from ..agent.privacy import Redactor
-from ..agent.provider import OpenAI, ProviderError
+from ..agent.provider import Provider, ProviderError
 from ..agent.runner import schema, structured
 from ..agent.runs import Run
 from ..state import WorkspaceStateError
@@ -96,7 +97,7 @@ INVALID_REPLY = "The AI's reply didn't pass the checks, so nothing was imported.
 class _Deadline:
     """The provider with a time limit on each request."""
 
-    def __init__(self, provider: OpenAI) -> None:
+    def __init__(self, provider: Provider) -> None:
         self._provider = provider
 
     def respond(self, source: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -104,7 +105,7 @@ class _Deadline:
 
 
 def choose_ai(
-    provider: OpenAI, source: str | None = None, model: str | None = None, *, root: Path
+    provider: Provider, source: str | None = None, model: str | None = None, *, root: Path
 ) -> tuple[str, str] | None:
     """The connection and model to map with, or None when no AI is connected.
 
@@ -114,7 +115,7 @@ def choose_ai(
     from ..agent.model_choice import ModelChoiceError, preference, resolve
 
     status = provider.status()
-    if not (status.get("chatgpt") or status.get("api_key")):
+    if not connected(status):
         return None
     saved = preference(root)
     try:
@@ -424,7 +425,7 @@ def _validated(reply: dict[str, Any], checked: _Checked, links: list[str]) -> di
 
 
 def _map_with_ai(
-    root: Path, provider: OpenAI, source: str, model: str, body: str, links: list[str]
+    root: Path, provider: Provider, source: str, model: str, body: str, links: list[str]
 ) -> tuple[dict[str, Any], list[str]]:
     """The model's sections and skills for the text, and the wording it gave that the file doesn't have."""
     run = Run(root, "resume_import", source, model)
@@ -435,7 +436,7 @@ def _map_with_ai(
         shown = [u for u in links if u.startswith("http") and run.privacy.text(u) == u]
         material = {"text": text, "links": shown}
         reply = structured(
-            cast(OpenAI, _Deadline(provider)),
+            cast(Provider, _Deadline(provider)),
             run,
             name="resume_import",
             instructions=INSTRUCTIONS,
@@ -470,7 +471,7 @@ def import_resume(
     *,
     file_name: str = PASTED_NAME,
     template: str = "jake",
-    provider: OpenAI | None = None,
+    provider: Provider | None = None,
     ai: tuple[str, str] | None = None,
     day: date | None = None,
 ) -> dict[str, Any]:

@@ -9,6 +9,7 @@ import {
   type DraftingRecoveryItem as RecoveryItem,
   type DraftingView as DraftView,
   type PreparationJob,
+  hasConnection, type AiConnected,
 } from "../api";
 import {
   type DraftEditMeta,
@@ -23,6 +24,7 @@ import {
 } from "../draftStore";
 import { Badge, Button, Card, ErrorNote, Field, Section, versionLabel, sentence, words } from "../kit";
 import DraftDocument from "./DraftDocument";
+import AnswerReview from "./AnswerReview";
 import TailoredResume from "./TailoredResume";
 import { useModelChoice } from "../modelChoice";
 import { profileFacts } from "../profileFacts";
@@ -338,7 +340,7 @@ export default function DraftApplication({
   const [sheet, setSheet] = useState<CopySheet>();
   const [sent, setSent] = useState(false);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
-  const [settings, setSettings] = useState<{ chatgpt: boolean; api_key: boolean }>();
+  const [settings, setSettings] = useState<AiConnected>();
   const [saved, setSaved] = useState<Record<string, ProfileNoteState>>({});
   // Saved details the student chose to answer differently in this form.
   const [changing, setChanging] = useState<Set<string>>(new Set());
@@ -473,7 +475,7 @@ export default function DraftApplication({
       if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
       if (value?.state && !["closed", "submitted"].includes(value.state)) setBrowser((current) => current ?? value);
     }, () => undefined);
-    request<{ chatgpt: boolean; api_key: boolean }>("GET", "/api/ai/settings").then(
+    request<AiConnected>("GET", "/api/ai/settings").then(
       (value) => {
         if (!mountedRef.current || activeAppIdRef.current !== targetId) return;
         setSettings(value);
@@ -486,7 +488,7 @@ export default function DraftApplication({
     );
   }, [base, applicationId]);
 
-  const connected = !!settings && (settings.chatgpt || settings.api_key);
+  const connected = hasConnection(settings);
 
   async function perform(label: string, work: (targetId: string, targetBase: string) => Promise<void>) {
     const targetId = activeAppIdRef.current;
@@ -1348,6 +1350,14 @@ export default function DraftApplication({
                       )}
                     </Field>
                   )}
+                  {!blocked && !submitted && !view?.confirmed && view?.hash && !field.private &&
+                    !field.student_only && !field.agreement && !field.attestation && !field.voluntary &&
+                    !field.never_held && !field.options.length && value !== manual &&
+                    (field.kind === "textarea" || isEssay(field)) && (
+                      <AnswerReview key={base + (field.identity ?? field.id) + field.label}
+                        base={base} binding={view.hash} field={field} answer={value}
+                        disabled={busy || !!conflicts.length || view.valid === false} onUse={update} />
+                    )}
                   {field.attestation && value && value !== manual && (
                     <p className="small" role="note">This is a statement about you. Check that the answer is true before confirming.</p>
                   )}

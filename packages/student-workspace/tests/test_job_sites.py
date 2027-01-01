@@ -50,6 +50,36 @@ found.onclick = event => { place.value = event.target.innerText; found.innerHTML
 </script>""".replace("SCHOOLS", "".join(f"<option>School {n}</option>" for n in range(400)))
 
 
+@pytest.mark.parametrize("hidden", [b"", b'<input type="hidden" name="skill" value="">'])
+def test_custom_radio_group_offers_labels_and_fills_the_confirmed_choice(root, switch, hidden):
+    page = b"""<title>Apply</title><form method="post">
+    <label>Full name <input name="name"></label>
+    <div role="radiogroup" aria-label="Technical Skill Level" aria-required="true">
+      <button type="button" role="radio" aria-checked="true" data-value="b">Beginner</button>
+      <button type="button" role="radio" aria-checked="false" id="mid" data-value="i"></button>
+      <label for="mid">Intermediate</label>
+      <button type="button" role="radio" aria-label="Advanced" aria-disabled="true"></button>
+    HIDDEN</div><button type="submit">Submit application</button></form>
+    <script>mid.onclick = () => {
+      document.querySelector('[role=radio]').setAttribute('aria-checked','false');
+      mid.setAttribute('aria-checked','true');
+    };</script>""".replace(b"HIDDEN", hidden)
+    with mock_form(page) as site:
+        answers = {"Full name": "Sample Student", "Technical Skill Level": "Intermediate"}
+        api, base, package = prepare(root, site.url, answers)
+        field = next(f for f in package["package"]["fields"] if f["role"] == "radiogroup")
+        if hidden:
+            assert any(f["kind"] == "hidden" and f["hidden"] for f in package["package"]["fields"])
+        assert field["options"] == [
+            {"value": "b", "label": "Beginner", "disabled": False},
+            {"value": "i", "label": "Intermediate", "disabled": False},
+            {"value": "Advanced", "label": "Advanced", "disabled": True},
+        ]
+        result = start(api, base, package)
+        assert result["state"] == "manual_submit", result
+        assert not site.posts
+
+
 def test_a_form_drawn_with_styled_controls_is_read_and_filled(root, switch):
     visits = iter(range(100))
 

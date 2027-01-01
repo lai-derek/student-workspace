@@ -9,9 +9,11 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..practice_privacy import private_declaration
-from .failures import Failure, bounded_call, connection_failure
+from .connections import connected
+from .failures import Failure, bounded_call, connection_failure, failure
+from .model_choice import ModelChoiceError, connection_for, newest, preference
 from .privacy import Redactor
-from .provider import OpenAI, ProviderError
+from .provider import Provider, ProviderError
 from .runner import output_text
 
 NOTICE = "\n".join(
@@ -24,8 +26,8 @@ NOTICE = "\n".join(
         "including the places you chose.",
         "Neither sends your name, contact details, links, full résumé or private notes, and private "
         "details are filtered out first. The web search service gets only the searches.",
-        "AI uses your ChatGPT plan, or your API key, which OpenAI bills. One Find counts once toward the "
-        "daily limit, though it makes several AI calls.",
+        "AI uses the connection you chose: your ChatGPT plan, or your API key, which its service bills. One "
+        "Find counts once toward the daily limit, though it makes several AI calls.",
     )
 )
 PROVIDER_TIMEOUT = 90.0
@@ -40,9 +42,11 @@ UNDERSTAND_TOKENS = {"reasoning": 8000, "plain": 2000}
 SKIM_TOKENS = {"reasoning": 8000, "plain": 2000}
 SKILLS_TOKENS = {"reasoning": 16000, "plain": 6000}
 FOLLOW_UP_TOKENS = {"reasoning": 8000, "plain": 2000}
+EVALUATE_TOKENS = {"reasoning": 8000, "plain": 600}
 SKIM_TIMEOUT = 90.0
 SKILLS_TIMEOUT = 180.0
-_REASONING_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+_REASONING_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4", "claude-", "gemini-")
+# What the app uses for its own background work: small models, so it costs little.
 PREFERRED_MODELS = ("gpt-5-mini", "gpt-4o-mini", "gpt-6.2-sol", "gpt-5", "gpt-4o")
 REVIEW_INSTRUCTIONS = (
     "You are a careful career advisor reviewing roles a student's search gathered. Judge them against "
@@ -359,6 +363,15 @@ def reasoning_model(model: str) -> bool:
     return model.startswith(_REASONING_PREFIXES) and "chat" not in model
 
 
+def budget_model(source: str, models: list[str]) -> str | None:
+    """The model for the app's own background work, or None when the connection offers none of them."""
+    if source == "claude":
+        return newest(models, "claude-haiku") or newest(models, "claude-sonnet")
+    if source == "gemini":
+        return newest(models, "gemini-flash-lite") or newest(models, "gemini-flash")
+    return next((name for name in PREFERRED_MODELS if name in models), None)
+
+
 def _sized(body: dict[str, Any], model: str, tokens: dict[str, int]) -> dict[str, Any]:
     """The output budget for this model, with low reasoning effort where the model supports it."""
     if reasoning_model(model):
@@ -369,31 +382,44 @@ def _sized(body: dict[str, Any], model: str, tokens: dict[str, int]) -> dict[str
 class OpportunityEvaluator:
     def __init__(self, root: Path):
         self.root = root
-        self.provider = OpenAI(root)
+        self.provider = Provider(root)
         self._model: tuple[str, str] | None = None
 
+    def _source(self, status: dict[str, Any]) -> str | None:
+        """Background work follows the same connection choice as interactive runs."""
+        try:
+            return connection_for(connected(status), preference(self.root)["connection"])
+        except ModelChoiceError:
+            return None
+
     def available(self) -> bool:
-        status = self.provider.status()
-        return bool(status["chatgpt"] or status["api_key"])
+        return self._source(self.provider.status()) is not None
 
     def connection_failure(self) -> Failure:
-        return connection_failure(self.provider.status())
+        status = self.provider.status()
+        try:
+            connection_for(connected(status), preference(self.root)["connection"])
+        except ModelChoiceError as exc:
+            if exc.problem == "no_connection":
+                return connection_failure(status)
+            problem = failure("choose_model")
+            problem["message"] = str(exc)
+            return problem
+        return connection_failure(status)
 
     def _choose(self) -> tuple[str, str]:
         status = self.provider.status()
-        if status["chatgpt"]:
-            source = "chatgpt"
-        elif status["api_key"]:
-            source = "api_key"
-        else:
-            problem = connection_failure(status)
+        source = self._source(status)
+        if source is None:
+            expired = connection_failure(status)["reason"] == "sign_in_expired"
             raise ProviderError(
                 "The automatic evaluation connection is unavailable.",
-                401 if problem["reason"] == "sign_in_expired" else 0,
+                401 if expired else 0,
+                kind="refused" if expired else "disconnected",
             )
         if self._model is None or self._model[0] != source:
             models = bounded_call(lambda: self.provider.models(source), PROVIDER_TIMEOUT)
-            model = next((name for name in PREFERRED_MODELS if name in models), None)
+            model = budget_model(source, models)
             if model is None:
                 raise ProviderError("The connection has no supported automatic evaluation model.")
             self._model = (source, model)
@@ -587,7 +613,7 @@ class OpportunityEvaluator:
     def evaluate(self, evidence: dict[str, Any]) -> Evaluation:
         source, model = self._choose()
         redact = Redactor(self.root, fail_closed=True)
-        body = {
+        request = {
             "model": model,
             "instructions": (
                 "Assess whether a public student opportunity is worth a closer look using only the "
@@ -602,7 +628,6 @@ class OpportunityEvaluator:
                     "content": json.dumps(redact.data(_public_data(evidence)), ensure_ascii=False),
                 }
             ],
-            "max_output_tokens": 600,
             "text": {
                 "format": {
                     "type": "json_schema",
@@ -620,6 +645,7 @@ class OpportunityEvaluator:
                 },
             },
         }
+        body = _sized(request, model, EVALUATE_TOKENS)
         response = bounded_call(lambda: self.provider.respond(source, body), PROVIDER_TIMEOUT)
         try:
             result = Evaluation.model_validate_json(output_text(response["output"]))

@@ -57,7 +57,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import BrowserContext, Error, Frame, Locator, Page, sync_playwright
 
 from . import applications, form_browser, form_map, form_scan, greenhouse
-from .agent.provider import OpenAI, ProviderError
+from .agent.connections import connected
+from .agent.provider import Provider, ProviderError
 from .agent.runner import schema, structured
 from .agent.runs import Run
 from .state import WorkspaceStateError
@@ -548,7 +549,7 @@ class ModelAsk:
     Without a source and model it resolves the student's saved model choice on the first call.
     """
 
-    def __init__(self, root: Path, provider: OpenAI, selection: tuple[str, str] | None = None) -> None:
+    def __init__(self, root: Path, provider: Provider, selection: tuple[str, str] | None = None) -> None:
         self.root, self.provider, self.selection = root, provider, selection
         self.run: Run | None = None
 
@@ -569,7 +570,7 @@ class ModelAsk:
         )
 
     def _choose(self) -> tuple[str, str]:
-        """The student's saved model, or Sol when nothing is saved; never the first listed model."""
+        """The student's saved model, or the suggested one; never the first listed model."""
         from .agent.model_choice import ModelChoiceError, resolve
 
         try:
@@ -588,9 +589,9 @@ def student_job(root: Path, application_id: str) -> tuple[ScoutJob, ModelAsk | N
     from .studio import tailoring
     from .studio.db import DB_RELATIVE
 
-    provider = OpenAI(root)
+    provider = Provider(root)
     status = provider.status()
-    ask = ModelAsk(root, provider) if status["chatgpt"] or status["api_key"] else None
+    ask = ModelAsk(root, provider) if connected(status) else None
 
     def resume() -> Resume | None:
         pinned = {row["id"] for row in tailoring.options(root)} if (root / DB_RELATIVE).is_file() else set()
@@ -843,9 +844,20 @@ class Scout:
         handle.resume.clear()
         handle.events.put(("paused", reason))
         deadline = time.monotonic() + HOLD_SECONDS
-        while not handle.resume.wait(0.5):
+        # Playwright dispatches the context's network routes on this thread.
+        # Blocking on the event here freezes even the student's sign-in requests.
+        while not handle.resume.is_set():
             if handle.cancel.is_set() or time.monotonic() > deadline:
                 raise _Cancelled
+            pages = self.context.pages
+            if not pages:
+                raise _Cancelled
+            try:
+                pages[-1].wait_for_timeout(100)
+            except Error:
+                # A sign-in popup may have closed during the wait.
+                if not pages[-1].is_closed():
+                    raise
         if handle.cancel.is_set():
             raise _Cancelled
         # The student may have opened tabs or closed ours.
@@ -1531,6 +1543,12 @@ class Scout:
                     return True
             return False
         element = form_scan.element_at(frame, slots[0], hosted=False)
+        if row["role"] == "radiogroup" and element.get_attribute("role") == "radiogroup":
+            choice = next((item for item in row["options"] if not item["disabled"]), None)
+            if not choice:
+                return False
+            self.remember_choice(row, [choice["value"], choice["label"]])
+            return form_scan.choose_radio(element, row["options"], choice["label"])
         if kind == "checkbox" or row["role"] in {"checkbox", "switch"}:
             form_scan.tick(element, True, 2000)
             self.remember_choice(row, [row.get("option") or "on", "true"])
@@ -1658,6 +1676,10 @@ class Scout:
         scout never typed. So may no choice that stands there, whoever made it."""
         for row in rows:
             held = row.get("_current")
+            if row["role"] == "radiogroup" and held:
+                for option in row["options"]:
+                    if option["label"] == held:
+                        self.remember_choice(row, [option["value"], option["label"]])
             if row["kind"] in {"select-one", "select-multiple", "radio", "checkbox"}:
                 chosen = [held] if isinstance(held, str) else held if isinstance(held, list) else []
                 self.remember_choice(row, [item for item in chosen if isinstance(item, str)])

@@ -4,6 +4,29 @@ Check results for changes to this package, as the owner asked for the 1.0.0 rehe
 Cloud Linux results do not verify Windows behavior. Windows is the primary platform, and the
 items under "Not verified" need a run on Windows before release.
 
+## 2026-12-28: Claude and Gemini API keys (1.0.1)
+
+Cloud Linux, Python 3.14, with stand-ins for Windows storage that aren't in the repository. No Chrome
+or Edge, so the tests that open one didn't run here; CI runs them on Windows.
+
+| Command | Result |
+| --- | --- |
+| `ruff format --check .`, `ruff check .` | Pass |
+| `mypy` | 7 errors, the same as before the change: Windows-only modules on Linux |
+| `python -m pytest` | Only failures 1.0.0 also has here, from the missing browser and fonts. `test_preparation.py` was stopped partway: each of its tests waits for that browser |
+| `STUDENT_WORKSPACE_TEST_AI=<connection> python -m pytest`, suites without a browser | Pass on all four connections |
+
+- The suites that script a model run on ChatGPT, OpenAI, Claude and Gemini. The fake Claude and Gemini
+  refuse what their documentation says the real ones refuse, and check that each translated request asks
+  what the app asked.
+- A workspace, sign-in, key and model choice written the way 1.0.0 did are read unchanged.
+
+**Not verified**
+
+- Any live Claude or Gemini request: keys, model lists, replies, tool calls, web search, limits.
+- Google's search suggestions in the installed app's window, light and dark.
+- How well each service's small model does on automatic evaluation and Find.
+
 ## 2026-12-25: résumé tailoring
 
 Native Windows 11, Python 3.14.

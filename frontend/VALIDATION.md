@@ -3,6 +3,18 @@
 Check results for changes to the React app, as the owner asked for the 1.0.0 rehearsal fixes.
 jsdom tests don't verify layout, theme or WebView2 behavior.
 
+## 2026-12-28: Claude and Gemini API keys (1.0.1)
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | No errors |
+| `npm test` | 46 files, 339 tests passed (was 332) |
+| `npm run build` | Built; the existing note about the 1 MB chunk |
+
+The AI card connects and removes each key, choosing a connection switches to it with its own model, and
+a workspace whose saved connection is gone can choose a model of the one that's left. Its layout in the
+installed app wasn't checked.
+
 ## 2026-12-23: Find rehearsal follow-up
 
 Run from `frontend/`.

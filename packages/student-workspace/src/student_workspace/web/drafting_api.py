@@ -20,7 +20,7 @@ from .. import (
     scout,
 )
 from ..agent import model_choice
-from ..agent.provider import OpenAI, ProviderError
+from ..agent.provider import Provider, ProviderError
 from ..agent.runner import Source
 from ..agent.runs import Run
 from ..application_browser import browser_for
@@ -44,6 +44,19 @@ class DraftBody(PackageHash):
     # Optional: without them the student's saved model choice is used.
     source: Source | None = None
     model: str | None = Field(default=None, max_length=128)
+
+
+class AnswerTurn(BaseModel):
+    request: str = Field(max_length=3000)
+    reply: str = Field(max_length=4000)
+    suggestion: str = Field(max_length=60000)
+
+
+class AnswerReview(DraftBody):
+    field_id: str = Field(min_length=1, max_length=200)
+    answer: str = Field(max_length=60000)
+    instruction: str = Field(min_length=1, max_length=3000)
+    history: list[AnswerTurn] = Field(default_factory=list, max_length=5)
 
 
 class EditBody(PackageHash):
@@ -96,7 +109,7 @@ class TailorBody(BaseModel):
 
 def drafting_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/applications/{application_id}/drafting")
-    provider = OpenAI(root)
+    provider = Provider(root)
 
     def started(kind: str, source: str | None, model: str | None) -> Run:
         """A run on the explicit model, or the saved default. Never the first listed model."""
@@ -159,6 +172,27 @@ def drafting_router(root: Path) -> APIRouter:
             run.finish(error=message)
             raise WorkspaceStateError(message) from None
         run.finish(output="The answer draft is ready for student review.")
+        return result
+
+    @router.post("/review-answer")
+    def review_answer(application_id: str, body: AnswerReview) -> dict[str, str]:
+        run = started("application-answers", body.source, body.model)
+        try:
+            result = drafting.review_answer(
+                provider,
+                run,
+                application_id,
+                body.binding,
+                body.field_id,
+                body.answer,
+                body.instruction,
+                [turn.model_dump() for turn in body.history],
+            )
+        except (WorkspaceStateError, OSError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, WorkspaceStateError) else "The answer review failed."
+            run.finish(error=message)
+            raise WorkspaceStateError(message) from None
+        run.finish(output="Reviewed one written answer. No answers were changed.")
         return result
 
     @router.post("/edit")
