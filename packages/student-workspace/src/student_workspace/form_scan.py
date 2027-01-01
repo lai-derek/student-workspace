@@ -105,6 +105,9 @@ hosted => {
       el instanceof HTMLInputElement && !el.id && !el.name && !el.value &&
       /(?:^|\s)remix-css-[\w-]+-requiredInput(?:\s|$)/.test(el.className)))
     .filter(el => hosted && el.matches(upload) || !el.matches('[role]') ||
+      // A custom group can mirror its selection into a hidden input. Keep both for verification.
+      el.matches('[role=radiogroup]') && el.querySelector('[role=radio]') &&
+        !el.querySelector('input:not([type=hidden]), textarea, select') ||
       el.matches('input, textarea, select') || !el.querySelector('input, textarea, select'))
     .slice(0, 251);
 }

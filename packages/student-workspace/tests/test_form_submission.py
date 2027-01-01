@@ -452,7 +452,8 @@ def test_checked_submit_refuses_an_altered_page_or_package(
             helper_call("click_reference", {"ref": "option-1"}),
         ]
     )
-    assert post(api, base + "/browser/start", {**MODEL, "binding": binding})["state"] == "ready"
+    opened = post(api, base + "/browser/start", {**MODEL, "binding": binding})
+    assert opened["state"] == "ready", opened
     if change is None:
         field = next(row["id"] for row in approved["package"]["fields"] if row["name"] == "project")
         post(api, base + "/edit", {"binding": binding, "answers": {field: "The wording changed."}})

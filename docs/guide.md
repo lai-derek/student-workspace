@@ -27,7 +27,7 @@ For a new direction, try a follow-up such as “Keep the same location, but show
 
 ## Build a résumé
 
-Import a text-based PDF, Word document, Markdown, text or LaTeX file, or paste the text. Scanned documents need transcription first. Check imported dates and links in the editor.
+Choose **Import** or **New résumé → Start from → Import a résumé**. Import a text-based PDF, Word document, Markdown, text or LaTeX file, or paste the text. Scanned documents need transcription first. Check imported dates and links in the editor.
 
 - Mark a version **Use as a starting point for AI**. Tailoring creates a copy for each role. Check which applications use a version before editing it directly.
 - To ground a project bullet in its source, open **GitHub evidence** on the project and select public Markdown files. The app records the commit and line for each claim. Check the conditions behind the number, including whether a result was measured or simulated. Correct or approve it before using it. Changed sources require another review.
@@ -38,7 +38,7 @@ Import a text-based PDF, Word document, Markdown, text or LaTeX file, or paste t
 **Before starting**, decide whether to allow automatic preparation. With AI connected, new applications can start preparation immediately. Change **Settings → Applications → Prepare each new application with AI** to choose when it starts. Reading a form can upload your starting résumé to the employer’s site, including its autofill service.
 
 1. Select **Start application** on a role or add the posting link in **Applications**. You can also record an application you sent elsewhere.
-2. Review the tailored résumé, attachments and draft answers, then complete **Needs your input**. Use **Do a step by hand** for individual actions. Sign in or complete any human verification in the browser yourself.
+2. Review the tailored résumé, attachments and draft answers, then complete **Needs your input**. Where **Work with AI** appears, you can discuss a written answer and preview a revision. **Use this answer** puts it into your draft. Use **Do a step by hand** for individual actions. Sign in or complete any human verification in the browser yourself.
 3. Confirm the exact package. Changes require another confirmation. **Open and fill in the form** checks the live fields against what you approved. Some employers save a step as you advance. The app identifies that behavior before confirmation.
 4. Review any differences. On supported Greenhouse forms you can select **Submit application**. On other sites you make the final submission in the browser. If the app can’t handle a form, finish it manually and record the result.
 

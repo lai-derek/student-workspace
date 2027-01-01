@@ -1353,7 +1353,7 @@ def _set_label(provider: Provider, run: Run, fields: list[dict[str, Any]]) -> No
 
 
 def review_answer(
-    provider: OpenAI,
+    provider: Provider,
     run: Run,
     identifier: str,
     expected: str,

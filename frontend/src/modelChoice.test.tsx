@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ModelChooser, resetModelChoiceForTests } from "./modelChoice";
+import { ModelChooser, refreshModelChoice, resetModelChoiceForTests } from "./modelChoice";
 
 const view = (model: string | null, revision = 1) => ({
   connection: "chatgpt", models: model ? { chatgpt: model } : {}, revision, updated_at: null,
@@ -71,4 +71,69 @@ it("offers the connected service's models when the saved connection is gone", as
   render(<ModelChooser connected={{ claude: true }} />);
   expect(await screen.findByRole("option", { name: "claude-sonnet-5-6" })).toBeTruthy();
   expect(screen.getByText(/saved AI connection isn't connected/)).toBeTruthy();
+});
+
+it("waits for an explicit choice when several services are connected", async () => {
+  const problem = { problem: "choose_connection", message: "Choose a connection first." };
+  const posts: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.includes("/models/")) return Response.json({ models: ["gpt-6.2-sol"] });
+    if (options?.method === "POST") {
+      posts.push(JSON.parse(String(options.body)));
+      return Response.json(view(null));
+    }
+    return Response.json({ connection: null, effective: null, revision: 0, problem });
+  }));
+  render(<ModelChooser connected={{ chatgpt: true, claude: true }} />);
+  await screen.findByText(problem.message);
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Connection" });
+  expect(select.value).toBe("");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Model" }).disabled).toBe(true);
+  fireEvent.change(select, { target: { value: "chatgpt" } });
+  await waitFor(() => expect(select.value).toBe("chatgpt"));
+  expect(posts).toEqual([{ source: "chatgpt", model: null, expect_revision: 0 }]);
+});
+
+it("shows the actual connection after a failed switch and lets the student retry", async () => {
+  let fail = true;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.includes("/models/")) return Response.json({ models: [] });
+    if (options?.method === "POST") {
+      if (fail) { fail = false; return Response.json({ detail: "Save failed." }, { status: 400 }); }
+      return Response.json({ ...view(null, 2), connection: "claude",
+        effective: { source: "claude", model: "claude-sonnet-5-6", origin: "suggested" } });
+    }
+    return Response.json(view(null));
+  }));
+  render(<ModelChooser connected={{ chatgpt: true, claude: true }} />);
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Connection" });
+  await waitFor(() => expect(select.value).toBe("chatgpt"));
+  fireEvent.change(select, { target: { value: "claude" } });
+  await screen.findByText(/Save failed/);
+  expect(select.value).toBe("chatgpt");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(select.value).toBe("claude"));
+});
+
+it("ignores a connection read that finishes after a successful switch", async () => {
+  let finish!: (value: Response) => void;
+  const late = new Promise<Response>((resolve) => { finish = resolve; });
+  let first = true;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.includes("/models/")) return Response.json({ models: [] });
+    if (options?.method === "POST") {
+      return Response.json({ ...view(null, 2), connection: "claude",
+        effective: { source: "claude", model: "claude-sonnet-5-6", origin: "suggested" } });
+    }
+    if (first) { first = false; return Response.json(view(null)); }
+    return late;
+  }));
+  render(<ModelChooser connected={{ chatgpt: true, claude: true }} />);
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Connection" });
+  await waitFor(() => expect(select.value).toBe("chatgpt"));
+  const read = refreshModelChoice();
+  fireEvent.change(select, { target: { value: "claude" } });
+  await waitFor(() => expect(select.value).toBe("claude"));
+  await act(async () => { finish(Response.json(view(null))); await read; });
+  expect(select.value).toBe("claude");
 });

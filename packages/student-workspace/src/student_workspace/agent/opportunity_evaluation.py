@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..practice_privacy import private_declaration
 from .connections import connected
 from .failures import Failure, bounded_call, connection_failure, failure
-from .model_choice import newest, preference
+from .model_choice import ModelChoiceError, connection_for, newest, preference
 from .privacy import Redactor
 from .provider import Provider, ProviderError
 from .runner import output_text
@@ -386,24 +386,24 @@ class OpportunityEvaluator:
         self._model: tuple[str, str] | None = None
 
     def _source(self, status: dict[str, Any]) -> str | None:
-        """The student's chosen connection, or the first connected one when they haven't chosen. Their
-        choice is never swapped for another service, which would see their data and bill them."""
-        available = connected(status)
-        saved = preference(self.root)["connection"]
-        if saved is not None:
-            return saved if saved in available else None
-        return available[0] if available else None
+        """Background work follows the same connection choice as interactive runs."""
+        try:
+            return connection_for(connected(status), preference(self.root)["connection"])
+        except ModelChoiceError:
+            return None
 
     def available(self) -> bool:
         return self._source(self.provider.status()) is not None
 
     def connection_failure(self) -> Failure:
         status = self.provider.status()
-        if connected(status):
+        try:
+            connection_for(connected(status), preference(self.root)["connection"])
+        except ModelChoiceError as exc:
+            if exc.problem == "no_connection":
+                return connection_failure(status)
             problem = failure("choose_model")
-            problem["message"] = (
-                "Your saved AI connection isn't connected. Reconnect it, or choose another in Assistant."
-            )
+            problem["message"] = str(exc)
             return problem
         return connection_failure(status)
 

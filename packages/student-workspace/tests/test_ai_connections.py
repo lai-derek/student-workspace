@@ -98,6 +98,32 @@ def test_a_connection_is_made_checked_chosen_used_and_removed(root, wire, source
     assert len(wire.calls) == 2
 
 
+def test_two_keys_without_a_saved_choice_wait_for_the_student(root, wire):
+    api = client(root)
+    evaluator = OpportunityEvaluator(root)
+    for name in ("gemini", "claude"):
+        post(api, APP + "/connect-key", {"key": ai_services.KEYS[name], "source": name})
+        if name == "gemini":
+            assert api.get(APP + "/model-choice").json()["effective"]["source"] == "gemini"
+            assert evaluator.available()
+
+    view = api.get(APP + "/model-choice").json()
+    assert view["effective"] is None and view["problem"]["problem"] == "choose_connection"
+    refused = post(api, APP + "/runs", {"prompt": "Hello"}, status=400)
+    assert refused["model_choice"]["problem"] == "choose_connection"
+    assert not evaluator.available()
+    assert evaluator.connection_failure()["message"] == view["problem"]["message"]
+    with pytest.raises(ProviderError, match="unavailable"):
+        evaluator.evaluate({})
+    assert not wire.calls
+
+    saved = post(api, APP + "/model-choice", {"source": "gemini", "model": None})
+    assert saved["effective"]["source"] == "gemini"
+    wire.output.append(message({"assessment": "promising", "reason": "It fits."}))
+    evaluator.evaluate({"public_posting": {"title": "Role"}})
+    assert wire.calls[-1][1]["model"] == "gemini-3.5-flash-lite"
+
+
 def test_keys_are_kept_apart(root, wire):
     api = client(root)
     for name in KEY_FILES:

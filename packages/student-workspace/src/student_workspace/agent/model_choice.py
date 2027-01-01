@@ -20,7 +20,7 @@ which reads as "nothing saved". Background opportunity evaluation keeps its own 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -190,6 +190,24 @@ def save_preference(
     return preference(root)
 
 
+def connection_for(available: Sequence[str], chosen: str | None) -> str:
+    """Only a single connected account can be used without an explicit choice."""
+    if not available:
+        raise ModelChoiceError("no_connection", "AI isn't connected. Connect ChatGPT or an API key.")
+    if chosen is None:
+        if len(available) == 1:
+            return available[0]
+        raise ModelChoiceError("choose_connection", "Choose which AI connection to use in Assistant.")
+    if chosen not in available:
+        raise ModelChoiceError(
+            "choose_connection",
+            "Your saved AI connection isn't connected. Reconnect it, or choose another connection "
+            "in Assistant.",
+            source=chosen,
+        )
+    return chosen
+
+
 def resolve(
     root: Path,
     status: dict[str, Any],
@@ -207,25 +225,14 @@ def resolve(
     """
     saved = saved if saved is not None else preference(root)
     available = connected(status)
-    if not available:
-        raise ModelChoiceError("no_connection", "AI isn't connected. Connect ChatGPT or an API key.")
     explicit_source = source if source in SOURCES else None
-    if explicit_source is not None and explicit_source not in available:
+    if available and explicit_source is not None and explicit_source not in available:
         raise ModelChoiceError(
             "no_connection",
             "That AI connection isn't connected any more. Reconnect it or choose another in Assistant.",
             source=explicit_source,
         )
-    chosen = explicit_source or saved.get("connection")
-    if chosen is not None and chosen not in available:
-        # The saved connection is gone. Another one may bill differently and is another service: ask first.
-        raise ModelChoiceError(
-            "choose_connection",
-            "Your saved AI connection isn't connected. Reconnect it, or choose another connection "
-            "in Assistant.",
-            source=chosen,
-        )
-    chosen = chosen or available[0]
+    chosen = connection_for(available, explicit_source or saved.get("connection"))
     explicit_model = (
         model.strip() if model and (explicit_source is None or explicit_source == chosen) else None
     )

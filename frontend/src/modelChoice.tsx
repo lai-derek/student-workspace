@@ -60,9 +60,15 @@ function normalize(view: Partial<ModelChoiceView> | null | undefined): ModelChoi
 
 let loading: Promise<void> | null = null;
 export function refreshModelChoice(): Promise<void> {
+  const before = state.view;
   loading ??= request<ModelChoiceView>("GET", "/api/ai/model-choice").then(
-    (view) => set({ view: normalize(view), loadError: null }),
-    (reason: Error) => set({ error: reason.message, loadError: reason.message }),
+    (view) => {
+      // A read started before a successful switch can finish after it.
+      if (state.view === before) set({ view: normalize(view), loadError: null });
+    },
+    (reason: Error) => {
+      if (state.view === before) set({ error: reason.message, loadError: reason.message });
+    },
   ).finally(() => { loading = null; });
   return loading;
 }
@@ -73,7 +79,7 @@ export async function saveModelChoice(source: Source, model: string | null): Pro
     const view = await request<ModelChoiceView>("POST", "/api/ai/model-choice", {
       source, model, expect_revision: state.view?.revision ?? null,
     });
-    set({ view: normalize(view), saving: false });
+    set({ view: normalize(view), saving: false, loadError: null });
   } catch (reason) {
     set({
       saving: false,
@@ -109,6 +115,7 @@ export function footerLabel(snapshot: Pick<State, "view" | "loadError">): string
   if (!view) return loadError ? "AI status unavailable" : "AI: checking…";
   const label = effectiveLabel(view);
   if (view.effective) return `AI: ${label}`;
+  if (view.problem?.problem === "choose_connection") return "AI: choose a connection";
   if (view.problem && view.problem.problem !== "no_connection") return "AI: choose a model";
   return "AI not connected";
 }
@@ -127,26 +134,23 @@ export function effectiveLabel(view?: ModelChoiceView): string {
 export function ModelChooser({ connected }: { connected: AiConnected }) {
   const { view, saving, error, failed } = useModelChoice();
   const sources = AI_CONNECTIONS.filter((name) => connected[name]);
-  const [source, setSource] = useState<Source | null>(null);
-  const shown: Source | null = (source && connected[source] ? source : null) ?? view?.effective?.source
-    ?? (view?.connection && connected[view.connection] ? view.connection : null) ?? sources[0] ?? null;
-  const [models, setModels] = useState<string[]>([]);
+  // A failed save must leave the selector on the service that will receive the next request.
+  const selected = view?.effective?.source ?? view?.connection;
+  const shown = selected && connected[selected] ? selected : sources.length === 1 ? sources[0] : null;
+  const [listed, setListed] = useState<{ source: Source; models: string[] }>();
+  const models = listed?.source === shown ? listed.models : [];
   const [listError, setListError] = useState<string | null>(null);
-  const live = shown !== null && !!connected[shown];
 
   useEffect(() => {
     let active = true;
     setListError(null);
-    if (!live || !shown) {
-      setModels([]);
-      return;
-    }
+    if (!shown) return;
     request<{ models: string[] }>("GET", "/api/ai/models/" + shown).then(
-      (value) => { if (active) setModels(value.models); },
+      (value) => { if (active) setListed({ source: shown, models: value.models }); },
       (reason: Error) => { if (active) setListError(reason.message); },
     );
     return () => { active = false; };
-  }, [live, shown]);
+  }, [shown]);
 
   const retry = useCallback(() => {
     if (failed) void saveModelChoice(failed.source, failed.model);
@@ -164,9 +168,9 @@ export function ModelChooser({ connected }: { connected: AiConnected }) {
           <select value={shown ?? ""} disabled={saving} onChange={(event) => {
             // Its own saved model comes with it, or the recommended one.
             const chosen = event.target.value as Source;
-            setSource(chosen);
             void saveModelChoice(chosen, view?.models[chosen] ?? null);
           }}>
+            {!shown && <option value="" disabled>Choose a connection</option>}
             {sources.map((name) => <option key={name} value={name}>{connectionNames[name]}</option>)}
           </select>
         </Field>
