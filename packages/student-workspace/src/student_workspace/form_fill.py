@@ -343,6 +343,7 @@ class ApplicationForm:
         self.shown: dict[str, str] = {}
         # Hidden values the page set itself when the app chose one of its places.
         self.followed: set[str | None] = set()
+        self._radio_clicks: dict[str, tuple[int, str | None]] = {}
         self.page.on("load", self._loaded)
         self.gate = Gate(self.page, self.url)
         self.gate.actions = {field["action"] for field in self.fields.values()} | {self.url}
@@ -753,6 +754,7 @@ class ApplicationForm:
                 field.get("protected_value") != row.get("protected_value")
                 and row.get("protected_value") not in self.followed
                 and not self._token(row)
+                and not self._radio_mirror(field, row, rows)
             ):
                 differences.append(self._diff(label, "A hidden, disabled, or off-screen value changed."))
                 kinds["protected_changed"] += 1
@@ -773,6 +775,33 @@ class ApplicationForm:
                 )
                 kinds["hidden_appeared"] += 1
         return differences, dict(kinds)
+
+    def _radio_mirror(
+        self, hidden: dict[str, Any], row: dict[str, Any], rows: dict[str, dict[str, Any]]
+    ) -> bool:
+        """A reviewed hidden input can follow only its own confirmed, visibly selected option."""
+        owner = row.get("_radio_owner")
+        if not owner or row["kind"] != "hidden" or not row["_current"]:
+            return False
+        for key, group in rows.items():
+            if group.get("_raw", key) != owner:
+                continue
+            click = self._radio_clicks.get(key)
+            if click is None or click[0] != self.loads:
+                return False
+            # An unrelated hidden token inside the group must stay unchanged.
+            if hidden.get("protected_value") not in {_EMPTY, form_scan._signature(click[1] or "")}:
+                return False
+            field = self.active.get(key)
+            if not field or field["descriptor"] != group["descriptor"]:
+                return False
+            value = drafting.choice_value(field, self.answers[field["id"]])
+            return bool(
+                value
+                and value == row["_current"] == group.get("_checked_value")
+                and group["_current"] == self._geared(field, group)
+            )
+        return False
 
     def _token(self, row: dict[str, Any]) -> bool:
         """A hidden token of a mapped form that still holds what the site served with this page."""
@@ -866,7 +895,9 @@ class ApplicationForm:
         if row["role"] == "radiogroup" and row["options"]:
             if isinstance(desired, str) and desired:
                 if target.get_attribute("role") == "radiogroup":
-                    form_scan.choose_radio(target, row["options"], desired)
+                    loads = self.loads
+                    if form_scan.choose_radio(target, row["options"], desired):
+                        self._radio_clicks[row["identity"]] = (loads, row.get("_checked_value"))
                     return
                 group = target.evaluate_handle("el => el.closest('[role=group]')").as_element()
                 button = group and group.query_selector(f"button:text-is({json.dumps(desired)})")

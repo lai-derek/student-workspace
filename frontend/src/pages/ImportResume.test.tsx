@@ -29,6 +29,7 @@ function Opened() {
 }
 
 function show(connected = false, path = "/resumes") {
+  vi.spyOn(api, "application").mockResolvedValue({ resume: null } as Awaited<ReturnType<typeof api.application>>);
   vi.spyOn(api, "resumes").mockResolvedValue([]);
   vi.spyOn(api, "aiSettings").mockResolvedValue({ chatgpt: connected, api_key: false });
   render(
@@ -202,7 +203,7 @@ it("imports a PDF from Start from with the application, chosen template and AI c
   expect(importing).toHaveBeenCalledWith(
     { name: "Research", file_name: file.name, template: "modern", use_ai: true }, file,
   );
-  expect(link).toHaveBeenCalledWith("app_1", "ver_new");
+  expect(link).toHaveBeenCalledWith("app_1", "ver_new", null);
 });
 
 it("links an import made for an application and keeps the resume if linking fails", async () => {
@@ -214,7 +215,42 @@ it("links an import made for an application and keeps the resume if linking fail
   fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
   fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
   expect(await screen.findByText(/couldn't be linked to the application: That application is archived/)).toBeTruthy();
-  expect(link).toHaveBeenCalledWith("app_1", "ver_new");
+  expect(link).toHaveBeenCalledWith("app_1", "ver_new", null);
+});
+
+it("forgets the application after Cancel, including for a later standalone import", async () => {
+  vi.spyOn(api, "importResume").mockResolvedValue(result);
+  const link = vi.spyOn(api, "linkResume");
+  show(false, "/resumes?application=app_1&name=Research");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  await openDialog();
+  fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+  fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
+  await screen.findByText(/Opened with/);
+  expect(link).not.toHaveBeenCalled();
+  expect(api.application).not.toHaveBeenCalled();
+});
+
+it("keeps both imports but only links the newer selection when the first finishes late", async () => {
+  let finish!: (value: ResumeImport) => void;
+  vi.spyOn(api, "importResume").mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+    .mockResolvedValueOnce(result);
+  const link = vi.spyOn(api, "linkResume").mockResolvedValue({} as Awaited<ReturnType<typeof api.linkResume>>);
+  show(false, "/resumes?application=app_1&name=Research");
+  vi.mocked(api.application).mockResolvedValue({ resume: { version_id: "original" } } as Awaited<ReturnType<typeof api.application>>);
+  const start = async () => {
+    await openDialog();
+    fireEvent.change(screen.getByLabelText("Résumé file"), { target: { files: [pdf()] } });
+    fireEvent.click(screen.getByRole("button", { name: "Import résumé" }));
+  };
+  await start();
+  fireEvent.click(await screen.findByRole("button", { name: "Continue in the background" }));
+  await start();
+  await screen.findByText(/Opened with/);
+  await act(async () => { finish({ ...result, version_id: "older" }); });
+  expect(link.mock.calls).toEqual([["app_1", "ver_new", "original"]]);
+  const { result: shown } = renderHook(() => useNotifications());
+  expect(shown.current.toasts.at(-1)?.text).toMatch(/without changing the application/);
 });
 
 it("lists an imported resume's original file for download", async () => {

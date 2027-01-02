@@ -86,6 +86,23 @@ def test_i_already_applied_sets_the_status_and_its_date(root: Path) -> None:
     assert made["status"] == "submitted" and made["history"][0]["on"] == "2026-11-30"
 
 
+def test_late_resume_import_cannot_replace_a_newer_link(root: Path) -> None:
+    session = client(root)
+    identifier = post(session, "/api/applications", {"title": "Example"})["application_id"]
+    path = f"/api/applications/{identifier}"
+    with Studio(root) as studio:
+        older, newer = [
+            studio.create_resume(name, header={"name": "Alex", "contact": []})[1]
+            for name in ("Older", "Newer")
+        ]
+    post(session, path + "/resume", {"version_id": newer, "expected_version_id": None})
+    post(session, path + "/resume", {"version_id": older, "expected_version_id": None}, 400)
+    assert session.get(path).json()["resume"]["version_id"] == newer
+    post(session, path + "/resume", {"version_id": None})
+    post(session, path + "/resume", {"version_id": older, "expected_version_id": newer}, 400)
+    assert session.get(path).json()["resume"] is None
+
+
 def test_resume_link_and_posting_based_checks(root: Path) -> None:
     session = client(root)
     identifier = post(session, "/api/applications", {"title": "Example"})["application_id"]

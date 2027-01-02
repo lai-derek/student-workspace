@@ -95,6 +95,8 @@ class LinkBody(BaseModel):
 
 class ResumeBody(BaseModel):
     version_id: str | None = None
+    # An import may finish after the student has chosen a different version.
+    expected_version_id: str | None = None
 
 
 class ArchivedBody(BaseModel):
@@ -292,7 +294,13 @@ def applications_router(root: Path) -> APIRouter:
     @router.post("/{application_id}/resume")
     def resume(application_id: str, body: ResumeBody) -> dict[str, Any]:
         with Studio(root) as studio:
-            usage.use_version(studio, application_id, body.version_id)
+            if "expected_version_id" in body.model_fields_set:
+                label = usage.resume_label(studio.version(body.version_id)) if body.version_id else ""
+                records.link_resume(
+                    root, application_id, body.version_id, label, expected=body.expected_version_id
+                )
+            else:
+                usage.use_version(studio, application_id, body.version_id)
         if body.version_id:
             drafting.follow_resume(root, application_id, body.version_id)
         return full(application_id)

@@ -1,5 +1,5 @@
 // The resume drive: every resume by name, whether or not an application uses it.
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, type ResumeImport, type ResumeSummary } from "../api";
 import { savedName } from "../profileFacts";
@@ -30,6 +30,7 @@ export default function Resumes() {
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(Boolean(forApplication));
   const [importing, setImporting] = useState(false);
+  const pendingLinks = useRef(new Map<string, symbol>());
   const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState(params.get("name") ?? "");
   const [name, setName] = useState("");
@@ -100,6 +101,7 @@ export default function Resumes() {
   });
 
   function resetForm() {
+    pendingLinks.current.delete(forApplication);
     setCreating(false);
     setForApplication("");
     setTitle("");
@@ -110,6 +112,7 @@ export default function Resumes() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    pendingLinks.current.delete(forApplication);
     setError(null);
     setSaving(true);
     try {
@@ -130,21 +133,46 @@ export default function Resumes() {
     }
   }
 
-  async function imported(result: ResumeImport, inBackground: boolean) {
-    const notes = [...result.notes];
-    if (forApplication) {
-      // The resume exists by now, so a failed link is reported on it instead of losing it.
-      await api.linkResume(forApplication, result.version_id).catch((e: Error) => {
-        notes.push(`It couldn't be linked to the application: ${e.message}`);
-      });
+  async function importResume(options: Parameters<typeof api.importResume>[0], content: Blob, closed: () => boolean) {
+    // Only the last import started for this application may link. The server separately
+    // checks for a version chosen elsewhere while the file was being read.
+    const token = Symbol();
+    const links = pendingLinks.current;
+    if (forApplication) links.set(forApplication, token);
+    let result: ResumeImport;
+    let linkError = "";
+    try {
+      let expected: string | null = null;
+      if (forApplication) {
+        try {
+          expected = (await api.application(forApplication)).resume?.version_id ?? null;
+        } catch {
+          linkError = "The application couldn't be checked. Your résumé was saved without linking it.";
+        }
+      }
+      result = await api.importResume(options, content);
+      if (forApplication && !linkError) {
+        if (links.get(forApplication) !== token) {
+          linkError = "You cancelled or started another résumé. This copy was saved without linking it.";
+        } else {
+          await api.linkResume(forApplication, result.version_id, expected).catch((e: Error) => {
+            linkError = `It couldn't be linked to the application: ${e.message}`;
+          });
+        }
+      }
+    } finally {
+      if (links.get(forApplication) === token) links.delete(forApplication);
     }
+    const notes = [...result.notes];
+    if (linkError) notes.push(linkError);
     const open = () => navigate(`/resumes/${result.version_id}`, { state: { imported: { ...result, notes } } });
-    if (!inBackground) {
+    if (!closed()) {
       setImporting(false);
       resetForm();
       return open();
     }
-    notify("Your résumé is imported.", { ms: 10000, action: { label: "Open", run: open } });
+    notify(linkError ? "Résumé imported without changing the application." : "Your résumé is imported.",
+      { ms: 10000, action: { label: "Open", run: open } });
     void load();
   }
 
@@ -204,7 +232,8 @@ export default function Resumes() {
           disabled={saving}
           onClick={() => {
             setError(null);
-            setCreating(!creating);
+            if (creating) resetForm();
+            else setCreating(true);
           }}
         >
           {creating ? "Cancel" : "New résumé"}
@@ -218,7 +247,7 @@ export default function Resumes() {
       <ErrorNote error={error} onClose={() => setError(null)} />
       <Card>
         {importing && (
-          <ImportResume defaultName={title} defaultTemplate={template} onImported={imported} onClose={() => setImporting(false)} />
+          <ImportResume defaultName={title} defaultTemplate={template} onImport={importResume} onClose={() => setImporting(false)} />
         )}
         {creating && (
           <form onSubmit={submit} className="card card-inset" aria-label="New résumé">

@@ -8,16 +8,16 @@ const ACCEPT = ".pdf,.docx,.txt,.md,.markdown,.tex";
 const MAX_BYTES = 25_000_000;
 const PASTED_NAME = "pasted-resume.txt";
 
-/** The dialog is mounted only while open; `onImported` leaves it. Closed during an import, the import goes on. */
+/** Closing the dialog while an import runs leaves the work with the résumé page. */
 export default function ImportResume({
   defaultName,
   defaultTemplate,
-  onImported,
+  onImport,
   onClose,
 }: {
   defaultName: string;
   defaultTemplate: string;
-  onImported: (result: ResumeImport, inBackground: boolean) => Promise<void> | void;
+  onImport: (options: Parameters<typeof api.importResume>[0], content: Blob, closed: () => boolean) => Promise<void>;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -80,12 +80,9 @@ export default function ImportResume({
     }
     setBusy(true);
     try {
-      await onImported(
-        await api.importResume(
-          { name: name.trim(), file_name: mode === "file" && file ? file.name : PASTED_NAME, template, use_ai: withAi },
-          content,
-        ),
-        closed.current,
+      await onImport(
+        { name: name.trim(), file_name: mode === "file" && file ? file.name : PASTED_NAME, template, use_ai: withAi },
+        content, () => closed.current,
       );
     } catch (e) {
       if (closed.current) return notify(`${name.trim()} wasn't imported: ${(e as Error).message}`, { tone: "error" });

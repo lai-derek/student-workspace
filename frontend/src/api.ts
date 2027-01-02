@@ -1037,7 +1037,8 @@ export const api = {
   setApplicationPosting: (id: string, text: string) => request<FullApplication>("POST", app(id, "/posting"), { text }),
   linkOpportunity: (id: string, opportunity_id: string | null) =>
     request<FullApplication>("POST", app(id, "/opportunity"), { opportunity_id }),
-  linkResume: (id: string, version_id: string | null) => request<FullApplication>("POST", app(id, "/resume"), { version_id }),
+  linkResume: (id: string, version_id: string | null, expected_version_id?: string | null) =>
+    request<FullApplication>("POST", app(id, "/resume"), { version_id, expected_version_id }),
   archiveApplication: (id: string, archived: boolean) =>
     request<FullApplication>("POST", app(id, "/archive"), { archived }),
   requestForApplication: (id: string, body: { artifact_type: string; request_text: string; references: string[] }) =>
