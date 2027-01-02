@@ -123,6 +123,7 @@ export function footerLabel(snapshot: Pick<State, "view" | "loadError">): string
 /** The model in use, for the status bar and progress lines. */
 export function effectiveLabel(view?: ModelChoiceView): string {
   if (!view) return "";
+  if (view.problem?.problem === "choose_connection") return "Choose a connection";
   if (!view.effective) return view.problem ? "Choose a model" : "";
   return view.effective.model;
 }
@@ -159,18 +160,19 @@ export function ModelChooser({ connected }: { connected: AiConnected }) {
   if (!sources.length) return null;
   const saved = shown ? view?.models[shown] ?? "" : "";
   const effective = view?.effective;
+  const needsConnection = view?.problem?.problem === "choose_connection";
   // A saved model the connection no longer lists stays visible, so it can be replaced by hand.
   const options = saved && !models.includes(saved) ? [saved, ...models] : models;
   return (
     <section className="model-chooser" aria-label="AI model">
-      {sources.length > 1 && (
+      {(sources.length > 1 || needsConnection) && (
         <Field label="Connection">
-          <select value={shown ?? ""} disabled={saving} onChange={(event) => {
+          <select value={needsConnection ? "" : shown ?? ""} disabled={saving} onChange={(event) => {
             // Its own saved model comes with it, or the recommended one.
             const chosen = event.target.value as Source;
             void saveModelChoice(chosen, view?.models[chosen] ?? null);
           }}>
-            {!shown && <option value="" disabled>Choose a connection</option>}
+            {(needsConnection || !shown) && <option value="" disabled>Choose a connection</option>}
             {sources.map((name) => <option key={name} value={name}>{connectionNames[name]}</option>)}
           </select>
         </Field>

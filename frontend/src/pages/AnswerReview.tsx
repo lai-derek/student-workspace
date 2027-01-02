@@ -1,15 +1,17 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { request, type DraftingFormField } from "../api";
 import { Button, ErrorNote, Field } from "../kit";
 
 type Turn = { request: string; reply: string; suggestion: string };
 
-export default function AnswerReview({ base, binding, field, answer, disabled, onUse }: {
+export default function AnswerReview({ base, binding, field, answer, disabled, help, onUse }: {
   base: string;
   binding: string;
   field: DraftingFormField;
   answer: string;
   disabled: boolean;
+  help: string;
   onUse: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -20,7 +22,7 @@ export default function AnswerReview({ base, binding, field, answer, disabled, o
   const [reviewed, setReviewed] = useState(answer);
 
   async function ask() {
-    if (pending || disabled || !instruction.trim()) return;
+    if (pending || disabled || help || !instruction.trim()) return;
     setPending(true);
     setError(null);
     try {
@@ -38,6 +40,10 @@ export default function AnswerReview({ base, binding, field, answer, disabled, o
   }
 
   const latest = turns.at(-1);
+  const guidance = help && <p className="small muted">
+    {help.endsWith("…") ? help : <Link to="/assistant?settings=ai">{help}</Link>}
+  </p>;
+  if (help && !open && !latest) return guidance;
   return (
     <div style={{ marginTop: 8 }}>
       <Button size="small" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -65,6 +71,7 @@ export default function AnswerReview({ base, binding, field, answer, disabled, o
               }}>Use this answer</Button>}
           </>}
         </div>}
+        {guidance}
         <Field label={latest ? "Follow up" : "What would you like to change?"}>
           <textarea rows={3} maxLength={3000} value={instruction} disabled={pending}
             placeholder="What sounds generic here? Ask me about my experience before rewriting."
@@ -72,7 +79,7 @@ export default function AnswerReview({ base, binding, field, answer, disabled, o
         </Field>
         <ErrorNote error={error} />
         <div className="row">
-          <Button size="small" disabled={disabled || pending || !instruction.trim()} onClick={() => void ask()}>
+          <Button size="small" disabled={disabled || !!help || pending || !instruction.trim()} onClick={() => void ask()}>
             {pending ? "Thinking…" : "Ask AI"}
           </Button>
           <span className="small muted">Suggestions only. Your answer stays put until you use one.</span>

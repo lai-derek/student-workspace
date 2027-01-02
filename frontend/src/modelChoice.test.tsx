@@ -65,12 +65,26 @@ it("switches the connection as soon as it is chosen, with that connection's own 
 
 it("offers the connected service's models when the saved connection is gone", async () => {
   const problem = { problem: "choose_connection", message: "Your saved AI connection isn't connected.", source: "chatgpt", alternatives: [] };
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
-    url.endsWith("/models/claude") ? { models: ["claude-sonnet-5-6"] } : { ...view("gpt-6.2-sol"), effective: null, problem },
-  )));
+  const posts: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.endsWith("/models/claude")) return Response.json({ models: ["claude-sonnet-5-6"] });
+    const models = { claude: "claude-sonnet-5-6" };
+    if (options?.method === "POST") {
+      posts.push(JSON.parse(String(options.body)));
+      return Response.json({ ...view(null, 2), connection: "claude", models,
+        effective: { source: "claude", model: models.claude, origin: "saved" } });
+    }
+    return Response.json({ ...view(null), models, effective: null, problem });
+  }));
   render(<ModelChooser connected={{ claude: true }} />);
   expect(await screen.findByRole("option", { name: "claude-sonnet-5-6" })).toBeTruthy();
   expect(screen.getByText(/saved AI connection isn't connected/)).toBeTruthy();
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Connection" });
+  expect(select.value).toBe("");
+  expect(posts).toEqual([]);
+  fireEvent.change(select, { target: { value: "claude" } });
+  await waitFor(() => expect(screen.queryByText(problem.message)).toBeNull());
+  expect(posts).toEqual([{ source: "claude", model: "claude-sonnet-5-6", expect_revision: 1 }]);
 });
 
 it("waits for an explicit choice when several services are connected", async () => {

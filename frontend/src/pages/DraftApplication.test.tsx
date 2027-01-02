@@ -1468,11 +1468,33 @@ function renderReview(view: object, fetcher = reviewFetch(view)) {
   );
 }
 
+it.each([
+  ["no_connection", "Connect AI"],
+  ["choose_connection", "Choose a connection"],
+  ["choose_model", "Choose a model"],
+  ["model_unavailable", "Choose a model"],
+])("explains %s before starting answer review", async (problem, action) => {
+  const view = reviewView({}, { project: "Original draft" });
+  const fallback = reviewFetch(view);
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: problem !== "no_connection" });
+    if (path.endsWith("/ai/model-choice")) return Response.json({ problem: { problem, message: "Choose AI" } });
+    return fallback(path, init);
+  });
+  renderReview(view, fetcher);
+  const link = await screen.findByRole("link", { name: action + " in Assistant to review this answer" });
+  expect(link.getAttribute("href")).toBe("/assistant?settings=ai");
+  expect(screen.queryByRole("button", { name: "Work with AI" })).toBeNull();
+  expect(fetcher.mock.calls.some(([path]) => path.endsWith("/review-answer"))).toBe(false);
+});
+
 it("discusses one answer over several turns and autosaves only an accepted revision", async () => {
   const view = reviewView({}, { project: "Original draft" });
   const fallback = reviewFetch(view);
   const reviews: Record<string, unknown>[] = [];
   const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith("/ai/settings")) return Response.json({ chatgpt: true });
+    if (path.endsWith("/ai/model-choice")) return Response.json({ effective: { source: "chatgpt", model: "test" } });
     if (!path.endsWith("/review-answer")) return fallback(path, init);
     reviews.push(JSON.parse(String(init.body)));
     return Response.json(reviews.length === 1

@@ -353,8 +353,19 @@ export default function DraftApplication({
   // Questions the student answered on this page, whose edits are gone once they're saved.
   const answeredHere = useRef<Set<string>>(new Set());
   // AI actions use the one saved model choice from Assistant; the server resolves it.
-  const choice = useModelChoice({ load: false });
+  const choice = useModelChoice({ load: hasConnection(settings) });
   const model = choice.view?.effective?.model ?? "";
+  function reviewHelp() {
+    if (choice.loadError) return "Check AI settings in Assistant to review this answer";
+    if (choice.saving) return "Saving AI settings…";
+    if (model) return "";
+    const problem = choice.view?.problem?.problem;
+    if (problem === "no_connection" || (!choice.view && settings && !hasConnection(settings))) {
+      return "Connect AI in Assistant to review this answer";
+    }
+    if (problem === "choose_connection") return "Choose a connection in Assistant to review this answer";
+    return choice.view ? "Choose a model in Assistant to review this answer" : "Checking AI settings…";
+  }
   // The server resolves the model; it refuses with the choices when none can be used.
   const aiLabel = model || "your saved model";
 
@@ -1356,6 +1367,7 @@ export default function DraftApplication({
                     (field.kind === "textarea" || isEssay(field)) && (
                       <AnswerReview key={base + (field.identity ?? field.id) + field.label}
                         base={base} binding={view.hash} field={field} answer={value}
+                        help={reviewHelp()}
                         disabled={busy || !!conflicts.length || view.valid === false} onUse={update} />
                     )}
                   {field.attestation && value && value !== manual && (

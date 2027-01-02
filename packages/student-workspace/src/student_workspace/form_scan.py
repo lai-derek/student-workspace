@@ -310,8 +310,14 @@ READ_FIELDS = (
     }
     return null;
   };
-  return (CONTROLS)(hosted).map((el, slot) => {
+  return (CONTROLS)(hosted).map((el, slot, controls) => {
       const form = el.form || el.closest('form');
+      // Only a single named hidden input inside the same custom group can mirror its choice.
+      const owner = el.type === 'hidden' && el.name && form && !el.disabled
+        ? el.closest('[role=radiogroup]') : null;
+      const mirror = owner && owner.closest('form') === form &&
+        owner.querySelectorAll('input[type=hidden]').length === 1 &&
+        owner.querySelector('[role=radio]') && !owner.querySelector('[role=radiogroup]');
       const root = el.getRootNode();
       const upload = hosted && form?.id === 'application-form' &&
         el.matches('.file-upload[aria-labelledby^="upload-label-"]');
@@ -410,6 +416,7 @@ READ_FIELDS = (
           .map(id => referenceText(id, radioGroup)).filter(Boolean).join(' ');
       const radios = !drawnChoice && role === 'radiogroup'
         ? Array.from(el.querySelectorAll('[role=radio]')).slice(0, 5001) : [];
+      const checked = radios.filter(r => r.getAttribute('aria-checked') === 'true');
       let options = [];
       if (drawnChoice) {
         options = choices.map(button => ({value: trim(button.innerText), label: trim(button.innerText),
@@ -438,6 +445,9 @@ READ_FIELDS = (
       }
       return {
         slot,
+        mirror_slot: mirror ? controls.indexOf(owner) : -1,
+        checked_value: checked.length === 1
+          ? checked[0].getAttribute('data-value') ?? checked[0].getAttribute('value') : null,
         dom_id: uploadName || el.id,
         submit_name: el.name || '',
         stable: el.getAttribute('data-ui') || '',
@@ -640,6 +650,7 @@ def _extract(
             for row in rows
             if row["kind"] == "checkbox" and row["submit_name"]
         )
+        group_slots: dict[int, str] = {}
         for row in rows:
             # Captcha plumbing is read the same way when a form is scanned and when it is checked
             # again, so its answer, which a solved captcha changes, is never compared.
@@ -659,6 +670,8 @@ def _extract(
             if scoped:
                 row["scope"] = scope
             slot = row.pop("slot")
+            mirror = group_slots.get(row.pop("mirror_slot", -1))
+            checked = row.pop("checked_value", None)
             current = row.pop("current")
             stable = row.pop("stable")
             name = row.pop("submit_name")
@@ -706,6 +719,10 @@ def _extract(
             ordinal = seen.get(identity, 0)
             seen[identity] = ordinal + 1
             row["identity"] = _signature([identity, ordinal])
+            if row["role"] == "radiogroup" and row["kind"] == "custom":
+                group_slots[slot] = row["identity"]
+                if live:
+                    row["_checked_value"] = checked
             legacy_identity = (*identity[:4], name or stable or dom_id or legacy_label)
             legacy_ordinal = seen_legacy.get(legacy_identity, 0)
             seen_legacy[legacy_identity] = legacy_ordinal + 1
@@ -728,6 +745,11 @@ def _extract(
                 row["accept"],
                 row["step"],
             ]
+            if mirror is not None:
+                # Bind the association at review time. Moving a field changes its descriptor.
+                descriptor.append(mirror)
+                if live:
+                    row["_radio_owner"] = mirror
             row["descriptor"] = _signature(descriptor)
             if "legacy" in row:
                 row["legacy"]["descriptor"] = _signature([legacy_label, *descriptor[1:]])

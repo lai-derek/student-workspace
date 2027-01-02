@@ -50,8 +50,11 @@ found.onclick = event => { place.value = event.target.innerText; found.innerHTML
 </script>""".replace("SCHOOLS", "".join(f"<option>School {n}</option>" for n in range(400)))
 
 
-@pytest.mark.parametrize("hidden", [b"", b'<input type="hidden" name="skill" value="">'])
-def test_custom_radio_group_offers_labels_and_fills_the_confirmed_choice(root, switch, hidden):
+@pytest.mark.parametrize("mirror", [None, "", "i", "wrong", "other", "token", "previous"])
+def test_custom_radio_group_offers_labels_and_fills_the_confirmed_choice(root, switch, mirror):
+    hidden = b'<input type="hidden" name="skill" value="">' if mirror is not None else b""
+    if mirror in ("token", "previous"):
+        hidden = hidden.replace(b'value=""', b'value="token"' if mirror == "token" else b'value="b"')
     page = b"""<title>Apply</title><form method="post">
     <label>Full name <input name="name"></label>
     <div role="radiogroup" aria-label="Technical Skill Level" aria-required="true">
@@ -63,7 +66,16 @@ def test_custom_radio_group_offers_labels_and_fills_the_confirmed_choice(root, s
     <script>mid.onclick = () => {
       document.querySelector('[role=radio]').setAttribute('aria-checked','false');
       mid.setAttribute('aria-checked','true');
+      MIRROR
     };</script>""".replace(b"HIDDEN", hidden)
+    change = b""
+    if mirror == "other":
+        page = page.replace(b"</div>", b'</div><input type="hidden" name="other">')
+        change = b"document.querySelector('[name=other]').value = 'i';"
+    elif mirror:
+        value = "wrong" if mirror == "wrong" else "i"
+        change = f"document.querySelector('[name=skill]').value = '{value}';".encode()
+    page = page.replace(b"MIRROR", change)
     with mock_form(page) as site:
         answers = {"Full name": "Sample Student", "Technical Skill Level": "Intermediate"}
         api, base, package = prepare(root, site.url, answers)
@@ -76,7 +88,11 @@ def test_custom_radio_group_offers_labels_and_fills_the_confirmed_choice(root, s
             {"value": "Advanced", "label": "Advanced", "disabled": True},
         ]
         result = start(api, base, package)
-        assert result["state"] == "manual_submit", result
+        if mirror in ("wrong", "other", "token"):
+            assert result["state"] == "blocked", result
+            assert "hidden" in result["differences"][0]["detail"]
+        else:
+            assert result["state"] == "manual_submit", result
         assert not site.posts
 
 

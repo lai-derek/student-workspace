@@ -121,6 +121,11 @@ function AssistantChat() {
   const { state } = useLocation();
   const [panel, setPanel] = useState(false);
   const visible = useSectionVisible();
+  useEffect(() => {
+    if (!visible || query.get("settings") !== "ai") return;
+    setPanel(true);
+    setQuery((now) => { now.delete("settings"); return now; }, { replace: true });
+  }, [visible, query, setQuery]);
   useEffect(() => { void loadList(); }, []);
   useOnSectionReturn(() => void loadList());
 
